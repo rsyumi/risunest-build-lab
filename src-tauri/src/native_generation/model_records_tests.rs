@@ -403,6 +403,28 @@ fn page_model_send(model: &str, case: &Value) -> Harness {
         "messages":[{"role":"user","data":"Walk in slowly.","chatId":"message-a"}]}))
 }
 
+/// A block of data pasted into a message, which Claude's tokenizer counts only in pieces.
+#[tokio::test]
+async fn a_send_keeps_a_long_run_of_one_character() {
+    let (definitions, _) = buffered_oracle(CUSTOMS, CUSTOMS_EXPECTED);
+    let data = format!("Look:{}end.", "A".repeat(150_000));
+    let server = serve(vec![Reply::Route(Arc::new(|request: &loopback::Request| Some(buffered_reply(&request.path))))]).await;
+    let settings = recorded_settings(&definitions, &json!({"db":{"maxContext":100_000},"customModels":[{
+        "id":"xcustom:::one","name":"One","internalId":"my-model","url":format!("{}/v1/chat/completions", server.origin),
+        "key":"sk-synthetic-custom","params":"","format":0,"tokenizer":6,"flags":[]}]}), &server.origin);
+    let mut preset = preset_of(&settings);
+    preset["aiModel"] = json!("xcustom:::one");
+    let mut harness = output_harness(&server.origin, &json!({"root":settings,"preset":preset,
+        "messages":[{"role":"user","data":data,"chatId":"message-a"}]}));
+    let ready = harness.ready().await;
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert!(body["messages"].as_array().unwrap().iter().any(|message| message["content"].as_str().is_some_and(|text| text.contains(&data))));
+}
+
 #[tokio::test]
 async fn a_send_counts_and_runs_its_model_in_the_page() {
     super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();

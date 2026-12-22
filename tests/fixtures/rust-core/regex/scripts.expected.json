@@ -3,8 +3,8 @@
   "generator": "benchmarks/rust-core-oracles/regex-scripts.oracle.test.ts",
   "fixtureSha256": "be91d6bb2a8d938543cd5213bd75c287cd11813f6ebe9de315cc0519d12e0950",
   "tsSourceSha256": {
-    "src/ts/process/scripts.ts": "7d41afb3e700d305d03bd5f95ae49c81db5726a0c437364cb4e5c11009910d18",
-    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
+    "src/ts/process/scripts.ts": "b84cb0bb3f653e883311303c6e6ec35710841fb5ab8e6833e6978e5a8c9c3b85",
+    "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/regexOperations.ts": "16d53048a01af2ac16e85751781a12ef7e015fe781b327e44224f88dc76b3bbc",
     "src/ts/process/regexExecutor.ts": "15c93b976968998007c42ff20438f5f7326b23d9e160de2d1b96659a9c394374",
@@ -6168,7 +6168,7 @@
           "messages": [
             {
               "role": "user",
-              "data": "xbz"
+              "data": "abc"
             }
           ],
           "reads": []
@@ -7285,7 +7285,11 @@
               "data": "c3"
             }
           ],
-          "reads": []
+          "reads": [
+            {
+              "source": "c1 q2 q3"
+            }
+          ]
         },
         {
           "data": "abdq2",
@@ -7689,7 +7693,11 @@
               "data": "hook secret"
             }
           ],
-          "reads": []
+          "reads": [
+            {
+              "source": "c1 q2 q3"
+            }
+          ]
         }
       ]
     },

@@ -21,29 +21,52 @@ const MAX_TIKTOKEN_WHITESPACE_RUN: usize = 900_000;
 /// keeps a tenfold margin.
 #[cfg(feature = "huggingface")]
 pub(crate) const MAX_OTHER_RUN: usize = 10_000;
+/// The longest repeats of one character that are one token (1,024 spaces in Claude's vocabulary) have a power of two as
+/// their length, so a piece of a cut run is a multiple of this many code points.
+const PIECE_UNIT: usize = 1_024;
 
-fn screen_whitespace(text: &str, max: usize) -> Result<(), &'static str> {
-    let mut run = 0;
-    for c in text.chars() {
-        run = if c.is_whitespace() { run + 1 } else { 0 };
-        if run > max { return Err("tokenizer-regex-limit"); }
+/// Where `text` is cut so that no run in `runs` is longer than `max` code points. A cut run falls into pieces of about
+/// the same length, which keeps the cuts away from its ends, where the text around it decides how it splits.
+pub(crate) fn cuts(text: &str, runs: impl Iterator<Item = (usize, usize)>, max: usize) -> Vec<usize> {
+    let mut cuts = Vec::new();
+    for (start, end) in runs {
+        // A run has at least as many bytes as code points.
+        if end - start <= max { continue; }
+        let run = &text[start..end];
+        let length = run.chars().count();
+        if length <= max { continue; }
+        let pieces = length.div_ceil(max / PIECE_UNIT * PIECE_UNIT);
+        let piece = length.div_ceil(pieces).next_multiple_of(PIECE_UNIT);
+        cuts.extend(run.char_indices().step_by(piece).skip(1).map(|(index, _)| start + index));
     }
-    Ok(())
+    cuts
 }
 
-pub(crate) fn screen_tiktoken(text: &str) -> Result<(), &'static str> {
-    screen_whitespace(text, MAX_TIKTOKEN_WHITESPACE_RUN)
+/// `text` split at `cuts`, which ascend.
+pub(crate) fn pieces<'a>(text: &'a str, cuts: &'a [usize]) -> impl Iterator<Item = &'a str> {
+    let starts = std::iter::once(0).chain(cuts.iter().copied());
+    starts.zip(cuts.iter().copied().chain(std::iter::once(text.len()))).map(|(start, end)| &text[start..end])
 }
 
+fn whitespace_runs(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut position = 0;
+    std::iter::from_fn(move || {
+        let start = position + text[position..].find(char::is_whitespace)?;
+        position = text[start..].find(|c: char| !c.is_whitespace()).map_or(text.len(), |length| start + length);
+        Some((start, position))
+    })
+}
+
+/// Where tiktoken-rs needs `text` cut.
+pub(crate) fn tiktoken_cuts(text: &str) -> Vec<usize> { cuts(text, whitespace_runs(text), MAX_TIKTOKEN_WHITESPACE_RUN) }
+
+/// Where every Hugging Face family with a pattern needs `text` cut, out of order.
 #[cfg(feature = "huggingface")]
-pub(crate) fn screen_huggingface(text: &str) -> Result<(), &'static str> {
-    screen_whitespace(text, MAX_WHITESPACE_RUN)?;
+pub(crate) fn huggingface_cuts(text: &str) -> Vec<usize> {
+    let mut found = cuts(text, whitespace_runs(text), MAX_WHITESPACE_RUN);
     // Use the same Unicode classes as the native pre-tokenizer.
     static OTHER_RUNS: OnceLock<SysRegex> = OnceLock::new();
     let runs = OTHER_RUNS.get_or_init(|| SysRegex::new(r"[\p{C}--\s]+").expect("other runs compile"));
-    if runs.find_iter(text).any(|(start, end)| end - start > MAX_OTHER_RUN
-        && text[start..end].chars().take(MAX_OTHER_RUN + 1).count() > MAX_OTHER_RUN) {
-        return Err("tokenizer-regex-limit");
-    }
-    Ok(())
+    found.extend(cuts(text, runs.find_iter(text), MAX_OTHER_RUN));
+    found
 }

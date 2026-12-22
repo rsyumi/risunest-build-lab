@@ -2,7 +2,7 @@
 // (`response.oracle.test.ts`). Each case overrides the Ollama baseline (`tests/fixtures/native-generation/ollama-text.json`):
 // `root`, `preset`, `character` and `conversation` are merged into it and `messages` replaces its messages. `reply` is
 // what the synthetic provider answers: `{ content }` from Ollama, `{ multiline }` as OpenAI choices of a `gpt` model
-// with `genTime` 2 over plain fetch, or `{ stream }` as Ollama content chunks with streaming on in the `off` display mode. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
+// with `genTime` 2 over plain fetch (an empty one as a NovelList reply without a line), or `{ stream }` as Ollama content chunks with streaming on in the `off` display mode. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
 // (`{ value }`, `{ suffix }` appended to the input, `{ null }`, `{ undefined }`, `{ throw }`); `listeners` registers
 // `chatOutput` listeners, which run after what the Rust stage reproduces.
 // It also writes tests/fixtures/rust-core/response/variants.cases.json, stored messages and values for

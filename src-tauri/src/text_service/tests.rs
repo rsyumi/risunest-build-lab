@@ -223,10 +223,7 @@ fn the_page_can_run_the_triggers_and_the_scripts_of_a_text_without_a_message_apa
         data["botPresets"][0]["regex"] = json!([{"comment": "", "in": "shown|hook", "out": "{{getvar::mood}}", "type": "editdisplay"}]);
         data["characters"][0]["customscript"] = json!([{"comment": "", "in": "a", "out": "never", "type": "editdisplay"}]);
         data["characters"][0]["triggerscript"] = json!([{"comment": "", "type": "display", "conditions": [],
-            // A pattern past the search limits fails like one that JavaScript rejects.
-            "effect": [{"type": "v2RegexTest", "value": "x", "valueType": "value", "regex": format!("{}x{}", "(?:".repeat(300), ")".repeat(300)),
-                "regexType": "value", "flags": "", "flagsType": "value", "outputVar": "found", "indent": 0},
-                {"type": "v2SetDisplayState", "value": "a shown {{lastmessage}} {{trigger_id}}", "valueType": "value", "indent": 0}]}]);
+            "effect": [{"type": "v2SetDisplayState", "value": "a shown {{lastmessage}} {{trigger_id}}", "valueType": "value", "indent": 0}]}]);
         let (_directory, mut store, _) = stored(&data);
         let mut host = host();
         host["triggerId"] = json!("before");
@@ -343,10 +340,7 @@ fn lore_activates_once_the_page_has_counted_its_texts() {
         let (_directory, mut store, _) = stored(&database());
         let entry = |key: &str, content: &str, always: bool| json!({"key": key, "secondkey": "", "comment": key, "content": content, "mode": "normal",
             "insertorder": 100, "alwaysActive": always, "selective": false, "id": key});
-        let mut lore = json!([entry("third", "@@keep_activate_after_match\n@@probability 50\nMatched {{user}}", false), entry("absent", "Unmatched", false), entry("always", "Always", true)]);
-        // The other entries run on when a key is past the search limits.
-        lore[1]["useRegex"] = json!(true);
-        lore[1]["key"] = json!(format!("/{}third{}/", "(?:".repeat(300), ")".repeat(300)));
+        let lore = json!([entry("third", "@@keep_activate_after_match\n@@probability 50\nMatched {{user}}", false), entry("absent", "Unmatched", false), entry("always", "Always", true)]);
         let mut target = unsaved(json!({"character": {"globalLore": lore}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
         let first = run_lore(&mut store, target.clone(), Json::Null, vec![0.1; 8]);
         let Ok(TextLoreReply::Count { revision, count, draws }) = first else { panic!("{first:?}") };
@@ -354,7 +348,7 @@ fn lore_activates_once_the_page_has_counted_its_texts() {
         target["revision"] = json!(revision);
         let tokens = vec![7; count.len()];
         let second = run_lore(&mut store, target.clone(), json!({"tokens": tokens, "draws": draws}), vec![]);
-        let Ok(TextLoreReply::Lore { actives, writes, skipped: true, .. }) = second else { panic!("{second:?}") };
+        let Ok(TextLoreReply::Lore { actives, writes, .. }) = second else { panic!("{second:?}") };
         let mut prompts: Vec<_> = actives.iter().map(|active| serde_json::to_value(&active.prompt).unwrap()).collect();
         prompts.sort_by_key(|prompt| prompt.to_string());
         assert_eq!(prompts, [json!("Always"), json!("Matched {{user}}")]);

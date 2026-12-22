@@ -5,12 +5,12 @@
 // `builtins` records `chatTemplates` and `templateEffect`. `chat` runs `applyChatTemplate(messages, arg)` with `arg`
 // holding only the `type` and `custom` keys a case sets; `db` holds `instructChatTemplate` and `JinjaTemplate` when set,
 // the current character has `name` only when `charName` is set, and `getUserName()` answers `userName`. `check` runs
-// `templateCheck({ promptTemplate })`, with the key left out when the case has none. `decline` names the `Unsupported` the
+// `templateCheck({ promptTemplate }, language)`, with the key left out when the case has none and `texts` as the texts of
+// the language. `decline` names the `Unsupported` the
 // Rust port must answer instead of a result.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreignMessages } from './foreignMessages.mjs'
 
 const dir = fileURLToPath(new URL('../../tests/fixtures/rust-core/templates/', import.meta.url))
 mkdirSync(dir, { recursive: true })
@@ -23,7 +23,11 @@ function add(entry) {
     cases.push(entry)
 }
 const chat = (id, messages, settings, extra = {}) => add({ id, kind: 'chat', messages, settings: { userName: 'Synthetic User', charName: 'Synthetic Character', ...settings }, ...extra })
-const check = (id, promptTemplate, extra = {}) => add({ id, kind: 'check', ...(promptTemplate === undefined ? {} : { promptTemplate }), ...extra })
+const texts = {
+    mainPrompt: 'Main Prompt', globalNote: 'Global Note', description: 'Description', lorebook: 'Lorebook', untilChatEnd: 'Until Chat End',
+    missingEntry: 'Missing: {0}', multipleEntries: 'Several: {0}', missingChatEnd: 'No chat with {0}', unmatchedRanges: 'Unmatched: {0}',
+}
+const check = (id, promptTemplate, extra = {}) => add({ id, kind: 'check', texts, ...(promptTemplate === undefined ? {} : { promptTemplate }), ...extra })
 
 add({ id: 'builtins', kind: 'builtins' })
 
@@ -37,7 +41,6 @@ const sets = {
     'with-function': [m('user', 'u'), m('function', 'tool output'), m('assistant', 'a')],
     'only-system': [m('system', 'sys only')],
     empty: [],
-    ...foreignMessages,
     multiline: [m('user', 'line one\nline two\n'), m('assistant', '  padded  \n'), m('user', 'tab\tand "quotes" and \\ backslash')],
 }
 for (const type of ['llama3', 'llama2', 'chatml', 'gpt2', 'gemma', 'mistral', 'vicuna', 'alpaca']) {
@@ -59,7 +62,6 @@ chat('jinja-invalid', sets.alternating, { type: 'jinja', custom: '{% if %}' })
 chat('jinja-raise', sets.alternating, { type: 'jinja', custom: "{% if messages|length > 2 %}{{ raise_exception('Too many: ' ~ messages|length) }}{% endif %}" })
 chat('jinja-no-char-name', sets.alternating, { type: 'jinja', custom: '[{{ risu_char }}][{{ risu_char is defined }}]', charName: undefined })
 chat('jinja-function-skipped', sets['with-function'], { type: 'jinja', custom: '{{ messages|length }}{{ messages|map(attribute="role")|join(",") }}' })
-chat('jinja-content-parts', foreignMessages['content-lists'], { type: 'jinja', custom: "{% for m in messages %}{% if m.content is string %}{{ m.content }}{% else %}{% for part in m.content %}{% if part.type == 'text' %}<{{ part.text }}>{% endif %}{% endfor %}{% endif %}{% endfor %}" })
 chat('jinja-message-keys', [{ role: 'user', content: 'x', name: 'n', memo: 'm' }], { type: 'jinja', custom: '{{ messages[0]|tojson }}' })
 chat('jinja-context-keys', sets.empty, { type: 'jinja', custom: '{% for m in messages %}{% endfor %}{{ add_generation_prompt }} {{ risu_user|length }}' })
 chat('jinja-unicode-names', sets.alternating, { type: 'jinja', custom: '{{ risu_char }}/{{ risu_user }}', charName: '캐릭터 😀', userName: '사용자' })

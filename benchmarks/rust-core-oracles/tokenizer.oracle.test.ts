@@ -302,12 +302,24 @@ it('records strongBan expansions and its localStorage cache', async () => {
     const results = []
     for (const entry of set.cases) {
         const [settings, extra] = accountingSettings({ ...entry, id: entry.id, call: 'tokenize' })
-        configure(settings, { ...extra, caching: entry.caching }, `strong-ban-${entry.id}`)
+        configure(settings, { ...extra, caching: false }, `strong-ban-${entry.id}`)
         const data = decodeText(entry.data)
         const key = 'strongBan_' + data
-        localStorage.removeItem(key)
-        if (entry.cache !== undefined) localStorage.setItem(key, entry.cache)
         const result: Record<string, unknown> = {}
+        // The name strongBan gives the active tokenizer, read from what it keeps for another text. It runs without the
+        // memo, which would otherwise hold the single characters before the case starts.
+        await strongBan('x', {})
+        const { tokenizer } = JSON.parse(localStorage.getItem('strongBan_x') ?? '{}') as { tokenizer: string }
+        localStorage.removeItem('strongBan_x')
+        requests = []
+        configure(settings, { ...extra, caching: entry.caching }, `strong-ban-${entry.id}`)
+        result.tokenizer = encodeText(tokenizer)
+        localStorage.removeItem(key)
+        if (entry.cache !== undefined) {
+            const cache = entry.cache.replace('@', JSON.stringify(tokenizer))
+            localStorage.setItem(key, cache)
+            result.cache = encodeText(cache)
+        }
         try {
             result.result = JSON.stringify(await strongBan(data, JSON.parse(entry.bias)))
         } catch (error) {
@@ -346,6 +358,31 @@ async function encodeCases(cases: EncodeCase[]) {
 it('records encodeWithTokenizer over the tiktoken corpus and every tokenizer name', async () => {
     const set = readOracleCases<EncodeCase>('tokenizer', 'encode')
     const results = await encodeCases(set.cases)
+    expect(settleOracle(set, results, { generator, tsSources: [tokenizerSource, 'src/ts/tokenizer/gemmaTokenizer.ts'] })).toMatch(/^(written|matched)$/)
+}, 120_000)
+
+type LongRunCase = OracleCase & {
+    tokenizer: string; before: string; run: { repeat: string; count: number } | { letters: string; count: number }; after: string
+}
+
+// A fixed pseudorandom sequence, which the Rust replay repeats.
+function drawnLetters(letters: string, count: number) {
+    let state = 1
+    let text = ''
+    for (let index = 0; index < count; index++) {
+        state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff
+        text += letters[(state >>> 16) % letters.length]
+    }
+    return text
+}
+
+it('records the counts of texts with a long run', async () => {
+    const set = readOracleCases<LongRunCase>('tokenizer', 'long-runs')
+    const results = []
+    for (const { tokenizer, before, run, after } of set.cases) {
+        const text = 'repeat' in run ? run.repeat.repeat(run.count) : drawnLetters(run.letters, run.count)
+        results.push({ count: (await encodeWithTokenizer(before + text + after, tokenizer)).length })
+    }
     expect(settleOracle(set, results, { generator, tsSources: [tokenizerSource, 'src/ts/tokenizer/gemmaTokenizer.ts'] })).toMatch(/^(written|matched)$/)
 }, 120_000)
 

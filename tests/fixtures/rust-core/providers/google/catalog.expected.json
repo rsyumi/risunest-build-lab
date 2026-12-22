@@ -3,10 +3,10 @@
   "generator": "benchmarks/rust-core-oracles/providers-google.oracle.test.ts",
   "fixtureSha256": "0d70ff747eb515009c92a3357c49dcfbdaa1bfd2de3f1071ddbd73edf18448a8",
   "tsSourceSha256": {
-    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
+    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "src/ts/model/providers/google.ts": "14a29107dda488c0c6835f2ff64a37f1a796b14a6c713a7e2a20672f749039dc",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
-    "src/ts/storage/database.svelte.ts": "5b84609183591a6a2fe58710f95912b43695f6b5fa64f484401245ca8b30ed1b"
+    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

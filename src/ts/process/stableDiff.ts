@@ -8,6 +8,7 @@ import type { OpenAIChat } from "./index.svelte"
 import { processZip } from "./processzip"
 import { keiServerURL } from "../kei/kei"
 import random from "lodash/random"
+import { nativeImageRoute, nativeGenerateImage } from "./nativeImage"
 
 export async function stableDiff(currentChar:character,prompt:string){
     let db = getDatabase()
@@ -66,12 +67,21 @@ export async function generateAIImage(genPrompt:string, currentChar:Pick<charact
     options?:ImageGenerationOptions, signal?: AbortSignal,
     view?: { ownsReply: () => Promise<boolean>, onAccountRestored: () => void }):Promise<string|false>{
     const db = getDatabase()
+    const { ownsReply, onAccountRestored } = view ?? {}
+    // Restore the account before either route sends. A later login must survive a slow generation.
+    let fallbackToken: string | null = null
     if(db.sdProvider === 'kei' && !db.account?.token){
-        db.account = JSON.parse(localStorage.getItem("fallbackRisuToken"))
-        view?.onAccountRestored()
+        fallbackToken = localStorage.getItem("fallbackRisuToken")
+        db.account = JSON.parse(fallbackToken)
+        onAccountRestored?.()
     }
-    if(view && !await view.ownsReply()) return false
-    signal?.throwIfAborted()
+    if(nativeImageRoute()){
+        const result = await nativeGenerateImage(db, genPrompt, currentChar, neg, returnSdData, options?.orientation, fallbackToken, signal, ownsReply)
+        signal?.throwIfAborted()
+        if(result !== undefined) return result
+    }
+    // A one-shot reply view cannot fall back to a provider call without its ownership checks.
+    if(ownsReply) return false
     console.log(db.sdProvider)
     if(db.sdProvider === 'webui'){
 
@@ -283,8 +293,9 @@ export async function generateAIImage(genPrompt:string, currentChar:Pick<charact
                 const ctx = canvas.getContext('2d');
                 const imageObj = new Image();
                 
-                await new Promise<void>((resolve) => {
+                await new Promise<void>((resolve, reject) => {
                     imageObj.onload = () => resolve();
+                    imageObj.onerror = () => reject(new Error('Failed to load the reference image'));
                     imageObj.src = `data:image/png;base64,${base64img}`;
                 });
                 

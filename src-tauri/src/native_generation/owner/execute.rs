@@ -3,8 +3,8 @@
 use super::*;
 use super::request_triggers::{RequestView, Rules};
 
-fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
-    let limit = |detail| descriptor("limit", Some(detail), Some("preflight"));
+fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), Diagnostic> {
+    let limit = |detail| Diagnostic { failure: descriptor("limit", Some(detail), Some("preflight")), message: None, prefix: None };
     let transport = &limits.transport;
     if transport.decode.validate().is_err() { return Err(limit("invalid-decode-limits")); }
     if [transport.max_request_bytes, transport.max_url_bytes, transport.max_user_agent_bytes, transport.max_buffered_bytes,
@@ -18,9 +18,9 @@ fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) 
         // Check the Ollama URL before a claim. Cancellation is decided by the lifecycle.
         let scratch = Budget::new(limits.compat, Arc::new(AtomicBool::new(false))).map_err(|_| limit("invalid-compat-limits"))?;
         if let Err(error) = transport::endpoint(&config.host, *transport, &scratch) {
-            let mut failure = transport_failure(&error).failure;
-            failure.stage = Some("preflight".into());
-            return Err(failure);
+            let mut diagnostic = transport_failure(&error);
+            diagnostic.failure.stage = Some("preflight".into());
+            return Err(diagnostic);
         }
     }
     let context = TransportContext::new(limits.compat, cancel.clone()).map_err(|_| limit("invalid-compat-limits"))?;
@@ -47,14 +47,12 @@ struct PreparedData {
 }
 
 impl PreparedData {
-    fn preflight(&mut self, limits: &OwnerLimits, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
+    // The address of a fallback is checked when the send gets to it.
+    fn preflight(&mut self, limits: &OwnerLimits, cancel: &Cancellation) -> Result<(TransportContext, Budget), Diagnostic> {
         let checked = preflight(limits, &self.config, cancel)?;
-        for target in &self.fallbacks.remaining {
-            preflight(limits, &target.config, cancel)?;
-        }
         if self.fallbacks.has_next() {
             self.fallbacks.prompt.bind(&mut self.prepared, &mut self.config, &checked.0.budget, true)
-                .map_err(|error| transport_failure(&error).failure)?;
+                .map_err(|error| transport_failure(&error))?;
         }
         Ok(checked)
     }
@@ -211,7 +209,7 @@ pub(in crate::native_generation) async fn replace_after_text(text: &Text, mode: 
 
 fn read_replacer_messages(value: ir::Value, budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
     let ir::Value::Array(mut values) = value else { return Err(CompatError::Type { operation: "prompt-messages" }) };
-    values.as_mut_slice().iter_mut().map(|value| PromptMessage::from_request_value(
+    values.as_mut_slice().iter_mut().map(|value| PromptMessage::from_value(
         std::mem::replace(value, ir::Value::Undefined), budget)).collect()
 }
 
@@ -226,7 +224,7 @@ pub(in crate::native_generation) fn check_first_system(first_system: bool, messa
 
 pub(in crate::native_generation) fn copy_attempt_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
     // Formatting owns and can mutate its input.
-    messages.iter().map(|message| PromptMessage::from_request_value(message.to_value(budget)?, budget)).collect()
+    messages.iter().map(|message| PromptMessage::from_value(message.to_value(budget)?, budget)).collect()
 }
 
 // A model owns its original prompt and the exact JSON of the preceding attempt. The caller
@@ -427,8 +425,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     };
     let (mut context, budget) = match checked {
         Ok(value) => value,
-        Err(failure) => {
-            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
+        Err(diagnostic) => {
+            let failure = diagnostic.failure.clone();
+            execution.diagnostic = Some(diagnostic);
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
         }
@@ -479,7 +478,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
                 cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone(), receive: receive.clone() };
             let graph = prepared.tools.has_graphmem().then(|| tools::GraphMem {
-                access: access.clone(), owner: owner.clone(), port: host_port.clone(), transport: limits.transport,
+                access: access.clone(), owner: owner.clone(), port: host_port.clone(),
                 records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(),
             });
             match list_tools(send_tools, std::mem::take(&mut prepared.tools), host_port.clone(), graph, &context).await {
@@ -906,11 +905,7 @@ pub(in crate::native_generation) async fn list_tools(send_tools: SendTools, sele
     let budget = Budget::new(*context.budget.limits(), host.cancel.flag()).map_err(|error| transport::at(Stage::Request, error))?;
     let mut tools = Tools::new(registry, selection.selected, selection.call_only, selection.entries, rng, Some(host), graph)
         .map_err(super::tool_driver::tools_failure)?;
-    let listed = match tools.list(&budget).await.map_err(super::tool_driver::tools_failure)? {
-        Ok(listed) => listed,
-        // A client that throws fails the TypeScript send with what it threw.
-        Err(thrown) => return Err(Failure::Sdk { stage: Stage::Request, message: thrown }),
-    };
+    let listed = tools.list(&budget).await.map_err(super::tool_driver::tools_failure)?;
     let offered = listed.into_iter().map(tools::Listed::into_spec).collect();
     Ok((tools, offered))
 }

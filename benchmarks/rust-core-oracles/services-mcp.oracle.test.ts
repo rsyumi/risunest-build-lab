@@ -12,8 +12,8 @@ vi.mock('svelte/internal/client', async (original) => {
 })
 
 // The MCP client runs as it does in the desktop Tauri app. The HTTP plugin's `fetch` (the native client) and the shell
-// plugin (the browser that `openURL` starts) are the process boundaries; the dialogs are recorded and
-// answered by the case, and `uuid` draws numbered ids so that request bodies are reproducible.
+// plugin (the child process of a stdio server, and the browser that `openURL` starts) are the process boundaries; the
+// dialogs are recorded and answered by the case, and `uuid` draws numbered ids so that request bodies are reproducible.
 const tape = vi.hoisted(() => ({
     uuids: 0,
     prompts: [] as ((value: string) => void)[],
@@ -30,7 +30,10 @@ vi.mock('uuid', async (original) => ({
 }))
 vi.mock('../../src/ts/platform', async () => (await import('../../src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 vi.mock('@tauri-apps/plugin-http', async () => (await import('../../src/ts/globalApi.testSupport')).tauriHttpModule())
-vi.mock('@tauri-apps/plugin-shell', async () => (await import('../../src/ts/globalApi.testSupport')).tauriShellModule())
+vi.mock('@tauri-apps/plugin-shell', async () => ({
+    ...(await import('../../src/ts/globalApi.testSupport')).tauriShellModule(),
+    Command: { create: vi.fn() },
+}))
 vi.mock('@tauri-apps/api/webviewWindow', async () => (await import('../../src/ts/globalApi.testSupport')).webviewWindowModule())
 vi.mock('@tauri-apps/api/core', async (original) => ({
     ...await original<typeof import('@tauri-apps/api/core')>(),
@@ -55,21 +58,23 @@ type Step =
     | { chunk: { request: number; text?: string; base64?: string } }
     | { end: { request: number } }
     | { fail: { request: number; error: string } }
+    | { timer: number }
     | { answer: { prompt: number; text: string } }
     | { refresh: { load: number; record: Record<string, Json> | null } }
-type Case = OracleCase & { client: { url: string }; steps: Step[]; engine?: string[] }
+    | { stdout: string }
+type Client = { url: string; mayLogin?: boolean } | { stdio: { command: string; args: string[] } }
+type Case = OracleCase & { client: Client; steps: Step[]; engine?: string[] }
 type Sent = { request: number; method: string; url: string; headers: [string, string][]; body: string | null }
 type Settled = { op: string; value?: Json; undefined?: true; thrown?: string }
 type Record_ = {
-    sent: Sent[]; aborted: number[]; settled: Settled[]; unhandled: string[]; opened: string[]; asked: string[]
-    loads: number[]; stored: Record<string, Json>[]
+    sent: Sent[]; aborted: number[]; settled: Settled[]; opened: string[]; asked: string[]
+    loads: number[]; stored: Record<string, Json>[]; timers: { timer: number; ms: number }[]; writes: string[]; kills: number
 }
 
 const lane = 'services/mcp'
-// The `stdio` set stays as recorded: its TypeScript client is gone, since the app core runs every local server.
-const sets = ['streamable', 'legacy', 'oauth']
+const sets = ['streamable', 'legacy', 'oauth', 'stdio']
 const sources = [
-    'src/ts/process/mcp/mcplib.ts', 'src/ts/process/mcp/mcp.ts', 'src/ts/globalApi.svelte.ts',
+    'src/ts/process/mcp/mcplib.ts', 'src/ts/process/mcp/mcp.ts', 'src/ts/process/mcp/stdio.ts', 'src/ts/globalApi.svelte.ts',
     'src/ts/network/tauriHttpStream.ts',
 ]
 const realSetTimeout = globalThis.setTimeout
@@ -133,7 +138,7 @@ afterEach(() => {
 })
 
 function emptyRecord(): Record_ {
-    return { sent: [], aborted: [], settled: [], unhandled: [], opened: [], asked: [], loads: [], stored: [] }
+    return { sent: [], aborted: [], settled: [], opened: [], asked: [], loads: [], stored: [], timers: [], writes: [], kills: 0 }
 }
 
 // A copy of a step's record without the empty categories, so that nothing later changes it.
@@ -159,8 +164,10 @@ async function observe(entry: Case) {
     const database = await import('../../src/ts/storage/database.svelte')
     const http = await import('@tauri-apps/plugin-http')
     const shell = await import('@tauri-apps/plugin-shell')
+    const markers = await import('../../src/ts/storage/deviceMarkers')
     const mcplib = await import('../../src/ts/process/mcp/mcplib')
     const mcp = await import('../../src/ts/process/mcp/mcp')
+    markers.installDeviceMarkers(markers.createLocalDeviceMarkers(localStorage))
     database.setDatabaseLite(database.normalizeDatabaseDefaults({
         characters: [], botPresets: [], plugins: [], modules: [], enabledModules: [],
     } as unknown as Database))
@@ -172,7 +179,10 @@ async function observe(entry: Case) {
     // Work outside the microtask queue that a step must wait for: platform checks and digests.
     let busy = 0
     const exchanges: Exchange[] = []
+    const timers: (() => void)[] = []
     const loads: ((record: unknown) => void)[] = []
+    let stdout: ((line: string) => void) | undefined
+    let spawned = false
     const pending = new Set<string>()
     tape.prompts.length = 0
     tape.asked.length = 0
@@ -215,18 +225,36 @@ async function observe(entry: Case) {
             exchanges.push(exchange)
             // The plugin rejects a request aborted before its head and errors the body of one aborted after it.
             ;(options.signal as AbortSignal | undefined)?.addEventListener('abort', () => {
+                if (exchange.state === 'closed') return
                 current.aborted.push(request)
                 if (exchange.state === 'waiting') reject(new Error('Request cancelled'))
-                else if (exchange.state === 'open') exchange.controller?.error('Request cancelled')
+                else exchange.controller?.error('Request cancelled')
                 exchange.state = 'closed'
             })
         })
     })
     vi.mocked(shell.open).mockImplementation(async (url: string) => { current.opened.push(url) })
+    vi.mocked(shell.Command.create).mockImplementation(((_command: string, _args: string | string[], _options?: unknown) => ({
+        on: vi.fn(),
+        stdout: { on: (event: string, listener: (line: string) => void) => { if (event === 'data') stdout = listener } },
+        spawn: async () => {
+            spawned = true
+            return {
+                write: async (data: string) => { current.writes.push(data) },
+                kill: async () => { current.kills += 1 },
+            }
+        },
+    })) as unknown as typeof shell.Command.create)
 
-    // The native request's idle timer never fires.
+    // The waits between the pings of a stdio start fire when the case says so. The limit of the whole start is the
+    // host's, and it and the native request's idle timer never fire.
     vi.stubGlobal('setTimeout', (callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
-        if (ms === 600_000) return 0
+        if (ms === 1000 || ms === 10_000) {
+            timers.push(() => callback(...args))
+            current.timers.push({ timer: timers.length, ms })
+            return 0
+        }
+        if (ms === 300_000 || ms === 600_000) return 0
         return realSetTimeout(callback, ms, ...args)
     })
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -246,16 +274,6 @@ async function observe(entry: Case) {
         if (type === 'mcp-sse' && listener) listening.delete(listener)
         removeListener(type, listener, options)
     })
-
-    // `connectSSE` is never awaited, so a stream that fails leaves its rejection unhandled; the app's global handler
-    // reports it. Observing the promise here records it without changing what the client does.
-    const proto = mcplib.MCPClient.prototype as unknown as { connectSSE: (...args: unknown[]) => Promise<void> }
-    const connect = proto.connectSSE
-    proto.connectSSE = function (...args: unknown[]) {
-        const promise = connect.apply(this, args)
-        promise.catch(error => { current.unhandled.push(String(error)) })
-        return promise
-    }
 
     async function settle() {
         let quiet = 0
@@ -277,13 +295,24 @@ async function observe(entry: Case) {
     }
 
     tape.uuids = 0
-    // As `initializeMCPs` creates an HTTP client, with the refresh token store as the host's.
-    const client = new mcplib.MCPClient(entry.client.url)
-    client.registerRefreshToken = (arg) => { current.stored.push(Object.fromEntries(Object.entries(arg).map(([key, value]) => [key, encode(value)])) as Record<string, Json>) }
-    client.getRefreshToken = () => new Promise(resolve => {
-        loads.push(resolve as (record: unknown) => void)
-        current.loads.push(loads.length)
-    })
+    const stdioUrl = 'stdio' in entry.client ? `stdio:${JSON.stringify(entry.client.stdio)}` : null
+    let client: InstanceType<typeof mcplib.MCPClient> | undefined
+    if ('url' in entry.client) {
+        // As the app creates an HTTP client, by default for a person who looks at the servers, with the refresh token store as the host's.
+        client = new mcplib.MCPClient(entry.client.url)
+        client.mayLogin = entry.client.mayLogin ?? true
+        client.registerRefreshToken = (arg) => { current.stored.push(Object.fromEntries(Object.entries(arg).map(([key, value]) => [key, encode(value)])) as Record<string, Json>) }
+        client.getRefreshToken = () => new Promise(resolve => {
+            loads.push(resolve as (record: unknown) => void)
+            current.loads.push(loads.length)
+        })
+    }
+    const stdioClient = () => {
+        const found = mcp.MCPs[stdioUrl!] as InstanceType<typeof mcplib.MCPClient> | undefined
+        if (!found) harness.push('the stdio client was not created')
+        return found!
+    }
+    const target = () => client ?? stdioClient()
 
     const exchange = (request: number) => {
         const found = exchanges[request - 1]
@@ -296,10 +325,16 @@ async function observe(entry: Case) {
         tape.asked.length = 0
         if ('start' in step) {
             const { op, call } = step.start
-            if (call === 'connect') track(op, () => client.checkHandshake())
-            else if (call === 'listTools') track(op, () => client.getToolList())
-            else if (call === 'callTool') track(op, () => client.callTool(step.start.name!, step.start.args))
-            else track(op, () => client.destroy())
+            if (call === 'connect') {
+                if (stdioUrl !== null) {
+                    // Approval and spawn are the host's; the start of the stdio session is the ping loop and handshake.
+                    track(op, async () => (await mcp.getMCPMeta([stdioUrl]))[stdioUrl])
+                    while (!spawned && pending.has(op)) await new Promise(resolve => realSetTimeout(resolve, 0))
+                } else track(op, () => client!.checkHandshake())
+            }
+            else if (call === 'listTools') track(op, () => target().getToolList())
+            else if (call === 'callTool') track(op, () => target().callTool(step.start.name!, step.start.args))
+            else track(op, () => target().destroy())
         }
         else if ('head' in step) {
             const found = exchange(step.head.request)
@@ -352,15 +387,24 @@ async function observe(entry: Case) {
             else harness.push(`request ${step.fail.request} cannot fail`)
             if (found) found.state = 'closed'
         }
+        else if ('timer' in step) {
+            const fire = timers[step.timer - 1]
+            if (!fire) harness.push(`timer ${step.timer} was not started`)
+            else fire()
+        }
         else if ('answer' in step) {
             const resolve = tape.prompts[step.answer.prompt - 1]
             if (!resolve) harness.push(`prompt ${step.answer.prompt} was not shown`)
             else resolve(step.answer.text)
         }
-        else {
+        else if ('refresh' in step) {
             const resolve = loads[step.refresh.load - 1]
             if (!resolve) harness.push(`refresh ${step.refresh.load} was not asked for`)
             else resolve(step.refresh.record ?? undefined)
+        }
+        else {
+            if (!stdout) harness.push('no stdout listener')
+            else stdout(step.stdout)
         }
         await settle()
         current.asked.push(...tape.asked)
@@ -371,7 +415,6 @@ async function observe(entry: Case) {
     for (const listener of listening) removeListener('mcp-sse', listener)
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
-    proto.connectSSE = connect
     if (harness.length !== 0) throw new Error(`${entry.id}: ${harness.join('; ')}`)
     return { steps, pending: [...pending].sort(), uuids: tape.uuids }
 }
@@ -383,7 +426,17 @@ describe('MCP client sessions', () => {
             const fixture = JSON.parse(readFileSync(set.casesPath, 'utf8')) as { cases: Case[] }
             if (fixture.cases.length !== set.cases.length) throw new Error('case count')
             const results: unknown[] = []
-            for (const entry of set.cases) results.push(await observe(entry))
+            for (const entry of set.cases) {
+                const result = await observe(entry)
+                if (entry.id === 'stdio-quiet-server-connects') {
+                    expect(result.pending, entry.id).toEqual([])
+                    expect(result.steps.at(-1), entry.id).toMatchObject({
+                        writes: ['{"jsonrpc":"2.0","method":"notifications/initialized"}\n'],
+                        settled: [{ op: 'c', value: { serverInfo: { name: 'Synthetic MCP' } } }],
+                    })
+                }
+                results.push(result)
+            }
             settleOracle(set, results, { generator: import.meta.url, tsSources: sources })
         })
     }

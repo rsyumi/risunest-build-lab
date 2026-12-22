@@ -11,12 +11,6 @@ use crate::openai_compatible::responses_tool_loop::{ResponsesLoopOptions, Respon
 const TOOL_CASES: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/responses.cases.json");
 const TOOL_EXPECTED: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/responses.expected.json");
 
-/// TS cannot `structuredClone` the stored call's object argument (a reactive proxy), so the request throws before it is
-/// sent; the native builder sends it.
-const CLONE_FAILURE: &str = "history-from-other-family";
-/// The same request recorded with `structuredClone` unavailable, where TS copies the body through JSON and sends it.
-const JSON_CLONE: &str = "history-from-other-family-json-clone";
-
 /// V8 words this `JSON.parse` failure in its own way; the machine feeds back the fixed message.
 const PINS: &[Pin] = &[Pin::Message {
     id: "arguments-second-call-single-quoted",
@@ -59,16 +53,6 @@ fn tool_loops_match_the_typescript_loops() {
         assert_eq!(record.need("id").string(), id);
         let result = record.need("result");
         let mut machine = machine(&fixture, entry, result, &|_| {}, &b);
-        if id == CLONE_FAILURE {
-            let outcome = result.need("outcome");
-            assert_eq!((outcome.need("type").string(), outcome.need("error").string()), ("thrown".into(), "DataCloneError: #<Object> could not be cloned.".into()));
-            assert!(result.need("trace").list().is_empty(), "{id}");
-            let (_, copied) = record_of(&fixture, &recorded, JSON_CLONE);
-            let sent = copied.need("trace").list()[0].need("send").need("body").string();
-            assert!(matches!(machine.start(), Ok(Step::Send)), "{id}");
-            assert_eq!(text_of(&machine.request().spec.body), sent, "{id}");
-            continue;
-        }
         let observed = drive(&mut machine, entry, &b);
         if let Err(failure) = compare_loop(&id, observed, expected(result, &b), PINS, &b) { failures.push(failure); }
     }

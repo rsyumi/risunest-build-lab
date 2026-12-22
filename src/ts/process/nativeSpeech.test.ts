@@ -5,8 +5,7 @@ const events = vi.hoisted(() => [] as unknown[])
 vi.mock('svelte/internal/client', async original => ({
     ...await original<typeof import('svelte/internal/client')>(), effect_root: () => () => {},
 }))
-const runtime = vi.hoisted(() => ({ current: 'tauri' as 'tauri' | 'web' }))
-vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({ runtime: runtime.current, os: 'windows' })))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), ...(await import('../globalApi.testSupport')).tauriCoreModule(),
 }))
@@ -25,8 +24,6 @@ vi.mock('@browsermt/bergamot-translator', () => ({
         }
     },
 }))
-// The app build answers this module with its sibling.
-vi.mock('../translator/webTranslator', () => import('../translator/webTranslator.native'))
 vi.mock('@huggingface/transformers', () => ({
     env: {}, pipeline: async () => async (text: string) => {
         events.push(text)
@@ -36,12 +33,19 @@ vi.mock('@huggingface/transformers', () => ({
 
 import { invoke } from '@tauri-apps/api/core'
 import { getDatabase, setDatabaseLite, type character, type Database } from '../storage/database.svelte'
-import { getElevenTTSVoices, getFishSpeechModels, getVOICEVOXVoices, sayTTS, stopTTS } from './tts.native'
+import { loadDeviceSettings } from '../storage/deviceSettings'
+import { getElevenTTSVoices, getFishSpeechModels, getVOICEVOXVoices, sayTTS } from './tts'
 import { translate } from '../translator/translator'
 import {
     getTTSPostprocessors, getTTSPreprocessors, registerTTSPostprocessor, registerTTSPreprocessor,
     unregisterTTSPostprocessor, unregisterTTSPreprocessor,
 } from './ttsHooks'
+
+function enableNative(enabled: boolean) {
+    const markers = new Map([['risuNestNativeOllamaGeneration', String(enabled)]])
+    loadDeviceSettings({ getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
+        removeItem: key => { markers.delete(key) }, flush: async () => {} })
+}
 
 function core(answer: (command: string, args: Record<string, any>) => unknown) {
     vi.mocked(invoke).mockImplementation((async (command: string, args: Record<string, any>) => answer(command, args)) as typeof invoke)
@@ -55,7 +59,7 @@ beforeEach(() => {
         characters: [], translatorType: 'google', translator: 'ko', translatorInputLanguage: 'en', aiModel: 'gpt',
         elevenLabKey: 'synthetic', voicevoxUrl: 'https://voice.example', fishSpeechKey: 'synthetic-fish',
     } as unknown as Database)
-    runtime.current = 'tauri'
+    enableNative(true)
     events.length = 0
     core(command => {
         events.push(command)
@@ -67,7 +71,7 @@ beforeEach(() => {
     })
     vi.stubGlobal('AudioContext', class {
         async decodeAudioData(bytes: ArrayBuffer) { events.push([...new Uint8Array(bytes)]) }
-        createBufferSource() { return { connect() {}, start() { events.push('started') }, stop() {} } }
+        createBufferSource() { return { connect() {}, start() { events.push('started') } } }
         createGain() {
             return { connect() {}, gain: { set value(value: number) {
                 if (!Number.isFinite(value)) throw new TypeError('Invalid gain')
@@ -122,59 +126,18 @@ it('uses the stored-value rule for hook text and reports an invalid gain only af
     expect(events).toEqual([['42', 'Infinity'], [1, 2, 3], 'TTS Error: TypeError: Invalid gain'])
 })
 
-it.each(['declined', 'lost'])('reports a %s start with the page translation without asking the service from the page', async start => {
+it('supplies the WebView translation and reuses it after a decline', async () => {
     getDatabase().translatorType = 'bergamot'
     core((command, args) => {
-        events.push([command, args.request.translated ?? args.request.list])
-        if (start === 'lost') throw new Error('IPC unavailable')
-        return { declined: 'services-budget' }
+        events.push([command, args.request.translated])
+        return { declined: 'speech-url-form' }
     })
+    vi.stubGlobal('fetch', async (url: string) => { events.push(url); return new Response('', { status: 400 }) })
     await sayTTS(char('VOICEVOX', { ttsSpeech: '1' }), 'hello')
-    await expect(getVOICEVOXVoices()).rejects.toThrow('Speech request failed')
     expect(events).toEqual([
         { text: 'hello', from: 'en', to: 'ja', html: false }, ['speech_start', 'こんにちは'],
-        'TTS Error: Error: Speech request failed', ['speech_start', 'voicevox'],
+        'https://voice.example/audio_query?text=こんにちは&speaker=1',
     ])
-})
-
-it('speaks with malformed translator settings when nothing is translated', async () => {
-    Object.assign(getDatabase(), { translatorType: 'deepl', deeplOptions: undefined, translator: 7 })
-    core((command, { request }) => {
-        events.push([command, request.translation.translator])
-        return { done: { alerts: [], playback: null, translations: [] } }
-    })
-    await sayTTS(char('elevenlab'), 'hello')
-    await sayTTS(char('VOICEVOX'), 'hello')
-    expect(events).toEqual([['speech_start', '7'], expect.stringContaining('TTS Error: TypeError')])
-})
-
-it('lets a fourth speech wait until the page has the audio of one of three, and Stop drops the waiting ones', async () => {
-    vi.stubGlobal('speechSynthesis', { cancel() {} })
-    vi.stubGlobal('SpeechSynthesisUtterance', class {})
-    const ends = new Map<string, () => void>()
-    core((command, { request, session }) => {
-        if (command === 'speech_take') return new Promise(resolve => ends.set(`take ${session}`, () => resolve([1])))
-        events.push(request.text)
-        return new Promise(resolve => ends.set(request.text, () => resolve({ done: { alerts: [], translations: [],
-            playback: request.text === 'b' ? playback : null } })))
-    })
-    const speak = (text: string) => sayTTS(char('elevenlab'), text)
-    const running = ['a', 'b', 'c'].map(speak)
-    const waiting = ['d', 'e'].map(speak)
-    await vi.waitFor(() => expect(events).toEqual(['a', 'b', 'c']))
-    ends.get('b')!()
-    await vi.waitFor(() => expect(ends.has('take 9')).toBe(true))
-    expect(events).toEqual(['a', 'b', 'c'])
-    ends.get('take 9')!()
-    await vi.waitFor(() => expect(events).toContain('d'))
-    stopTTS()
-    for (const text of ['a', 'c', 'd']) ends.get(text)!()
-    await Promise.all([...running, ...waiting])
-    expect(events.filter(event => typeof event === 'string').sort()).toEqual(['a', 'b', 'c', 'd', 'started'])
-    const later = speak('f')
-    await vi.waitFor(() => expect(events).toContain('f'))
-    ends.get('f')!()
-    await later
 })
 
 it('passes a WebView translation to Hugging Face with the translator language direction', async () => {
@@ -240,11 +203,11 @@ it('releases unclaimed audio if the page cannot receive it', async () => {
     expect(events).toEqual([['cancelled', 9], 'TTS Error: Error: Speech request failed'])
 })
 
-it('asks the service and the voice list from the page in the web build', async () => {
-    const web = await vi.importActual<typeof import('./tts')>('./tts')
-    await web.sayTTS(char('elevenlab', { ttsSpeech: 'voice' }), 'test')
+it('keeps speech and voice lists in the page with native Send disabled', async () => {
+    enableNative(false)
+    await sayTTS(char('elevenlab', { ttsSpeech: 'voice' }), 'test')
     vi.stubGlobal('fetch', async () => Response.json({ items: [{ _id: 'fish' }] }))
-    expect(await web.getFishSpeechModels()).toEqual([{ _id: 'fish', title: '', description: '' }])
+    expect(await getFishSpeechModels()).toEqual([{ _id: 'fish', title: '', description: '' }])
     expect(events).toEqual(['https://api.elevenlabs.io/v1/text-to-speech/voice', [4, 5], 'started'])
 })
 

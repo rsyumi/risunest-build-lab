@@ -6,6 +6,9 @@ use super::*;
 pub(in crate::native_generation) struct OpenAiTestUrl(pub String);
 
 #[cfg(test)]
+pub(in crate::native_generation) struct NovelListTestOrigin(pub String);
+
+#[cfg(test)]
 #[derive(Default)]
 pub(in crate::native_generation) struct PreparationGate {
     pub(in crate::native_generation) reached: tokio::sync::Notify,

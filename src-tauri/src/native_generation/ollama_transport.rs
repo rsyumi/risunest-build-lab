@@ -5,7 +5,7 @@ use super::{
     prepare::{ir_value, PreparedOllamaTurn, PREPARATION_LIMITS},
     provider_http::{auth_header, custom_headers, header_secrets, DiagnosticSecrets},
 };
-use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage, Role}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
+use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
 use risunest_providers::common::{params::apply_ollama_parameters, reformat::MessageFormat, BuildError};
 use async_trait::async_trait;
 use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
@@ -429,7 +429,7 @@ pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Optio
             messages
         }
     };
-    let mut messages = match &prepared.ollama_format {
+    let messages = match &prepared.ollama_format {
         Some(format) => format.apply(messages, budget).map_err(|error| match error {
             BuildError::Budget(error) => at(Stage::Request, error),
             BuildError::Thrown(message) | BuildError::Fail(message) => Failure::Sdk { stage: Stage::Request, message },
@@ -437,15 +437,6 @@ pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Optio
         })?,
         None => messages,
     };
-    // Ollama reads a missing content as an empty one and answers any other that is not text with an error.
-    for message in messages.iter_mut().filter(|message| !matches!(message.role, Role::Function | Role::Other)) {
-        let text = match message.own_content() {
-            None => continue,
-            Some(Value::Null | Value::Undefined) => "",
-            Some(_) => return Err(Failure::Sdk { stage: Stage::Request, message: Text::from_str("Message content must be text", budget).map_err(|error| at(Stage::Request, error))? }),
-        };
-        message.set_content(Text::from_str(text, budget).map_err(|error| at(Stage::Request, error))?);
-    }
     prepared.messages = super::prepare::lower_messages(&messages, super::preparation_effects::saved_text);
     Ok(())
 }
@@ -1154,6 +1145,8 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
             }))
     };
     let client = builder.build().map_err(|_| Failure::Network { stage: Stage::Request })?;
+    #[cfg(test)]
+    super::memory_http::assert_local(&url);
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
         .header(USER_AGENT, agent).headers(headers).body(bytes);
     let send = async {

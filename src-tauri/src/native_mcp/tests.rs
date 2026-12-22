@@ -9,7 +9,7 @@ use reqwest::Method;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_services::exchange::{HttpNeed, ReadBody, Transport};
 use serde_json::{json, Value as Json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
@@ -265,7 +265,7 @@ fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> 
                     }
                     WireRequest::LoadGoogleSearch { .. } | WireRequest::StoreGoogleSearch { .. } => panic!("unexpected search settings request"),
                     WireRequest::TokenizeLocal { .. } | WireRequest::GenerateLocal { .. } => panic!("unexpected local model request"),
-                    WireRequest::Unhandled { error, .. } => panic!("unhandled rejection {}", error.get()),
+                    WireRequest::Outages { failed, .. } => panic!("unexpected outage {failed:?}"),
                 }
             }
         }
@@ -319,6 +319,17 @@ fn returned(reply: Option<Reply>) -> Json {
     }
 }
 
+/// What a message gets of a remote entry: its tools, or `None` where it goes without them.
+async fn message(owner: &McpOwner, entry: &str) -> Option<Json> {
+    let server = McpServer::Http { url: entry.to_owned() };
+    let Admission::Visit(visit) = owner.admit(entry, &server, None, Default::default()).await else { return None };
+    owner.clone().visit(entry.to_owned(), visit, None, owner.message_deadline()).await.map(|tools| parse(Some(tools)))
+}
+
+fn failure(owner: &McpOwner, entry: &str) -> Option<String> {
+    owner.registry().health.get(entry)?.failure.as_ref().map(|failure| failure.error.clone())
+}
+
 fn call(q: &str) -> String { json!({"name": "echo", "arguments": {"q": q}}).to_string() }
 
 fn calls(seen: &[Seen]) -> Vec<String> { seen.iter().map(Seen::query).filter(|query| !query.is_empty()).collect() }
@@ -332,7 +343,7 @@ fn native_mcp_json_reply() {
         }).await;
         let owner = standard();
         let instance = owner.open("entry-a", &format!("{}/mcp", server.origin)).await.unwrap();
-        let Some(Reply::Returned { value, server_info }) = owner.connect(instance).await else { panic!("handshake") };
+        let Some(Reply::Returned { value, server_info }) = owner.connect(instance, false).await else { panic!("handshake") };
         assert_eq!((parse(value), parse(server_info)), (init_result(), init_result()));
         assert_eq!(returned(owner.list_tools(instance).await), tools());
         assert_eq!(returned(owner.call_tool(instance, call("hi")).await), content("hi"));
@@ -376,7 +387,7 @@ fn native_mcp_sse_reply_split_at_arbitrary_points() {
         }).await;
         let owner = standard();
         let instance = owner.open("entry-sse", &format!("{}/mcp", server.origin)).await.unwrap();
-        returned(owner.connect(instance).await);
+        returned(owner.connect(instance, false).await);
         assert_eq!(returned(owner.call_tool(instance, call("split")).await), json!([{"type": "text", "text": text}]));
         owner.reset();
     });
@@ -410,7 +421,7 @@ fn native_mcp_legacy_sse_handshake() {
         }).await;
         let owner = standard();
         let instance = owner.open("entry-legacy", &format!("{}/sse", server.origin)).await.unwrap();
-        assert_eq!(returned(owner.connect(instance).await), init_result());
+        assert_eq!(returned(owner.connect(instance, false).await), init_result());
         assert_eq!(returned(owner.list_tools(instance).await), tools());
         let seen = server.log.seen();
         let route: Vec<(&str, &str, String)> = seen.iter().map(|request| (request.method.as_str(), request.path.as_str(), request.rpc_method())).collect();
@@ -427,26 +438,31 @@ fn native_mcp_legacy_sse_handshake() {
     });
 }
 
+/// Servers at `/mcp` and `/other` that answer once the user logged in, their authorization server and the code helper.
+fn login_required(seen: &Seen) -> Answer {
+    match (seen.method.as_str(), seen.path.as_str()) {
+        ("POST", "/mcp" | "/other") if seen.header("authorization") != Some("Bearer token-1") => empty(401),
+        ("POST", "/mcp" | "/other") => streamable(seen),
+        ("GET", "/.well-known/oauth-authorization-server") => empty(404),
+        ("POST", "/register") => json_answer(201, json!({"client_id": "client-1", "client_secret": "secret-1"}), &[]),
+        ("POST", "/oauthhelper/api") => {
+            let code = seen.rpc()["code"].as_str().unwrap_or_default().to_owned();
+            json_answer(200, json!({"success": true, "payload": {"code": format!("exchanged-{code}")}}), &[])
+        }
+        ("POST", "/token") => json_answer(200, json!({"access_token": "token-1", "refresh_token": "refresh-1"}), &[]),
+        _ => empty(500),
+    }
+}
+
 #[test]
 fn native_mcp_oauth_after_401_with_the_page_prompt() {
     run(async {
-        let server = peer(|seen: &Seen| match (seen.method.as_str(), seen.path.as_str()) {
-            ("POST", "/mcp") if seen.header("authorization") != Some("Bearer token-1") => empty(401),
-            ("POST", "/mcp") => streamable(seen),
-            ("GET", "/.well-known/oauth-authorization-server") => empty(404),
-            ("POST", "/register") => json_answer(201, json!({"client_id": "client-1", "client_secret": "secret-1"}), &[]),
-            ("POST", "/oauthhelper/api") => {
-                let code = seen.rpc()["code"].as_str().unwrap_or_default().to_owned();
-                json_answer(200, json!({"success": true, "payload": {"code": format!("exchanged-{code}")}}), &[])
-            }
-            ("POST", "/token") => json_answer(200, json!({"access_token": "token-1", "refresh_token": "refresh-1"}), &[]),
-            _ => empty(500),
-        }).await;
+        let server = peer(login_required).await;
         let (owner, _) = owner(LIMITS, http::IDLE, Some(format!("{}/oauthhelper/api", server.origin)));
         let page = Arc::new(TestPage::default());
         let serving = serve_page(owner.clone(), page.clone(), "code-1");
         let instance = owner.open("entry-oauth", &format!("{}/mcp", server.origin)).await.unwrap();
-        assert_eq!(returned(owner.connect(instance).await), init_result());
+        assert_eq!(returned(owner.connect(instance, true).await), init_result());
         let seen = server.log.seen();
         let route: Vec<(&str, &str)> = seen.iter().map(|request| (request.method.as_str(), request.path.as_str())).collect();
         assert_eq!(route, [
@@ -469,8 +485,8 @@ fn native_mcp_oauth_after_401_with_the_page_prompt() {
     });
 }
 
-// A preview lists the tools of a signed-in server and leaves out one that wants a sign-in, whose client the next send
-// opens again with the page's prompt.
+// A message or preview lists the tools of a server the user logged in to, and goes without one whose session needs a
+// login again, until the user logs in.
 #[test]
 fn native_mcp_a_call_without_login_never_reaches_the_page() {
     run(async {
@@ -491,28 +507,92 @@ fn native_mcp_a_call_without_login_never_reaches_the_page() {
         let page = Arc::new(TestPage::default());
         let serving = serve_page(owner.clone(), page.clone(), "code-1");
         let url = format!("{}/mcp", server.origin);
-        let entries = [RemoteEntry { entry: url.clone(), url: url.clone() }];
-        let quiet = owner.without_login();
-        assert!(quiet.ensure(&entries).await.is_empty());
-        assert_eq!(quiet.entry_tools(&url).await, None);
+        let login = async || {
+            let instance = owner.open(&url, &url).await.unwrap();
+            returned(owner.connect(instance, true).await)
+        };
+        assert_eq!(message(&owner, &url).await, None);
         let paths = |log: &Log| log.seen().iter().map(|request| request.path.clone()).collect::<Vec<_>>();
-        assert_eq!(paths(&server.log), ["/mcp"], "a preview went past the refused handshake");
+        assert_eq!(paths(&server.log), ["/mcp"], "a message went past the refused handshake");
         assert!(page.opened.lock().unwrap().is_empty() && page.prompts.lock().unwrap().is_empty());
 
-        assert!(owner.ensure(&entries).await.is_empty());
+        assert_eq!(login().await, init_result());
         assert_eq!(page.opened.lock().unwrap().len(), 1);
-        assert_eq!(returned(quiet.entry_tools(&url).await), tools());
-        // A tool call loses the session. The preview's listing needs a new handshake, which ends the client without
-        // asking the page.
+        assert_eq!(message(&owner, &url).await, Some(tools()));
+        // A tool call loses the session. Neither the call nor the next listing asks for the login.
         token.store(2, Ordering::SeqCst);
         owner.entry_call(&url, "echo", None).await.unwrap();
-        assert!(quiet.entry_tools(&url).await.is_some_and(|reply| reply.login_required()));
+        assert_eq!(message(&owner, &url).await, None);
         assert_eq!((page.opened.lock().unwrap().len(), page.prompts.lock().unwrap().len()), (1, 1));
-        assert!(owner.ensure(&entries).await.is_empty());
-        assert_eq!(returned(owner.entry_tools(&url).await), tools());
+        assert_eq!(login().await, init_result());
+        assert_eq!(message(&owner, &url).await, Some(tools()));
         assert_eq!(page.opened.lock().unwrap().len(), 2);
         owner.reset();
         serving.await.unwrap();
+    });
+}
+
+// Only a user who waits for a server can log in, to one after the other. A message goes without the server and leaves
+// the login alone.
+#[test]
+fn native_mcp_logins_follow_one_another() {
+    run(async {
+        let server = peer(login_required).await;
+        let (mut owner, _) = owner(LIMITS, http::IDLE, Some(format!("{}/oauthhelper/api", server.origin)));
+        Arc::get_mut(&mut owner).unwrap().timing = Timing { message: Duration::from_secs(1), pause: Duration::ZERO, ..TIMING };
+        let entries = ["/mcp", "/other"].map(|path| format!("{}{path}", server.origin));
+        let consumer = Uuid::new_v4();
+        let (mut after, mut asked) = (0, Vec::new());
+        // Serves the page until a prompt, and gives its id with the number of logins opened so far.
+        let mut until_prompt = async |wait: Duration| loop {
+            let PageBatch::Requests { requests, through } = owner.page.next(consumer, after, wait).await else { return None };
+            after = through;
+            let mut prompt = None;
+            for request in requests {
+                match request {
+                    WireRequest::LoadRefresh { id, .. } => owner.page.answer(consumer, id, None),
+                    WireRequest::OpenUrl { url, .. } => asked.push(url),
+                    WireRequest::Prompt { id, .. } => prompt = Some(id),
+                    WireRequest::StoreRefresh { .. } => {}
+                    _ => panic!("unexpected page request"),
+                }
+            }
+            if let Some(id) = prompt { return Some((id, asked.len())); }
+        };
+        let login = |entry: String| {
+            let owner = owner.clone();
+            async move {
+                let instance = owner.open(&entry, &entry).await.unwrap();
+                (instance, tokio::spawn(async move { owner.connect(instance, true).await }))
+            }
+        };
+
+        let (left_out, prompt) = tokio::join!(message(&owner, &entries[0]), until_prompt(Duration::from_millis(500)));
+        assert_eq!((left_out, prompt), (None, None), "a message asked for a login");
+        assert_eq!(failure(&owner, &entries[0]).as_deref(), Some("Error: The MCP server requires a login"));
+
+        let registered = |count: usize| move |seen: &[Seen], _: usize| seen.iter().filter(|seen| seen.path == "/register").count() == count;
+        let (_, first) = login(entries[0].clone()).await;
+        let (code, opened) = until_prompt(MAX_PAGE_WAIT).await.expect("the first login asks for its code");
+        let (waiting, second) = login(entries[1].clone()).await;
+        assert_eq!(until_prompt(Duration::from_millis(500)).await, None, "both logins asked for a code");
+        server.log.until(registered(2)).await;
+        owner.select(&[]);
+        let messages = tokio::join!(message(&owner, &entries[0]), message(&owner, &entries[1]));
+        assert_eq!((opened, messages), (1, (None, None)));
+        // A login whose client closes before its turn opens no page.
+        owner.close(waiting);
+        owner.page.answer(consumer, code, Some(json!("code-1").to_string()));
+        assert_eq!(until_prompt(Duration::from_millis(500)).await, None);
+        assert_eq!(returned(first.await.unwrap()), init_result());
+        assert!(!matches!(second.await.unwrap(), Some(Reply::Returned { .. })));
+
+        let (_, second) = login(entries[1].clone()).await;
+        let (code, opened) = until_prompt(MAX_PAGE_WAIT).await.expect("the next login asks for its code");
+        assert_eq!(opened, 2);
+        owner.page.answer(consumer, code, Some(json!("code-2").to_string()));
+        assert_eq!(returned(second.await.unwrap()), init_result());
+        owner.reset();
     });
 }
 
@@ -522,8 +602,7 @@ fn native_mcp_refresh_record_from_the_page() {
         let server = peer(|seen: &Seen| match (seen.method.as_str(), seen.path.as_str()) {
             ("POST", "/mcp") if seen.header("authorization") != Some("Bearer token-r") => empty(401),
             ("POST", "/mcp") => streamable(seen),
-            // TS takes the token only from an answer that is not 200.
-            ("POST", "/token") => json_answer(400, json!({"access_token": "token-r"}), &[]),
+            ("POST", "/token") => json_answer(200, json!({"access_token": "token-r"}), &[]),
             _ => empty(500),
         }).await;
         let owner = standard();
@@ -534,7 +613,7 @@ fn native_mcp_refresh_record_from_the_page() {
         }).to_string());
         let serving = serve_page(owner.clone(), page.clone(), "unused");
         let instance = owner.open("entry-refresh", &format!("{}/mcp", server.origin)).await.unwrap();
-        assert_eq!(returned(owner.connect(instance).await), init_result());
+        assert_eq!(returned(owner.connect(instance, false).await), init_result());
         let seen = server.log.seen();
         let route: Vec<(&str, &str)> = seen.iter().map(|request| (request.method.as_str(), request.path.as_str())).collect();
         assert_eq!(route, [("POST", "/mcp"), ("POST", "/token"), ("POST", "/mcp"), ("POST", "/mcp")]);
@@ -563,7 +642,7 @@ fn native_mcp_interleaved_calls_on_one_client() {
         let server = peer(holding(Arc::clone(&held))).await;
         let owner = standard();
         let instance = owner.open("entry-two", &format!("{}/mcp", server.origin)).await.unwrap();
-        returned(owner.connect(instance).await);
+        returned(owner.connect(instance, false).await);
         let first = tokio::spawn({
             let owner = owner.clone();
             async move { owner.call_tool(instance, call("held")).await }
@@ -585,19 +664,21 @@ fn native_mcp_close_aborts_a_held_call() {
         let server = peer(holding(Arc::clone(&held))).await;
         let owner = standard();
         let instance = owner.open("entry-abort", &format!("{}/mcp", server.origin)).await.unwrap();
-        returned(owner.connect(instance).await);
+        returned(owner.connect(instance, false).await);
         let pending = tokio::spawn({
             let owner = owner.clone();
             async move { owner.page_call(instance, call("held")).await }
         });
         server.log.until(|seen, _| calls(seen) == ["held"]).await;
-        // `destroy()` aborts only the streams whose head arrived. The held head is sent before the server logs the call,
-        // so it reaches the client before the quick reply does.
-        assert_eq!(returned(owner.call_tool(instance, call("quick")).await), content("quick"));
+        // The answer to a ping on the held stream shows that the client reads it.
+        let ping = json!({"jsonrpc": "2.0", "id": "beat", "method": "ping"});
+        held.lock().unwrap().as_ref().unwrap().1.send(format!("data: {ping}\n\n").into_bytes()).unwrap();
+        server.log.until(|seen, _| seen.iter().any(|seen| seen.rpc()["id"] == "beat")).await;
         owner.close(instance);
-        // The client cancels the held response, then ends with the call it can no longer answer.
+        // The client cancels the held response and answers the call with why it has no result.
         server.log.until(|_, closed| closed == 1).await;
-        assert!(matches!(pending.await.unwrap(), CallReply::Gone));
+        let reply = serde_json::to_value(pending.await.unwrap()).unwrap();
+        assert_eq!(reply["value"], json!([{"type": "text", "text": r#"Error calling echo: {"code":-32000,"message":"Connection closed"}"#}]), "{reply}");
         assert!(matches!(owner.page_call(instance, call("after")).await, CallReply::NotStarted), "the stale call was never submitted");
         assert_eq!(owner.list_tools(instance).await, None);
         drop(held);
@@ -616,7 +697,7 @@ fn native_mcp_client_error_drops_the_client_and_its_calls() {
         }).await;
         let (owner, _) = owner(Limits { max_owned_bytes: 1 << 20, ..LIMITS }, http::IDLE, None);
         let instance = owner.open("entry-stop", &format!("{}/mcp", server.origin)).await.unwrap();
-        returned(owner.connect(instance).await);
+        returned(owner.connect(instance, false).await);
         let pending = tokio::spawn({
             let owner = owner.clone();
             async move { owner.call_tool(instance, call("held")).await }
@@ -639,7 +720,7 @@ fn native_mcp_page_start_drops_clients_and_page_requests() {
         let server = peer(move |seen: &Seen| if seen.path == "/locked" { empty(401) } else { holds(seen) }).await;
         let owner = standard();
         let open = owner.open("entry-open", &format!("{}/mcp", server.origin)).await.unwrap();
-        returned(owner.connect(open).await);
+        returned(owner.connect(open, false).await);
         let pending = tokio::spawn({
             let owner = owner.clone();
             async move { owner.call_tool(open, call("held")).await }
@@ -649,7 +730,7 @@ fn native_mcp_page_start_drops_clients_and_page_requests() {
         let locked = owner.open("entry-locked", &format!("{}/locked", server.origin)).await.unwrap();
         let waiting = tokio::spawn({
             let owner = owner.clone();
-            async move { owner.connect(locked).await }
+            async move { owner.connect(locked, false).await }
         });
         owner.page.until_queued(1).await;
         assert!(!waiting.is_finished());
@@ -669,30 +750,24 @@ fn native_mcp_page_start_drops_clients_and_page_requests() {
         assert!(matches!(owner.page.next(earlier, 0, Duration::ZERO).await, PageBatch::Closed));
         assert!(matches!(owner.page.next(Uuid::new_v4(), 0, Duration::ZERO).await, PageBatch::Idle));
         assert_eq!(owner.list_tools(open).await, None);
-        assert_eq!(owner.order(&["x".to_owned()], &[]), ["x"]);
+        assert_eq!(owner.connected("entry-open"), None);
         drop(held);
     });
 }
 
 #[test]
-fn native_mcp_order_after_adds_and_removes() {
+fn native_mcp_deselected_entry_loses_its_client() {
     run(async {
         let server = peer(streamable).await;
         let owner = standard();
-        let entries = |entries: &[&str]| entries.iter().map(|entry| (*entry).to_owned()).collect::<Vec<_>>();
-        assert_eq!(owner.order(&entries(&["a", "b", "c"]), &[]), entries(&["a", "b", "c"]));
-        assert_eq!(owner.order(&entries(&["c", "d", "a"]), &[]), entries(&["a", "c", "d"]));
-        let call_only = entries(&["internal:risuai"]);
-        assert_eq!(owner.order(&entries(&["internal:risuai", "d", "a"]), &call_only), entries(&["a", "d", "internal:risuai"]));
         let remote = format!("{}/mcp", server.origin);
         let instance = owner.open(&remote, &remote).await.unwrap();
-        returned(owner.connect(instance).await);
-        assert_eq!(owner.order(&entries(&["e", remote.as_str(), "a"]), &[]), entries(&["a", "e", remote.as_str()]));
+        returned(owner.connect(instance, false).await);
+        owner.select(&["a".to_owned(), remote.clone()]);
         assert_eq!(returned(owner.list_tools(instance).await), tools());
-        // An entry that leaves the selection loses its client.
-        assert_eq!(owner.order(&entries(&["a"]), &[]), entries(&["a"]));
+        owner.select(&["a".to_owned()]);
         assert_eq!(owner.list_tools(instance).await, None);
-        assert_eq!(owner.entry_tools(&remote).await, None);
+        assert_eq!(owner.connected(&remote), None);
         owner.reset();
     });
 }
@@ -705,7 +780,7 @@ fn native_mcp_declines_before_the_first_request() {
         let (owner, built) = owner(Limits { max_work: 4, ..LIMITS }, http::IDLE, None);
         let entry = "https://mcp.synthetic.test/mcp";
         assert_eq!(owner.open(entry, entry).await, None);
-        assert_eq!(owner.ensure(&[RemoteEntry { entry: entry.to_owned(), url: entry.to_owned() }]).await, [entry]);
+        assert_eq!(message(&owner, entry).await, None);
         assert_eq!(built.load(Ordering::SeqCst), 0);
     });
 }
@@ -715,25 +790,87 @@ fn native_mcp_send_loop_interface() {
     run(async {
         let server = peer(|seen: &Seen| match (seen.path.as_str(), seen.rpc_method().as_str()) {
             ("/broken", "initialize") => json_answer(500, json!({"jsonrpc": "2.0", "id": seen.rpc()["id"], "error": {"code": -1, "message": "no"}}), &[]),
+            ("/malformed", "tools/list") => json_answer(200, result(seen, json!({"tools": {"0": 1}})), &[]),
             _ => streamable(seen),
         }).await;
         let owner = standard();
-        let good = format!("{}/mcp", server.origin);
-        let broken = format!("{}/broken", server.origin);
-        let entries = [RemoteEntry { entry: good.clone(), url: good.clone() }, RemoteEntry { entry: broken.clone(), url: broken.clone() }];
-        assert!(owner.ensure(&entries).await.is_empty());
-        assert_eq!(owner.entry_tools(&broken).await, None);
-        assert_eq!(returned(owner.entry_tools(&good).await), tools());
+        let [good, broken, malformed] = ["/mcp", "/broken", "/malformed"].map(|path| format!("{}{path}", server.origin));
+        assert_eq!(message(&owner, &good).await, Some(tools()));
+        for (entry, error) in [(&broken, "MCP Handshake Failed"), (&malformed, "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function")] {
+            assert_eq!(message(&owner, entry).await, None);
+            assert_eq!(failure(&owner, entry).as_deref(), Some(error));
+        }
         let arguments = RawValue::from_string(r#"{"q":"loop"}"#.to_owned()).unwrap();
         assert_eq!(returned(owner.entry_call(&good, "echo", Some(&*arguments)).await), content("loop"));
         assert_eq!(returned(owner.entry_call(&good, "echo", None).await), content(""));
         let seen = server.log.seen();
         let sent: Vec<Json> = seen.iter().filter(|request| request.rpc_method() == "tools/call").map(|request| request.rpc()["params"].clone()).collect();
         assert_eq!(sent, [json!({"name": "echo", "arguments": {"q": "loop"}}), json!({"name": "echo"})]);
-        // A connected entry is not opened again.
-        assert!(owner.ensure(&entries[..1]).await.is_empty());
-        assert_eq!(server.log.seen().iter().filter(|request| request.path == "/mcp" && request.rpc_method() == "initialize").count(), 1);
+        // A connected entry is not opened again. One that failed at once is tried again for each message.
+        for entry in [&good, &broken] { message(&owner, entry).await; }
+        let opened = |path: &str| server.log.seen().iter().filter(|request| request.path == path && request.rpc_method() == "initialize").count();
+        assert_eq!((opened("/mcp"), opened("/broken")), (1, 2));
         owner.reset();
+    });
+}
+
+#[test]
+fn native_mcp_message_goes_without_silent_servers_for_a_while() {
+    run(async {
+        let server = peer(|seen: &Seen| match (seen.path.as_str(), seen.rpc_method().as_str()) {
+            ("/silent", _) | ("/busy", "tools/list") => Answer::Hold,
+            _ => streamable(seen),
+        }).await;
+        let [good, silent, busy] = ["/mcp", "/silent", "/busy"].map(|path| format!("{}{path}", server.origin));
+        for pause in [Duration::from_secs(60), Duration::ZERO] {
+            let before = server.log.seen().len();
+            let (mut owner, _) = owner(LIMITS, http::IDLE, None);
+            Arc::get_mut(&mut owner).unwrap().timing = Timing { message: Duration::from_secs(1), pause, ..TIMING };
+            let (tools_of_good, first, second) = tokio::join!(message(&owner, &good), message(&owner, &silent), message(&owner, &busy));
+            assert_eq!((tools_of_good, first, second), (Some(tools()), None, None));
+            for entry in [&silent, &busy] { assert_eq!(failure(&owner, entry).as_deref(), Some("Error: MCP server did not answer in time")); }
+            // A server that did not even connect starts over. One that has its session keeps it.
+            let started = owner.registry().live.contains_key(&silent);
+            assert_eq!((started, owner.connected(&busy).is_some()), (false, true));
+            message(&owner, &silent).await;
+            let asked = server.log.seen()[before..].iter().filter(|seen| seen.path == "/silent").count();
+            assert_eq!(asked, if pause.is_zero() { 2 } else { 1 });
+            // A call tries the server only for a tool that it had.
+            owner.registry().health.get_mut(&silent).unwrap().listed = vec!["had".to_owned()];
+            assert_eq!(["had", "other"].map(|tool| owner.due(&silent, Some(tool))), [pause.is_zero(), false]);
+            owner.reset();
+        }
+    });
+}
+
+#[test]
+fn native_mcp_page_learns_of_each_outage_and_its_end() {
+    run(async {
+        let owner = standard();
+        let entries = ["one", "two", "never used"];
+        let consumer = Uuid::new_v4();
+        let mut after = 0;
+        let mut told = async || {
+            owner.report_outages(entries.into_iter());
+            let PageBatch::Requests { mut requests, through } = owner.page.next(consumer, after, Duration::ZERO).await else { return None };
+            after = through;
+            let Some(WireRequest::Outages { failed, working, .. }) = requests.pop() else { panic!("expected a notice") };
+            Some((failed.into_iter().map(|outage| (outage.entry, outage.error)).collect::<Vec<_>>(), working))
+        };
+        owner.record_tools("one", vec!["tool".to_owned()]);
+        assert_eq!(told().await, None, "a working server needs no notice");
+        owner.record_failure("one", "Error: gone".to_owned());
+        owner.record_failure("two", "Error: gone too".to_owned());
+        let gone = |entry: &str, error: &str| (entry.to_owned(), error.to_owned());
+        // The page may have been unable to show the first notice.
+        for _ in 0..2 {
+            assert_eq!(told().await, Some((vec![gone("one", "Error: gone"), gone("two", "Error: gone too")], Vec::new())));
+        }
+        owner.record_tools("one", vec!["tool".to_owned()]);
+        assert_eq!(told().await, Some((vec![gone("two", "Error: gone too")], vec!["one".to_owned()])));
+        owner.record_tools("two", Vec::new());
+        assert_eq!(told().await, Some((Vec::new(), vec!["two".to_owned()])));
+        assert_eq!(told().await, None);
     });
 }
 
@@ -819,15 +956,16 @@ async fn transfers(inbox: &mut mpsc::Receiver<Msg>, count: usize) -> Vec<String>
 }
 
 #[test]
-fn native_mcp_response_headers_decode_utf8() {
+fn native_mcp_response_headers_reach_the_client_as_the_page_reads_them() {
     run(async {
-        let server = peer(|_| Answer::Whole(200, vec![("content-type", "application/json; name=café".to_owned())], b"{}".to_vec())).await;
+        let server = peer(|_| Answer::Whole(200, vec![("content-type", "application/json; name=café".to_owned()), ("x-tag", "한".to_owned())], b"{}".to_vec())).await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let http = Arc::new(Ok(Http::for_tests(client, http::IDLE, |url| Ok(url.to_owned()))));
         let (out, mut inbox) = mpsc::channel(8);
         tokio::spawn(http::run(http, 1, need(server.origin.clone()), out));
         let Some(Msg::Http { transfer: Transfer::Head { headers, .. }, .. }) = inbox.recv().await else { panic!("expected response headers") };
         assert!(headers.contains(&("content-type".to_owned(), "application/json; name=café".to_owned())), "{headers:?}");
+        assert!(headers.contains(&("x-tag".to_owned(), "\u{ed}\u{95}\u{9c}".to_owned())), "{headers:?}");
         assert_eq!(transfers(&mut inbox, 2).await, ["chunk {}", "end"]);
     });
 }
@@ -909,7 +1047,7 @@ fn native_mcp_counts_json_values_per_event_on_the_client_budget() {
         }).await;
         let (owner, _) = owner(Limits { max_values: VALUES, ..LIMITS }, http::IDLE, None);
         let instance = owner.open("entry-values", &format!("{}/mcp", server.origin)).await.unwrap();
-        returned(owner.connect(instance).await);
+        returned(owner.connect(instance, false).await);
         for round in 0..10 {
             let reply = owner.call_tool(instance, call(&round.to_string())).await;
             assert!(matches!(reply, Some(Reply::Returned { .. })), "round {round}: {reply:?}");
@@ -945,7 +1083,7 @@ mod process {
     }
 
     #[derive(Clone, Copy, PartialEq)]
-    enum Mode { Serve, LaunchFailure, BadHandshake, WriteFailure, FinalLine }
+    enum Mode { Serve, LaunchFailure, BadHandshake, WriteFailure, FinalLine, SlowStart, Silent }
 
     // Only the child boundary is synthetic. The owner still runs the production readers, writer and MCP client.
     struct Output(Receiver<Vec<u8>>, io::Cursor<Vec<u8>>);
@@ -965,6 +1103,7 @@ mod process {
         log: Arc<StdioLog>,
         mode: Mode,
         initialized: bool,
+        pings: usize,
         remote: Json,
     }
 
@@ -976,7 +1115,11 @@ mod process {
             let result = match request["method"].as_str().unwrap() {
                 "initialize" if self.mode == Mode::BadHandshake => json!({"diagnostic": "private output"}),
                 "initialize" => init_result(),
-                "ping" => json!({}),
+                "ping" => {
+                    self.pings += 1;
+                    if self.mode == Mode::Silent || (self.mode == Mode::SlowStart && self.pings == 1) { return Ok(bytes.len()); }
+                    json!({})
+                }
                 "notifications/initialized" if request.get("id").is_none() => {
                     self.initialized = true;
                     return Ok(bytes.len());
@@ -1015,7 +1158,7 @@ mod process {
             if mode == Mode::LaunchFailure { return Err(io::Error::other("private launch error")); }
             let (output, receive) = channel();
             Ok(super::super::stdio::Child {
-                stdin: Box::new(Input { output: output.clone(), log: log.clone(), mode, initialized: false, remote: remote.clone() }),
+                stdin: Box::new(Input { output: output.clone(), log: log.clone(), mode, initialized: false, pings: 0, remote: remote.clone() }),
                 stdout: Box::new(Output(receive, io::Cursor::new(Vec::new()))),
                 stop: Box::new(move || {
                     let _ = output.send(Vec::new());
@@ -1033,7 +1176,8 @@ mod process {
         Some((id, entry))
     }
 
-    pub(crate) fn scripted_stdio(approve: bool, fail_launch: bool, remote: &Json) -> (Arc<McpOwner>, Arc<StdioLog>) {
+    /// `approve`: what the user answers, or `None` for a user who does not decide.
+    pub(crate) fn scripted_stdio(approve: Option<bool>, fail_launch: bool, remote: &Json) -> (Arc<McpOwner>, Arc<StdioLog>) {
         let (owner, log) = scripted(if fail_launch { Mode::LaunchFailure } else { Mode::Serve }, remote.clone());
         let page = owner.page.clone();
         let prompts = log.clone();
@@ -1041,15 +1185,27 @@ mod process {
             let consumer = Uuid::new_v4();
             let Some((id, entry)) = approval(&page, consumer).await else { return };
             prompts.approvals.lock().unwrap().push(entry);
-            page.answer(consumer, id, Some(approve.to_string()));
+            if let Some(approve) = approve { page.answer(consumer, id, Some(approve.to_string())); }
         });
         (owner, log)
     }
 
-    async fn start(owner: &McpOwner, entry: &str) -> Result<bool, &'static str> {
-        owner.order(&[entry.to_owned()], &[]);
+    /// Whether the user let a message start the server of `entry`, or why the message goes without it. The end of an
+    /// entry that is no longer selected is no failure.
+    async fn send(owner: &McpOwner, entry: &str, stop: Arc<AtomicBool>) -> Result<bool, String> {
+        match owner.admit(entry, &McpServer::Stdio, None, stop).await {
+            Admission::Visit(visit) => { owner.clone().visit(entry.to_owned(), visit, None, owner.message_deadline()).await; }
+            Admission::Declined => return Ok(false),
+            Admission::LeftOut => {}
+        }
+        if owner.connected(entry).is_some() { return Ok(true); }
+        Err(failure(owner, entry).unwrap_or_else(|| "not selected".to_owned()))
+    }
+
+    async fn start(owner: &McpOwner, entry: &str) -> Result<bool, String> {
+        owner.select(&[entry.to_owned()]);
         let consumer = Uuid::new_v4();
-        let mut opening = Box::pin(owner.ensure_stdio(entry, Default::default()));
+        let mut opening = Box::pin(send(owner, entry, Default::default()));
         tokio::select! {
             result = &mut opening => result,
             Some((id, requested)) = approval(&owner.page, consumer) => {
@@ -1083,16 +1239,16 @@ mod process {
     fn native_mcp_stdio_shared_approval() {
         run(async {
             let (owner, log) = scripted(Mode::Serve, json!({"tools": tools()}));
-            owner.order(&[ENTRY.into()], &[]);
+            owner.select(&[ENTRY.into()]);
             let consumer = Uuid::new_v4();
             assert!(matches!(owner.page.next(consumer, 0, Duration::ZERO).await, PageBatch::Idle));
-            owner.order(&[], &[]);
+            owner.select(&[]);
             let mut stale = Box::pin(owner.open_stdio(ENTRY, Some(consumer)));
             assert!(matches!(futures::poll!(&mut stale), std::task::Poll::Ready(Opened::Failed { .. })),
                 "a stale first open must not prompt after deselection");
-            owner.order(&[ENTRY.into()], &[]);
+            owner.select(&[ENTRY.into()]);
             let mut page = Box::pin(owner.open_stdio(ENTRY, Some(consumer)));
-            let mut send = Box::pin(owner.ensure_stdio(ENTRY, Default::default()));
+            let mut send = Box::pin(send(&owner, ENTRY, Default::default()));
             assert!(futures::poll!(&mut page).is_pending());
             assert!(futures::poll!(&mut send).is_pending());
             let (id, requested) = approval(&owner.page, consumer).await.expect("missing approval");
@@ -1104,18 +1260,25 @@ mod process {
             let Opened::Opened { instance } = opened else { panic!("approved page did not open") };
             assert_eq!(result, Ok(true));
             assert_eq!(owner.connected(ENTRY), Some(instance));
-            assert_eq!(returned(owner.connect(instance).await), init_result());
+            assert_eq!(returned(owner.connect(instance, false).await), init_result());
             assert_eq!(owner.open(ENTRY, "https://peer.invalid").await, None, "HTTP cannot reuse a process entry");
-            assert_eq!(returned(owner.entry_tools(ENTRY).await), tools());
+            assert_eq!(returned(owner.list_tools(instance).await), tools());
             let approved: Json = serde_json::from_str(requested.strip_prefix("stdio:").unwrap()).unwrap();
             assert_eq!(log.launched.lock().unwrap().as_slice(), &[approved], "launch only the approved arguments and environment");
-            owner.order(&[], &[]);
+            owner.select(&[]);
             assert_eq!(owner.connected(ENTRY), None);
             log.stopped.notified().await;
             tokio::select! {
                 reopened = owner.open_stdio(ENTRY, Some(consumer)) => assert!(matches!(reopened, Opened::Failed { .. })),
                 _ = owner.page.until_queued(1) => panic!("a stale reopen must not prompt after deselection"),
             }
+
+            // Turning off the native owner must also release a process opened only by Send.
+            let (send_only, log) = scripted(Mode::Serve, Json::Null);
+            assert_eq!(start(&send_only, ENTRY).await, Ok(true));
+            send_only.close_stdio(ENTRY);
+            assert_eq!(send_only.connected(ENTRY), None);
+            log.stopped.notified().await;
         });
     }
 
@@ -1123,10 +1286,10 @@ mod process {
     fn native_mcp_stdio_stop_before_approval_prevents_launch() {
         run(async {
             let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
-            owner.order(&[ENTRY.into()], &[]);
+            owner.select(&[ENTRY.into()]);
             let consumer = Uuid::new_v4();
             let stop = Arc::new(AtomicBool::new(false));
-            let mut send = Box::pin(owner.ensure_stdio(ENTRY, stop.clone()));
+            let mut send = Box::pin(send(&owner, ENTRY, stop.clone()));
             assert!(futures::poll!(&mut send).is_pending());
             let (id, _) = approval(&owner.page, consumer).await.expect("missing approval");
             stop.store(true, Ordering::SeqCst);
@@ -1141,10 +1304,10 @@ mod process {
     fn native_mcp_stdio_stop_keeps_the_page_waiting_on_the_same_approval() {
         run(async {
             let (owner, log) = scripted(Mode::Serve, json!({"tools": tools()}));
-            owner.order(&[ENTRY.into()], &[]);
+            owner.select(&[ENTRY.into()]);
             let consumer = Uuid::new_v4();
             let stop = Arc::new(AtomicBool::new(false));
-            let mut send = Box::pin(owner.ensure_stdio(ENTRY, stop.clone()));
+            let mut send = Box::pin(send(&owner, ENTRY, stop.clone()));
             assert!(futures::poll!(&mut send).is_pending());
             let (id, _) = approval(&owner.page, consumer).await.expect("missing approval");
             let mut page = Box::pin(owner.open_stdio(ENTRY, Some(consumer)));
@@ -1162,20 +1325,21 @@ mod process {
     #[test]
     fn native_mcp_stdio_stale_approval() {
         run(async {
-            for action in ["replace", "deselect", "reset"] {
+            for action in ["replace", "deselect", "gate-off", "reset"] {
                 let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
-                owner.order(&[ENTRY.into()], &[]);
-                let mut opening = Box::pin(owner.ensure_stdio(ENTRY, Default::default()));
+                owner.select(&[ENTRY.into()]);
+                let mut opening = Box::pin(send(&owner, ENTRY, Default::default()));
                 assert!(futures::poll!(&mut opening).is_pending());
                 let consumer = Uuid::new_v4();
                 let (id, _) = approval(&owner.page, consumer).await.expect("missing approval");
                 match action {
                     "replace" => assert!(matches!(owner.page.next(Uuid::new_v4(), 0, Duration::ZERO).await, PageBatch::Idle),
                         "replacement page must not inherit an approval"),
-                    "deselect" => { owner.order(&[], &[]); }
+                    "deselect" => { owner.select(&[]); }
+                    "gate-off" => owner.close_stdio(ENTRY),
                     _ => owner.reset(),
                 }
-                owner.order(&[ENTRY.into()], &[]);
+                owner.select(&[ENTRY.into()]);
                 owner.page.answer(consumer, id, Some("true".into()));
                 assert!(opening.await.is_err(), "{action} must end the old registration");
                 if action == "replace" {
@@ -1197,7 +1361,7 @@ mod process {
             assert_eq!(returned(owner.call_tool(instance, call("last")).await), content("last"));
             assert!(matches!(held.await, CallReply::Gone | CallReply::Failed { .. }), "a submitted call is never safe to replay");
             log.stopped.notified().await;
-            assert_eq!(owner.entry_tools(ENTRY).await, None, "a dead actor cannot list cached tools");
+            assert_eq!(owner.list_tools(instance).await, None, "a dead actor cannot list cached tools");
             assert_eq!(owner.connected(ENTRY), None);
             assert_eq!(log.calls(), [parse(Some(call("held"))), parse(Some(call("last")))]);
             assert_eq!(log.launches(), 1);
@@ -1208,15 +1372,56 @@ mod process {
     fn native_mcp_stdio_handshake_failure() {
         run(async {
             for (mode, expected) in [
-                (Mode::BadHandshake, "Failed to initialize stdio MCP: MCP Handshake Failed"),
-                (Mode::WriteFailure, "Failed to initialize stdio MCP: Error: MCP write failed"),
+                (Mode::BadHandshake, "Error: Failed to initialize stdio MCP: MCP Handshake Failed"),
+                (Mode::WriteFailure, "Error: Failed to initialize stdio MCP: Error: MCP write failed"),
             ] {
                 let (owner, log) = scripted(mode, Json::Null);
-                assert_eq!(start(&owner, ENTRY).await, Err(expected));
+                assert_eq!(start(&owner, ENTRY).await, Err(expected.to_owned()));
                 log.stopped.notified().await;
                 assert_eq!(owner.connected(ENTRY), None);
                 assert_eq!(log.launches(), 1);
             }
+        });
+    }
+
+    // The first start can install the server, so it goes on when the message no longer waits for it.
+    #[test]
+    fn native_mcp_stdio_start_outlives_its_message() {
+        run(async {
+            let (mut owner, log) = scripted(Mode::SlowStart, json!({"tools": tools()}));
+            Arc::get_mut(&mut owner).unwrap().timing = Timing { message: Duration::from_millis(50), ..TIMING };
+            assert_eq!(start(&owner, ENTRY).await, Err("Error: MCP server did not answer in time".to_owned()));
+            assert!(!owner.due(ENTRY, None), "the next message waits again");
+            while owner.connected(ENTRY).is_none() { tokio::time::sleep(Duration::from_millis(10)).await; }
+            assert_eq!(start(&owner, ENTRY).await, Ok(true));
+            assert_eq!((failure(&owner, ENTRY), log.launches()), (None, 1));
+            owner.reset();
+
+            let (mut owner, log) = scripted(Mode::Silent, Json::Null);
+            Arc::get_mut(&mut owner).unwrap().timing = Timing { start: Duration::from_millis(50), ..TIMING };
+            let expected = "Error: Failed to initialize stdio MCP: Error: MCP server did not answer in time";
+            assert_eq!(start(&owner, ENTRY).await, Err(expected.to_owned()));
+            log.stopped.notified().await;
+        });
+    }
+
+    // The user can add a server that no message selects yet.
+    #[test]
+    fn native_mcp_stdio_start_of_the_page_outlives_a_selection_without_it() {
+        run(async {
+            let (owner, log) = scripted(Mode::Serve, json!({"tools": tools()}));
+            owner.select(&[ENTRY.into()]);
+            let consumer = Uuid::new_v4();
+            let mut page = Box::pin(owner.open_stdio(ENTRY, Some(consumer)));
+            assert!(futures::poll!(&mut page).is_pending());
+            let (id, _) = approval(&owner.page, consumer).await.expect("missing approval");
+            owner.select(&[]);
+            owner.page.answer(consumer, id, Some("true".into()));
+            let Opened::Opened { instance } = page.await else { panic!("a message ended the start of the page") };
+            assert_eq!(returned(owner.list_tools(instance).await), tools());
+            owner.select(&[]);
+            assert_eq!(owner.connected(ENTRY), None);
+            log.stopped.notified().await;
         });
     }
 }
