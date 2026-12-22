@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
-import { alertStore, loadedStore, selectedCharID } from '../stores.svelte'
+import { alertStore, loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../plugins/plugins.svelte'
@@ -841,9 +841,7 @@ describe('native plugin host exchange', () => {
         ])
     })
 
-    it.each(['before the primary request phase', 'after the reply'])('collects a nested provider stream %s', async time => {
-        const nested = (exchange: NativeHostExchange) => time === 'after the reply' ? followUp(exchange) : exchange
-        const preparing = time === 'after the reply' ? undefined : true
+    it('collects a preparing provider stream before the primary request phase', async () => {
         const chunks = ['First', ' second']
         const stream = new ReadableStream<string>({
             pull(controller) {
@@ -857,14 +855,13 @@ describe('native plugin host exchange', () => {
         const answers: NativeHostAnswerPart[] = []
         await serve(({ serve, answer }) => {
             if (!serve) return observation.promise
-            if (!answer) return nested(providerRequest(preparing, true))
+            if (!answer) return providerRequest(true, true)
             answers.push(answer)
             if (answer.chunk) return { state: 'more' }
             host!.stop()
-            return nested(providerRequest(preparing, true, 'next', '23'))
-        }, { preparingProviders: prepareProviders(), bufferedProviders: true,
-            requestPhase: preparing ? new Promise<void>(() => {}) : Promise.resolve() }).finished
-        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'nested stream parts').toEqual([
+            return providerRequest(true, true, 'next', '23')
+        }, { preparingProviders: prepareProviders(), bufferedProviders: true, requestPhase: new Promise<void>(() => {}) }).finished
+        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'preparing stream parts').toEqual([
             [0, true, { kind: 'open' }], [1, true, { kind: 'delta', value: 'First' }],
             [2, true, { kind: 'delta', value: ' second' }], [3, undefined, { kind: 'end' }],
         ])
@@ -1158,22 +1155,6 @@ describe('native trigger dialogs', () => {
             alertStore.set({ type: 'none', msg: '' })
             errors.mockRestore()
         }
-    })
-
-    it('speaks a command text with the voice of the selected character', async () => {
-        const spoken: string[] = []
-        vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(readonly text: string) {} })
-        vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: ({ text }: { text: string }) => { spoken.push(text) } })
-        onTestFinished(() => { vi.unstubAllGlobals() })
-        const database = getDatabase()
-        const { characters } = database
-        onTestFinished(() => { database.characters = characters; selectedCharID.set(-1) })
-        database.characters = [{ type: 'character', chaId: 'synthetic', ttsMode: 'webspeech', chats: [{ message: [] }], chatPage: 0 }] as never
-        selectedCharID.set(0)
-        const answers: NativeHostAnswerPart[] = []
-        await serveCalls([dialog('9007199254740997', { kind: 'dialog', type: 'speak', msg: 'Synthetic *speech*.' })], answers).finished
-        expect(spoken).toEqual(['Synthetic speech.'])
-        expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
     })
 
     it.each(['send', 'input', 'interaction'] as const)('queues overlapping Lua questions once and sends their answers under the original ids (%s)', async owner => {

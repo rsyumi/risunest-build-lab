@@ -648,8 +648,6 @@ function hasNativeSendProfile(preset: NativeSendPreset, db: Database): boolean {
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
-    if (arg.continue && (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt)
-        && getHistoryWindowMemoryMode(arg.historyLimit) === 'hypaV3') return 'unavailable'
     if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
     return 'native'
 }
@@ -1075,7 +1073,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     if (followUp && ((autoContinueMinTokens > 0 && followUp.usedContinueTokens < autoContinueMinTokens)
                         || (autoContinueChat && followUp.unfinished))) {
                         lifecycle.responseCompleted = false
-                        if (!followUp.messageId) return false
+                        if (!result.messageId) return false
                         if (pendingEmotion) await finishEmotion(false)
                         lifecycle.responseCompleted = await sendChat({
                             chatAdditonalTokens: arg.chatAdditonalTokens,
@@ -1087,7 +1085,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             followUpIsCurrent: canFollowUp,
                             historyLimit: arg.historyLimit,
                             autoContinueTarget: {
-                                messageId: followUp.messageId, data: followUp.data,
+                                messageId: result.messageId, data: result.message,
                                 parentTicket: followUp.parentTicket,
                             },
                         }, reservation)
@@ -1117,8 +1115,13 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             if (expected === undefined) return false
                             if (result.ownsEmptyChoices) return result.ownsEmptyChoices()
                             if (expected?.chatId == null) return false
-                            const row = (await readOutputRow(expected.chatId))?.value.messages[0]
-                            return sameViewReply(row, expected)
+                            const output = await runtime.store.readConversationWindow({
+                                ...outputTarget, limit: 1,
+                                ...(!imageView && continuedIndex === undefined
+                                    && { anchorMessageId: expected.chatId, before: 0, after: 0 }),
+                            })
+                            return !!output && (continuedIndex === undefined || output.value.startIndex === continuedIndex)
+                                && sameViewReply(output.value.messages[0], expected)
                         }
                         if (!await ownsReply()) {
                             lifecycle.diagnosticOutcome = 'stale'
