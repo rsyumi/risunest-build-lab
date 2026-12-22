@@ -1,7 +1,6 @@
 //! The editdisplay pass over stored scripts. A bounded projection or detached reply uses DisplayScripts.
 //! LiveDisplayScripts owns the selected conversation and yields the Lua listeners and plugin hooks to the caller.
 
-use crate::native_generation::Patterns;
 use crate::native_script::lua_thread::display::{self, DisplayLua, Listen, ListenerRow, Listening, Progress, VariableObserver};
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::History;
@@ -21,6 +20,7 @@ use risunest_records::root::{copy, is_text, Root};
 use risunest_records::{preset::Preset, settings::Settings};
 use risunest_regex::cache::ResultLimits;
 use risunest_regex::directives;
+use risunest_regex::engine::JsPatternEngine;
 use risunest_regex::runner::{Runner, ScriptRunnerConfig};
 use risunest_regex::script;
 use risunest_render::StyleOutcome;
@@ -558,7 +558,7 @@ impl<R: Rng + Send + Clone> LiveText<R> {
             trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
         };
         let rng = cbs.rng().clone();
-        let mut run = TriggerRun::new(input, cbs, DisplayTokens, Patterns::new(None), rng, RandomIds(OsEntropy));
+        let mut run = TriggerRun::new(input, cbs, DisplayTokens, JsPatternEngine::default(), rng, RandomIds(OsEntropy));
         match run.run(request, budget) {
             Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
             Ok(Step::Done(_)) => Err(StageError::Invalid("display-effect".into())),

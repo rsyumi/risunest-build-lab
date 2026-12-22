@@ -446,13 +446,19 @@ async fn a_hard_cancel_stores_the_summaries_that_already_arrived() {
     }
 }
 
-// What the person or another device stored since the run read it stays, and a chat that is gone stays gone.
+// What the person or another device stored since the run read it stays, and a chat that is gone stays gone. A paid
+// summary joins the newer record while its messages have none there.
 #[tokio::test]
 async fn a_kept_summary_never_replaces_a_newer_record_or_a_deleted_chat() {
-    for case in ["record", "chat"] {
+    for case in ["record", "covered", "chat"] {
         let mut run = summarized("hypav3-partial-summary-retained", &["hypaV3Data"]).await;
-        let newer = json!({"summaries":[{"text":"Written by hand.","chatMemos":[],"isImportant":true}]});
-        run.harness.commit(if case == "record" {
+        let made = run.expected["hypaV3Data"]["summaries"].as_array().unwrap().clone();
+        let known = run.harness.conversation()["hypaV3Data"]["summaries"].as_array().cloned().unwrap_or_default();
+        let paid: Vec<Value> = made.into_iter().filter(|summary| !known.contains(summary)).collect();
+        assert!(!paid.is_empty());
+        let memos = if case == "covered" { paid.iter().flat_map(|summary| summary["chatMemos"].as_array().unwrap().clone()).collect() } else { Vec::new() };
+        let newer = json!({"summaries":[{"text":"Written by hand.","chatMemos":memos,"isImportant":true}]});
+        run.harness.commit(if case != "chat" {
             WorkingSetCommit { unit_mutations: Some(vec![lww::UnitMutation::Set {
                 key: UnitKey::new(&["conversation", "character", "conversation", "hypaV3Data"]).unwrap(), value: newer.clone() }]), ..Default::default() }
         } else {
@@ -462,10 +468,11 @@ async fn a_kept_summary_never_replaces_a_newer_record_or_a_deleted_chat() {
         let revision = run.harness.store.revision().unwrap();
         run.cancel();
         let ReadyPreparation::Existing(status) = run.ended().await.unwrap() else { panic!("{case}") };
-        assert_eq!(run.harness.store.revision().unwrap(), revision, "{case}: nothing is written");
-        if case == "record" {
+        assert_eq!(run.harness.store.revision().unwrap(), revision + i64::from(case == "record"), "{case}");
+        if case != "chat" {
             assert_eq!(status.phase, Phase::Cancelled);
             run.expected["hypaV3Data"] = newer;
+            if case == "record" { run.expected["hypaV3Data"]["summaries"].as_array_mut().unwrap().extend(paid); }
             run.assert_stored(case);
         } else {
             assert_eq!(status.phase, Phase::Stale);
@@ -474,14 +481,13 @@ async fn a_kept_summary_never_replaces_a_newer_record_or_a_deleted_chat() {
     }
 }
 
-// An edited chat ends the send, and TypeScript still stores the summary there.
 #[tokio::test]
-async fn a_summary_outlives_an_edit_that_ends_its_send() {
+async fn a_summary_and_its_send_outlive_an_edit() {
     let mut run = summarized("supa-summary-success", &["supaMemoryData", "lastMemory"]).await;
     edit_first_message(&mut run.harness.store, "Edited during the summary.");
     run.expected["message"][0]["data"] = json!("Edited during the summary.");
     let ended = run.ended().await.unwrap();
-    assert!(matches!(&ended, ReadyPreparation::Existing(status) if status.phase == Phase::Stale), "{ended:?}");
+    assert!(matches!(&ended, ReadyPreparation::Ready(_)), "{ended:?}");
     run.assert_stored("edit");
 }
 

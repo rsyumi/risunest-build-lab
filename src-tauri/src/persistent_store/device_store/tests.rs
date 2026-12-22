@@ -775,6 +775,8 @@ fn device_settings_accept_only_the_assigned_keys() {
             "risuNestDeviceSettings",
             "risuNestAppLock",
             "risuNestStartupExclusions",
+            "risuNestNativeOllamaGeneration",
+            "risuNestNativeDisplayRender",
             "risuNestPluginSyncSettings",
             "risuNestDefaultPluginsAttempted",
             "risuNestUpdateSettings",
@@ -1462,6 +1464,8 @@ mod section_exchange {
             "risu_lastsaved",
             "risuNestDefaultPluginsAttempted",
             "risuNestPluginSyncSettings",
+            "risuNestNativeOllamaGeneration",
+            "risuNestNativeDisplayRender",
         ] {
             assert!(!LOCAL_SETTING_KEYS.contains(&key));
             store

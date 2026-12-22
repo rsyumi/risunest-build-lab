@@ -247,7 +247,6 @@ export const languageJapanese = {
         urlOpenFailed: "URLを開けませんでした。",
         toomuchtoken: "エラー：リクエストに必要な最小トークン数が最大トークン数を超えています。",
         chatTooLong: "チャットが長すぎるため、メッセージを送信できませんでした。古いメッセージを削除するか、新しいチャットでもう一度お試しください。",
-        requestTooLarge: "リクエストが大きすぎるため、送信できませんでした。チャットやテキストを短くするか、添付ファイルを合計45MB以下にしてから、もう一度お試しください。",
         unknownModel: "エラー：不明なモデルが選択されています",
         httpError: "リクエストエラー：",
         unexpectedToolUse: "モデルが、提供されていないツールを要求しました。",

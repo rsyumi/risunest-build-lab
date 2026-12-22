@@ -3,7 +3,7 @@ use super::{
     ollama_transport::{self as transport, BufferedOllamaRequest, CapturedOllamaConfig, CloudRequest, Failure, Stage, Think, ThinkLevel, TransportLimits},
     prepare,
 };
-use risunest_ir::{chat::{copy_value, PromptMessage, Role}, provider::{FailureCategory, FailureStage, OutputShape, ProviderFailure, ProviderOutput},
+use risunest_ir::{chat::{PromptMessage, Role}, provider::{FailureCategory, FailureStage, OutputShape, ProviderFailure, ProviderOutput},
     stage::{HostReply, StageError, SubRequest}, Budget, Error, OwnedVec, Text, Value};
 use std::borrow::Cow;
 
@@ -26,15 +26,12 @@ pub(super) fn body(request: &SubRequest, config: &MemoryRequestConfig<'_>, strea
     let mut messages = OwnedVec::new(budget)?;
     for message in config.prepared.unwrap_or(&request.messages) {
         budget.work(1)?;
-        if matches!(message.role, Role::Function | Role::Other) { continue; }
+        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => continue };
         let mut wire = OwnedVec::new(budget)?;
-        property(&mut wire, "role", Value::Text(Text::from_str(message.role.name(), budget)?), budget)?;
-        let content = match message.own_content() {
-            Some(content) => copy_value(content, 0, budget)?,
-            None if config.direct || config.prepared.is_some() => Value::Text(message.content.copy(budget)?),
-            None => Value::Text(prepare::unescape_text(&message.content, budget)?),
-        };
-        property(&mut wire, "content", content, budget)?;
+        property(&mut wire, "role", Value::Text(Text::from_str(role, budget)?), budget)?;
+        let content = if config.direct || config.prepared.is_some() { message.content.copy(budget)? }
+            else { prepare::unescape_text(&message.content, budget)? };
+        property(&mut wire, "content", Value::Text(content), budget)?;
         messages.push(Value::Object(wire))?;
     }
     let mut body = OwnedVec::new(budget)?;

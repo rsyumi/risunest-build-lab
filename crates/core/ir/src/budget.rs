@@ -215,7 +215,6 @@ impl<T> OwnedVec<T> {
         Ok(())
     }
     pub fn push(&mut self, value: T) -> Result<(), Error> { self.ensure(1)?; self.data.push(value); Ok(()) }
-    pub fn truncate(&mut self, length: usize) { self.data.truncate(length); }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), Error> { self.ensure(additional) }
 }
 

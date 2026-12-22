@@ -1319,7 +1319,7 @@ async function mountMovingChat(withoutId?: number) {
             stageStored: call('server_sync_lww_stage_receive'), recover: call('pds_native_receive_recover'), prepare: call('pds_native_receive_prepare'),
             begin: call('pds_native_receive_begin'), advance: call('pds_native_receive_advance'), readPage: call('pds_native_receive_read_page'),
             acknowledgeDelivery: call('pds_native_receive_acknowledge_delivery'), finish: call('pds_lww_finish_receive'),
-            retire: call('pds_native_receive_retire'), release: call('pds_native_receive_release'), cleanup: call('pds_native_receive_cleanup'),
+            retire: call('pds_native_receive_retire'), cleanup: call('pds_native_receive_cleanup'),
         }
         Object.assign(store, { nativeReceive })
         // The test receives rows of the other chat only.
