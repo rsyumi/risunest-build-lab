@@ -19,19 +19,16 @@ fn large_root_field_converges_through_a_chunked_body_without_asset_custody() {
     let cb = server.client(&b);
     let large = Value::String("x".repeat(2 * MAX_METADATA_BYTES));
     save(&mut a, &["root", "additionalPrompt"], large.clone());
+    let hash = risunest_sync_wire::hash(&risunest_sync_wire::payload_value::encode(&large).unwrap());
     let entry = a.lww_read_outbox(0.into(), 256).unwrap().entries.remove(0);
-    let UnitValue::Object { descriptor, .. } = entry.value else { panic!("expected large unit") };
+    assert_eq!(entry.value, UnitValue::object(RecordDescriptor::content(hash.clone())).unwrap());
     drain_publications(&ca, &mut a, &[]).unwrap();
     assert_eq!(pending(&a), 0);
     receive_available(&cb, &mut b, &[]).unwrap();
     assert_eq!(b.read_root(None).unwrap().value["additionalPrompt"], large);
-    let cas = crate::asset_repository::PayloadCas::new(b.repository_root()).unwrap();
-    let residency = super::residency::Residency::open(b.repository_root()).unwrap();
-    for hash in std::iter::once(&descriptor.object_hash).chain(&descriptor.dependencies) {
-        assert!(b.lww_verified_object_present(hash).unwrap());
-        assert!(cas.stat_object(hash).unwrap().is_none());
-        assert!(residency.object(hash, None).unwrap().is_none());
-    }
+    assert!(b.lww_verified_object_present(&hash).unwrap());
+    assert!(crate::asset_repository::PayloadCas::new(b.repository_root()).unwrap().stat_object(&hash).unwrap().is_none());
+    assert!(super::residency::Residency::open(b.repository_root()).unwrap().object(&hash, None).unwrap().is_none());
     assert_eq!(pending(&b), 0);
 }
 
@@ -135,26 +132,6 @@ fn raw_bytes(client: &super::lww_client::LwwClient) -> (u64, u64) {
     (load(&counters.request_raw_bytes), load(&counters.response_raw_bytes))
 }
 
-/// Give the synthetic edit the whole-object identity that an older writer
-/// would have saved. Its stamp, revision and previous publication stay intact.
-fn queue_whole_root(store: &mut PersistentStore, text: &str) {
-    let field = ["root", "customCSS"];
-    let key = risunest_sync_wire::unit::UnitKey::new(&field).unwrap();
-    let value = json!(text);
-    let body = risunest_sync_wire::payload_value::encode(&value).unwrap();
-    save(store, &field, value);
-    let hash = risunest_sync_wire::hash(&body);
-    store.lww_put_object(&hash, &body).unwrap();
-    let whole = UnitValue::object(RecordDescriptor::content(hash)).unwrap();
-    let identity = whole.identity().unwrap();
-    let encoded = serde_json::to_string(&whole).unwrap();
-    let db = rusqlite::Connection::open(store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
-    for table in ["lww_units", "lww_outbox"] {
-        let sql = format!("UPDATE {table} SET value=?1,identity=?2 WHERE key=?3");
-        assert_eq!(db.execute(&sql, [encoded.as_str(), identity.as_str(), key.as_str()]).unwrap(), 1);
-    }
-}
-
 /// Pushes a large root field from one store, receives it in another, then
 /// edits it and returns the raw bytes and routes of the edit's round trip.
 fn edit_round_trip(size: usize, expire_base: bool) -> ((u64, u64), Vec<&'static str>) {
@@ -164,12 +141,12 @@ fn edit_round_trip(size: usize, expire_base: bool) -> ((u64, u64), Vec<&'static 
     let ca = server.client(&a);
     let cb = server.client(&b);
     let original = random_text(size, 1);
-    queue_whole_root(&mut a, &original);
+    save(&mut a, &["root", "customCSS"], json!(original));
     drain_publications(&ca, &mut a, &[]).unwrap();
     receive_available(&cb, &mut b, &[]).unwrap();
     let mut edited = original;
     edited.insert_str(size / 2, &random_text(64 * 1024, 2));
-    queue_whole_root(&mut a, &edited);
+    save(&mut a, &["root", "customCSS"], json!(edited));
     routes.lock().unwrap().clear();
     for client in [&ca, &cb] {
         client.client.test_io.as_ref().unwrap().reset();
@@ -229,18 +206,14 @@ fn a_failed_push_keeps_its_copies_for_the_retry_and_a_finished_one_removes_them(
     let (_a, mut a) = local();
     let ca = server.client(&a);
     let value = Value::String(random_text(2 * MAX_METADATA_BYTES, 3));
-    save(&mut a, &["root", "customCSS"], value);
-    let entry = a.lww_read_outbox(0.into(), 1).unwrap().entries.remove(0);
-    let UnitValue::Object { descriptor, .. } = entry.value else { panic!("expected large unit") };
+    save(&mut a, &["root", "customCSS"], value.clone());
+    let hash = risunest_sync_wire::hash(&risunest_sync_wire::payload_value::encode(&value).unwrap());
     let request = header(&a);
     let error = ca.push(&mut a, &request, &[]).unwrap_err();
     // The server never recorded the push, so it is cancelled and fails as its reply did.
     assert_eq!((error.code.as_str(), error.status, error.retryable), ("unavailable", 503, true));
-    let copies = super::cache::Cache::open(&lane(&a, "send")).unwrap();
-    for hash in std::iter::once(&descriptor.object_hash).chain(&descriptor.dependencies) {
-        assert!(copies.stat_derived(hash).unwrap().is_some());
-    }
-    drop(copies);
+    let copies = crate::asset_repository::PayloadCas::new(&lane(&a, "send")).unwrap();
+    assert!(copies.stat_object(&hash).unwrap().is_some());
     fail_push.store(false, std::sync::atomic::Ordering::Relaxed);
     drain_publications(&ca, &mut a, &[]).unwrap();
     assert_eq!(pending(&a), 0);
@@ -374,7 +347,7 @@ fn a_structured_plugin_value_moves_with_its_parts_through_the_server() {
         texts.push(text);
     }
     drain_publications(&ca, &mut a, &[]).unwrap();
-    assert_eq!((pending(&a), server.server.library_format()), (0, super::library_format::LEVEL));
+    assert_eq!((pending(&a), server.server.library_format()), (0, 2));
     receive_available(&cb, &mut b, &[]).unwrap();
     for ((key, parts), text) in values.iter().zip(texts) {
         assert_eq!(b.device_store().unwrap().read_plugin_device_value("synthetic-owner", "json", key).unwrap(), Some(text));

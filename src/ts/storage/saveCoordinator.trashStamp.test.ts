@@ -5,9 +5,8 @@ vi.mock('@tauri-apps/api/core', async (importOriginal) => ({...await importOrigi
 import {SaveCoordinator} from './saveCoordinator'
 import {createLeaseStub,createStoreStub} from './persistentDataStore.testSupport'
 import {RevisionConflictError} from './persistentDataStore'
-import {makeDatabase,publishRootMutations} from './saveCoordinator.testSupport'
+import {makeDatabase} from './saveCoordinator.testSupport'
 import {capturePersistentRoot} from './persistentDataRuntime'
-import {projectRootSelection} from './storeSelectors'
 import {scheduleDeletedOwnerAssetCleanup} from './deletedOwnerAssetCleanup'
 import type {WorkingSetCommit} from './persistentDataStore'
 
@@ -27,20 +26,16 @@ function fixture(stamp: string | undefined, recheck=stamp, archived=false) {
     const commit=vi.fn(async(request:WorkingSetCommit)=>advance(request.expectedRevision))
     core.invoke.mockImplementation(async(command,args)=>command==='pds_asset_delete_orphaned_aliases'?advance(args.expectedRevision):{})
     const release=vi.fn(async()=>{})
-    const selections:unknown[]=[]
-    const forgetStrongBans=vi.fn()
-    const lease=(revision:number)=>createLeaseStub({revision,readRootSelection:async(selection)=>{selections.push(selection);return projectRootSelection(capturePersistentRoot(database),revision,selection)},
+    const lease=(revision:number)=>createLeaseStub({revision,readRoot:async()=>({revision,value:capturePersistentRoot(database)}),
         // The native store refuses to read the details an archive holds.
         readCharacter:async(id)=>{if(archived) throw new Error(`Character ${id} is archived`); return {revision,value:{...database.characters[0],chaId:id,trashTime:1,image:'assets/expired.png',
-            additionalAssets:[['extra','assets/extra.png','png']],
-            // Imported cards can carry malformed bias data.
-            bias:(id==='char-b' ? {} : [[null,-101],['banned text',-101],['softened',-100]]) as [string,number][]}}},
+            additionalAssets:[['extra','assets/extra.png','png']]}}},
         readCharacterSummary:async()=>({...summary,trashStampMs:recheck}),
         queryCharacters:async()=>({revision,items:[]}),release,
     })
     const store=createStoreStub({queryCharacters:async()=>({revision:native.revision,items:[summary]}),acquireRevision:async(revision)=>lease(revision),commit})
     const coordinator:SaveCoordinator=new SaveCoordinator({store,captureRoot:()=>capturePersistentRoot(database),captureCharacter:()=>null,captureSelectedCharacter:()=>null,replaceDatabase:()=>{},
-        publishCharacterMutation:(result)=>publishRootMutations(database,result.rootMutations),forgetStrongBans,
+        publishCharacterMutation:(result)=>{Object.assign(database,result.root)},
         deletedCharacterAssets:{collectConversationKeys:async()=>['assets/chat.png'],cleanup:(keys,startedAtMs)=>scheduleDeletedOwnerAssetCleanup(keys,startedAtMs,'deleted-owner-assets',()=>({
             runtime:{getStorageAuthorityEpoch:()=>coordinator.storageAuthorityEpoch,flushPendingData:(reason)=>coordinator.flushPendingData(reason),
                 runStorageOnlyMutation:(operation)=>coordinator.runStorageOnlyMutation(operation)},
@@ -48,7 +43,7 @@ function fixture(stamp: string | undefined, recheck=stamp, archived=false) {
         }))},
     })
     coordinator.initialize(1)
-    return {coordinator,commit,release,native,database,selections,forgetStrongBans}
+    return {coordinator,commit,release,native}
 }
 
 describe('native stamped trash expiry', () => {
@@ -73,10 +68,6 @@ describe('native stamped trash expiry', () => {
             {type:'set',key:'["order","characters"]',value:[]},
             {type:'set',key:'["record","loadouts","loadout"]',value:{id:'loadout',characterIds:['char-b']}},
         ]})
-        // The deletion reads the order and loadouts it edits, never the whole root.
-        expect(f.selections).toEqual([{fields:['characterOrder','loadouts']}])
-        expect(f.database).toMatchObject({characterOrder:[],loadouts:[{id:'loadout',characterIds:['char-b']}]})
-        expect(f.forgetStrongBans).toHaveBeenCalledExactlyOnceWith(['banned text'])
         // The cleanup reads the library after the delete, and an open lease would still hold its assets.
         await vi.waitFor(()=>expect(core.invoke).toHaveBeenCalledWith('pds_asset_delete_orphaned_aliases',{expectedRevision:2,owner:{
             keys:expect.arrayContaining(['assets/expired.png','assets/extra.png','assets/chat.png']),startedAtMs:expect.any(Number)}}))

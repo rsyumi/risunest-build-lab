@@ -1,7 +1,6 @@
 import type { BlobStore, BlobWriteMetadata, InlayBlobMetadata } from '../storage/blobStore'
 import type { Database, botPreset } from '../storage/database.svelte'
 import type { PersistentRevisionReader, PersistentRoot } from '../storage/persistentDataStore'
-import { readRootSelection, type ScopedRevisionReader } from '../storage/storeSelectors'
 import type {
     PinnedCharacterRecord,
     PinnedConversationRecord,
@@ -159,7 +158,7 @@ export interface PinnedBackupReferences {
 }
 
 export interface PinnedBackupReferenceAccumulator {
-    visitRoot(root: Partial<PersistentRoot>): void
+    visitRoot(root: PersistentRoot): void
     visitPreset(preset: botPreset): void
     visitCharacter(record: PinnedCharacterRecord): void
     visitConversation(record: PinnedConversationRecord): void
@@ -356,31 +355,17 @@ export function createPinnedBackupReferenceAccumulator(
     }
 }
 
-// A full scan reads the whole root, since an inlay reference can sit in any field.
 export async function scanPinnedBackupRecords(
     reader: PersistentRevisionReader,
-    mode: 'full',
-): Promise<{ skipSavingAssetsOnWebSync: boolean; accumulator: PinnedBackupReferenceAccumulator }>
-export async function scanPinnedBackupRecords(
-    reader: ScopedRevisionReader,
-    mode: 'partial',
-): Promise<{ accumulator: PinnedBackupReferenceAccumulator }>
-export async function scanPinnedBackupRecords(
-    reader: ScopedRevisionReader & Partial<Pick<PersistentRevisionReader, 'readRoot'>>,
     mode: PinnedBackupReferenceMode,
-): Promise<{ skipSavingAssetsOnWebSync?: boolean; accumulator: PinnedBackupReferenceAccumulator }> {
+): Promise<{
+    root: PersistentRoot
+    accumulator: PinnedBackupReferenceAccumulator
+}> {
     const accumulator = createPinnedBackupReferenceAccumulator(mode)
-    let skipSavingAssetsOnWebSync: boolean | undefined
-    if (mode === 'full') {
-        if (!reader.readRoot) throw new TypeError('A full backup scan reads the complete root')
-        const root = await reader.readRoot()
-        assertPinnedRevision(reader.revision, root.revision, 'Root')
-        accumulator.visitRoot(root.value)
-        skipSavingAssetsOnWebSync = !!root.value.skipSavingAssetsOnWebSync
-    } else {
-        const root = await readRootSelection(reader, { fields: ['userIcon', 'personas', 'customBackground', 'characterOrder'] })
-        accumulator.visitRoot(root.fields)
-    }
+    const root = await reader.readRoot()
+    assertPinnedRevision(reader.revision, root.revision, 'Root')
+    accumulator.visitRoot(root.value)
 
     const presets = await reader.queryPresets()
     assertPinnedRevision(reader.revision, presets.revision, 'Preset catalog')
@@ -416,7 +401,7 @@ export async function scanPinnedBackupRecords(
             accumulator.visitConversation(conversation)
         }
     }
-    return mode === 'full' ? { skipSavingAssetsOnWebSync, accumulator } : { accumulator }
+    return { root: root.value, accumulator }
 }
 
 export function readBackupAsset(

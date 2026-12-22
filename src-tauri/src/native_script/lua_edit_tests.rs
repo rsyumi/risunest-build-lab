@@ -2224,7 +2224,7 @@ fn persona_history_tracks_peer_message_fences_between_calls() {
     store.borrow_mut().commit(&crate::persistent_store::WorkingSetCommit { expected_revision: revision,
         conversations: Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange {
             character_id: "char-b".into(), conversation_id: "conv-beta".into(), start: 0, delete_count: 1,
-            messages: vec![row], conversation: None, configured_index: None, patch: None,
+            messages: vec![row], conversation: None, configured_index: None,
         }]), ..Default::default() }).unwrap();
     let current = budget();
     let second = host.call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::Listener,

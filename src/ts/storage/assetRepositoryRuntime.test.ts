@@ -58,11 +58,11 @@ describe('current asset repository dispatcher', () => {
 })
 
 describe('coordinated staged asset activation', () => {
-    function harness() {
+    function harness(options: { revisionReader?: boolean } = {}) {
         let revision = 1
         let authorityEpoch = 1
         let alias: unknown = { ...metadata, key: 'assets/item.bin', objectHash: '4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a', size: 1 }
-        let failure: 'admission' | 'fence' | 'gate' | 'revision' | null = null
+        let failure: 'admission' | 'fence' | 'gate' | 'root' | null = null
         let prepareHook: (() => Promise<void>) | null = null
         let resolvePreparationStarted!: () => void
         const preparationStarted = new Promise<void>((resolve) => {
@@ -110,13 +110,14 @@ describe('coordinated staged asset activation', () => {
         const authority = {
             rawStore: {
                 async readAssetAlias() { return alias ? { revision, value: structuredClone(alias) } : null },
-                readRevision: vi.fn(async () => {
-                    if (failure === 'revision') {
+                readRoot: vi.fn(async () => {
+                    if (failure === 'root') {
                         failure = null
-                        throw new Error('revision read failed')
+                        throw new Error('root read failed')
                     }
-                    return revision
+                    return { revision, value: {} }
                 }),
+                ...(options.revisionReader ? { readRevision: vi.fn(async () => revision) } : {}),
             },
             gate: {
                 async runKeyedWrite(_key: string, operation: () => Promise<unknown>) {
@@ -185,18 +186,19 @@ describe('coordinated staged asset activation', () => {
         expect(setup.handles[0].abort).not.toHaveBeenCalled()
     })
 
-    it('checks the revision around an activation', async () => {
-        const setup = harness()
+    it('checks the revision around an activation without reading the root where the store can', async () => {
+        const setup = harness({ revisionReader: true })
         const writer = await setup.blob.captureConditionalWrite!('assets/item.bin')
         expect(await writer!(Uint8Array.of(2), metadata, Uint8Array.of(1))).toMatchObject({ key: 'assets/item.bin' })
         expect(setup.rawStore.readRevision).toHaveBeenCalledTimes(2)
+        expect(setup.rawStore.readRoot).not.toHaveBeenCalled()
     })
 
     it.each([
         ['synchronous coordinator admission', 'admission'],
         ['destructive replacement fence', 'fence'],
         ['keyed gate admission', 'gate'],
-        ['raw revision precheck', 'revision'],
+        ['raw root precheck', 'root'],
     ] as const)('aborts exactly once after %s failure and settles the key tail', async (_name, point) => {
         const test = harness()
         test.setFailure(point)

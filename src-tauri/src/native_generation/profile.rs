@@ -1,5 +1,4 @@
 use super::{
-    aux_request::SchemaDeferral,
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     cbs::{HostCapture, PluginProvider},
     plugin_transport::{self, PluginConfig},
@@ -1144,7 +1143,7 @@ fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget
 }
 
 /// The send reads these settings after database loading applies the nullish defaults.
-pub(super) fn tool_loop_settings(raw_root: &Value) -> ToolLoopSettings {
+fn tool_loop_settings(raw_root: &Value) -> ToolLoopSettings {
     let remember = &raw_root["rememberToolUsage"];
     ToolLoopSettings { remember_tool_usage: remember.is_null() || truth(remember), simplified_tool_use: truth(&raw_root["simplifiedToolUse"]),
         request_retries: raw_root["requestRetrys"].as_f64().unwrap_or(2.0) }
@@ -1244,7 +1243,7 @@ fn anthropic_projection(source: &dyn Source, mode: &'static str, budget: &Budget
 }
 
 /// The Messages request of a call in model mode `mode`, whose `aiModel` is the model the call targets.
-pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer_schema: Option<&mut SchemaDeferral<'_>>)
+pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer_schema: Option<&mut bool>)
     -> Result<AnthropicConfig, BuildError> {
     let projected = anthropic_projection(source, mode, budget)?;
     // Only preparation can lend a prompt processor to render a dynamic auxiliary extraction key.
@@ -1255,7 +1254,7 @@ pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, 
         let units: Vec<_> = format.units().collect();
         if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
             let Some(defer) = defer_schema else { return Err(BuildError::Unsupported("jsonSchema")); };
-            defer.render(&format)?;
+            *defer = true;
             None
         } else { Some(format) }
     } else { None };

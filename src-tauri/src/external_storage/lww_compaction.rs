@@ -128,14 +128,16 @@ impl crate::local_backup::CancellationProbe for PublishedProbe<'_> {
 
 fn live_published_objects(state:&PublishedState,capture:&mut super::capture::CaptureCatalog,anchor:Option<&str>,directory:&Path,cancel:&Cancellation)
     ->Result<(BTreeSet<String>,bool)> {
-    use crate::persistent_store::external_capture::{original_unit_dependency_inventory_with_ranges,published_json_asset_roots,published_string_asset_roots,verified_string_control,BackupBodyRole};
+    use crate::persistent_store::external_capture::{original_unit_dependency_inventory_with_ranges,plugin_value_parts,published_json_asset_roots,published_string_asset_roots,verified_string_control,BackupBodyRole};
     use risunest_sync_wire::unit::UnitValue;
     let mut live=BTreeSet::new();let mut conservative=false;let mut controls=BTreeMap::new();let mut emitted=BTreeSet::new();
     let mut aliases=BTreeSet::new();let mut legacy=BTreeSet::new();let mut inlays=BTreeSet::new();
-    fn collect(roots:crate::asset_repository::migration_gc::AssetRootSet,live:&mut BTreeSet<String>,conservative:&mut bool,legacy:&mut BTreeSet<String>,inlays:&mut BTreeSet<String>) {
+    fn scan(bytes:&[u8],live:&mut BTreeSet<String>,conservative:&mut bool,legacy:&mut BTreeSet<String>,inlays:&mut BTreeSet<String>)->crate::persistent_store::StoreResult<()> {
+        let roots=published_json_asset_roots(bytes)?;
         live.extend(roots.object_hashes);live.extend(roots.manifest_hashes);
         *conservative|=roots.retain_all_objects || !roots.blockers.is_empty() || !roots.cold_keys.is_empty();
         legacy.extend(roots.legacy_asset_keys);inlays.extend(roots.inlay_ids);
+        Ok(())
     }
     state.catalog.visit_changes(&mut |change| {
         cancel.check()?;
@@ -146,9 +148,9 @@ fn live_published_objects(state:&PublishedState,capture:&mut super::capture::Cap
             let bytes=URL_SAFE_NO_PAD.decode(bytes).map_err(error)?;
             let parts=change.key.components();
             if matches!(parts[0].as_str(),"asset"|"inlay") {aliases.insert((parts[0].clone(),parts[1].clone()));}
-            collect(published_json_asset_roots(&bytes).map_err(error)?,&mut live,&mut conservative,&mut legacy,&mut inlays);
+            scan(&bytes,&mut live,&mut conservative,&mut legacy,&mut inlays).map_err(error)?;
         }
-        let plugin=change.key.components()[0]=="plugin-local";
+        let parts=plugin_value_parts(&change.key,&change.value).to_vec();
         let units=BTreeMap::from([(change.key,change.value)]);
         let mut inventory=original_unit_dependency_inventory_with_ranges(&units,&|hash|state.body_spool.control(hash),
             &|_|Ok(None),&mut |hash| {
@@ -159,14 +161,11 @@ fn live_published_objects(state:&PublishedState,capture:&mut super::capture::Cap
                 if role!=BackupBodyRole::Control {return Err(crate::persistent_store::StoreError::Validation{message:"Published control role differs".into()})}
                 emitted.insert(hash.to_owned());capture.object(hash,bytes)?;
                 if let Some(anchor)=anchor {capture.reference(anchor,hash,bytes.len() as u64)?;}Ok(())
-            },&mut |roots| {
-                collect(roots,&mut live,&mut conservative,&mut legacy,&mut inlays);
-                Ok(())
             }).map_err(error)?;
         // The parts of a structured plugin value are carried as controls, not assets.
         // A part the repository no longer holds stays out, and receivers leave its value out.
-        let parts=if plugin {std::mem::take(&mut inventory.payloads)} else {BTreeMap::new()};
-        for part in parts.into_keys() {
+        for part in parts {
+            inventory.payloads.remove(&part);
             #[cfg(test)]
             if RELEASED_PART_CARRIAGE.with(std::cell::Cell::get) {continue}
             if emitted.contains(&part) {continue}
@@ -188,7 +187,9 @@ fn live_published_objects(state:&PublishedState,capture:&mut super::capture::Cap
             if let Some(roots)=published_string_asset_roots(&mut input,&hash,size).map_err(error)? {
                 capture.object_reader(&hash,&mut input,size).map_err(error)?;
                 if let Some(anchor)=anchor {capture.reference(anchor,&hash,size).map_err(error)?;}
-                collect(roots,&mut live,&mut conservative,&mut legacy,&mut inlays);
+                live.extend(roots.object_hashes); live.extend(roots.manifest_hashes);
+                conservative|=roots.retain_all_objects || !roots.blockers.is_empty() || !roots.cold_keys.is_empty();
+                legacy.extend(roots.legacy_asset_keys); inlays.extend(roots.inlay_ids);
                 continue;
             }
         }
@@ -197,7 +198,7 @@ fn live_published_objects(state:&PublishedState,capture:&mut super::capture::Cap
             if bytes.len() as u64!=size {return Err(segment::corrupt())}
             capture.object(&hash,&bytes).map_err(error)?;
             if let Some(anchor)=anchor {capture.reference(anchor,&hash,size).map_err(error)?;}
-            collect(published_json_asset_roots(&bytes).map_err(error)?,&mut live,&mut conservative,&mut legacy,&mut inlays);
+            scan(&bytes,&mut live,&mut conservative,&mut legacy,&mut inlays).map_err(error)?;
         } else if !emitted.contains(&hash) {return Err(segment::corrupt())}
     }
     conservative|=legacy.into_iter().any(|key|!aliases.contains(&("asset".into(),key)))
@@ -754,18 +755,6 @@ mod tests {
         for (hash,body) in [(&hash,bytes.as_slice()),(&dead_hash,dead.as_slice())] {
             body_spool.push(hash,body,crate::persistent_store::external_capture::BackupBodyRole::Payload).unwrap();
         }
-        use risunest_sync_wire::value_parts::{BytesParts, MAX_PART_BYTES};
-        let asset="a".repeat(64);
-        let text=format!("{} assets/objects/aa/{} {}", "x".repeat(MAX_PART_BYTES-40), &asset[2..], "y".repeat(2*MAX_PART_BYTES));
-        let mut parts=BytesParts::default();
-        let mut save=|hash:&str,body:&[u8]|body_spool.push(hash,body,crate::persistent_store::external_capture::BackupBodyRole::Control);
-        parts.write(&serde_json::to_vec(&text).unwrap(),&mut save).unwrap();
-        let list=parts.finish(&mut save).unwrap();
-        assert_eq!(list.parts[0].byte_length.0,MAX_PART_BYTES as u64,"the asset reference must cross the cut");
-        save(&list.hash().unwrap(),&list.encode().unwrap()).unwrap();
-        catalog.merge(&crate::persistent_store::lww::Change{key:UnitKey::new(&["root","additionalPrompt"]).unwrap(),
-            stamp:Stamp{physical_ms:DecimalU64(1),logical:0,writer_id:"00000000-0000-4000-8000-000000000001".into()},
-            value:UnitValue::object(list.descriptor(&[]).unwrap().0).unwrap()}).unwrap();
         body_spool.seal().unwrap();
         let state=PublishedState{catalog,body_spool,standalone:Default::default(),standalone_roots:Default::default(),
             asset_catalogs:vec![],snapshots:vec![],segments:vec![],listed:vec![],upper:u64::MAX};
@@ -777,38 +766,22 @@ mod tests {
         let cas=crate::asset_repository::PayloadCas::new(directory.path()).unwrap();
         assert_eq!(cas.read_object(&hash).unwrap().unwrap(),bytes);
         assert!(cas.stat_object(&dead_hash).unwrap().is_none());assert!(live.contains(&hash));assert!(!live.contains(&dead_hash));
-        assert!(live.contains(&asset));
-        assert!(list.parts.iter().all(|part|!live.contains(&part.hash)));
         let reference=capture.durable_reference("synthetic",directory.path()).unwrap();
         let roots=super::super::capture::registered_capture_roots([&reference],directory.path()).unwrap();
         assert!(roots.assets.object_hashes.contains(&hash));assert!(!roots.assets.object_hashes.contains(&dead_hash));
     }
 
-    /// The longest path below `directory`, in the UTF-16 units Windows counts.
     fn deepest_path(directory:&Path)->usize {
-        let units=|path:&Path|path.to_string_lossy().encode_utf16().count();
-        let mut deepest=units(directory);
+        let mut deepest=directory.as_os_str().len();
         for entry in std::fs::read_dir(directory).unwrap() {
             let path=entry.unwrap().path();
-            deepest=deepest.max(if path.is_dir() {deepest_path(&path)} else {units(&path)});
+            deepest=deepest.max(if path.is_dir() {deepest_path(&path)} else {path.as_os_str().len()});
         }
         deepest
     }
 
     #[test]
     fn maintenance_compaction_stays_within_windows_path_limits_under_a_long_app_data_root() {
-        // macOS puts the default temporary directory under a long /var/folders path, and its /tmp is a link the provider refuses.
-        let base=if cfg!(windows) {tempfile::tempdir()} else {tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap())}.unwrap();
-        let base_length=base.path().as_os_str().len();
-        assert!(base_length<59,"temporary directory {base_length} characters long");
-        let root=base.path().join("r".repeat(66-base_length-1));
-        assert_eq!(root.as_os_str().len(),66);
-        // The longest data folder the installer accepts for a new location.
-        let longest=crate::external_storage::runtime_restore::tests::resolved_root(base.path(),96,"데이터 😀 ");
-        for root in [root,longest] {compact_twice_below(&root)}
-    }
-
-    fn compact_twice_below(root:&Path) {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             use crate::persistent_store::{WorkingSetCommit,ConversationMutation,lww::UnitMutation};
             use risunest_sync_wire::unit::UnitKey;
@@ -819,7 +792,7 @@ mod tests {
             ]),..Default::default()}).unwrap();
             let messages=(0..40).map(|index|serde_json::json!({"chatId":format!("synthetic-depth-{index}"),"data":"x".repeat(128*1024)})).collect();
             f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),conversations:Some(vec![ConversationMutation::ReplaceRange{
-                character_id:"char".into(),conversation_id:"conv".into(),start:0,delete_count:0,messages,conversation:None,patch:None,configured_index:None,
+                character_id:"char".into(),conversation_id:"conv".into(),start:0,delete_count:0,messages,conversation:None,configured_index:None,
             }]),..Default::default()}).unwrap();
             f.publish_a().await;
             let writer=f.a.lww_clock_state().unwrap().writer_id;
@@ -827,8 +800,14 @@ mod tests {
             let (_,seq,_)=parse_segment_object_id(&published.locator.object).unwrap();
             let payload=segment::open(&f.provider.contents(&published.locator.object).unwrap(),&f.sender.library,&writer,seq,&f.sender.root_key).unwrap();
             assert_eq!(payload.data_catalogs.len(),1,"the compacted segment carries a data catalog");
+            // macOS puts the default temporary directory under a long /var/folders path, and its /tmp is a link the provider refuses.
+            let base=if cfg!(windows) {tempfile::tempdir()} else {tempfile::tempdir_in(std::fs::canonicalize("/tmp").unwrap())}.unwrap();
+            let base_length=base.path().as_os_str().len();
+            assert!(base_length<59,"temporary directory {base_length} characters long");
+            let root=base.path().join("r".repeat(66-base_length-1));
+            assert_eq!(root.as_os_str().len(),66);
             let first="00000000-0000-4000-8000-000000000084";
-            let directory=maintenance_directory(root).unwrap();
+            let directory=maintenance_directory(&root).unwrap();
             let completed=f.sender.compact_published(&mut f.a,directory.path(),first,&writer,&fake::capabilities(true),&cancel,None).await.unwrap();
             let (_,checkpoint)=f.sender.checkpoint(&completed.reference.receipt,&cancel).await.unwrap();
             assert_eq!(checkpoint.covered_prefixes.get(&writer).unwrap().0,seq);
@@ -837,11 +816,11 @@ mod tests {
             ]),..Default::default()}).unwrap();
             f.publish_a().await;
             let second="00000000-0000-4000-8000-000000000083";
-            let again=maintenance_directory(root).unwrap();
+            let again=maintenance_directory(&root).unwrap();
             let completed=f.sender.compact_published(&mut f.a,again.path(),second,&writer,&fake::capabilities(true),&cancel,None).await.unwrap();
             let (_,checkpoint)=f.sender.checkpoint(&completed.reference.receipt,&cancel).await.unwrap();
             assert_eq!(checkpoint.covered_prefixes.get(&writer).unwrap().0,seq+1);
-            let deepest=deepest_path(root);
+            let deepest=deepest_path(&root);
             assert!(deepest<260,"staging path reaches {deepest} characters");
         });
     }
@@ -861,7 +840,7 @@ mod tests {
                 f.a.commit(&WorkingSetCommit{expected_revision:f.a.revision().unwrap(),conversations:Some(vec![ConversationMutation::ReplaceRange{
                     character_id:"char".into(),conversation_id:"conv".into(),start:0,delete_count:0,
                     messages:vec![serde_json::json!({"data":"synthetic retained message","chatId":"synthetic-message"})],
-                    conversation:None,patch:None,configured_index:None,
+                    conversation:None,configured_index:None,
                 }]),..Default::default()}).unwrap();
                 f.publish_a().await;
                 let input=tempfile::tempdir().unwrap();

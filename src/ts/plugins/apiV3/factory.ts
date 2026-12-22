@@ -2,12 +2,10 @@ import { recordNativeLogError } from '../../nativeLog'
 import { isTauri } from '../../platform'
 import { consoleLog, installConsoleCapture, isConsoleLogLevel } from '../../consoleLog'
 import { attachPluginReadProvenance, collectPluginReadProvenance, type PluginReadProvenance } from '../pluginReadBaselines'
-import { createPluginSnapshotPartDecoder } from '../pluginSnapshotStream'
 import { type PluginDownloadHandler } from './pluginDownload'
 import { installWebviewBridge } from '../../webviewDownload'
 import { installCanvasWebpCompatibility } from './canvasWebp'
 import { risunestStorageWriteMethods } from '../risunestHostContext'
-import { listenForUserInput } from '../pluginReloadActivity'
 
 type MsgType =
     | 'CALL_ROOT'
@@ -213,28 +211,19 @@ await (async function() {
 
     async function assembleIframeObjectStream(stream, select) {
         const result = {};
-        // Rebuilds values sent in parts; a value reaches the result only when its last part arrives.
-        const parts = (${createPluginSnapshotPartDecoder.toString()})();
-        let complete = false;
         const reader = stream.getReader();
         try {
             while (true) {
                 const next = await reader.read();
                 if (next.done) {
-                    if (parts.open) throw new Error('Incomplete iframe object stream value');
-                    if (!complete) throw new Error('Incomplete iframe object stream');
                     if (select === 'character') return result.characters[0];
                     if (select === 'conversation') return result.characters[0].chats[0];
                     return result;
                 }
                 const chunks = next.value?.type === 'batch' ? next.value.chunks : [next.value];
                 if (!Array.isArray(chunks)) throw new Error('Invalid iframe object stream batch');
-                for (const frame of chunks) {
-                    if (complete) throw new Error('Unexpected frame after iframe object stream completion');
-                    const chunk = parts.accept(frame);
-                    if (chunk === undefined) continue;
+                for (const chunk of chunks) {
                     if (chunk?.type === 'provenance') {
-                        complete = true;
                         attachReadProvenance(result, chunk.entries);
                         continue;
                     }
@@ -691,30 +680,6 @@ await (async function() {
 })();
 `;
 
-// The first script of a plugin frame, run before plugin code. It keeps one end of a channel and sends
-// the other to the host as the frame's first message, so only input this frame received reaches the host.
-function reportPluginFrameInput(listen: typeof listenForUserInput): void {
-    const channel = new MessageChannel();
-    const post = channel.port1.postMessage.bind(channel.port1);
-    const later = setTimeout;
-    const now = Date.now;
-    let timer: ReturnType<typeof setTimeout> | 0 = 0;
-    let pending: number | undefined;
-    const send = () => {
-        post(pending);
-        pending = undefined;
-        timer = later(() => {
-            timer = 0;
-            if (pending !== undefined) send();
-        }, 100);
-    };
-    listen(window, () => {
-        pending = now();
-        if (!timer) send();
-    });
-    parent.postMessage({ type: 'RISU_PLUGIN_INPUT_PORT' }, '*', [channel.port2]);
-}
-
 // risuFetch takes GlobalFetchArgs, which names its signal abortSignal.
 const requestSignalKeys = new Map([['nativeFetch', 'signal'], ['risuFetch', 'abortSignal']]);
 export const UNREAD_PLUGIN_STREAM_TIMEOUT_MS = 60_000;
@@ -782,15 +747,11 @@ export class SandboxHost {
     // it made before that have answered, the script is not finished.
     private scriptSettledListener: (() => void) | null = null;
     private scriptSettledReported = false;
-    private settledWaiters = new Set<() => void>();
     private guestReportedSettled = false;
     private pendingHostCalls = 0;
     private unloading = false;
     private invokingUnload = false;
     private activityListener: (() => void) | null = null;
-    private userInputListener: ((at: number) => void) | null = null;
-    private frameMessageSeen = false;
-    private inputPort: MessagePort | null = null;
 
     public onActivityChanged(listener: () => void) {
         this.activityListener = listener;
@@ -798,11 +759,6 @@ export class SandboxHost {
 
     public hasScriptSettled(): boolean {
         return this.scriptSettledReported;
-    }
-
-    /** Called for trusted user input inside the plugin frame. */
-    public onUserInput(listener: (at: number) => void) {
-        this.userInputListener = listener;
     }
 
     public isIdle(): boolean {
@@ -835,12 +791,6 @@ export class SandboxHost {
         this.scriptSettledListener = listener;
     }
 
-    /** Resolves once the guest script has settled and its calls have answered, or the sandbox ends. */
-    public whenScriptSettled(): Promise<void> {
-        if (this.scriptSettledReported || this.terminated) return Promise.resolve();
-        return new Promise(resolve => this.settledWaiters.add(resolve));
-    }
-
     private reportScriptSettled() {
         if (this.scriptSettledReported) return;
         if (!this.guestReportedSettled || this.pendingHostCalls > 0) return;
@@ -848,12 +798,6 @@ export class SandboxHost {
         const listener = this.scriptSettledListener;
         this.scriptSettledListener = null;
         listener?.();
-        this.releaseSettledWaiters();
-    }
-
-    private releaseSettledWaiters() {
-        for (const resolve of this.settledWaiters) resolve();
-        this.settledWaiters.clear();
     }
 
     public executeInIframe(code: string): Promise<any> {
@@ -1284,20 +1228,7 @@ export class SandboxHost {
         const messageHandler = async (event: MessageEvent) => {
             if (this.terminated || event.source !== this.iframe.contentWindow) return;
             const data = event.data as RpcMessage;
-            const firstMessage = !this.frameMessageSeen;
-            this.frameMessageSeen = true;
             if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-
-            // Only the frame's first script can send its first message, so a port sent later is the plugin's.
-            if ((data.type as string) === 'RISU_PLUGIN_INPUT_PORT') {
-                const port = event.ports[0];
-                if (!firstMessage || !port) return;
-                this.inputPort = port;
-                port.onmessage = ({ data }) => {
-                    if (!this.terminated && Number.isFinite(data)) this.userInputListener?.(data);
-                };
-                return;
-            }
 
             if (data.type === 'PLUGIN_CONSOLE') {
                 if (!Array.isArray(data.entries)) return;
@@ -1499,7 +1430,6 @@ export class SandboxHost {
       <head>
         <meta charset="UTF-8">
         <meta http-equiv="Content-Security-Policy" content="${this.csp}" id="csp-meta">
-        <script nonce="${this.nonce}">(${reportPluginFrameInput.toString()})(${listenForUserInput.toString()});</script>
       </head>
       <body>
         <style>
@@ -1600,10 +1530,6 @@ export class SandboxHost {
             window.removeEventListener('message', this.messageHandlerRef);
             this.messageHandlerRef = null;
         }
-        this.inputPort?.close();
-        this.inputPort = null;
-        this.userInputListener = null;
-        this.releaseSettledWaiters();
         if (this.iframe) {
             this.iframe.remove();
         }

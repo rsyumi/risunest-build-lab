@@ -34,7 +34,8 @@ import { reserveGeneration } from "src/ts/process/generationState";
 import { beginGenerationEndRun, type GenerationEndRun } from "src/ts/process/generationEnd";
 import { getModelInfo } from "src/ts/model/modellist";
 import type { ModelModeExtended } from "src/ts/process/request/shared";
-import { requestPluginModel } from "src/ts/process/request/request";
+import { requestChatDataMain } from "src/ts/process/request/request";
+import { holdModelCall } from "src/ts/process/generationBackground";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import { createInlayFromData } from "src/ts/process/files/inlays";
 import {
@@ -89,7 +90,6 @@ import { conversationPatchAccess } from '../conversationPatchHost';
 import { hostToolBridge, registerOwnedPluginMCP } from '../hostToolHost';
 import { additionalMessageButtons, normalizeMessageButtonRoles, type MessageButtonDef, type MessageButtonTarget } from '../messageButtons.svelte';
 import { recordPluginProvider } from '../pluginProviderOwners';
-import { recordUserInput } from '../pluginReloadActivity';
 
 /*
     V3 API for RisuAI Plugins
@@ -702,7 +702,6 @@ interface PluginPermissionContext {
     signal: AbortSignal
     epoch: number
     decisions: Map<PluginPermission, { granted: boolean; grantedAt: number }>
-    pending: Map<PluginPermission, { periodic: boolean; answer: Promise<boolean> }>
 }
 
 export async function resetAllPluginPermissions() {
@@ -720,30 +719,14 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
     if (context.signal.aborted) return false
     if (context.epoch !== permissionEpoch) {
         context.decisions.clear()
-        context.pending.clear()
         context.epoch = permissionEpoch
     }
+    const epoch = permissionEpoch
     const periodic = reconfirm === 'periodically' || periodicPermissions.has(permissionDesc)
     const cached = context.decisions.get(permissionDesc)
     if (reconfirm !== true && cached && (!cached.granted || !periodic
         || Date.now() - cached.grantedAt < permissionReconfirmInterval)) return cached.granted
 
-    // Parallel calls from one plugin share the question until the answer is recorded.
-    const pending = context.pending.get(permissionDesc)
-    if (reconfirm !== true && pending?.periodic === periodic) return pending.answer
-    const answer = resolvePluginPermission(context, permissionDesc, periodic, reconfirm === true)
-    if (reconfirm === true) return answer
-    context.pending.set(permissionDesc, { periodic, answer })
-    try {
-        return await answer
-    } finally {
-        // A reset can start a fresh question while the previous one is open.
-        if (context.pending.get(permissionDesc)?.answer === answer) context.pending.delete(permissionDesc)
-    }
-}
-
-async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission, periodic: boolean, force: boolean) {
-    const epoch = permissionEpoch
     const pluginName = context.name
     const pluginHash = await context.hash
     const permissions = getPluginPermissionStore()
@@ -751,7 +734,7 @@ async function resolvePluginPermission(context: PluginPermissionContext, permiss
         lastGrantAt: periodic ? await permissions.lastGrantAt(pluginName, permissionDesc) : 0,
         persistedGrant: await permissions.isGranted(pluginHash, permissionDesc),
     }))
-    const requiresReconfirm = force || (periodic && (!lastGrantAt
+    const requiresReconfirm = reconfirm === true || (periodic && (!lastGrantAt
         || Date.now() - lastGrantAt >= permissionReconfirmInterval))
     if (!requiresReconfirm && persistedGrant) {
         if (context.signal.aborted || epoch !== permissionEpoch) return false
@@ -834,7 +817,6 @@ const makeRisuaiAPIV3 = (
         signal: pluginLifetime.signal,
         epoch: permissionEpoch,
         decisions: new Map(),
-        pending: new Map(),
     }
     // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
     const writePermissionUntilUnload = (permissionDesc: PluginPermission) => new Promise<boolean>((resolve, reject) => {
@@ -1679,7 +1661,7 @@ const makeRisuaiAPIV3 = (
             staticModel?: string
             allowPlugins?: boolean
         }) => {
-            return requestPluginModel({
+            const arg = {
                 formated: options.messages,
                 bias: {},
                 staticModel: options.staticModel,
@@ -1692,7 +1674,17 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, pluginLifetime.signal)
+            }
+            return holdModelCall(async signal => {
+                if (isTauri) {
+                    if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused } as const
+                    const { requestNativeAux } = await import('src/ts/process/request/nativeAuxRequest')
+                    const response = await requestNativeAux(arg, options.mode, signal ?? null, 'plugin')
+                    if (response) return response
+                    if (signal?.aborted) return { type: 'fail', result: 'Aborted' } as const
+                }
+                return requestChatDataMain(arg, options.mode, signal)
+            }, pluginLifetime.signal)
         },
         sendChat: async (message: string) => {
             const authorityEpoch = getPersistentStorageAuthorityEpoch();
@@ -1900,11 +1892,6 @@ export function areV3PluginScriptsSettled(): boolean {
         && v3PluginInstances.every(({ host }) => host.hasScriptSettled());
 }
 
-/** Resolves once every running plugin's top level script has settled, so its providers and hooks are registered. */
-export async function waitForV3PluginStartup(): Promise<void> {
-    await Promise.all(v3PluginInstances.map(({ host }) => host.whenScriptSettled?.()));
-}
-
 export function prepareV3PluginsForReload(interrupt = false): boolean {
     if (!(interrupt ? canInterruptV3Plugins() : areV3PluginsIdle())) return false;
     for (const { host } of v3PluginInstances) host.beginUnload?.();
@@ -1987,7 +1974,6 @@ export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolea
         reportError: error => alertError(String(error)),
     }) : undefined);
     host.onActivityChanged?.(notifyPluginActivity);
-    host.onUserInput?.(recordUserInput);
     v3PluginInstances.push({
         name: plugin.name,
         host

@@ -892,7 +892,8 @@ fn network_file_system(magic: u32) -> bool {
     )
 }
 
-/// The main window when startup must configure its WebView before creation.
+/// The main window when startup must build it itself: with the WebView data
+/// directory where the platform takes one, or with a named WebKit data store.
 pub(crate) struct MainWindow {
     pub config: tauri::utils::config::WindowConfig,
     pub data_directory: Option<PathBuf>,
@@ -900,15 +901,15 @@ pub(crate) struct MainWindow {
     pub data_store: Option<[u8; 16]>,
 }
 
-#[cfg(any(desktop, target_os = "ios"))]
+#[cfg(desktop)]
 pub(crate) fn take_main_window(
     context: &mut tauri::Context<tauri::Wry>,
-    data_directory: Option<PathBuf>,
+    paths: &AppPaths,
     data_store: Option<[u8; 16]>,
 ) -> std::io::Result<Option<MainWindow>> {
     // Otherwise the configuration builds it, as it does for the default
     // profile on macOS.
-    if cfg!(desktop) && data_directory.is_none() && data_store.is_none() {
+    if paths.webview.is_none() && data_store.is_none() {
         return Ok(None);
     }
     let index = context
@@ -921,7 +922,7 @@ pub(crate) fn take_main_window(
             std::io::Error::new(std::io::ErrorKind::InvalidData, "main window missing")
         })?;
     let config = context.config_mut().app.windows.remove(index);
-    Ok(Some(MainWindow { config, data_directory, data_store }))
+    Ok(Some(MainWindow { config, data_directory: paths.webview.clone(), data_store }))
 }
 
 #[cfg(any(mobile, test))]

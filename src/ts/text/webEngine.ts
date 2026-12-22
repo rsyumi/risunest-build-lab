@@ -1,0 +1,47 @@
+import { loadLoreBookV3PromptFromCompatibilitySnapshot } from '../process/lorebook.svelte'
+import { processScriptFull } from '../process/scripts'
+import { getChatVar } from '../parser/chatVar.svelte'
+import { postTranslationParse, renderMarkdownText, risuChatParser } from '../parser/parser.svelte'
+import { recordChatVariableReads } from '../process/scriptVariableReads'
+import type {
+    EditProcessInput, EditProcessResult, EvaluatedText, LoreActivation, TextInput, TextOptions, TextTarget,
+} from './textService'
+
+/** The text service of the web build, on the TypeScript engine. No other module of this folder imports that engine. */
+
+export function evaluateTexts(texts: TextInput[], { database, currentTime }: TextTarget, options: TextOptions): EvaluatedText[] {
+    const written = new Map<string, string>()
+    return texts.map(({ text, index, conditions, charaName, reads, web, ...input }) => {
+        const writes: EvaluatedText['writes'] = []
+        return {
+            text: recordChatVariableReads(reads, () => risuChatParser(text, {
+                db: database, chatID: index, chara: charaName, cbsConditions: conditions, currentTime,
+                getChatVar: (key) => written.get(key) ?? getChatVar(key, database),
+                setChatVar: (key, value) => {
+                    written.set(key, value)
+                    writes.push([key, value])
+                },
+                ...options, ...input, ...web,
+            })),
+            writes,
+        }
+    })
+}
+
+export async function runEditProcess({ text, index, conditions }: EditProcessInput, { database, characterId }: TextTarget): Promise<EditProcessResult> {
+    const character = database.characters.find((candidate) => candidate.chaId === characterId)
+    const result = await processScriptFull(character, text, 'editprocess', index, conditions)
+    return { text: result.data, edits: [], emotions: [] }
+}
+
+export function activateLore(): Promise<LoreActivation> {
+    return loadLoreBookV3PromptFromCompatibilitySnapshot()
+}
+
+export function renderMarkdownTexts(texts: string[]): string[] {
+    return texts.map(renderMarkdownText)
+}
+
+export function renderPostTranslation(text: string): Promise<string> {
+    return postTranslationParse(text)
+}

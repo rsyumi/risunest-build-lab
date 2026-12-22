@@ -109,8 +109,7 @@ export async function installPickerContracts(generalOnly = false) {
       requestId,
     });
     if (result.bytes !== 6) throw new Error("Incorrect publication length");
-    const receipt = await getIOSPublication(requestId);
-    if (!receipt || !("bytes" in receipt) || receipt.bytes !== 6)
+    if ((await getIOSPublication(requestId))?.bytes !== 6)
       throw new Error("Missing durable publication receipt");
     return "exported";
   });

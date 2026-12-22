@@ -18,8 +18,6 @@ import {
     deferred,
     makeDatabase,
     makeStore,
-    publishRootMutations,
-    recordedDiagnostics,
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
 
@@ -413,13 +411,11 @@ describe('SaveCoordinator', () => {
         ]
         const commit = vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 }))
         const store = makeStore(commit)
-        const { diagnostics, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            diagnostics,
         })
         coordinator.initialize(2)
 
@@ -456,20 +452,6 @@ describe('SaveCoordinator', () => {
         const combined = committedChanges(commit.mock.calls[2][0])
         expect(combined).toMatchObject({ expectedRevision: 4, replaceCharacter: { name: 'Combined character' } })
         expect(combined.rootChanges).toEqual({ username: 'Combined root' })
-
-        database.username = 'With module'
-        database.modules = [{ id: 'module-a', name: 'Module', description: '' }] as Database['modules']
-        coordinator.markPersistentDataDirty(1)
-        await coordinator.flushPendingData('module')
-        database.personas = [{ id: 'persona-a', name: 'Persona' }] as Database['personas']
-        coordinator.markPersistentDataDirty(1)
-        await coordinator.flushPendingData('persona')
-        // Background saves report by the root-level units they write; a character-only save reports none.
-        const save = (operation: string, expected: number) => ['write-entry', 'write-outcome', 'settled']
-            .map((phase, index) => ({ operation, phase, revision: index ? expected + 1 : expected }))
-        await vi.waitFor(() => expect(phases()).toEqual([
-            ...save('settings-save', 2), ...save('settings-save', 4), ...save('module-save', 5), ...save('persona-save', 6),
-        ]))
     })
 
     function makeChattyDatabase() {
@@ -534,6 +516,7 @@ describe('SaveCoordinator', () => {
                 start: 0,
                 deleteCount: 1,
                 messages: [{ role: 'user', data: 'session edit' }],
+                conversation: { id: 'two', name: 'Two', localLore: [], note: '' },
             },
             {
                 type: 'replace-range',
@@ -542,6 +525,7 @@ describe('SaveCoordinator', () => {
                 start: 2,
                 deleteCount: 0,
                 messages: [{ role: 'char', data: 'session append' }],
+                conversation: { id: 'two', name: 'Two', localLore: [], note: '' },
             },
         ])
         expect(onPersisted).toHaveBeenCalledOnce()
@@ -616,6 +600,9 @@ describe('SaveCoordinator', () => {
                     start: 0,
                     deleteCount: 1,
                     messages: [{ role: 'user', data: 'parsed first' }],
+                    conversation: expect.objectContaining({
+                        scriptstate: { '$counter': '2' },
+                    }),
                 },
                 {
                     type: 'replace-range',
@@ -624,7 +611,9 @@ describe('SaveCoordinator', () => {
                     start: 1,
                     deleteCount: 1,
                     messages: [{ role: 'char', data: 'parsed second' }],
-                    patch: { scriptstate: { set: [['$counter', '2']], delete: [] } },
+                    conversation: expect.objectContaining({
+                        scriptstate: { '$counter': '2' },
+                    }),
                 },
             ],
         })
@@ -672,6 +661,7 @@ describe('SaveCoordinator', () => {
             start: 0,
             deleteCount: 1,
             messages: [{ role: 'user', data: 'hello two' }],
+            conversation: { id: 'two', name: 'Two', localLore: [], note: '' },
         }])
         expect(session.persistedVersion).toBe(1)
         expect(session.storeRevision).toBe(3)
@@ -1531,8 +1521,12 @@ describe('SaveCoordinator', () => {
             conversationId: 'two',
             ...expected,
         })
-        const name = database.characters[0].chats[1].name
-        expect(mutation.patch).toEqual(name === 'Two' ? undefined : { set: [['name', name]], delete: [] })
+        expect(mutation.conversation).toEqual({
+            id: 'two',
+            name: database.characters[0].chats[1].name,
+            localLore: [],
+            note: '',
+        })
     })
 
     it('preserves a shared suffix around a middle message edit', async () => {
@@ -1587,6 +1581,7 @@ describe('SaveCoordinator', () => {
                 start: 2,
                 deleteCount: 0,
                 messages: [{ role: 'user', data: 'follow-up' }],
+                conversation: { id: 'two', name: 'Two', localLore: [], note: '' },
             },
         ])
         expect(coordinator.revision).toBe(3)
@@ -2002,7 +1997,7 @@ describe('SaveCoordinator', () => {
             replaceDatabase: replacement => Object.assign(database, replacement),
             publishCharacterMutation: state => {
                 database.characters = database.characters.filter(character => character.chaId !== state.characterId)
-                publishRootMutations(database, state.rootMutations)
+                Object.assign(database, state.root)
             },
         })
         coordinator.initialize(storage.revision)
@@ -2110,7 +2105,7 @@ describe('SaveCoordinator', () => {
         else await flushed
 
         expect(commit.mock.calls[0][0]).toMatchObject({ conversations: [expect.objectContaining({
-            type: 'replace-range', characterId: 'char-a', conversationId: 'one', patch: { set: [['name', 'Renamed']], delete: [] },
+            type: 'replace-range', characterId: 'char-a', conversationId: 'one', conversation: expect.objectContaining({ name: 'Renamed' }),
         })] })
         expect(commit).toHaveBeenCalledTimes(commits)
         expect(readWorkingSetChangePage).toHaveBeenCalledWith(2, null, expect.any(Number))
@@ -3228,6 +3223,12 @@ describe('SaveCoordinator', () => {
                             data: 'After message edit',
                         },
                     ],
+                    conversation: {
+                        id: 'chat-a',
+                        name: 'Selected chat',
+                        note: '',
+                        localLore: [],
+                    },
                 },
             ],
         })

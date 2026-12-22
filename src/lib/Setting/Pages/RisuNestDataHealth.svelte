@@ -38,7 +38,6 @@
     import { createDataHealthModel } from 'src/ts/storage/dataHealthModel'
     import { formatRisuNestStorageBytes } from 'src/ts/storage/risuNestStorageDashboard'
     import { downloadFile } from 'src/ts/globalApi.svelte'
-    import { storeUpgradePendingCode } from 'src/ts/bootFailureClassification'
 
     interface Props {
         /** Scrolls to the unused image cleanup, which is the only place files are deleted. */
@@ -343,7 +342,7 @@
             void refreshNames(next.result?.items ?? [])
         }
     })
-    let preparation = $state<'pending' | 'ready' | 'failed' | 'upgrade-pending'>('pending')
+    let preparation = $state<'pending' | 'ready' | 'failed'>('pending')
     async function initialize(): Promise<void> {
         preparation = 'pending'
         try {
@@ -351,10 +350,7 @@
             preparation = 'ready'
             await model.load()
             await model.loadRepairs()
-        } catch (error) {
-            const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
-            preparation = code === storeUpgradePendingCode ? 'upgrade-pending' : 'failed'
-        }
+        } catch { preparation = 'failed' }
     }
     const failureMessages = {
         discard: strings.discardIntentFailed,
@@ -377,11 +373,7 @@
 >
     <div data-data-health-summary class="px-4 py-3">
         <div role="status" aria-live="polite">
-            {#if preparation === 'upgrade-pending'}
-                <p class="text-[15px]">{strings.upgradePending}</p>
-            {:else}
-                <p class="text-sm text-subtext">{summaryLines.join(' · ')}</p>
-            {/if}
+            <p class="text-sm text-subtext">{summaryLines.join(' · ')}</p>
             {#if view.result}
                 {#if view.result.items.length === 0}
                     <p class="mt-1 text-[15px]">{strings.healthy}</p>
@@ -429,27 +421,25 @@
         {/if}
     </div>
 
-    {#if preparation !== 'upgrade-pending'}
-        <SettingRow data-data-health-actions label={strings.quickScan} help={strings.quickScanHelp}>
-            <SettingButton
-                variant="secondary"
-                busy={view.running === 'quick'}
-                disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading}
-                onclick={() => run(() => model.quickScan())}
-            >{strings.quickScan}</SettingButton>
-        </SettingRow>
-        <SettingRow data-data-health-deep label={strings.deepScan} help={strings.deepScanHelp}>
-            <!-- Stopping a running check is offered once, beside the progress bar above. -->
-            {#if view.resumable}
-                <SettingButton variant="secondary" disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading} onclick={() => run(() => model.deepScan(true))}>{strings.resume}</SettingButton>
-            {/if}
-            <SettingButton
-                busy={view.running === 'deep'}
-                disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading}
-                onclick={() => run(() => model.deepScan(false))}
-            >{view.resumable ? strings.restart : strings.deepScan}</SettingButton>
-        </SettingRow>
-    {/if}
+    <SettingRow data-data-health-actions label={strings.quickScan} help={strings.quickScanHelp}>
+        <SettingButton
+            variant="secondary"
+            busy={view.running === 'quick'}
+            disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading}
+            onclick={() => run(() => model.quickScan())}
+        >{strings.quickScan}</SettingButton>
+    </SettingRow>
+    <SettingRow data-data-health-deep label={strings.deepScan} help={strings.deepScanHelp}>
+        <!-- Stopping a running check is offered once, beside the progress bar above. -->
+        {#if view.resumable}
+            <SettingButton variant="secondary" disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading} onclick={() => run(() => model.deepScan(true))}>{strings.resume}</SettingButton>
+        {/if}
+        <SettingButton
+            busy={view.running === 'deep'}
+            disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading}
+            onclick={() => run(() => model.deepScan(false))}
+        >{view.resumable ? strings.restart : strings.deepScan}</SettingButton>
+    </SettingRow>
 
     {#each view.groups as group (group.severity + group.code)}
         <details data-data-health-group class="group">
