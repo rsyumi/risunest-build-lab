@@ -13,7 +13,6 @@ use crate::native_log::{logged_without_detail, CommandFailure};
 use crate::persistent_store::StoreError;
 use crate::render_display::WireText;
 use crate::render_display_cbs::{DisplayReadError, DisplayZone};
-use records::TextTarget;
 use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::StageError;
@@ -42,7 +41,7 @@ fn limits() -> Limits {
 }
 
 /// The WebView state an evaluation reads outside the stored records.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextHost {
     viewport_width: u32,
@@ -88,7 +87,7 @@ impl From<DisplayReadError> for TextFailure {
             DisplayReadError::Stage(StageError::Unsupported(name)) => ("unsupported", Some(name.into_owned())),
             DisplayReadError::Stage(StageError::Limit(name)) => ("limit", Some(name.into_owned())),
             DisplayReadError::Stage(StageError::Invalid(name)) => ("failed", Some(name.into_owned())),
-            DisplayReadError::Stage(StageError::Cancelled | StageError::Host(_)) => ("failed", None),
+            DisplayReadError::Stage(_) => ("failed", None),
         };
         Self { code, name }
     }

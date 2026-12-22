@@ -2089,6 +2089,18 @@
       "sha256": "799406edc5a6bfb000f0ffb49f57a4e4126686f96438cac3368190b0c5014650"
     },
     {
+      "path": "benchmarks/rust-core-oracles/text-service.cases.mjs",
+      "mode": "100644",
+      "bytes": 14459,
+      "sha256": "44431908e86ea66cf3af3143d29d899bbbe8adac3e8c0eb76fbdc81c78be89a7"
+    },
+    {
+      "path": "benchmarks/rust-core-oracles/text-service.oracle.test.ts",
+      "mode": "100644",
+      "bytes": 10886,
+      "sha256": "bcd8ff03a68bee58640765955749a8477842e0149048d88275c1276851df524b"
+    },
+    {
       "path": "benchmarks/rust-core-oracles/tokenizer.cases.mjs",
       "mode": "100644",
       "bytes": 39693,
@@ -16203,8 +16215,8 @@
     {
       "path": "src-tauri/src/text_service/mod.rs",
       "mode": "100644",
-      "bytes": 6834,
-      "sha256": "951c31366bd7747794da3801a69b2d75cf6e013e9909c7f13b6854d2fea9352e"
+      "bytes": 6760,
+      "sha256": "b6c484e77965473ab62efb7c861236c930afb23e7632031dd61a7d3e1d0e8b17"
     },
     {
       "path": "src-tauri/src/text_service/records.rs",
@@ -30809,6 +30821,12 @@
       "mode": "100644",
       "bytes": 79210,
       "sha256": "0a80265f09bb4e846cb6ef1e1965b7539074a68bb50c03b2c9bd0c80c9334fa5"
+    },
+    {
+      "path": "tests/fixtures/rust-core/text/service.cases.json",
+      "mode": "100644",
+      "bytes": 36494,
+      "sha256": "8e62b8e661a1df02cdc0a7085ad457b3a3d8741f3ee14049443a9371003be216"
     },
     {
       "path": "tests/fixtures/rust-core/tokenizer/accounting.cases.json",
