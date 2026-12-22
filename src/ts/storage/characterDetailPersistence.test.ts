@@ -203,6 +203,34 @@ it('shows the committed field while keeping an edit of another field made during
     expect(coordinator.hasPendingPersistenceWork).toBe(false)
 })
 
+type EmotionList = [string, string][]
+
+it.each<[string, (live: EmotionList) => void, (stored: EmotionList) => void, string[]]>([
+    ['an append beside a removed entry', live => { live.splice(0, 1) }, stored => { stored.push(['d', 'd.png']) }, ['b', 'c', 'd']],
+    ['a removal beside a renamed entry', live => { live[2][0] = 'renamed' }, stored => { stored.splice(0, 1) }, ['b', 'renamed']],
+    ['only the rename of an entry replaced meanwhile', live => { live[0][0] = 'renamed' }, stored => { stored[0][0] = 'replaced' }, ['renamed', 'b', 'c']],
+    ['only the shorter list when a later entry is removed', live => { live.splice(0, 1) }, stored => { stored.splice(2, 1) }, ['b', 'c']],
+])('keeps %s when a list is edited in memory while the commit waits', async (_name, editLive, editStored, names) => {
+    const { coordinator, holdNextCommit, selected, stored } = makeCompleteSelection()
+    await coordinator.mutateCharacterDetailFields('char-a', 'emotions', ({ character }) => {
+        character.emotionImages = [['a', 'a.png'], ['b', 'b.png'], ['c', 'c.png']]
+    }, () => selected)
+    const hold = holdNextCommit()
+    const mutation = coordinator.mutateCharacterDetailFields('char-a', 'edit-emotions', ({ character }) => {
+        editStored(character.emotionImages)
+    }, () => selected)
+    await hold.entered
+    editLive(selected.emotionImages)
+    coordinator.markPersistentDataDirty(1)
+    hold.release()
+    expect(await mutation).toBe(true)
+    expect(selected.emotionImages.map(([name]) => name)).toEqual(names)
+
+    await coordinator.flushPendingData('store-merged-list')
+    expect(stored()?.emotionImages).toEqual(selected.emotionImages)
+    expect(coordinator.hasPendingPersistenceWork).toBe(false)
+})
+
 it('commits and changes nothing when the stored record already holds the change', async () => {
     const { coordinator, commit, selected } = makeCompleteSelection()
     const before = structuredClone(selected)

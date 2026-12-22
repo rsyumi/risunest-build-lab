@@ -28,11 +28,13 @@ vi.mock('src/lib/UI/ToggleDefinitionEditor.svelte', () => ({
 }))
 vi.mock('src/lib/Gallery/AssetGallery.svelte', () => ({ default: () => {} }))
 vi.mock('src/ts/process/lorebook.svelte', () => ({}))
-vi.mock('src/ts/globalApi.svelte', () => ({}))
+vi.mock('src/ts/globalApi.svelte', () => ({ saveAsset: async () => 'assets/imported.css' }))
 vi.mock('src/ts/process/scripts', () => ({ importRegex: vi.fn() }))
-vi.mock('src/ts/util', () => ({}))
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
-const core = vi.hoisted(() => ({ invoke: vi.fn(async () => ({})) }))
+vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => DBState.db }))
+const core = vi.hoisted(() => ({ invoke: vi.fn(async () => ({})), native: false }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({
+    runtime: core.native ? 'tauri' : 'web', os: 'windows',
+})))
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({ ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: core.invoke }))
 const runtime = vi.hoisted(() => ({ flushPendingData: vi.fn(async (_reason: string) => {}) }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => {
@@ -42,6 +44,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => {
 
 let instance: ReturnType<typeof mount>
 beforeEach(() => {
+    core.native = true
     DBState.db = { modules: [], enabledModules: [] } as any
     vi.clearAllMocks()
 })
@@ -108,6 +111,26 @@ it('closes an editor when its module is removed instead of recreating it', async
     await tick()
     expect(document.querySelector('h2')?.textContent).toBe(languageEnglish.modules)
     expect(DBState.db.modules.map(module => module.id)).toEqual(['First', 'Third'])
+})
+
+it('keeps imported assets on the original module after publication', async () => {
+    core.native = false
+    await editSecondModule()
+    const assetsTab = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === languageEnglish.additionalAssets)!
+    assetsTab.click()
+    await tick()
+    document.querySelector<HTMLButtonElement>('table th button')!.click()
+    await vi.waitFor(() => expect(document.querySelector('input[type=file]')).toBeTruthy())
+    const picker = document.querySelector<HTMLInputElement>('input[type=file]')!
+    const concurrent: [string, string, string] = ['Existing', 'assets/existing.css', 'css']
+    const [first, second, third] = DBState.db.modules
+    DBState.db.modules = [{ ...second, assets: [concurrent] }, third, first]
+    await tick()
+    Object.defineProperty(picker, 'files', { value: [new File(['body {}'], 'Theme.CSS')] })
+    picker.dispatchEvent(new Event('change'))
+    await vi.waitFor(() => expect(DBState.db.modules.map(module => module.assets)).toEqual([
+        [concurrent, ['Theme.CSS', 'assets/imported.css', 'css']], undefined, undefined,
+    ]))
 })
 
 it('keeps concurrent regex edits when an import finishes after publication', async () => {
