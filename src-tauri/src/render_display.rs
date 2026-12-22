@@ -16,6 +16,7 @@ use crate::render_display_cbs::history::{Conversations, CurrentHistory, StoreAcc
 use crate::render_display_cbs::{DisplayHost, DisplayPrepared, DisplayReadError, DisplayRecords};
 use crate::render_display_context::{DisplayAssets, DisplayAssetSettings, DisplayContext, DisplayRow, StyleTarget};
 use crate::render_display_regex::{prepare_display, DisplayListeners, DisplayPass, DisplayScriptHost, WireReads, WireScriptReply, WireScriptStep};
+use crate::text_service::display::TextPasses;
 use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::stage::{HostRequest, StageError, Step};
 use risunest_ir::Text;
@@ -633,6 +634,8 @@ struct Shared {
     sessions: Mutex<Sessions>,
     conversations: Conversations,
     lua: Arc<DisplayLua>,
+    /// The script passes over a text of a message that wait for the page.
+    texts: Mutex<TextPasses>,
 }
 
 /// The open display render sessions of the main page.
@@ -667,7 +670,7 @@ impl RenderDisplaySessions {
 
     fn new(session: usize, total: usize, deadlines: Deadlines) -> Self {
         Self(Arc::new(Shared { caps: Caps { session, total }, sessions: Mutex::default(), conversations: Conversations::default(),
-            lua: Arc::new(DisplayLua::new(deadlines)) }))
+            lua: Arc::new(DisplayLua::new(deadlines)), texts: Mutex::default() }))
     }
 
     fn lock(&self) -> MutexGuard<'_, Sessions> {
@@ -686,9 +689,12 @@ impl RenderDisplaySessions {
             cancel.store(true, Ordering::Relaxed);
         }
         drop(sessions);
+        std::mem::take(&mut *self.texts()).cancel();
         self.0.conversations.reset();
         self.0.lua.reset();
     }
+
+    pub(crate) fn texts(&self) -> MutexGuard<'_, TextPasses> { self.0.texts.lock().unwrap_or_else(PoisonError::into_inner) }
 
     fn epoch(&self) -> u32 { self.lock().epoch }
 
@@ -726,8 +732,13 @@ impl RenderDisplaySessions {
         self.start_with(request, |context, budget| context.read(store, budget))
     }
 
-    fn load(&self, context: &DisplayContext, store: &StoreAccess, budget: &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
+    pub(crate) fn load(&self, context: &DisplayContext, store: &StoreAccess, budget: &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
         context.load(store, &self.0.conversations, budget)
+    }
+
+    /// Where the listeners of a row run, `None` when the page runs them.
+    pub(crate) fn listeners(&self, context: &DisplayContext, requested: Option<f64>, cancel: Arc<AtomicBool>) -> Option<DisplayListeners> {
+        Some(DisplayListeners { engine: self.0.lua.clone(), row: context.listener_row()?, requested: requested.unwrap_or_else(now), cancel })
     }
 
     fn prepare_with(&self, request: RenderDisplayPrepareRequest,
@@ -911,7 +922,7 @@ pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u
     state.epoch()
 }
 
-fn store_access(app: tauri::AppHandle) -> StoreAccess {
+pub(crate) fn store_access(app: tauri::AppHandle) -> StoreAccess {
     Arc::new(move |read| with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(read(store)))?)
 }
 

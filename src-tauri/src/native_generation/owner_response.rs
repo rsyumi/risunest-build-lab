@@ -34,6 +34,7 @@ struct FirstChoice<'a> {
     save: &'a mut dyn FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
     stored: bool,
     inlays: &'a RefCell<Vec<String>>,
+    progress: &'a RefCell<Option<ReplyProgress>>,
 }
 
 struct OutputWait<'a> {
@@ -157,12 +158,25 @@ async fn automatic_continue_counts_with_the_base_plugin_even_when_ollama_answers
     let budget = Budget::new(prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
     let reply = Value::Text(Text::from_str("Several words in this reply.", &budget).unwrap());
     let cancel = Cancellation::new();
-    let Ok(output) = response.apply(current, 1, &reply, &budget, &cancel, 4096, None, &RefCell::default(),
+    let Ok(output) = response.apply(current, 1, &reply, &budget, &cancel, 4096, None, &RefCell::default(), &RefCell::default(),
         |_, _| panic!("no listener"), |_, _, _| panic!("no checkpoint"))
         else { panic!("buffered reply failed"); };
     assert!(output.failure.is_none());
     let follow_up = super::output_count::send(output.count.unwrap(), super::owner::OwnerLimits::production().transport, &cancel).await.unwrap();
     assert_eq!(follow_up, Some(FollowUp::Continue { used_continue_tokens: 1, unfinished: false }));
+}
+
+/// A buffered reply as far as its scripts got, for a write that a receive refuses. Only this run holds it.
+pub(super) struct ReplyProgress { pub(super) text: String, pub(super) variants: Vec<String> }
+
+impl ReplyProgress {
+    fn read(stage: &ResponseStage, input: Option<&Text>, limits: Limits, max_bytes: usize) -> Option<Self> {
+        // Neither the send's spent budget nor its Stop may cost it the reply.
+        let budget = Budget::new(limits, Arc::default()).ok()?;
+        let (text, variants) = stage.buffered_progress(input, &budget).ok()??;
+        let saved = |text: &Text| bounded_text(text, &budget, max_bytes, "output").ok();
+        Some(Self { text: saved(&text)?, variants: variants.iter().map(saved).collect::<Option<_>>()? })
+    }
 }
 
 pub(super) enum Refusal {
@@ -336,7 +350,7 @@ impl Response {
 
     pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
-        mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
+        progress: &RefCell<Option<ReplyProgress>>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot);
         let fallback = |failure| raw_fallback(&snapshot, value, failure, budget, cancel, max_bytes);
@@ -350,7 +364,7 @@ impl Response {
             Err(error) => return fallback(failed(error)?),
         };
         let reply = Reply::Success(reply.copy(budget).map_err(|error| compat(error, "output"))?);
-        let mut first = FirstChoice { save: &mut save_first, stored: false, inlays };
+        let mut first = FirstChoice { save: &mut save_first, stored: false, inlays, progress };
         match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes,
             Some((port, cancel)), &mut None, Some(&mut commit_listener), &mut first, Some(value)) {
             Err(Refusal::Failed(failure)) if !first.stored => fallback(failure),
@@ -362,7 +376,7 @@ impl Response {
     /// response variant. TS neither escapes it nor runs the after-request replacers on it.
     pub(super) fn apply_multiline(&self, mut snapshot: PreparationSnapshot, message_time: u64, role: MessageRole, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
-        mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
+        progress: &RefCell<Option<ReplyProgress>>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot);
         let mut outputs = Vec::new();
@@ -381,7 +395,7 @@ impl Response {
             Ok(evaluation) => evaluation,
             Err(error) => return fallback(failed(error)?),
         };
-        let mut checkpoint = FirstChoice { save: &mut save_first, stored: false, inlays };
+        let mut checkpoint = FirstChoice { save: &mut save_first, stored: false, inlays, progress };
         match self.run(&snapshot, evaluation, message_time, Reply::Multiline(outputs), None, budget, max_bytes,
             Some((port, cancel)), &mut None, Some(&mut commit_listener), &mut checkpoint, first.as_ref()) {
             // A later failure must not replace a processed, durable choice with its raw input.
@@ -561,7 +575,7 @@ impl Response {
             .and_then(|row| row["data"].as_str())).unwrap_or_default();
         let stream = StreamPass { previous, replay, latest, terminal_repeat };
         self.run(&snapshot, evaluation, message_time, reply, Some(stream), budget, max_bytes, Some((port, cancel)), shown,
-            Some(&mut commit_listener), &mut FirstChoice { save: &mut save_first, stored: false, inlays }, None)
+            Some(&mut commit_listener), &mut FirstChoice { save: &mut save_first, stored: false, inlays, progress: &RefCell::default() }, None)
     }
 
     /// `hosts` carries the output scripts' page and cancellation, even without a plugin. A streamed run that fails at
@@ -687,6 +701,13 @@ impl Response {
             let edit_output = matches!(&request,
                 HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. }
                 | HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), .. });
+            if stream.is_none() {
+                let input = match &request {
+                    HostRequest::Lua { payload: Value::Text(input), .. } | HostRequest::PluginHook { payload: Value::Text(input), .. } => Some(input),
+                    _ => None,
+                };
+                first.progress.replace(ReplyProgress::read(&stage, input, *budget.limits(), max_bytes));
+            }
             // Publish the completed batch before another listener sees the first reply or the page reads the chat.
             if let Some(commit) = commit_listener.as_deref_mut().filter(|_| edit_output) {
                 let pending = stage.pending_effects();
@@ -978,6 +999,7 @@ impl Response {
         let mut effects = writes.finish(snapshot, &effects)?;
         // A remote token count can still wait after the last image has been inserted.
         if inline_choice.is_some() && count.is_some() {
+            if stream.is_none() { first.progress.replace(Some(ReplyProgress { text: text.clone(), variants: variants.clone() })); }
             first.checkpoint(&text, &effects, variants.clone())?;
             effects = PreparedVariablePlan::default();
             if let Some(pass) = &stream {

@@ -1142,7 +1142,7 @@ fn only_output_get_tokens_needs_the_refreshed_tokenizer() {
         let cancel = Cancellation::new();
         let budget = Budget::new(PREPARATION_LIMITS, cancel.flag()).unwrap();
         let reply = Ir::Text(Text::from_str("Reply", &budget).unwrap());
-        let Ok(result) = with_generation_assets(|_| None, || response.apply(current, 0, &reply, &budget, &cancel, 1024, None, &Default::default(),
+        let Ok(result) = with_generation_assets(|_| None, || response.apply(current, 0, &reply, &budget, &cancel, 1024, None, &Default::default(), &Default::default(),
             |_, _| unreachable!("no later listener or plugin"), |_, _, _| unreachable!("no output trigger")))
             else { panic!("no response for {body}") };
         assert_eq!(result.failure, failure, "{model}/{provider}: {body}");
