@@ -20193,8 +20193,8 @@
     {
       "path": "src/ts/characters.ts",
       "mode": "100644",
-      "bytes": 59985,
-      "sha256": "ef9908362b348e5fb909eca2c7df68cd0f552cbac93699b9448afed339b20e91"
+      "bytes": 59892,
+      "sha256": "91c23ad6af2703992bd1ba98dacce6c2c660de4c916ce68ddfa10773beb31a34"
     },
     {
       "path": "src/ts/chatBindings.svelte.ts",
@@ -22647,8 +22647,8 @@
     {
       "path": "src/ts/plugins/risunestCharacterAccess.ts",
       "mode": "100644",
-      "bytes": 8163,
-      "sha256": "ec6829b9ccb6790caa9793f5b893af57d1fe41d98cb14f9eaffaa8c9ee616b5d"
+      "bytes": 8047,
+      "sha256": "54beb4aeccc9c1c9630d0770461982c0dd0cd688cf781bc13714e2a827f05994"
     },
     {
       "path": "src/ts/plugins/risunestCharacterOrderAccess.ts",
@@ -25341,8 +25341,8 @@
     {
       "path": "src/ts/storage/characterTtsConfig.ts",
       "mode": "100644",
-      "bytes": 2113,
-      "sha256": "822326c42e82c007d137c505bd6c3a7bcd0f6f9aa07c442e8bf636eb74d6fbdd"
+      "bytes": 1955,
+      "sha256": "a3334256c2e6fbced414eaeabba89491f717ee63d90301b64afe11c215ddb6f0"
     },
     {
       "path": "src/ts/storage/committedWorkingSetContinuation.test.ts",
@@ -26559,8 +26559,8 @@
     {
       "path": "src/ts/storage/persistentBootstrap.ts",
       "mode": "100644",
-      "bytes": 6883,
-      "sha256": "d8a58e0226305d94dd80ad14a048f468064d1cc221320ba8f6abdebbb6843f7b"
+      "bytes": 7548,
+      "sha256": "202c3e655dceba1fc1f34d4862ba5c9f995deffd485f1845efe5cb5a8c4fcc6b"
     },
     {
       "path": "src/ts/storage/persistentConversationRead.test.ts",
@@ -26607,8 +26607,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 239600,
-      "sha256": "c964294c8fd905745855a38376f7f4c966b74a23e0000f6dabee33d33fce22ed"
+      "bytes": 239458,
+      "sha256": "9fcd439bb3ef235b382649a6ccf74fa9bcd1e62c66f5d294fcf10572762dbd0b"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
@@ -27051,8 +27051,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.ts",
       "mode": "100644",
-      "bytes": 381100,
-      "sha256": "17ce005ce1b062295b7ec5593a637724ca74c3c425fb895ee9813299fb68d979"
+      "bytes": 379467,
+      "sha256": "73e9d4b1b9953e38fd8b4951f40d297bcb53beb9de9a66a36c59a0b0a6d3f6e0"
     },
     {
       "path": "src/ts/storage/saveCoordinator.windowed.test.ts",
@@ -27969,8 +27969,8 @@
     {
       "path": "src/ts/storage/tests/persistentBootstrap.test.ts",
       "mode": "100644",
-      "bytes": 24583,
-      "sha256": "cb876c0b494966feadf16ec8e21de2b8b13408598ee3b12978b74f2ed64119f5"
+      "bytes": 24470,
+      "sha256": "a5f2c2d8e0d577c93ac3b3dcc6a5c202e5c49b66bb7ade61fd430eeec2434704"
     },
     {
       "path": "src/ts/storage/tests/persistentDataFixtures.ts",
@@ -28215,8 +28215,8 @@
     {
       "path": "src/ts/storage/windowedNavigation.integration.test.ts",
       "mode": "100644",
-      "bytes": 161968,
-      "sha256": "153ac01bb18afa33ab28df15cc33133a1ad7fad2ac46385933147ff3ce5053a1"
+      "bytes": 161924,
+      "sha256": "2ad5d042c845600c481ee0ea8035e6276d1f5125b2d323dd7d141c7b09d09232"
     },
     {
       "path": "src/ts/storage/workingSetCatalog.test.ts",
