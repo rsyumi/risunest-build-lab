@@ -1633,6 +1633,20 @@ async fn memory_send_keeps_partial_hypa_v3_after_a_non_text_summary_reply() {
 }
 
 #[tokio::test]
+async fn memory_send_hypa_v3_accepts_fractional_counts_and_counts_below_their_minimum() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    // 3.5 summarizes the same four messages and keeps the same three as the captured settings.
+    for (id, batch, query) in [("hypav3-summary-success", 3.5, 3.5), ("hypav3-under-limit", 0.0, -1.0)] {
+        let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+        let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
+        let settings = &mut entry["root"]["hypaV3Presets"][0]["settings"];
+        settings["maxChatsPerSummary"] = json!(batch);
+        settings["queryChatCount"] = json!(query);
+        compare_send(&cases["base"], &entry, observation).await;
+    }
+}
+
+#[tokio::test]
 async fn memory_send_uses_the_separate_echo_summary_before_primary_dispatch() {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let id = "supa-summary-success";
@@ -1739,6 +1753,22 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     for host in [None, Some(renderer)] {
         verify_legacy_hypa_under_limit(&cases["base"], &entry, host).await;
     }
+}
+
+#[tokio::test]
+async fn memory_send_reports_a_saved_record_it_cannot_read_and_keeps_it() {
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
+    let entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == "legacy-hypa-ranked-stored-resume").unwrap();
+    let server = serve(Vec::new()).await;
+    let mut root = database(&cases["base"], entry, &server.origin);
+    root["characters"][0]["chats"][0]["supaMemoryData"] = json!("hypa:\n[{");
+    let mut harness = setup_database(root);
+    let ticket = harness.reserve();
+    let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("the record cannot be read") };
+    assert_eq!(error, PreparationError::Memory("The saved memory of this chat could not be read.".into()));
+    assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(PreparationError::MemoryFailed)));
+    assert_eq!(harness.conversation()["supaMemoryData"], "hypa:\n[{");
+    assert!(server.requests().is_empty());
 }
 
 async fn verify_legacy_hypa_under_limit(base: &Value, entry: &Value, host: Option<HostCapture>) {
@@ -2044,4 +2074,36 @@ async fn memory_send_stores_numeric_last_memory_and_reloads_its_header_as_text()
     assert_eq!(harness.evidence(&second).dispatch, DispatchState::None);
     assert_eq!(server.requests().len(), 2, "second send made no request");
     assert_eq!(harness.conversation(), reopened);
+}
+
+#[tokio::test]
+async fn a_script_added_during_http_keeps_a_summary_window_reply_as_received() {
+    let release = Arc::new(Notify::new());
+    let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "root":{"hypaV3":true,"supaModelType":"subModel","hypaV3Settings":{"summarizationModel":"subModel","memoryTokensRatio":0.2,
+            "recentMemoryRatio":1,"similarMemoryRatio":0,"queryChatCount":2,"preserveOrphanedMemory":false}},
+        "preset":{"subModel":"ollama-hosted"},
+        "character":{"supaMemory":true},
+        "conversation":{"hypaV3Data":{"summaries":[{"text":"Summary.","chatMemos":["first","older"],"isImportant":false}]}},
+        "messages":[{"role":"user","data":"First","chatId":"first"},{"role":"char","data":"Earlier reply","chatId":"older"},
+            {"role":"user","data":"Next","chatId":"next"},{"role":"char","data":"Recent","chatId":"recent"},
+            {"role":"user","data":"Question","chatId":"question"}],
+    }));
+    harness.intent.host.as_mut().unwrap().summary_aware_total = Some(harness.message_count);
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let body: Value = serde_json::from_str(&journal(&harness.store)).unwrap();
+    assert_eq!(body["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"], 2);
+    let task = harness.execute(ready);
+    server.seen().await;
+    let mut preset = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
+    preset["regex"] = json!([output_rule("seed", "late")]);
+    harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
+    release.notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Failed);
+    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("memory"), Some("output")));
+    assert_output_row(&harness, &ticket, &execution, "seed");
+    assert_eq!(server.requests().len(), 1);
 }

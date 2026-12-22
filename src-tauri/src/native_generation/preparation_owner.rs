@@ -214,6 +214,8 @@ pub(super) async fn settle_step(handle: JoinHandle<StepOutput>, operation: &Oper
     let joined = tokio::select! { biased;
         _ = operation.cancel().cancelled() => {
             pending.handle.abort();
+            #[cfg(test)]
+            if let Some(mut gate) = tests::take_step_gate(operation.cancel(), 3) { gate.before(operation.budget()); }
             (&mut pending.handle).await
         }
         result = &mut pending.handle => result,

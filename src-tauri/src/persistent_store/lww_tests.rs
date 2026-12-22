@@ -1695,7 +1695,7 @@ fn order_preserves_folders_filters_retired_ids_and_appends_concurrent_additions(
 #[test]
 fn local_orders_apply_and_publish_on_either_side_of_a_root_record_presence() {
     for order_first in [true, false] {
-        let (_, mut store) = store();
+        let (_directory, mut store) = store();
         save(&mut store, vec![
             mutation(&["exists", "character", "a"], serde_json::json!({"type":"character"})),
             mutation(&["exists", "character", "b"], serde_json::json!({"type":"character"})),
@@ -2215,7 +2215,8 @@ fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_
         repairing.lww_record_unpublished_proof(&header, "both-proof", &entries.iter().map(|entry| AckEntry {
             key: entry.key.clone(), version: entry.version.clone(), stamp: entry.stamp.clone(), value_identity: entry.value.identity().unwrap(),
         }).collect::<Vec<_>>()).unwrap();
-        let mut peer = PersistentStore::open(directory.path()).unwrap();
+        // A second handle of the same process keeps the proof a start would forget.
+        let mut peer = PersistentStore::open_at_start_or_reopen(directory.path(), false).unwrap();
         let request = header.request_id.clone();
         let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
         let copy = captured.clone();
@@ -3295,8 +3296,9 @@ fn explicit_new_device_recovery_finishes_after_library_activation_without_exposi
         vec![mutation(&["root", "language"], serde_json::json!("old"))],
     );
     let (header, staging, changes) = new_device_stage(&mut store);
-    let mut delayed = PersistentStore::open(directory.path()).unwrap();
-    let mut receiving = PersistentStore::open(directory.path()).unwrap();
+    // Two more handles of the same process keep the stage a start would forget.
+    let mut delayed = PersistentStore::open_at_start_or_reopen(directory.path(), false).unwrap();
+    let mut receiving = PersistentStore::open_at_start_or_reopen(directory.path(), false).unwrap();
     let preparation = store.prepare_lww_new_device(&header, &staging).unwrap();
     store
         .authorize_lww_new_device(&preparation.authorization_id)
@@ -5437,7 +5439,7 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
     use crate::native_generation::operation::{Start, Target};
     use crate::persistent_store::archive::{is_archived, read_archived_object};
     use crate::persistent_store::receive_batches::{self as batches, AdvanceRequest, Partition, Source, TransitionDecision};
-    for mode in ["archive", "restore", "protected", "released", "same-state", "parent", "identical-archive", "identical-restore",
+    for mode in ["archive", "restore", "protected", "released", "same-state", "parent", "waited", "identical-archive", "identical-restore",
         "cross", "missing-cas", "own-missing-manifest", "cross-missing-restore", "drain-missing-restore",
         "cross-missing-archive", "drain-missing-archive", "generation-blocked", "generation-raced", "renderer"] {
         let identical = mode.starts_with("identical-");
@@ -5452,6 +5454,8 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
             // Only this device's own archive payload carries these fields.
             save(&mut target, vec![mutation(&["character", "char", "localFuture"], serde_json::json!("target-private")),
                 mutation(&["conversation", "char", "chat", "localFuture"], serde_json::json!("target-chat"))]);
+        } else {
+            save(&mut source, vec![mutation(&["character", "char", "name"], serde_json::json!("sender-name"))]);
         }
         clear_outbox(&mut source);
         source.archive_character("char", source.revision().unwrap(), 10).unwrap();
@@ -5463,6 +5467,11 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
             Some(read_archived_object(&target.connection, &active_generation(&target.connection).unwrap(), "char").unwrap().unwrap())
         } else { None };
         let cas = PayloadCas::new(target.repository_root()).unwrap();
+        if identical || matches!(mode, "same-state" | "parent") {
+            // An archive that flips nothing here is read from the sender's own bodies, which its server receive brings.
+            let sender = PayloadCas::new(source.repository_root()).unwrap();
+            for hash in incoming.object_roots() { cas.prepare_bytes(&sender.read_object(hash).unwrap().unwrap()).unwrap(); }
+        }
         let missing_hash = if foreign_missing && !restore || mode == "own-missing-manifest" {
             let bytes = crate::asset_repository::owner_manifest_codec::encode_owner_manifest(&[]).unwrap();
             let object = cas.prepare_bytes(&bytes).unwrap();
@@ -5525,6 +5534,11 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
         if identical {
             target.connection.execute("UPDATE lww_receive_rows SET status=?2 WHERE request_id=?1 AND key=?3",
                 params![header.request_id, if restore { "deferred" } else { "held" }, archive.key.as_str()]).unwrap();
+        }
+        if mode == "waited" {
+            // The character arrived after its archive and was edited here before the archive applied.
+            target.connection.execute("UPDATE lww_receive_rows SET status='held' WHERE request_id=?1 AND key=?2", params![header.request_id, archive.key.as_str()]).unwrap();
+            target.connection.execute("UPDATE lww_units SET version='receive:earlier' WHERE json_extract(key,'$[0]')='exists'", []).unwrap();
         }
         let before_unit = read_unit(&target.connection, &archive.key).unwrap();
         let before_outbox = serde_json::to_value(target.lww_read_outbox(0.into(), 100).unwrap()).unwrap();
@@ -5614,7 +5628,6 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
                     assert_eq!(target.connection.query_row("SELECT json_array(request_id,key,stamp,value,status) FROM lww_receive_rows WHERE request_id=?1 AND key=?2",
                         params![header.request_id, archive.key.as_str()], |row| row.get::<_,String>(0)).unwrap(), before_row);
                 }
-                if mode == "parent" { assert!(target.read_conversation("char", "chat", None).unwrap().is_some()); }
                 renderer = mode == "renderer";
                 parked = Some(ticket.clone());
                 if foreign_missing {
@@ -5683,6 +5696,12 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
                 assert_eq!((&current.shared_object_hash, current.archived_at), (&incoming.shared_object_hash, incoming.archived_at));
                 assert_eq!(manifest.affected_count, 2);
             }
+        } else if mode == "parent" {
+            // The page brought the character itself, so nothing was here to pack and the sender's archive is kept.
+            assert!(parked.is_none() && !receipted);
+            assert_eq!(status, "done");
+            assert_eq!(read_archived_object(&target.connection, &generation, "char").unwrap().unwrap().object_hash, incoming.object_hash);
+            assert_eq!(manifest.affected_count, 4);
         } else {
             let ticket = parked.expect("unsafe archive flip must park before its install");
             assert_eq!(ticket.restore, restore);
@@ -5700,7 +5719,7 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
                 assert_eq!(read_unit(&target.connection, &archive.key).unwrap(),
                     Some((stamp(time), if restore { UnitValue::Deleted } else { archive.value.clone() })));
             }
-            assert_eq!(manifest.affected_count, match mode { "restore" | "parent" => 4, "cross" => 3, _ => 2 });
+            assert_eq!(manifest.affected_count, match mode { "restore" => 4, "cross" => 3, _ => 2 });
             if !restore {
                 // This device's own payload is published and cataloged with the archive pointer.
                 let archived = read_archived_object(&target.connection, &generation, "char").unwrap().unwrap();
@@ -5725,6 +5744,8 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
         if mode != "parent" {
             assert_eq!(target.read_character("char", None).unwrap().unwrap().value["localFuture"], "target-private");
             assert_eq!(target.read_conversation("char", "chat", None).unwrap().unwrap().value["localFuture"], "target-chat");
+        } else {
+            assert_eq!(target.read_character("char", None).unwrap().unwrap().value["name"], "sender-name");
         }
     }
 }
@@ -6210,6 +6231,7 @@ fn the_first_renderer_open_releases_a_stuck_effect_record_of_an_earlier_process(
     for terminal in [false, true] {
         let database = preparation_tests::database(&serde_json::json!({"messages": preparation_tests::cases()["effectMessages"].clone()}));
         let (directory, mut store, mut intent) = preparation_tests::stored(&database);
+        store.seed_previous_binding();
         let target = unit_key(&["messages", "character", "conversation"]).unwrap();
         // A local edit queues the target's messages for a push.
         let mut edited = store.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"][0].clone();

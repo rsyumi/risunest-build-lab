@@ -254,13 +254,17 @@ pub(crate) struct ScriptHistory<'a> {
     pub(crate) conversation: Conversation<'a>,
     pub(crate) character: Character<'a>,
     pub(crate) adopted: Option<&'a Value>,
-    pub(crate) history_start: Option<usize>,
+    /// The stored position of the first loaded row, where message edits land.
+    pub(crate) offset: usize,
+    /// The number scripts see on the first enabled row: the enabled rows a saved summary covers. `None` in an explicit
+    /// window, where scripts see stored positions.
+    pub(crate) ordinal_start: Option<usize>,
     pub(crate) effects_start: usize,
 }
 
 impl ScriptHistory<'_> {
     pub(crate) fn repeat_back(self, chat_index: i64, effects: &[Effect], budget: &Budget) -> Result<HostReply, StageError> {
-        let offset = self.history_start.unwrap_or_default();
+        let offset = self.offset;
         let (row, reply) = crate::response::repeat_back_source(self.conversation.value(), self.character.value(), self.adopted,
             chat_index - offset as i64, budget)?;
         // The adopted rows already contain the start trigger's writes. Overlay only later injections.
@@ -283,14 +287,14 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
     rows: &[Message<'a>], selection: &Selection, history: ScriptHistory<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>,
     max_thought_depth: f64, modules: &[Value])
     -> Result<f64, StageError> {
-    let ScriptHistory { character, history_start, .. } = history;
+    let ScriptHistory { character, offset, ordinal_start, .. } = history;
     let budget = ctx.budget();
     let send_name = template.using && prompt_settings.truthy("sendName", &budget)?;
     let assets = character.array("additionalAssets", &budget)?.unwrap_or_default();
     let mut tokens = 0.0;
-    let offset = history_start.unwrap_or_default();
     let message_count = offset.checked_add(rows.len()).ok_or_else(|| crate::machine::invalid("history-start"))?;
-    let mut relative = 0usize;
+    let covered = ordinal_start.unwrap_or_default();
+    let mut relative = covered;
     for (local_index, row) in rows.iter().enumerate().skip(selection.start) {
         if row.disabled(&budget)? != Disabled::No { continue; }
         let index = relative;
@@ -312,7 +316,7 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         let data = js::stored_units(row.data(&budget)?, &budget)?;
         let parsed = ctx.parse(&data, TextContext { role: Some(role.copy(&budget)?), ..TextContext::default() })?;
         // Full chats expose a filtered ordinal to scripts, but inject edits the stored row.
-        let script_index = i64::try_from(if history_start.is_some() { absolute } else { index })
+        let script_index = i64::try_from(if ordinal_start.is_some() { index } else { absolute })
             .map_err(|_| crate::machine::invalid("history-start"))?;
         if !ctx.stages.scripts.set_prompt_message(message_count, absolute) {
             return Err(crate::machine::invalid("prompt-scripts-busy"));
@@ -334,7 +338,7 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         }
         let (rest, thought) = take_thoughts(&content);
         content = rest;
-        let keep = max_thought_depth == -1.0 || max_thought_depth - selection.message_count as f64 <= index as f64;
+        let keep = max_thought_depth == -1.0 || max_thought_depth - (covered + selection.message_count) as f64 <= index as f64;
         let thoughts = match thought { Some(thought) if keep => vec![js::text(&thought, &budget)?], _ => Vec::new() };
         content = resolve_assets(ctx, content, character, assets, modules, &mut media).await?;
         let budget = ctx.budget();
