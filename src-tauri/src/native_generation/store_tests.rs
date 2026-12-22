@@ -1708,7 +1708,7 @@ fn full_send_assigns_empty_ids_only_when_reached() {
 fn late_literals_fail_the_run() {
     // A macro the route declines, in the description or the greeting, is met by the run.
     let outcomes: Vec<_> = [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
-        json!({"character":{"firstMessage":"{{time}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
+        json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(patch));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
@@ -1717,7 +1717,7 @@ fn late_literals_fail_the_run() {
         }
     }).collect();
     assert_eq!(outcomes, [Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)),
-        Ok((PreparationError::Unsupported("cbs.local-time".into()), Phase::Failed))]);
+        Ok((PreparationError::Unsupported("cbs.metadata".into()), Phase::Failed))]);
 }
 
 #[test]

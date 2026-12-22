@@ -640,20 +640,20 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct schema", json!({}), json!({"direct":true,"expectedModel":"gpt4o","hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
-        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{screenwidth}}"}),
+        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
             json!({}), json!({}), json!({}), "cbs"),
-        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{screenwidth}}: string;\n}"}),
+        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}),
             json!({}), json!({}), json!({}), "cbs"),
-        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{screenwidth}}"}),
+        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
             json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
         ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
-            "jsonSchema":"{{screenwidth}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
         ("Claude ignores the extraction path", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
-            "jsonSchema":"{}","extractJson":"{{screenwidth}}"}), json!({}), json!({}), json!({}), ""),
-        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{screenwidth}}\"}","extractJson":"{{char}}"}),
+            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
+        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
-        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{screenwidth}}: string;\n}",
-            "extractJson":"{{screenwidth}}"}), json!({}), json!({}), json!({}), ""),
+        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
+            "extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
@@ -732,7 +732,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
     // Cohere renders no schema. The later model is refused before Cohere's paid attempt.
     let settings = json!({"cohereAPIKey":"synthetic","google":{"accessToken":"synthetic"},
         "fallbackModels":{"model":[],"memory":[],"emotion":[],"translate":["cohere-command-r-plus-04-2024","gemini-2.5-flash"],"otherAx":[]},
-        "jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{screenwidth}}"});
+        "jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     let request = page_request("later-model", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({}));
     let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("later model schema");

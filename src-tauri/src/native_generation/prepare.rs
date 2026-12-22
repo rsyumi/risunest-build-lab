@@ -146,8 +146,11 @@ pub(crate) struct PreparationAttempt {
     pub(super) dynamic_assets: bool,
 }
 
-pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, _body: bool) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Preview)
+pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, body: bool) -> Result<Admission, PreparationError> {
+    let admission = admit_route(snapshot, AdmissionStage::Preview)?;
+    // A prompt preview ends before the request renders its schema.
+    if body { super::service::admit_schema(snapshot, true)?; }
+    Ok(admission)
 }
 
 /// Whether the page that captured the host state answers page calls.

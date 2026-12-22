@@ -90,9 +90,11 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
         return Err(StageError::Unsupported("memory-local-embedding".into()));
     }
     if lua.similarity && !cache { return Err(StageError::Unsupported("lua-host:similarity".into())); }
-    if evaluation.dynamic_assets && !embedding
-        && super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local {
-        return Err(StageError::Unsupported("memory-local-embedding".into()));
+    if evaluation.dynamic_assets {
+        if super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local && !embedding {
+            return Err(StageError::Unsupported("memory-local-embedding".into()));
+        }
+        if !cache { return Err(StageError::Unsupported("regex.dynamicAssets".into())); }
     }
     // A reachable v2Tokenize already validated the same local counter against the refreshed settings.
     if lua.tokens && evaluation.output_tokens.is_none() {

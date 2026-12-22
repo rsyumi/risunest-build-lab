@@ -4719,12 +4719,11 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
 // the app's message for it on screen and only the composer row stored.
 export const unsupportedRunScenario = 'UNSUPPORTED-RUN'
 scenarios.push(unsupportedRunScenario)
-// ChatML text without a header.
-const unsupportedRunTemplate = [{ type: 'chatML', text: 'No header.' }]
+const unsupportedRunPrompt = 'Synthetic main {{date::YYYY::1000}}.'
 
 async function startUnsupportedRun(driver, origin) {
     const seed = structuredClone(fixtureData)
-    seed.preset.promptTemplate = unsupportedRunTemplate
+    seed.preset.mainPrompt = unsupportedRunPrompt
     await driver.seed(origin, true, false, false, null, null, 2, null, 0, null, seed)
     await driver.startApp()
 }
@@ -4737,7 +4736,7 @@ async function runUnsupportedRun({ name, driver, fixture, manifest, restart }) {
     const ticket = await driver.ticket()
     const status = await driver.settled(ticket)
     assert.deepEqual([status.phase, status.dispatch, status.output], ['failed', 'none', 'none'], 'The run fails the send before dispatch')
-    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['invalid', 'promptTemplate.chatML', 'preparation'])
+    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.local-time', 'preparation'])
     const message = languageEnglish.risuNest.nativeGeneration.unsupported
     await driver.error(message, { exact: true })
     const dialogs = await driver.errorDialogs()

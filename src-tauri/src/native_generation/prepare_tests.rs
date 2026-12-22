@@ -177,19 +177,18 @@ fn run_failures() -> Vec<(Value, &'static str)> {
         // These runs have no page capture.
         (json!({"character":{"exampleMessage":"<START>\n{{char}}: {{screenwidth}}"}}), "cbs.screenwidth"),
         (json!({"preset":{"mainPrompt":"{{screenheight}}"}}), "cbs.screenheight"),
+        (json!({"conversation":{"note":"{{metadata::version}}"}}), "cbs.metadata"),
         (json!({"preset":{"globalNote":"{{time}}"}}), "cbs.local-time"),
         (json!({"character":{"firstMessage":"{{date::YYYY}}"}}), "cbs.local-time"),
         (json!({"preset":{"bias":[["{{screenwidth}}",1]]}}), "cbs.screenwidth"),
+        // A registered history lookup the Send route does not yet serve.
+        (json!({"preset":{"mainPrompt":"{{previouschatlog::0}}"}}), "cbs"),
     ]
 }
 
 // Authored ChatML without a header fails the same parser validation as regular ChatML input.
 fn machine_failures() -> Vec<(Value, &'static str)> {
-    vec![
-        (json!({"preset":{"promptTemplate":[{"type":"chatML","text":"No header."}]}}), "promptTemplate.chatML"),
-        // This run has no page capture.
-        (json!({"conversation":{"note":"{{metadata::version}}"}}), "cbs-declined:metadata"),
-    ]
+    vec![(json!({"preset":{"promptTemplate":[{"type":"chatML","text":"No header."}]}}), "promptTemplate.chatML")]
 }
 
 // A stored conversation without `fmIndex`, which the shared fixture always has.
@@ -448,9 +447,16 @@ fn response_features_decline_before_the_reservation() {
         (json!({"root":{"useStreaming":true},"character":{"triggerscript":[{"type":"manual","conditions":[],"effect":[
             {"type":"triggerlua","code":"listenEdit('editOutput', function(id, text) return text .. alertInput(id, 'suffix'):await() end)"}
         ]}]}}), "lua-host:alertInput"),
+        (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
+            {"type":"v2SetVar","operator":"=","var":"width","valueType":"value","value":"{{screenwidth}}","indent":0}
+        ]}]}}), "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"extractRegex","value":"text","regex":"(","flags":"","result":"$0","inputVar":"out"}
         ]}]}}), "triggers"),
+        (json!({"conversation":{"scriptstate":{"$gate":"{{screenwidth}}"}},"character":{"triggerscript":[
+            {"comment":"","type":"output","conditions":[{"type":"var","var":"gate","operator":"=","value":"800"}],
+             "effect":[{"type":"v2StopTrigger"}]}
+        ]}}), "triggers"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2DeclareLocalVar","var":"constructor","value":"x","valueType":"value","indent":0}
         ]}]}}), "triggers"),
@@ -462,6 +468,12 @@ fn response_features_decline_before_the_reservation() {
             "firstOutput":{"id":"message-c","offset":0},
             "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
         }}}), "autoContinue.reroll"),
+        (json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}"}}), "cbs"),
+        (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}), "cbs"),
+        (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,
+            "jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}}), "cbs"),
+        (json!({"root":{"claudeAPIKey":"synthetic","useStreaming":false},"preset":{"aiModel":"claude-sonnet-4-6","jsonSchemaEnabled":true,
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}}), "cbs"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2},"preset":{"subModel":"gpt-5.5"}}), "multiGen"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2,"openAIKey":"synthetic"},
             "preset":{"fallbackModels":{"emotion":["gpt4o-response-api","gpt4o"]}}}), "multiGen"),
@@ -481,6 +493,16 @@ fn response_features_decline_before_the_reservation() {
         assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
     }
 
+    let patch = json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}x{{screenheight}}"},"preset":{"subModel":"ollama-hosted"}});
+    let (_directory, mut store, mut intent) = stored(&database(&patch));
+    let mut host = lore_host();
+    host.cbs = Some(crate::cbs_records::CbsHost {
+        screen_width: 800, screen_height: 600, app_version: "1".into(), language: "en".into(), browser_language: "en".into(),
+        trigger_id: None,
+    });
+    intent.host = Some(host);
+    service::reserve_ollama(&mut store, &intent).unwrap();
+
     for patch in [
         json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
         json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
@@ -493,9 +515,27 @@ fn response_features_decline_before_the_reservation() {
         ]}]}}),
         // The WebView speaks and translates the adopted reply.
         json!({"root":{"ttsAutoSpeech":true,"autoTranslate":true}}),
+        // A schema text that is off, literal or unused by the model is never rendered.
+        json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","extractJson":"{{axmodel}}"}}),
+        json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}"}}),
+        json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}),
     ] {
         let (_directory, mut store, intent) = stored(&database(&patch));
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
+    }
+
+    // A preview has no reply to extract, and only its body renders the schema.
+    use crate::native_generation::prepare::admit_preview;
+    let refused = Err(PreparationError::Unsupported("cbs".into()));
+    for (schema, body, expected) in [
+        (json!({"extractJson":"{{axmodel}}"}), true, Ok(())),
+        (json!({"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}"}), false, Ok(())),
+        (json!({"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}"}), true, refused),
+    ] {
+        let preset = merge(&json!({"aiModel":"gpt4o","jsonSchemaEnabled":true}), &schema);
+        let (_directory, mut store, intent) = stored(&database(&json!({"root":{"openAIKey":"synthetic"},"preset":preset})));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admit_preview(&snapshot, body).map(|_| ()), expected, "{schema} {body}");
     }
 }
 
@@ -1422,13 +1462,6 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     }
 }
 
-fn page_host() -> HostCapture {
-    serde_json::from_value(json!({
-        "timeZone":{"transitions":[[0,0]],"end":4_000_000_000_000_i64}, "regexExcluded":false,
-        "cbs":{"screenWidth":1280,"screenHeight":720,"appVersion":"21.2.0","language":"ko","browserLanguage":"fr-CA","triggerId":"send-click"}
-    })).unwrap()
-}
-
 #[test]
 fn send_triggers_read_the_captured_environment() {
     use crate::native_generation::prepare::prepare_ollama_owned;
@@ -1443,7 +1476,10 @@ fn send_triggers_read_the_captured_environment() {
         ]}]}
     }));
     let (_directory, mut store, mut intent) = stored(&card);
-    intent.host = Some(page_host());
+    intent.host = Some(serde_json::from_value(json!({
+        "timeZone":{"transitions":[[0,0]],"end":4_000_000_000_000_i64}, "regexExcluded":false,
+        "cbs":{"screenWidth":1280,"screenHeight":720,"appVersion":"21.2.0","language":"ko","browserLanguage":"fr-CA","triggerId":"send-click"}
+    })).unwrap());
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     let attempt = prepare_ollama_owned(&snapshot);
     let turn = attempt.result.unwrap().turn();
@@ -1455,9 +1491,9 @@ fn send_triggers_read_the_captured_environment() {
 fn send_triggers_read_the_captured_model_metadata() {
     use crate::native_generation::prepare::prepare_ollama_owned;
     for (model, key, expected) in [
-        ("gemini-flash-lite-latest", "modelinternalid", "gemini-flash-lite-latest"),
-        ("gemini-flash-lite-latest", "version", "21.2.0"),
-        ("deepinfra_deepseek-ai/DeepSeek-V3", "modelinternalid", "deepseek-ai/DeepSeek-V3"),
+        ("gemini-flash-lite-latest", "modelinternalid", Some("gemini-flash-lite-latest")),
+        ("gemini-flash-lite-latest", "version", None),
+        ("deepinfra_deepseek-ai/DeepSeek-V3", "modelinternalid", Some("deepseek-ai/DeepSeek-V3")),
     ] {
         let card = database(&json!({
             "root": {"aiModel":"ollama-hosted","google":{"accessToken":"synthetic"}},
@@ -1467,13 +1503,16 @@ fn send_triggers_read_the_captured_model_metadata() {
                 {"type":"v2SetVar","operator":"=","var":"observed","valueType":"value","value":"{{metadata::{{getvar::key}}}}","indent":0}
             ]}]}
         }));
-        let (_directory, mut store, mut intent) = stored(&card);
-        intent.host = Some(page_host());
+        let (_directory, mut store, intent) = stored(&card);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(admitted(&snapshot), Ok(()));
         let attempt = prepare_ollama_owned(&snapshot);
-        assert!(attempt.result.is_ok());
-        assert!(attempt.variables.assignments.contains(&("observed".into(), json!(expected))));
+        if let Some(expected) = expected {
+            assert!(attempt.result.is_ok());
+            assert!(attempt.variables.assignments.contains(&("observed".into(), json!(expected))));
+        } else {
+            assert_eq!(attempt.result.map(|_| ()), Err(PreparationError::Unsupported("cbs.metadata".into())));
+        }
     }
 }
 
@@ -1668,9 +1707,9 @@ fn time_checks_the_host_capture_and_case_uses_rust_tables() {
     assert_eq!(prepare_ollama(&snapshot).unwrap().messages[0].content, "i A\u{a7d2} null");
     for (prompt, host, refusal) in [
         ("{{date}} {{time}} {{date::HH:mm DDDD}}", zone(vec![(start, 3_600_000)]), None),
-        // A capture holds its first and last offsets before and after the span it covers.
-        ("{{date::YYYY::1000}}", zone(vec![(start, 0)]), None),
-        ("{{date}}", zone(vec![(now + 3_600_000, 0)]), None),
+        ("{{date::YYYY::1000}}", zone(vec![(start, 0)]), Some("cbs.local-time")),
+        // An hour ahead, so the clock cannot pass it while the rows run.
+        ("{{date}}", zone(vec![(now + 3_600_000, 0)]), Some("cbs.local-time")),
         ("{{date}}", zone(vec![(start, 0), (start - 1, 0)]), Some("cbs.local-time")),
         ("{{date}}", zone(vec![(start, day)]), Some("cbs.local-time")),
         ("{{date}}", zone(vec![(start, 0), (end, 0)]), Some("cbs.local-time")),
@@ -1974,6 +2013,8 @@ fn every_reserved_send_prepares() {
         inputs.push((format!("without fmIndex {patch}"), without_greeting_index(&patch), None, false, None, None));
     }
     let (mut reserved, mut refused, mut stopped, mut failed) = (0, 0, 0, 0);
+    // Sends that fail on a decline only the run reaches, by name; and anything else, with its input.
+    let mut run_declined = std::collections::BTreeMap::<String, usize>::new();
     let mut unexpected = Vec::new();
     for (label, database, host, owns_effects, decline, failure) in inputs {
         let (_directory, mut store, mut intent) = stored(&database);
@@ -1993,22 +2034,25 @@ fn every_reserved_send_prepares() {
                 // A start trigger that stops the send ends it Cancelled, with no error.
                 ReadyPreparation::Existing(status) if status.phase == crate::native_generation::operation::Phase::Cancelled
                     && status.preparation_error.is_none() => stopped += 1,
+                ReadyPreparation::Failed { error: PreparationError::Unsupported(name), .. } => *run_declined.entry(name).or_default() += 1,
                 prepared => unexpected.push(format!("{label}: {prepared:?}")),
             }
         } else {
             match (service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), failure) {
                 (PreparedGeneration::Failed { error, .. }, Some(failure)) if error == failure => failed += 1,
                 (PreparedGeneration::Ready { .. } | PreparedGeneration::Failed { error: PreparationError::ContextLimit | PreparationError::Tokenizer(_), .. }, None) => {}
+                (PreparedGeneration::Failed { error: PreparationError::Unsupported(name), .. }, None) => *run_declined.entry(name).or_default() += 1,
                 (prepared, failure) => unexpected.push(format!("{label}: want {failure:?}, got {prepared:?}")),
             }
         }
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
     // The trigger rows the route declines are refused with their `decline`, the three that stop the send end it, and each
-    // listed decline only a run reaches fails its send; at least as many inputs as the cases the route admits, plus two,
-    // reserve.
+    // decline only a run reaches fails its send: the listed run failures, and the two local-time cases, whose recorded
+    // time zone capture has ended; at least as many inputs as the cases the route admits, plus two, reserve.
     let admitted = fixture["cases"].as_array().unwrap().iter().filter(|case| route_decline(case).is_none()).count();
-    assert_eq!((refused, stopped, failed), (4, 3, run_failures().len() + machine_failures().len()));
+    assert_eq!((refused, stopped, failed, run_declined), (4, 3, run_failures().len() + machine_failures().len(),
+        [("cbs.local-time".to_owned(), 2)].into()));
     assert!(reserved >= admitted + 2, "{reserved}");
 }
 

@@ -6,7 +6,7 @@ import { appVer } from '../appVersion'
 import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection'
 import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import { getHistoryMessage, resolveHistoryWindowChat } from '../process/historyWindowIndex'
-import { localTimeZone } from '../process/localTimeZone'
+import { displayTimeZone } from '../process/localTimeZone'
 import type { LLMModel } from '../model/types'
 import type { character, Message } from '../storage/database.svelte'
 import type { CapturedDisplayHistory, DisplayHistory, DisplayHistoryReads, DisplayHistorySource } from './displayHistory'
@@ -322,6 +322,8 @@ async function renderCommand<T>(command: string, args: Record<string, unknown>, 
     }
 }
 
+let zone: { year: number, name: string, offsets: ReturnType<typeof displayTimeZone> } | undefined
+
 function pluginModelInfo(model?: LLMModel) {
     if (!model?.id.startsWith('pluginmodel:::')) return
     const { id, name, shortName, internalID, format, provider, tokenizer, flags } = model
@@ -330,9 +332,12 @@ function pluginModelInfo(model?: LLMModel) {
 
 export function displayHost(currentTime = Date.now(), timestamp?: number, pluginModel?: LLMModel) {
     const messageDate = timestamp && Number.isFinite(timestamp) ? new Date(timestamp) : undefined
+    const year = new Date(currentTime).getUTCFullYear()
+    const name = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (zone?.year !== year || zone.name !== name) zone = { year, name, offsets: displayTimeZone(year) }
     return {
         viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, browserLanguage: navigator.language,
-        appVersion: appVer, tauri: true, currentTime, timeZone: localTimeZone(currentTime),
+        appVersion: appVer, tauri: true, currentTime, timeZone: zone.offsets,
         pluginModel: pluginModelInfo(pluginModel),
         messageTime: messageDate && { timestamp, date: messageDate.toLocaleDateString(), time: messageDate.toLocaleTimeString() },
     }
