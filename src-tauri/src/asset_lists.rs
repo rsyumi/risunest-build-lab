@@ -7,8 +7,9 @@ use risunest_cbs_experimental::cbs::processor::{AssetEntries, AssetReader};
 use risunest_ir::stage::StageError;
 use risunest_ir::{budget::Charge, json::{parse_json, stringify}, Budget, Limits, Text, Value};
 use serde_json::value::RawValue;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The longest list a record holds itself.
 pub(crate) const INLINE_BYTES: usize = 16 * 1024;
@@ -125,8 +126,6 @@ impl AssetList {
         Ok(Self { json, entries: Mutex::default(), names: Mutex::default(), similar: Mutex::default() })
     }
 
-    pub(crate) fn json(&self) -> &str { &self.json }
-
     // A value that is no array reads as an empty list.
     fn entries(&self) -> Result<Arc<[(u32, u32)]>, StageError> {
         built(&self.entries, || {
@@ -237,6 +236,45 @@ impl AssetList {
     }
 }
 
+/// The lists that were looked up for a character, with the revision each was read at.
+struct KnownCharacter { id: Option<String>, lists: HashMap<AssetOwner, (i64, Arc<AssetList>)> }
+
+/// The lists that were looked up for the characters whose records were opened last. The displays and the texts that open
+/// them again, at this or a later revision, share the index of each list that is still the same.
+#[derive(Default)]
+pub(crate) struct KnownLists(Mutex<VecDeque<KnownCharacter>>);
+
+impl KnownLists {
+    const CHARACTERS: usize = 2;
+
+    fn lock(&self) -> MutexGuard<'_, VecDeque<KnownCharacter>> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
+
+    /// Notes that records of the character `id` were opened, which ends the lists of the one before the last.
+    pub(crate) fn open(&self, id: Option<&str>) {
+        let mut known = self.lock();
+        let character = known.iter().position(|known| known.id.as_deref() == id).and_then(|at| known.remove(at))
+            .unwrap_or_else(|| KnownCharacter { id: id.map(str::to_owned), lists: HashMap::new() });
+        known.push_front(character);
+        known.truncate(Self::CHARACTERS);
+    }
+
+    /// The list of `owner` for the character `id` at `revision`, whose JSON `read` gives.
+    pub(crate) fn list(&self, id: Option<&str>, owner: AssetOwner, revision: i64, read: impl FnOnce() -> Result<String, StageError>)
+        -> Result<Arc<AssetList>, StageError> {
+        let list = self.lock().iter().find(|known| known.id.as_deref() == id).and_then(|known| known.lists.get(&owner).cloned());
+        if let Some((_, list)) = list.filter(|(at, _)| *at == revision) { return Ok(list); }
+        // Whoever opens records holds the store and waits for this lock, so it is free while the store is read.
+        let json = read()?;
+        let list = match self.same(&json) { Some(list) => list, None => Arc::new(AssetList::new(json)?) };
+        if let Some(known) = self.lock().iter_mut().find(|known| known.id.as_deref() == id) { known.lists.insert(owner, (revision, list.clone())); }
+        Ok(list)
+    }
+
+    fn same(&self, json: &str) -> Option<Arc<AssetList>> {
+        self.lock().iter().flat_map(|known| known.lists.values()).find(|(_, list)| list.json == json).map(|(_, list)| list.clone())
+    }
+}
+
 /// The lists an additional asset is looked up in: the character's and then those of its modules.
 pub(crate) struct AssetIndex {
     pub(crate) character: Option<Arc<AssetList>>,
@@ -276,7 +314,6 @@ impl AssetIndex {
         self.exact(&name, budget)
     }
 }
-
 
 /// Where the lists that the records of one evaluation refer to are read.
 #[derive(Clone)]
@@ -336,29 +373,30 @@ impl AssetSource {
     }
 }
 
-/// The object text `json` with a reference in place of a long list in `field`, which joins `unsaved`.
-fn apart(json: &str, field: &str, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
+/// The object text `json` with a reference in place of a long list in `field`, which joins `unsaved`. The page also sends
+/// the lists it did not change, whose index is one of `known`.
+fn apart(json: &str, field: &str, known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
     let Some(list) = long_list(json, field) else { return Ok(None) };
     let owner = AssetOwner::Unsaved(unsaved.len());
-    unsaved.push(Arc::new(AssetList::new(json[list.clone()].to_owned())?));
+    unsaved.push(match known.same(&json[list.clone()]) { Some(list) => list, None => Arc::new(AssetList::new(json[list.clone()].to_owned())?) });
     Ok(Some([&json[..list.start], &owner.reference(), &json[list.end..]].concat()))
 }
 
 /// The unsaved character fields `json` without its long asset lists.
-pub(crate) fn unsaved_character(json: &str, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
-    let character = apart(json, "additionalAssets", unsaved)?;
-    let emotions = apart(character.as_deref().unwrap_or(json), "emotionImages", unsaved)?;
+pub(crate) fn unsaved_character(json: &str, known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
+    let character = apart(json, "additionalAssets", known, unsaved)?;
+    let emotions = apart(character.as_deref().unwrap_or(json), "emotionImages", known, unsaved)?;
     Ok(emotions.or(character))
 }
 
 /// The unsaved settings `json` without the long asset lists of its modules.
-pub(crate) fn unsaved_settings(json: &str, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
+pub(crate) fn unsaved_settings(json: &str, known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
     if json.len() <= INLINE_BYTES { return Ok(None); }
     let Some(range) = member(json, "modules") else { return Ok(None) };
     let Ok(modules) = serde_json::from_str::<Vec<&RawValue>>(&json[range.clone()]) else { return Ok(None) };
     let before = unsaved.len();
     let mut texts = Vec::with_capacity(modules.len());
-    for module in modules { texts.push(apart(module.get(), "assets", unsaved)?.unwrap_or_else(|| module.get().to_owned())); }
+    for module in modules { texts.push(apart(module.get(), "assets", known, unsaved)?.unwrap_or_else(|| module.get().to_owned())); }
     Ok((unsaved.len() > before).then(|| [&json[..range.start], "[", &texts.join(","), "]", &json[range.end..]].concat()))
 }
 

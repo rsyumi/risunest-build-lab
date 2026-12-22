@@ -1968,7 +1968,7 @@
       "declines": "signature-response"
     },
     {
-      "id": "inline-audio",
+      "id": "inline-audio-declines",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "messages": [
@@ -2005,7 +2005,8 @@
             ]
           }
         }
-      ]
+      ],
+      "declines": "inline-data-response"
     }
   ]
 }

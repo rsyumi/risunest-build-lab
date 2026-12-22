@@ -96,20 +96,21 @@ fn cohere_key(value: Option<&Value>, budget: &Budget) -> Result<(Text, bool), Er
     }
 }
 
-/// Projects the stored settings onto a Cohere request made in `mode`. A model of another format declines as
-/// `format`, like a `reverse_proxy` whose `customAPIFormat` is not `LLMFormat.Cohere`.
+/// Projects the stored settings onto a Cohere request made in `mode`. Any other model declines as `model`, and a
+/// `reverse_proxy` whose `customAPIFormat` is not `LLMFormat.Cohere` as `format`.
 pub fn project(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
+    if !reverse_proxy && catalog::custom_model(&ai_model, source).is_none() && !ai_model.as_unicode().is_some_and(catalog::is_direct_cohere) { return Err(BuildError::Unsupported("model")); }
     let mut descriptor = catalog::describe(&ai_model, source, budget)?;
     let custom_proxy_request_model = reader.text("customProxyRequestModel")?;
     let target = reader.target(&ai_model)?;
     target.apply(&mut descriptor, budget)?;
     if reverse_proxy {
-        descriptor.format = reader.custom_api_format()?;
+        descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?).ok_or(BuildError::Unsupported("format"))?;
     }
-    catalog::require(descriptor.format, &[LlmFormat::Cohere])?;
+    if descriptor.format != LlmFormat::Cohere { return Err(BuildError::Unsupported("format")); }
 
     let sampling = reader.sampling_settings()?;
     // `applyParameters` throws for a missing model-specific set before any request is made.

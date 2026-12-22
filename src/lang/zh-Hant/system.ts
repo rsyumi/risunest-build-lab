@@ -140,7 +140,6 @@ export const system = {
         waiting: "同步完成後會載入外掛程式。",
         loadNow: "載入外掛程式",
         syncUnfinished: "同步未能完成，因此未載入外掛程式。",
-        notReady: "部分外掛程式尚未準備就緒，本次將不使用這些外掛程式。",
         requestRefused: "請在載入外掛程式後再試一次。",
         reloadOnInput: "請點一下畫面以重新載入外掛程式。",
     },
@@ -165,7 +164,6 @@ export const system = {
         unsupported: "此對話包含不支援在應用程式中生成回覆的設定或內容，因此無法生成回覆。請在 RisuNest 設定的「效能」中關閉「在應用程式中生成回覆」，然後再試一次。",
         requestHeader: "請求標頭中含有無法傳送的名稱或值，因此無法傳送訊息。",
         interaction: "Trigger 或按鈕包含不支援在應用程式中執行的設定或內容，因此無法執行。請在 RisuNest 設定的「效能」中關閉「在應用程式中生成回覆」，然後再試一次。",
-        continueReroll: "此回覆的重新生成尚未完成，因此無法繼續。請重新開啟聊天，然後再試一次。",
         receiveInterrupted: "同步未完成，因此無法傳送訊息。請重新連線或中斷同步連線，然後再試一次。",
     },
     displayRecovery: {

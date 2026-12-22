@@ -36,8 +36,10 @@ const PULSE_WORK: u64 = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompileLimits {
     pub max_pattern_units: usize,
-    /// [`alternation_depth`]: the fork compiles through passes that recurse into alternations. A debug build
-    /// overflows a 1 MiB stack at 1000 levels and a release build between 3000 and 4000.
+    /// [`alternation_depth`]: the fork compiles an alternation as a chain one level deeper per alternative, through
+    /// recursive passes, so a long one overflows the native stack and takes time quadratic in its length. A release
+    /// build overflows a 1 MiB stack between 3000 and 4000 alternatives and a 2 MiB one between 8000 and 12000; a
+    /// debug build overflows a 1 MiB stack at 1000 and a 2 MiB one between 2000 and 3000.
     pub max_alternation_depth: usize,
     pub max_compiled_bytes: usize,
 }
@@ -45,30 +47,28 @@ pub struct CompileLimits {
 pub const DEFAULT_COMPILE_LIMITS: CompileLimits =
     CompileLimits { max_pattern_units: 1 << 18, max_alternation_depth: 512, max_compiled_bytes: 32 << 20 };
 
-/// The deepest nesting of the fork's alternation nodes: an alternation of `n` branches is a balanced tree of
-/// `ceil(log2(n))` levels, on top of those of the groups inside it. Skips classes and escapes.
+/// The most `|` separators that enclose or precede one point of the pattern, counting every open group, outside
+/// classes and escapes. This bounds the depth of the fork's alternation chains.
 pub fn alternation_depth(pattern: &[u16]) -> usize {
-    // The separators of each open group and the deepest closed group inside it.
-    let mut open = vec![(0usize, 0usize)];
-    let depth = |(separators, inner): (usize, usize)| inner + (separators + 1).next_power_of_two().ilog2() as usize;
-    let (mut index, mut class) = (0, false);
+    let mut levels = vec![0usize];
+    let (mut running, mut deepest, mut index, mut class) = (0usize, 0usize, 0, false);
     while index < pattern.len() {
         match pattern[index] {
             92 => index += 1,
             91 if !class => class = true,
             93 if class => class = false,
-            40 if !class => open.push((0, 0)),
-            41 if !class && open.len() > 1 => {
-                let closed = depth(open.pop().expect("group"));
-                let outer = open.last_mut().expect("group");
-                outer.1 = outer.1.max(closed);
+            40 if !class => levels.push(0),
+            41 if !class && levels.len() > 1 => running -= levels.pop().expect("level"),
+            124 if !class => {
+                *levels.last_mut().expect("level") += 1;
+                running += 1;
+                deepest = deepest.max(running);
             }
-            124 if !class => open.last_mut().expect("group").0 += 1,
             _ => {}
         }
         index += 1;
     }
-    open.into_iter().rev().fold(0, |inner, (separators, closed)| depth((separators, inner.max(closed))))
+    deepest
 }
 
 /// Why `new RegExp(pattern, flags)` produced no pattern here.
@@ -164,11 +164,10 @@ impl CompiledPattern {
     /// All UTF-16 inputs are supported by the general engine.
     pub fn admit(&self, _input: &[u16]) -> Result<(), StageError> { Ok(()) }
 
-    /// `RegExpBuiltinExec` with `lastIndex` = `last_index`. JavaScript ignores it unless the pattern is global or sticky,
-    /// so a caller that steps through the input with another pattern would never end: that is an error here.
+    /// `RegExpBuiltinExec` with `lastIndex` = `last_index`, which is ignored unless the pattern is global or sticky.
     pub fn exec(&self, input: &[u16], last_index: usize, limits: MatchLimits, budget: &Budget) -> Result<Option<Groups>, StageError> {
-        if last_index > 0 && !self.global && !self.sticky { return Err(StageError::Invalid(Cow::Borrowed("regex-last-index"))); }
-        if last_index > input.len() { return Ok(None); }
+        let start = if self.global || self.sticky { last_index } else { 0 };
+        if start > input.len() { return Ok(None); }
         budget.check()?;
         // The search charges the run's budget as it goes, so cancellation and the run's work limit stop it within
         // one pulse rather than at the per-search limit.
@@ -183,7 +182,7 @@ impl CompiledPattern {
         };
         let mut control = MatchBudget::new(limits, None, None).with_pulse(&pulse);
         // A sticky search tries `lastIndex` only.
-        let found = if self.sticky { self.regex.find_at(input, last_index, &mut control) } else { self.regex.find_from(input, last_index, &mut control) };
+        let found = if self.sticky { self.regex.find_at(input, start, &mut control) } else { self.regex.find_from(input, start, &mut control) };
         let found = match (found, failure.take()) {
             (Ok(found), _) => found,
             (Err(MatchAbort::Cancelled), Some(error)) => return Err(error.into()),
@@ -191,7 +190,7 @@ impl CompiledPattern {
         };
         let rest = control.usage().work_units - charged.get();
         budget.work(usize::try_from(rest).unwrap_or(usize::MAX).max(1))?;
-        Ok(found.filter(|groups| !self.sticky || groups[0].as_ref().is_some_and(|whole| whole.start == last_index)))
+        Ok(found.filter(|groups| !self.sticky || groups[0].as_ref().is_some_and(|whole| whole.start == start)))
     }
 
     /// The results `replace`, `match` and `matchAll` collect: one search unless the pattern is global, then every
@@ -331,16 +330,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_word_list_of_any_usual_length_compiles_and_keeps_its_order() {
-        let words = (0..5000).map(|index| format!("w{index}")).collect::<Vec<_>>().join("|");
-        // The lookahead keeps the pattern on the backtracking engine, where the first listed word wins.
-        let compiled = CompiledPattern::compile_bounded(&units(&format!("(?=w)(?:{words})")), "g", DEFAULT_COMPILE_LIMITS).unwrap();
-        assert!(!compiled.has_safe_plan());
-        let output = compiled.replace(&units("w4999 w70 x7"), &units("[$&]"), DEFAULT_MATCH_LIMITS, &budget()).unwrap();
-        assert_eq!(String::from_utf16(&output).unwrap(), "[w4]999 [w7]0 x7");
-    }
-
-    #[test]
     fn legacy_ignore_case_uses_full_uppercase_canonicalization() {
         for (pattern, input, expected) in [
             ("[a-z]+", "sSſ kKK iIİı", "_ſ _K _İı"),
@@ -372,8 +361,7 @@ pub(crate) mod tests {
         let mut engine = JsPatternEngine::default();
         let text = |value: &str| Text::from_str(value, &budget).unwrap();
         assert!(matches!(engine.compile(&text("("), &text("g"), &budget), Err(StageError::Invalid(_))));
-        let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
-        assert!(matches!(engine.compile(&text(&nested), &text("v"), &budget), Err(StageError::Unsupported(_))));
+        assert!(matches!(engine.compile(&text("a"), &text("v"), &budget), Err(StageError::Unsupported(_))));
         let global = engine.compile(&text("(?<x>a)(b)?"), &text("g"), &budget).unwrap();
         let names: Vec<_> = global.group_names().iter().map(|(name, group)| (name.units().collect::<Vec<_>>(), *group)).collect();
         assert_eq!(names, [(units("x"), 1)]);
@@ -381,8 +369,7 @@ pub(crate) mod tests {
         assert_eq!(global.exec(&input, 1, &budget).unwrap().unwrap().groups, [Some(1..3), Some(1..2), Some(2..3)]);
         assert_eq!(global.exec(&input, 4, &budget).unwrap(), None);
         let plain = engine.compile(&text("a"), &text(""), &budget).unwrap();
-        assert_eq!(plain.exec(&input, 0, &budget).unwrap().unwrap().groups, [Some(0..1)]);
-        assert_eq!(plain.exec(&input, 1, &budget).unwrap_err(), StageError::Invalid(Cow::Borrowed("regex-last-index")));
+        assert_eq!(plain.exec(&input, 1, &budget).unwrap().unwrap().groups, [Some(0..1)]);
         let sticky = engine.compile(&text("b"), &text("y"), &budget).unwrap();
         assert_eq!(sticky.exec(&input, 1, &budget).unwrap(), None);
         assert_eq!(sticky.exec(&input, 2, &budget).unwrap().unwrap().groups, [Some(2..3)]);
