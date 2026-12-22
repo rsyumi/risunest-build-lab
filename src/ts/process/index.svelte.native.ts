@@ -31,7 +31,8 @@ import {
     type Message,
     type MessageGenerationInfo,
 } from '../storage/database.svelte'
-import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
+import { unsupportedReplyMessage } from './nativeRefusalMessage'
+import { getDeviceSettings } from '../storage/deviceSettings'
 import { getEffectivePresetOverride, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { nativeGenerationPresetChain, type NativeGenerationStatus } from '../storage/nativeGeneration'
@@ -355,7 +356,7 @@ export async function openSelectedHistoryWindow(options: {
     signal?: AbortSignal
 } = {}): Promise<SelectedHistoryWindow | null> {
     // Only an input the native input stage declines asks for the token window.
-    if (!options.tailStart) throw new Error(language.risuNest.nativeGeneration.unsupported)
+    if (!options.tailStart) throw new Error(unsupportedReplyMessage())
     const target = captureSelectedConversationTarget()
     if (!target) return null
     const authorityEpoch = getPersistentStorageAuthorityEpoch()
@@ -666,9 +667,9 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         return session.residencyFallbackActive ? 'fallback' : 'complete'
     }
     // Each caller is a send the native engine does not take yet.
-    const refuse = () => {
+    const refuse = (name?: string) => {
         lifecycle.diagnosticOutcome = 'failed'
-        if (!arg.signal?.aborted && isTargetCurrent()) alertError(language.risuNest.nativeGeneration.unsupported)
+        if (!arg.signal?.aborted && isTargetCurrent()) alertError(unsupportedReplyMessage(name))
         return false
     }
     const nativeRoute = getNativeSendRoute(arg)
@@ -708,7 +709,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
         const current = () => {
-            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
+            if (!documentCurrent || !canFollowUp()) return false
             const db = DBState.db
             const character = db.characters[get(selectedCharID)]
             const chat = character?.chats[character.chatPage]
@@ -794,7 +795,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent,
                 })
                 if (!current()) throw new PersistentMutationFencedError()
-                if ('refused' in preview) return refuse()
+                if ('refused' in preview) return refuse(preview.refused)
                 if ('prompt' in preview) previewFormated = preview.prompt
                 if ('body' in preview) previewBody = preview.body
                 lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
@@ -972,7 +973,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 if ('refused' in result) {
                     restoreStarted()
                     generationReturned = true
-                    return refuse()
+                    return refuse(result.refused)
                 }
                 generationReturned = true
                 releaseGeneration?.()

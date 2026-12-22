@@ -3,7 +3,6 @@ import { toStore } from 'svelte/store'
 import { language } from 'src/lang'
 import { isTauri } from '../../platform'
 import { getCurrentCharacter, getCurrentChat, getDatabase } from '../../storage/database.svelte'
-import { getNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { peekEffectivePresetId } from '../../storage/effectiveIdentityState'
 import { capturePluginParticipation } from '../../plugins/plugins.svelte'
 import { pluginStartupGate } from '../../plugins/pluginStartupGate'
@@ -13,6 +12,7 @@ import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory
 import { captureStartedHost, selectsImageModel, templateMonthNames } from '../nativeHostCapture'
 import type { MultiModal, OpenAIChat } from '../index.svelte'
 import { startNativeAuxHost } from '../nativePluginHost'
+import { unsupportedReplyMessage } from '../nativeRefusalMessage'
 import { selectRequestModel, type requestChatData, type requestDataResponse, type StreamResponseChunk } from './request'
 import { getAdditionalParameters, type ModelModeExtended } from './shared'
 
@@ -136,7 +136,7 @@ export async function requestNativeAux(
     arg: Parameters<typeof requestChatData>[0], mode: ModelModeExtended, signal: AbortSignal | null,
     caller?: 'plugin',
 ): Promise<requestDataResponse | undefined> {
-    if (!isTauri || !getNativeOllamaGeneration()) return
+    if (!isTauri) return
     const direct = caller === 'plugin'
     if (!direct && arg.nativeAux !== 'stream') {
         const reply = await sendNativeAux(arg, mode, signal, direct)
@@ -265,7 +265,7 @@ async function sendNativeAux(
         if ('unsupported' in reply) {
             if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) {
                 // A request past the size limits ends here instead of going out on the other route.
-                if (reply.unsupported.startsWith('limit:')) return { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
+                if (reply.unsupported.startsWith('limit:')) return { type: 'fail', result: unsupportedReplyMessage(reply.unsupported) }
                 return declined(reply.unsupported)
             }
             throw new Error('Invalid auxiliary model response')

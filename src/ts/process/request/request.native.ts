@@ -2,6 +2,7 @@ import { language } from 'src/lang'
 import { pluginStartupGate } from '../../plugins/pluginStartupGate'
 import { getDatabase } from '../../storage/database.svelte'
 import { holdModelCall } from '../generationBackground'
+import { unsupportedReplyMessage } from '../nativeRefusalMessage'
 import type { requestChatData as RequestChatData, requestDataResponse, requestPluginModel as RequestPluginModel } from './request'
 import type { ModelModeExtended } from './shared'
 
@@ -20,7 +21,7 @@ async function requestNative(arg: Parameters<typeof RequestChatData>[0], model: 
         if (response) return response
         if (signal?.aborted) return { type: 'fail', result: 'Aborted' }
     }
-    return { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
+    return { type: 'fail', result: unsupportedReplyMessage() }
 }
 
 /**

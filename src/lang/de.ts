@@ -11,6 +11,12 @@ export const languageGerman = {
         },
         pluginStartup: { notReady: 'Einige Plugins sind noch nicht bereit und wurden ausgelassen.' },
         serverSync: { localStorageFull: 'Auf diesem Gerät ist zu wenig Speicherplatz verfügbar. Geben Sie Speicherplatz frei und versuchen Sie es erneut.' },
+        nativeGeneration: {
+            unsupported: 'Die Antwort konnte wegen einer Einstellung oder eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht erzeugt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.',
+            anyPart: 'Charakter, Modul oder Preset',
+            newerData: 'Auf diesem Gerät befinden sich Daten einer neueren Version von RisuNest. Aktualisieren Sie die App und versuchen Sie es erneut.',
+            interaction: 'Der Trigger oder die Schaltfläche konnte wegen eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht ausgeführt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.',
+        },
         boot: {
             title: 'RisuNest konnte nicht gestartet werden',
             upgradeNoSpace: 'Beim Start fehlten etwa {0} Speicherplatz für die Umstellung des Datenbankformats. Geben Sie Speicherplatz frei und starten Sie RisuNest erneut.',

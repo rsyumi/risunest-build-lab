@@ -169,12 +169,12 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, t
             Profile::Anthropic => !target.is_bedrock_claude(),
             _ => false,
         };
-        if body && targets.iter().any(shows_tools) { admit_entries(&selection.entries, cfg!(mobile))?; } else { selection.entries.clear(); }
+        if body && targets.iter().any(shows_tools) { admit_entries(&selection.entries, cfg!(mobile), true)?; } else { selection.entries.clear(); }
         return Ok(selection);
     }
     let page = snapshot.host.as_ref().is_some_and(|host| host.page_calls);
     // A Bedrock send lists the selected clients too, before its first request.
-    admit_entries(&selection.entries, cfg!(mobile))?;
+    admit_entries(&selection.entries, cfg!(mobile), super::memory::graphmem_supported(&snapshot.root, page))?;
     if !snapshot.is_bedrock_claude() {
         // The other transports list the tools and answer no call.
         let answers_calls = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
@@ -190,11 +190,12 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, t
     Ok(selection)
 }
 
-fn admit_entries(entries: &[Entry], mobile: bool) -> Result<(), PreparationError> {
+fn admit_entries(entries: &[Entry], mobile: bool, graphmem_supported: bool) -> Result<(), PreparationError> {
     for entry in entries {
         return Err(match entry.kind {
             // `mcpDesktopOnly` fails the TypeScript send on Android and iOS, which keeps this refusal there.
             Kind::StdioCommand | Kind::StdioInvalid if mobile => unsupported("tools.stdio"),
+            Kind::Internal(Internal::GraphMem) if !graphmem_supported => unsupported("tools.graphmem"),
             Kind::UnknownInternal => unsupported("tools.internal"),
             _ => continue,
         });
@@ -229,7 +230,7 @@ mod tests {
     fn refusal(urls: &[serde_json::Value], registered: Option<&[String]>, mobile: bool) -> Option<String> {
         let budget = budget();
         let entries = entries(&selection(modules(urls), &budget), registered, &budget).unwrap();
-        admit_entries(&entries, mobile).err().map(|error| match error {
+        admit_entries(&entries, mobile, true).err().map(|error| match error {
             PreparationError::Unsupported(name) => name,
             error => panic!("{error:?}"),
         })
@@ -305,7 +306,7 @@ mod tests {
             Entry { key: "https://mcp.example.invalid".into(), kind: Kind::Remote { url: "https://mcp.example.invalid".into() } },
             Entry { key: urls[5].into(), kind: Kind::Remote { url: "https://stdio.example.invalid".into() } },
         ]);
-        assert_eq!(admit_entries(&found, false), Ok(()));
+        assert_eq!(admit_entries(&found, false, true), Ok(()));
         assert_eq!(refusal(&[json!("plugin:other"), json!("ftp://skipped"), json!("")], Some(&[]), false), None);
         // `v.mcp?.url` of an `mcp` that is no object is undefined.
         let text_mcp = selection(json!([{"id": "s", "mcp": "internal:dice"}]), &budget);
