@@ -372,13 +372,17 @@ fn buffered_images_resolve_edited_choices_before_output_and_survive_a_later_hook
         let mut step = stage.start(&budget).unwrap();
         for (edited, images) in [
             (r#"A {{ImGgEn="밤 $&"}} <imggen="skip">/<ImgGen="sky">.unfinished"#,
-                &[("skip", "null"), ("sky", "{{inlay::sky}}"), ("밤 $&", "{{inlay::night}}")][..]),
-            ("B <ImgGen=\"sea\">.\n<ImgGen=\"\">\n<ImgGen=\"line\nbreak\">.", &[("sea", "{{inlay::sea}}")][..]),
+                &[("skip", "null", "A [Generating...] [Generating...]/[Generating...]."),
+                    ("sky", "{{inlay::sky}}", "A [Generating...] /[Generating...]."),
+                    ("밤 $&", "{{inlay::night}}", "A [Generating...] /{{inlay::sky}}.")][..]),
+            ("B <ImgGen=\"sea\">.\n<ImgGen=\"\">\n<ImgGen=\"line\nbreak\">.",
+                &[("sea", "{{inlay::sea}}", "B [Generating...].\n<ImgGen=\"\">\n<ImgGen=\"line\nbreak\">.")][..]),
         ] {
             assert!(matches!(step, Step::NeedsHost(HostRequest::PluginHook { .. })), "{step:?}");
             step = stage.resume(HostReply::Value(Value::Text(text(edited, &budget))), &budget).unwrap();
-            for (keyword, answer) in images {
+            for (keyword, answer, shown) in images {
                 let Step::NeedsHost(request) = &step else { panic!("missing image for {keyword}") };
+                assert_eq!(string(&stage.inline_shown(&budget).unwrap()), *shown);
                 step = stage.resume(image_reply(request, keyword, answer, &budget), &budget).unwrap();
             }
         }

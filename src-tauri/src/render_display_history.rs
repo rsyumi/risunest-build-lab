@@ -82,8 +82,6 @@ impl StoredRecords {
 pub(crate) struct StoredConversation {
     store: StoreAccess,
     lease: String,
-    /// The page holds the lease and releases it.
-    lent: bool,
     records: Arc<StoredRecords>,
     chunks: Mutex<Chunks>,
     /// The store ended the lease, so the next display takes a new one.
@@ -93,7 +91,6 @@ pub(crate) struct StoredConversation {
 impl Drop for StoredConversation {
     // The last display can end while its owner holds a lock the store's user waits for, so another thread releases.
     fn drop(&mut self) {
-        if self.lent { return; }
         let (store, lease) = (self.store.clone(), std::mem::take(&mut self.lease));
         let _ = std::thread::Builder::new().name("render-display-lease".into()).spawn(move || {
             let _ = with_store(&store, |store| Ok(store.release_revision(&lease)?));
@@ -109,8 +106,6 @@ struct Known {
     open: Weak<StoredConversation>,
     /// Its records, for the rows that start after the others ended.
     records: Option<Arc<StoredRecords>>,
-    /// The conversation read last through a lease of the page.
-    lent: Weak<StoredConversation>,
 }
 
 /// The conversation the displays read last.
@@ -119,21 +114,14 @@ pub(crate) struct Conversations(Mutex<Known>);
 
 impl Conversations {
     // The page-load hook takes the lock on the main thread, so it is not held while the store is read.
-    // `lent` is a lease the page holds on the revision, which the store may have left.
-    pub(crate) fn open(&self, store: &StoreAccess, target: &DisplayTarget<'_>, revision: i64, lent: Option<&str>) -> Result<Arc<StoredConversation>, DisplayReadError> {
-        let (page, current, records) = {
-            let known = lock(&self.0);
-            (known.page, if lent.is_some() { known.lent.upgrade() } else { known.open.upgrade() }, known.records.clone())
-        };
-        if let Some(open) = current.filter(|open| open.records.are_of(target, revision) && !open.released.load(Ordering::Relaxed)
-            && lent.is_none_or(|lease| open.lease == lease)) { return Ok(open); }
-        let open = Arc::new(StoredConversation::read(store, target, revision, records, lent)?);
+    pub(crate) fn open(&self, store: &StoreAccess, target: &DisplayTarget<'_>, revision: i64) -> Result<Arc<StoredConversation>, DisplayReadError> {
+        let (page, current, records) = { let known = lock(&self.0); (known.page, known.open.upgrade(), known.records.clone()) };
+        if let Some(open) = current.filter(|open| open.records.are_of(target, revision) && !open.released.load(Ordering::Relaxed)) { return Ok(open); }
+        let open = Arc::new(StoredConversation::read(store, target, revision, records)?);
         let mut known = lock(&self.0);
         if known.page == page {
-            if lent.is_some() { known.lent = Arc::downgrade(&open); } else {
-                known.open = Arc::downgrade(&open);
-                known.records = Some(open.records.clone());
-            }
+            known.open = Arc::downgrade(&open);
+            known.records = Some(open.records.clone());
         }
         Ok(open)
     }
@@ -149,17 +137,13 @@ impl Conversations {
 }
 
 impl StoredConversation {
-    fn read(access: &StoreAccess, target: &DisplayTarget<'_>, revision: i64, held: Option<Arc<StoredRecords>>, lent: Option<&str>) -> Result<Self, DisplayReadError> {
+    fn read(access: &StoreAccess, target: &DisplayTarget<'_>, revision: i64, held: Option<Arc<StoredRecords>>) -> Result<Self, DisplayReadError> {
         with_store(access, |store| {
-            let lease = match lent {
-                Some(lease) if lease.starts_with(&format!("snapshot-{revision}-")) => lease.to_owned(),
-                Some(_) => return Err(DisplayReadError::Missing("revision")),
-                None => match store.acquire_revision(revision) {
-                    Ok(lease) => lease.lease,
-                    // The page captured an older revision and captures again.
-                    Err(StoreError::RevisionConflict { .. }) => return Err(DisplayReadError::Missing("display-stale")),
-                    Err(error) => return Err(error.into()),
-                },
+            let lease = match store.acquire_revision(revision) {
+                Ok(lease) => lease.lease,
+                // The page captured an older revision and captures again.
+                Err(StoreError::RevisionConflict { .. }) => return Err(DisplayReadError::Missing("display-stale")),
+                Err(error) => return Err(error.into()),
             };
             let records = match held.as_ref().filter(|held| held.instance == store.instance() && held.are_of(target, revision)) {
                 Some(held) => Ok(held.clone()),
@@ -168,11 +152,11 @@ impl StoredConversation {
             let records = match records {
                 Ok(records) => records,
                 Err(error) => {
-                    if lent.is_none() { let _ = store.release_revision(&lease); }
+                    let _ = store.release_revision(&lease);
                     return Err(error);
                 }
             };
-            Ok(Self { store: access.clone(), lease, lent: lent.is_some(), records, chunks: Mutex::default(), released: AtomicBool::new(false) })
+            Ok(Self { store: access.clone(), lease, records, chunks: Mutex::default(), released: AtomicBool::new(false) })
         })
     }
 
@@ -260,18 +244,14 @@ pub(crate) fn shared(store: PersistentStore) -> (Arc<Mutex<PersistentStore>>, St
 #[cfg(test)]
 pub(crate) fn opened(store: PersistentStore, target: &DisplayTarget<'_>, budget: &Budget) -> Result<DisplayRecords, DisplayReadError> {
     let revision = store.revision()?;
-    let stored = Conversations::default().open(&shared(store).1, target, revision, None)?;
+    let stored = Conversations::default().open(&shared(store).1, target, revision)?;
     stored.display(History::new(stored.clone(), stored.records.total, &[])?, budget)
 }
 
 /// The page's messages the store does not hold yet. Its presence lets the display read the history itself.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct UnsavedHistory {
-    pub(crate) edits: Vec<UnsavedRange>,
-    /// A lease the page holds on the revision, for a display that outlives it.
-    pub(crate) lease: Option<String>,
-}
+pub(crate) struct UnsavedHistory { pub(crate) edits: Vec<UnsavedMessage> }
 
 /// The conversation when the row's scripts start, which a row before it may have changed.
 #[derive(Debug, Deserialize)]
@@ -279,53 +259,17 @@ pub(crate) struct UnsavedHistory {
 pub(crate) struct CurrentHistory {
     /// The revision `edits` are changes of.
     pub(crate) revision: i64,
-    /// The message count with the unsaved changes.
+    /// The message count with the unsaved changes. Stored rows past it are gone.
     pub(crate) total_messages: usize,
-    pub(crate) edits: Vec<UnsavedRange>,
+    pub(crate) edits: Vec<UnsavedMessage>,
 }
 
-/// `messages` in place of `deleteCount` messages from `start`, as the ranges before it left the conversation.
+/// A whole message by index: a changed row, or one past the stored rows.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct UnsavedRange {
-    start: usize,
-    delete_count: usize,
-    messages: Vec<Json>,
-}
-
-/// Messages in a row from one place: the stored ones from an index on, or the page's.
-#[derive(Clone)]
-enum Run { Stored(Range<usize>), Unsaved(Vec<Arc<str>>) }
-
-impl Run {
-    fn len(&self) -> usize { match self { Self::Stored(rows) => rows.len(), Self::Unsaved(rows) => rows.len() } }
-
-    fn split_off(&mut self, at: usize) -> Self {
-        match self {
-            Self::Stored(rows) => {
-                let tail = rows.start + at..rows.end;
-                rows.end = tail.start;
-                Self::Stored(tail)
-            }
-            Self::Unsaved(rows) => Self::Unsaved(rows.split_off(at)),
-        }
-    }
-}
-
-// Cuts the runs at message `at` and returns the run that starts there.
-fn cut(runs: &mut Vec<Run>, at: usize) -> Option<usize> {
-    let mut start = 0;
-    for index in 0..runs.len() {
-        if start == at { return Some(index); }
-        let len = runs[index].len();
-        if at < start + len {
-            let tail = runs[index].split_off(at - start);
-            runs.insert(index + 1, tail);
-            return Some(index + 1);
-        }
-        start += len;
-    }
-    (start == at).then_some(runs.len())
+#[serde(deny_unknown_fields)]
+pub(crate) struct UnsavedMessage {
+    index: usize,
+    message: Json,
 }
 
 enum RowText { Stored(Arc<Vec<StoredJson>>, usize), Changed(Arc<str>) }
@@ -341,31 +285,22 @@ impl RowText {
 pub(crate) struct History {
     stored: Arc<StoredConversation>,
     total: usize,
-    /// The stored and unsaved messages, each run with the index after it.
-    runs: Arc<Vec<(usize, Run)>>,
     changed: BTreeMap<usize, Arc<str>>,
     /// Counts the display's changes, so a prepared parse knows when its rows are old.
     version: u64,
 }
 
 impl History {
-    pub(crate) fn new(stored: Arc<StoredConversation>, total: usize, edits: &[UnsavedRange]) -> Result<Self, DisplayReadError> {
-        let mut runs = vec![Run::Stored(0..stored.records.total)];
+    pub(crate) fn new(stored: Arc<StoredConversation>, total: usize, edits: &[UnsavedMessage]) -> Result<Self, DisplayReadError> {
+        let mut changed = BTreeMap::new();
         for edit in edits {
-            let end = edit.start.checked_add(edit.delete_count);
-            let (Some(start), Some(end)) = (cut(&mut runs, edit.start), end.and_then(|end| cut(&mut runs, end)))
-                else { return Err(DisplayReadError::Missing("display-edits")) };
-            let rows = edit.messages.iter().map(|message| {
-                if !message.is_object() { return Err(DisplayReadError::Missing("display-edits")); }
-                Ok(serde_json::to_string(message).map_err(|_| StageError::Invalid("record".into()))?.into())
-            }).collect::<Result<Vec<Arc<str>>, _>>()?;
-            runs.splice(start..end, (!rows.is_empty()).then_some(Run::Unsaved(rows)));
+            if edit.index >= total || !edit.message.is_object() { return Err(DisplayReadError::Missing("display-edits")); }
+            let row = serde_json::to_string(&edit.message).map_err(|_| StageError::Invalid("record".into()))?;
+            changed.insert(edit.index, row.into());
         }
-        let mut end = 0;
-        let runs: Vec<_> = runs.into_iter().map(|run| { end += run.len(); (end, run) }).collect();
-        // The edits are not changes of this revision, or the page went on since it captured them.
-        if end != total { return Err(DisplayReadError::Missing("display-stale")); }
-        Ok(Self { stored, total, runs: Arc::new(runs), changed: BTreeMap::new(), version: 0 })
+        // Every message the store lacks has to come with the request.
+        if changed.range(stored.records.total..).count() != total.saturating_sub(stored.records.total) { return Err(DisplayReadError::Missing("display-stale")); }
+        Ok(Self { stored, total, changed, version: 0 })
     }
 
     /// The same conversation as the page has it now.
@@ -373,7 +308,7 @@ impl History {
         let (open, records) = (&self.stored, &self.stored.records);
         let stored = if records.revision == current.revision { open.clone() } else {
             let target = DisplayTarget { character_id: &records.character_id, conversation_id: &records.conversation_id, preset_id: records.preset_id.as_deref() };
-            conversations.open(&open.store, &target, current.revision, None)?
+            conversations.open(&open.store, &target, current.revision)?
         };
         Self::new(stored, current.total_messages, &current.edits)
     }
@@ -395,13 +330,7 @@ impl History {
 
     fn text(&self, index: usize) -> Result<RowText, StageError> {
         if let Some(row) = self.changed.get(&index) { return Ok(RowText::Changed(row.clone())); }
-        let Some((end, run)) = self.runs.get(self.runs.partition_point(|(end, _)| *end <= index)).filter(|_| index < self.total)
-            else { return Err(StageError::Invalid("display-row".into())) };
-        let at = index - (end - run.len());
-        let index = match run {
-            Run::Stored(rows) => rows.start + at,
-            Run::Unsaved(rows) => return Ok(RowText::Changed(rows[at].clone())),
-        };
+        if index >= self.total { return Err(StageError::Invalid("display-row".into())); }
         let start = index - index % CHUNK_ROWS;
         match self.stored.chunk(start) {
             Ok(rows) => Ok(RowText::Stored(rows, index - start)),

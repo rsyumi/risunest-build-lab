@@ -25,11 +25,26 @@ impl InlineImages {
 
     /// Called at the first buffered image wait, while the original input is still intact.
     pub(super) fn utterance(&self, budget: &Budget) -> Result<Text, StageError> {
+        self.placeholders(self.input.as_slice(), budget)
+    }
+
+    /// [`Self::partial`] as the page shows it, with a placeholder for each image still to come.
+    pub(super) fn shown(&self, budget: &Budget) -> Result<Text, StageError> {
+        let tail = &self.input.as_slice()[self.from..];
+        if self.output.as_slice().is_empty() { return self.placeholders(tail, budget); }
+        budget.work(self.output.as_slice().len() + tail.len())?;
+        let mut text = OwnedVec::new(budget)?;
+        text.extend(self.output.as_slice())?;
+        text.extend(tail)?;
+        self.placeholders(text.as_slice(), budget)
+    }
+
+    fn placeholders(&self, text: &[u16], budget: &Budget) -> Result<Text, StageError> {
         let placeholder = js::s("[Generating...]");
         let mut rendered: Option<OwnedVec<u16>> = None;
         for braces in [false, true] {
             if !braces && self.braces { continue; }
-            let input = rendered.as_ref().map_or(self.input.as_slice(), OwnedVec::as_slice);
+            let input = rendered.as_ref().map_or(text, OwnedVec::as_slice);
             budget.work(input.len())?;
             let mut output = OwnedVec::new(budget)?;
             let mut from = 0;
@@ -43,7 +58,7 @@ impl InlineImages {
                 rendered = Some(output);
             }
         }
-        js::text(rendered.as_ref().expect("first image wait").as_slice(), budget)
+        js::text(rendered.as_ref().map_or(text, OwnedVec::as_slice), budget)
     }
 
     /// Keep the pending tag and the untouched suffix until the page has answered.
