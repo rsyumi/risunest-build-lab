@@ -30,7 +30,7 @@ pub(crate) trait VariableReader {
 pub(crate) fn string_key(key: &str, budget: &Budget) -> Result<VariableValue, String> {
     let held = Arc::new(budget.reserve_owned(key.len().saturating_mul(4).saturating_add(128)).map_err(ir)?);
     Ok(VariableValue::scalar(risunest_native_lua_experimental::Scalar::String(key.to_owned()),
-        risunest_native_lua_experimental::Limits::default().values).retain(held))
+        super::lua_edit::LIMITS.values).retain(held))
 }
 
 pub(crate) fn assigned_input(value: &Assigned, limits: ValueLimits, budget: &Budget) -> Result<VariableValue, String> {

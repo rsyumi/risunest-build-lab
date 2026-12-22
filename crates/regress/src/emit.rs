@@ -1,6 +1,7 @@
 //! Regex compiler back-end: transforms IR into a CompiledRegex
 
 use crate::bytesearch::{AsciiBitmap, ByteArraySet};
+use crate::codepointset::CodePointSet;
 use crate::insn::{CompiledRegex, Insn, LoopFields, MAX_BYTE_SEQ_LENGTH, MAX_CHAR_SET_LENGTH};
 use crate::ir;
 use crate::ir::Node;
@@ -8,7 +9,6 @@ use crate::ir::Node;
 use crate::literal::lower_code_point_sequence;
 use crate::startpredicate;
 use crate::types::{BracketContents, CaptureGroupID, LoopID};
-#[cfg(feature = "utf16")]
 use crate::unicode;
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, vec::Vec};
@@ -105,7 +105,11 @@ impl Emitter {
     // Emit a sequence of code points, lowering to literal bytes (UTF-8).
     #[cfg(not(feature = "utf16"))]
     fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) {
-        let pieces = lower_code_point_sequence(cps, icase, self.result.flags.unicode);
+        let mut pieces = lower_code_point_sequence(cps, icase, self.result.flags.unicode);
+        // Literal bytes keep their order in a lookbehind, where the pieces run last first.
+        if self.in_lookbehind {
+            pieces.reverse();
+        }
         for piece in pieces {
             self.emit_node(&Node::from(piece));
         }
@@ -115,7 +119,8 @@ impl Emitter {
     #[cfg(feature = "utf16")]
     fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) {
         let unicode = self.result.flags.unicode;
-        for &cp in cps {
+        for index in 0..cps.len() {
+            let cp = cps[if self.in_lookbehind { cps.len() - 1 - index } else { index }];
             let chars = unicode::expand_code_point(cp, icase, unicode);
             let node = match chars.len() {
                 0 => panic!("Char should always unfold to at least itself"),
@@ -135,6 +140,20 @@ impl Emitter {
             self.emit_insn(Insn::JustFail);
             return;
         };
+        // A set of emoji has thousands of strings. Most positions start none of them, so test the first code point
+        // once before the chain.
+        if alternatives.len() > 1 {
+            let mut cps = CodePointSet::new();
+            for string in alternatives {
+                let end = if self.in_lookbehind { string.last() } else { string.first() };
+                for cp in unicode::expand_code_point(*end.expect("a nonempty string"), icase, self.result.flags.unicode) {
+                    cps.add_one(cp);
+                }
+            }
+            let idx = self.result.brackets.len();
+            self.result.brackets.push(BracketContents { invert: false, cps });
+            self.emit_insn(Insn::PeekBracket(idx));
+        }
         // Instruction offsets to fix up with jumps to the string set end.
         let mut jump_fixups: Vec<u32> = Vec::new();
         // Iterate over all alternatives but the last.

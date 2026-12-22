@@ -3353,7 +3353,7 @@
                     "effect": [
                       {
                         "type": "triggerlua",
-                        "code": "listenEdit(\"editOutput\", function(id, value) return value .. \" M\" end)"
+                        "code": "listenEdit(\"editOutput\", function(id, value) return value .. \" M\" end)\nlistenEdit(\"editInput\", function(id, value) setChatVar(id, \"order\", \"edited input\") return value end)\nfunction onInput(id) setChatVar(id, \"order\", \"input\") end"
                       }
                     ]
                   },

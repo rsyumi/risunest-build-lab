@@ -95,8 +95,8 @@ fn mistral_key(value: Option<&Value>, budget: &Budget) -> Result<(Text, bool), E
     }
 }
 
-/// Projects the stored settings onto a main-model Mistral request. Any other model declines as `model`, and a
-/// `reverse_proxy` whose `customAPIFormat` is not `LLMFormat.Mistral` as `format`.
+/// Projects the stored settings onto a main-model Mistral request. A model of another format declines as
+/// `format`, like a `reverse_proxy` whose `customAPIFormat` is not `LLMFormat.Mistral`.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     project_in_mode(source, &Text::from_str("model", budget)?, budget)
 }
@@ -106,15 +106,14 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
-    if !reverse_proxy && catalog::custom_model(&ai_model, source).is_none() && !ai_model.as_unicode().is_some_and(catalog::is_direct_mistral) { return Err(BuildError::Unsupported("model")); }
     let mut descriptor = catalog::describe(&ai_model, source, budget)?;
     let custom_proxy_request_model = reader.text("customProxyRequestModel")?;
     let target = reader.target(&ai_model)?;
     target.apply(&mut descriptor, budget)?;
     if reverse_proxy {
-        descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?).ok_or(BuildError::Unsupported("format"))?;
+        descriptor.format = reader.custom_api_format()?;
     }
-    if descriptor.format != LlmFormat::Mistral { return Err(BuildError::Unsupported("format")); }
+    catalog::require(descriptor.format, &[LlmFormat::Mistral])?;
 
     let sampling = reader.sampling_settings()?;
     // `applyParameters` throws for a missing model-specific set before any request is made.

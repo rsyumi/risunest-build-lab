@@ -329,7 +329,7 @@ export async function loadData() {
             store: runtime.store,
             trace,
             onPhase: async (phase, locale) => {
-                if (locale) await changeLanguage(locale)
+                if (locale) changeLanguage(locale)
                 await transition(
                     phase === 'storage' ? 'persistent-storage' : phase === 'compatibility'
                         ? 'plugin-compatibility-data' : 'persistent-database',
@@ -561,7 +561,7 @@ export async function loadData() {
             readRemoteDatabase: () => accountStorage.readItem('database/database.bin', {
                 progress: (value) => {
                     LoadingStatusState.text =
-                        language.loadingRemoteSave.replace('{0}', (value * 100).toFixed(2))
+                        `Loading Remote Save File ${(value * 100).toFixed(2)}%`
                 },
             }),
             markers: localStorage,
