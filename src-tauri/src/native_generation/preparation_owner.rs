@@ -850,13 +850,13 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                                 Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                             }
                         }
-                        let memory = core.waiting_on_memory_http() && !core.waiting_on_trigger_search();
+                        let named = core.waiting_on_memory_http() || core.waiting_on_count();
                         match executor.execute(request, stop).await.map_err(OwnerError::from) {
                             Ok(reply) => work = Work::ResumeHttp { core, executor, reply },
                             Err(error) => {
                                 // The executor ended with its failed exchange, so the next request opens another.
                                 drop(executor);
-                                match if memory { failed_memory_call(error, &resources.operation) } else { Err(error) } {
+                                match if named { failed_memory_call(error, &resources.operation) } else { Err(error) } {
                                     Ok(reply) => work = Work::Resume { core, reply },
                                     Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                                 }

@@ -280,6 +280,24 @@ async fn lua_similarity_page_loss_stops_catch_before_write_or_primary() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_trigger_search_past_a_request_limit_names_it_and_keeps_the_earlier_changes() {
+    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
+    let mut character = search_trigger("a\u{a7}b");
+    character["triggerscript"][0]["effect"].as_array_mut().unwrap().insert(0,
+        json!({"type":"v2SetVar","var":"before","value":"yes","valueType":"value","operator":"=","indent":0}));
+    let address = format!("{}/{}", server.origin, "a".repeat(owner::OwnerLimits::production().transport.max_url_bytes));
+    let root = json!({"hypaModel":"custom","hypaCustomSettings":{"url":address,"model":"synthetic-embedding","key":""}});
+    let harness = search_harness(&server.origin, root, character, json!({}));
+    let ticket = bounded(harness.reserve()).await;
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    let failure = status.failure.unwrap();
+    assert_eq!((status.phase, failure.category.as_str(), failure.sdk_message.as_deref(), server.requests()),
+        (Phase::Failed, "memory", Some("native-http-url-bytes"), 0));
+    assert_eq!(harness.conversation()["scriptstate"]["$before"], "yes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lua_similarity_exposes_a_missing_server_as_an_error() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let mut character = start_trigger(json!([{"type":"triggerlua","code":r#"
