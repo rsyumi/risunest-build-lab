@@ -148,8 +148,8 @@ pub(crate) struct PreparationAttempt {
     pub(super) dynamic_assets: bool,
 }
 
-pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Preview)
+pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, body: bool) -> Result<Admission, PreparationError> {
+    admit_route(snapshot, AdmissionStage::Preview { body })
 }
 
 /// Whether the page that captured the host state answers page calls.
@@ -159,17 +159,15 @@ fn page_calls(snapshot: &PreparationSnapshot) -> bool {
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
-fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions,
+fn start_owned_with(snapshot: &PreparationSnapshot, stage: AdmissionStage, draws: &Draws, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions,
     evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let targets = profile::send_targets(snapshot)?;
-    let (scripts, _, banned) = admit(snapshot, &db, &targets, AdmissionStage::Owned)?;
+    let (scripts, _, banned) = admit(snapshot, &db, &targets, stage)?;
     let (budget, mut evaluation) = evaluation()?;
-    // Previews share this preparation path without a reservation.
-    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, snapshot.record_units.is_none(), &budget)?;
-    admit_module_start(snapshot, &db, &evaluation)?;
+    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, stage, &budget)?;
     let names = names(snapshot, &db, &budget)?;
-    admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
+    if stage.has_reply() { admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?; }
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, banned,
         request_triggers: super::request_triggers::active(snapshot, &evaluation),
         lua_edit_output: has_output_listener(snapshot, &evaluation), dynamic_assets: evaluation.dynamic_assets, ..names };
@@ -179,10 +177,10 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     Ok(OwnedStart { names, budget, progress })
 }
 
-pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation, cache: Option<NativeCache>, emotions: ProcessEmotions)
+pub(super) fn start_owned(snapshot: &PreparationSnapshot, stage: AdmissionStage, operation: &Operation, cache: Option<NativeCache>, emotions: ProcessEmotions)
     -> Result<OwnedStart, PreparationError> {
     let budget = operation.budget();
-    start_owned_with(snapshot, &Draws::Fresh, cache.map(|cache| (operation, cache)), emotions, || {
+    start_owned_with(snapshot, stage, &Draws::Fresh, cache.map(|cache| (operation, cache)), emotions, || {
         let evaluation = evaluation_with_budget(snapshot, budget).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
         Ok((budget.clone(), evaluation))
     })
@@ -197,7 +195,7 @@ pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> Preparatio
 #[cfg(test)]
 pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws) -> PreparationAttempt {
     let emotions = ProcessEmotions::default();
-    match start_owned_with(snapshot, draws, None, emotions.clone(), || evaluation(snapshot)) {
+    match start_owned_with(snapshot, AdmissionStage::Owned, draws, None, emotions.clone(), || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => {
             let mut attempt = serve_to_completion(progress, snapshot, &budget).finish(snapshot, names, &budget);
             attempt.process_emotions = emotions.take();

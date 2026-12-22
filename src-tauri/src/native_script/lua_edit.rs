@@ -681,6 +681,8 @@ fn model_call(name: &str, args: &[GateArgument], binding: &Rc<RefCell<Option<Bin
         Ok(())
     });
     if named.is_err() { return Ok(Interaction::Declined); }
+    let Ok(view) = source.request_view(&budget) else { return Ok(Interaction::Declined); };
+    call.view = view.map(Box::new);
     call.rendered = rendered;
     current.model(call, sequence)
 }

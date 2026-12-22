@@ -127,9 +127,9 @@ async fn ooba_jinja_uses_the_start_trigger_name_in_preview_and_on_the_wire() {
             {"type":"v2RunLLM","model":"model","value":"Question","valueType":"value","outputVar":"answer","indent":0}]}
     ]);
     let mut harness = setup_database(database);
-    let snapshot = harness.store.generation_preview_snapshot(&harness.intent).unwrap();
+    let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
     let emotions = Mutex::new(Vec::new());
-    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
+    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None, Default::default(),
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
         async |_| unreachable!("Ooba does not read schema variables")).await else {
         panic!("missing Ooba body preview");
@@ -230,9 +230,9 @@ async fn open_mancer(listener: &TcpListener, harness: &mut Harness, reject_first
 async fn mancer_stream_retries_before_open_and_saves_complete_snapshots() {
     let (listener, mut harness) = streaming_mancer().await;
     let before = harness.messages();
-    let snapshot = harness.store.generation_preview_snapshot(&harness.intent).unwrap();
+    let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
     let emotions = Mutex::new(Vec::new());
-    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
+    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None, Default::default(),
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
         async |_| unreachable!("Mancer does not read schema variables")).await else {
         panic!("missing Mancer body preview");
@@ -276,7 +276,7 @@ async fn a_custom_legacy_ooba_stream_opens_the_configured_socket_without_the_cus
         "url":format!("http://{address}/custom"),"key":CUSTOM_KEY,"flags":[],"params":"","tokenizer":0}]);
     let mut harness = setup_database(database);
     let before = harness.messages();
-    let snapshot = harness.store.generation_preview_snapshot(&harness.intent).unwrap();
+    let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
     let emotions = Mutex::new(Vec::new());
     let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,

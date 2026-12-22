@@ -1,6 +1,6 @@
 use super::{has_cbs, prepare, profile, unsupported, Budget, Draws, Effect, Ir, PersistentStore, PreparationError, PreparationSnapshot,
     Request, Response, StageError, StoreError, StoreResult, Text};
-use crate::native_generation::{cbs, inputs::{budget_error, truth}, scripts::SharedText, service::GenerationError};
+use crate::native_generation::{cbs, inputs::budget_error, request_triggers::RequestView, scripts::SharedText, service::GenerationError};
 use risunest_ir::stage::{TextContext, TextOutput, TextProcessor};
 
 const FIELDS: [&str; 4] = ["jsonSchemaEnabled", "jsonSchema", "extractJson", "localStopStrings"];
@@ -26,13 +26,15 @@ impl Request {
     }
 }
 
-/// The schema and stop strings of a request that nothing else renders, over the conversation of `snapshot` and `writes`.
-pub(super) fn schema(snapshot: &PreparationSnapshot, draws: &Draws, writes: &[&Effect], budget: &Budget)
+/// The schema and stop strings of a request that nothing else renders, over the conversation of `snapshot` as `view`
+/// changes it.
+pub(super) fn schema(snapshot: &PreparationSnapshot, draws: &Draws, view: &RequestView, budget: &Budget)
     -> Result<prepare::RequestSchema, PreparationError> {
     let processor = || -> Result<Box<dyn TextProcessor + Send>, StageError> {
-        let input = prepare::prompt_input(snapshot, budget)?;
+        let mut input = prepare::prompt_input(snapshot, budget)?;
+        if let Some(records) = &view.records { records.copy(budget)?.replace(&mut input, budget)?; }
         let mut text = cbs::processor(&input, budget, draws, snapshot.host.as_ref())?;
-        for write in writes { text.apply(write, budget)?; }
+        for write in &view.writes { text.apply(write, budget)?; }
         Ok(text)
     };
     with_text(processor().map_err(refusal)?, snapshot, budget)
@@ -46,9 +48,6 @@ fn with_text(text: Box<dyn TextProcessor + Send>, snapshot: &PreparationSnapshot
 
 /// The stored schema and stop strings that a request renders with the conversation, as that request reads them.
 pub(in crate::native_generation) fn dynamic_texts(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Vec<Text>, PreparationError> {
-    // Every Lua call asks, most send neither, and resolving the settings takes memory the call may not have left.
-    let stored = |record: &serde_json::Value| truth(&record["jsonSchemaEnabled"]) || truth(&record["localStopStrings"]);
-    if ![&snapshot.root, &snapshot.preset, &snapshot.root["protectedPresetValues"]].into_iter().any(stored) { return Ok(Vec::new()); }
     let records = profile::ProviderRecords::capture(snapshot, &FIELDS, budget)?;
     let settings = records.settings(budget)?;
     let mut texts = Vec::new();
@@ -79,7 +78,7 @@ pub(super) fn rendered(texts: Vec<(Text, Text)>, snapshot: &PreparationSnapshot,
     with_text(Box::new(Rendered(texts)), snapshot, budget)
 }
 
-fn refusal(error: StageError) -> PreparationError {
+pub(super) fn refusal(error: StageError) -> PreparationError {
     match error {
         StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),
         error @ StageError::Limit(_) => budget_error(error),

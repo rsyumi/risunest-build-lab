@@ -464,9 +464,10 @@ async fn a_new_document_ends_a_run_with_only_what_it_stored_before_the_dialog() 
     assert_eq!(page.call(InteractionStep::Commit { segment: 2 }).unwrap(), stale("operation"));
 }
 
-/// The schema reads the variable the trigger or the script has just written.
+/// The schema and a request trigger read the variable that the trigger or the script has just written, and the messages
+/// as they are stored during the request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_press_renders_the_stored_schema_with_what_it_has_written() {
+async fn the_requests_of_a_press_read_what_it_has_written() {
     let _documents = DOCUMENTS.read().await;
     let oracle = Oracle::read();
     for id in ["trigger-model", "button-model"] {
@@ -480,9 +481,22 @@ async fn a_press_renders_the_stored_schema_with_what_it_has_written() {
             root[key] = value.clone();
             root["botPresets"][0][key] = value.clone();
         }
+        root["characters"][0]["triggerscript"].as_array_mut().unwrap().push(json!({ "comment": "", "type": "request", "conditions": [], "effect": [
+            { "type": "v2SetRequestState", "index": "0", "indexType": "value", "value": "{{getvar::topic}}|{{lastmessage}}|{{triggerid}}", "valueType": "value", "indent": 0 },
+        ] }));
         let (_directory, store) = stored_database(root);
         let (page, action, capture) = page(&store, case);
         let reply = page.press(&action, capture).await;
+        let pressed = case["action"]["id"].as_str().unwrap_or("null");
+        let read: Vec<Value> = result["events"].as_array().unwrap().iter().filter(|event| event["kind"] == "request").map(|event| {
+            let stored = &event["stored"];
+            json!(format!("{}|{}|{pressed}", stored["scriptstate"]["$topic"].as_str().unwrap(), stored["rows"].as_array().unwrap().last().unwrap().as_str().unwrap()))
+        }).collect();
+        let sent: Vec<Value> = server.requests().iter().map(|request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            body["messages"][0]["content"].clone()
+        }).collect();
+        assert_eq!(sent, read, "{id}: {reply:?}");
         let schemas: Vec<Value> = server.requests().iter().map(|request| {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
             body["response_format"]["json_schema"]["schema"]["properties"].clone()

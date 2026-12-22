@@ -105,7 +105,7 @@ async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, sig
 }
 
 function* previewIntercepters(preview: NativePreviewHost) {
-    for (const { interceptor, callback } of preview.summary?.intercepters ?? []) {
+    for (const { interceptor, callback } of preview.preparing?.intercepters ?? []) {
         if (!bodyIntercepterStore.includes(interceptor) || interceptor.callback !== callback) continue
         preview.assertTarget()
         yield interceptor
@@ -253,7 +253,7 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
     const primary = !call.preparing && !preview ? options : undefined
     // A request after the stored reply fails like the reply's own when its provider was replaced.
     const pins = call.followUp ? primary?.preparingProviders : primary?.providerPins
-    const provider = preview ? preview.summary?.providers.get(call.name)
+    const provider = preview ? preview.preparing?.providers.get(call.name)
         : call.preparing ? options?.preparingProviders?.get(call.name) : pluginV2.providers.get(call.name)
     // A V3 permission prompt can outlive the registration or the preview that requested it.
     let admitting = false
@@ -452,7 +452,7 @@ export type MCPCall = Extract<NativeHostCall, { kind: 'mcp' }>
 export function runPluginCall(call: Exclude<NativeHostCall, ProviderCall | ImageCall | MCPCall>, signal: AbortSignal, options: NativePluginHostOptions,
     holding: NativeGenerationDecimal): Promise<string> {
     const { preview } = options
-    const hooks = call.preparing ? preview?.summary : preview
+    const hooks = call.preparing ? preview?.preparing : preview
     if (call.kind === 'igpPrimary') {
         if (!options.igpPrimary) throw new Error('IGP reply belongs to the initiating Send')
         return options.igpPrimary(call.messageId, call.outputHash, signal).then(() => '{"ok":true}')
@@ -552,18 +552,25 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 
 export function previewHook(preview: NativePreviewHost, call: NativeHostCall): boolean {
     if (call.preparing) {
-        const { summary } = preview
-        if (!summary) return false
-        if (call.kind === 'replacerBeforeRequest') return !!summary.beforeRequest && call.mode === 'memory'
-        if (call.kind === 'replacerAfterRequest') return !!summary.afterRequest && call.mode === 'memory'
-        if (call.kind === 'bodyIntercepter' || call.kind === 'toolRoundIntercepter') return !!summary.intercepters
-        if (call.kind !== 'provider' || !summary.providers.has(call.name)) return false
-        const provider = summary.providers.get(call.name)
-        return provider ? call.argument?.mode === 'memory' && provider === pluginV2.providers.get(call.name) : call.argument === null
+        const { preparing } = preview
+        if (!preparing) return false
+        if (call.kind === 'replacerBeforeRequest') return !!preparing.beforeRequest
+        if (call.kind === 'replacerAfterRequest') return !!preparing.afterRequest
+        if (call.kind === 'bodyIntercepter' || call.kind === 'toolRoundIntercepter') return !!preparing.intercepters
+        if (call.kind !== 'provider' || !preparing.providers.has(call.name)) return false
+        const provider = preparing.providers.get(call.name)
+        return provider ? call.argument !== null && provider === pluginV2.providers.get(call.name) : call.argument === null
     }
     if (call.kind === 'script') return !!preview.editProcess && call.mode === 'editprocess'
     if (call.kind === 'previewBody') return !!preview.afterRequest && !call.preparing
     return call.kind === 'replacerBeforeRequest' && !!preview.beforeRequest && call.mode === 'model'
+}
+
+/** The page calls of a start trigger and the listing of page tools. A preview never runs a tool. */
+export function previewPageCall(call: NativeHostCall): boolean {
+    if (call.kind === 'mcp') return call.action !== 'call'
+    // Native marks no dialog as `preparing`.
+    return call.kind === 'dialog' || !!call.preparing && (call.kind === 'image' || call.kind === 'luaAvatar')
 }
 
 export type PreviewBodyCall = Extract<NativeHostCall, { kind: 'previewBody' }>

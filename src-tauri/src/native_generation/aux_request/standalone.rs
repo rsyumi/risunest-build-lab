@@ -148,7 +148,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && target.attempt.intercepts_body();
     Ok(AuxPlan { guard: None, progress: None, risu_access: false, mode, direct: true, http_error_prefix, targets: vec![target],
-        blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters, schema: None })
+        blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters, schema: None, rules: RequestRules::None })
 }
 
 pub(in crate::native_generation) struct Prepared {
@@ -157,7 +157,6 @@ pub(in crate::native_generation) struct Prepared {
     pub(super) budget: Budget,
     user_name: Text,
     character_name: Option<Text>,
-    edits: Option<Box<PreparationSnapshot>>,
 }
 
 // The media type of an inline attachment. No asset lookup or remote fetch is needed for one.
@@ -230,45 +229,34 @@ impl Request {
         let snapshot = self.read(store, &lease);
         store.release_revision(&lease)?;
         let Some(mut snapshot) = snapshot? else { return Ok(Err(Response::refused(unsupported("requestBuild")))) };
-        let (mut prepared, edits) = match self.prepare(&snapshot, user_agent) {
+        let mut prepared = match self.prepare(&snapshot, user_agent) {
             Ok(prepared) => prepared,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let schema = prepared.plan.defers_schema();
-        // Only a selected request rule or a provider that reads CBS needs the conversation at this revision, if one is open.
-        if edits || (schema && self.character_id.is_some()) {
+        // Only a request trigger or a provider that reads CBS needs the conversation at this revision, if one is open.
+        if prepared.plan.reads_conversation() && self.character_id.is_some() {
             if let Err(refusal) = self.load_history(store, &mut snapshot)? { return Ok(Err(refusal)); }
         }
-        if edits {
-            if let Err(error) = super::request_triggers::admit_selected(&snapshot, &prepared.budget) {
-                let reason = match error {
-                    StageError::Unsupported(name) => unsupported(&name),
-                    error @ StageError::Limit(_) => budget_error(error),
-                    _ => unsupported("triggers"),
-                };
-                return Ok(Err(reason.into()));
-            }
+        if let Err(error) = prepared.plan.capture_conversation(&snapshot, &Draws::Fresh, RequestView::default(), &prepared.budget) {
+            return Ok(Err(error.into()));
         }
-        if let Err(error) = prepared.plan.capture_schema(&snapshot, &Draws::Fresh, &[], &prepared.budget) { return Ok(Err(error.into())); }
-        if edits { prepared.edits = Some(Box::new(snapshot)); }
         Ok(Ok(prepared))
     }
 
-    fn prepare(&mut self, snapshot: &PreparationSnapshot, user_agent: &str) -> Result<(Prepared, bool), Response> {
+    fn prepare(&mut self, snapshot: &PreparationSnapshot, user_agent: &str) -> Result<Prepared, Response> {
         let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
         let mode = request_mode(&Text::from_str(&self.mode, &budget).map_err(budget_error)?);
         let db = effective_settings(snapshot)?;
         self.screen_media(&budget)?;
         let has_current_char = self.options.has_current_char;
-        let (mut plan, edits) = if self.options.direct {
-            (direct_plan(mode, &self.options, snapshot, &db, user_agent, &budget)?, false)
+        let mut plan = if self.options.direct {
+            direct_plan(mode, &self.options, snapshot, &db, user_agent, &budget)?
         } else {
-            let edits = screen_selected(snapshot, &db, &budget, true)?;
-            // The WebView cancels on changes to its live ban list. Never start with a different stored list.
-            if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
-                return Err(unsupported("banCharacterset").into());
-            }
-            (resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, false)?, edits)
+            screen_request(snapshot, &db)?;
+            let mut plan = resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, false)?;
+            // The page's own list can be newer than the stored one.
+            plan.banned = BannedScripts::from_names(&self.options.ban_characterset);
+            plan
         };
         plan.progress = self.progress.take();
         let mut messages = Vec::new();
@@ -281,7 +269,7 @@ impl Request {
         let names = prepare::names(snapshot, &db, &budget)?;
         let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_error)?;
         let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_error)?;
-        Ok((Prepared { plan, request, budget, user_name, character_name, edits: None }, edits))
+        Ok(Prepared { plan, request, budget, user_name, character_name })
     }
 }
 
@@ -289,7 +277,7 @@ impl Prepared {
     pub(in crate::native_generation) async fn execute(mut self, cancel: &Cancellation, plugin_port: Option<Arc<HostPort>>) -> Response {
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &self.budget, user_name: &self.user_name,
             character_name: self.character_name.as_ref(), hypa_v3: false, plugin_port };
-        let answer = run_targets(&mut self.plan, &self.request, context, cancel, None, None, self.edits).await;
+        let answer = run_targets(&mut self.plan, &self.request, context, cancel, None, None).await;
         if cancel.is_cancelled() { return Response::aborted(); }
         // No post-dispatch error can re-enter the WebView's request loop.
         match answer {

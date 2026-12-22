@@ -2601,12 +2601,12 @@ impl PersistentStore {
     }
 
     // Previews use complete history or the explicit window, even when supplied a selected chat's total.
-    pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent) -> Result<PreparationSnapshot, GenerationError> {
+    pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent, body: bool) -> Result<PreparationSnapshot, GenerationError> {
         let (mut snapshot, _, _) = self.generation_send_snapshot(intent, MAX_HISTORY_BYTES, None).map_err(history_error)?;
         send_mode::continue_target(&snapshot, intent.mode)?;
         // A preview keeps the request's streaming mode but never displays an intermediate reply.
         snapshot.defer_streaming_display = Some(true);
-        let admission = crate::native_generation::prepare::admit_preview(&snapshot)?;
+        let admission = crate::native_generation::prepare::admit_preview(&snapshot, body)?;
         if let Some(host) = &mut snapshot.host {
             host.local_mini_lm = admission.local_embedding.is_some();
             host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
