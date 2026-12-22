@@ -1,17 +1,17 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers-display.oracle.test.ts",
-  "fixtureSha256": "3d029f75d79015d1877e36d26396b7f47909b3756a8205dc9f9eb56049d48889",
+  "fixtureSha256": "9ee67d8c11d0b93eacc4a1e2074d6cf3aa63bb296b3b4747b0cea2e136c62bb0",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
-    "src/ts/process/scripts.ts": "8d18525e7863141661c4e84dc3a8f3970a025ac6981b7ecc9af6009da96ab9b2",
+    "src/ts/process/scripts.ts": "02c2bb9bad71362ea055f199da5bec3c7da1bca189dcad5fa92b75f5ade7e205",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/selectedConversationLiveParserProjection.ts": "8792e5759413f3252d540ab2c6fcd6511baeb23bbe46d8d37cd16c0bd88bf46e",
+    "src/ts/selectedConversationLiveParserProjection.ts": "1330cb97fe6286fe70dc724c1e3e40186af6a5c1666a02c627267a37b144da74",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
-    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
-    "src/lib/ChatScreens/DefaultChatScreen.svelte": "2d996c81fe91f9d1cf9b506b1df5ce3bb607c05e074989fec20ae0032c33c96b",
-    "src/ts/chatScreenshotRange.ts": "96a6906834ec2bdbf30eff076465a68a56effbfe999501ee88c0bc1c9e2cc725",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/lib/ChatScreens/DefaultChatScreen.svelte": "cd4a6ea5ccf0d3cc44859b19095dc81304240008633584071d5c06054e8ed572",
+    "src/ts/chatScreenshotRange.ts": "11f7357c24e472aee6dbdbffd33b02dda9cae9f098a53167e2996941b1e1b847",
     "src/ts/chatParserContextSeed.svelte.ts": "1c734a09c521d95b083e0e8eaebc94e130bb92097f73a1ad1942de11ab6f03d7"
   },
   "node": "v24.12.0",
@@ -4034,7 +4034,7 @@
       }
     },
     {
-      "id": "split-regex",
+      "id": "decline-split-regex",
       "result": {
         "returned": "result",
         "shown": "shown",

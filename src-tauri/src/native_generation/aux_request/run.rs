@@ -20,7 +20,7 @@ pub(in crate::native_generation) async fn run(plan: &mut AuxPlan, request: &SubR
 
 pub(in crate::native_generation) async fn run_preparation(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
     updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>) -> Result<HostReply, StageError> {
-    run_targets(plan, request, context, cancel, updates, schema).await.map(|answer| answer.reply)
+    run_targets(plan, request, context, cancel, updates, schema, None).await.map(|answer| answer.reply)
 }
 
 #[derive(Default)]
@@ -81,18 +81,14 @@ async fn tool_session(risu_access: bool, port: Option<Arc<HostPort>>, context: &
 }
 
 pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
-    mut updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>) -> Result<Answer, StageError> {
-    if request_mode(&request.mode) != plan.mode { return Err(invalid("aux-request-mode")); }
+    mut updates: Option<BanUpdates>, mut schema: Option<&mut prepare::RequestSchema>, mut edits: Option<Box<PreparationSnapshot>>)
+    -> Result<Answer, StageError> {
+    if !request.mode.equals_ascii(plan.mode.as_bytes()) { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
     if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
-    if schema.is_none() && plan.schema.is_none() && plan.defers_schema() {
+    if schema.is_none() && plan.targets.iter().any(|target| target.deferred_schema) {
         return Err(invalid(if plan.mode == "memory" { "memory-config" } else { "trigger-llm-config" }));
     }
-    let mut rules = match std::mem::replace(&mut plan.rules, RequestRules::Pending) {
-        RequestRules::None => { plan.rules = RequestRules::None; None }
-        RequestRules::Captured(rules) => Some(rules),
-        RequestRules::Pending => return Err(invalid("aux-request-rules")),
-    };
     let port = context.plugin_port.as_deref();
     let interceptors = if plan.body_intercepters { context.plugin_port.clone() } else { None };
     if port.is_none() && plan.needs_plugin_port() {
@@ -103,17 +99,13 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
         Ok(session) => session,
         Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
     };
-    let edit_request = plan.before_request || rules.is_some();
+    let edit_request = plan.before_request || edits.is_some();
     let count = plan.targets.len();
-    let mut schema = schema.or(plan.schema.as_mut());
     for (index, target) in plan.targets.iter_mut().enumerate() {
         let mut attempts = match &mut target.attempt {
             Attempt::Compatible(provider) => {
-                provider.offer_tools(&mut session.offered);
-                if let CompatibleProvider::Gemini(config) = provider {
-                    config.clear_retry_request();
-                    config.store_images_on_page(context.plugin_port.as_ref());
-                }
+                provider.offer_tools(&mut session);
+                if let CompatibleProvider::Gemini(config) = provider { config.clear_retry_request(); }
                 provider.attempts()
             }
             Attempt::BlockedPlugin(remaining) => BufferedAttempts::OpenAi { remaining: *remaining },
@@ -142,8 +134,8 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                     Ok(edit) => edit,
                     Err(error) => return replacer_error(error, budget),
                 };
-                match edit.finish(rules.take(), retain).await {
-                    Ok((prompt, kept)) => { rules = kept; prompt }
+                match edit.finish(edits.take(), retain).await {
+                    Ok((prompt, snapshot)) => { edits = snapshot; prompt }
                     Err(EditFailure::Replacer(error)) => return replacer_error(error, budget),
                     Err(EditFailure::Trigger(error)) => return Err(error),
                 }
@@ -258,11 +250,6 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                     model = target.explicit.clone();
                     false
                 }
-                // The hooks and the rules on a reply apply only to one buffered text.
-                HostReply::Llm(Ok(_)) => {
-                    if model.is_none() { model = target.explicit.clone(); }
-                    false
-                }
                 // Ollama HTTP errors throw in requestChatData. HypaV3 represents that throw as a failed dependency.
                 HostReply::Llm(Err(failure)) => model.is_none() && !matches!(target.attempt, Attempt::Ollama(_))
                     && failure.category != FailureCategory::Cancelled,
@@ -270,7 +257,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
             };
             // A tool can have changed the library. Its request never moves on to another model.
             if advance && index + 1 < count && !session.tools_ran() {
-                if let Attempt::Compatible(provider) = &mut target.attempt { provider.return_tools(&mut session.offered); }
+                if let Attempt::Compatible(provider) = &mut target.attempt { provider.return_tools(&mut session); }
                 let delay = attempts.fallback_wait_ms(flags.server_error == Some(true));
                 if delay != 0 && wait(cancel, delay).await.is_err() {
                     return Ok(Answer { reply: aborted(budget)?, model: None, flags: FailureFlags::default() });
@@ -361,28 +348,18 @@ async fn wait(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failure> {
 
 enum Dispatch { Retry, Done(HostReply) }
 
-/// The stream of a caller that rejects one by its shape, without granting a read.
-fn unread_stream(budget: &Budget) -> Result<HostReply, StageError> {
-    Ok(HostReply::Llm(Ok(ProviderOutput { texts: vec![Text::from_str("", budget)?], shape: OutputShape::Streamed,
-        thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None })))
-}
-
 async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, session: &mut ToolSession, context: &AuxContext<'_>, http_error_prefix: &str,
     transport: &TransportContext, attempts: &mut BufferedAttempts, flags: &mut FailureFlags, direct: bool,
     collect_plugin_stream: bool, progress: Option<&Progress>, schema: Option<&mut prepare::RequestSchema>) -> Result<Dispatch, StageError> {
     let budget = context.budget;
     let cancel = &transport.cancel;
     if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
-    // Claude answers a batch with a stream. No batch is created for a caller that does not read one.
-    if !collect_plugin_stream && matches!(provider, CompatibleProvider::Anthropic(config) if config.is_batch()) {
-        return unread_stream(budget).map(Dispatch::Done);
-    }
     let mut sink = Accept::new(progress);
     let mut speakers = None;
     let (outcome, overloaded, allow_retry) = if let CompatibleProvider::NovelList(config) = provider {
-        let (outcome, roles) = Box::pin(super::novellist_transport::generate_speakers(prompt, config, context.limits, transport, &mut sink)).await;
+        let (outcome, roles) = Box::pin(super::novellist_transport::generate_direct(prompt, config, context.limits, transport, &mut sink)).await;
         speakers = Some(roles);
-        flags.json_result = matches!(outcome.settlement,
+        flags.json_result = direct && matches!(outcome.settlement,
             Settlement::Failed(Failure::Provider { detail: Some("novellist-json"), .. }));
         (outcome, false, true)
     } else if let CompatibleProvider::Plugin(config) = provider {
@@ -390,7 +367,11 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
         match Box::pin(plugin_transport::start_request(prompt, config, context.plugin_port.as_deref(), transport, collect_plugin_stream)).await {
             Ok(Reply::Stream { .. }) if !collect_plugin_stream => {
                 if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
-                return unread_stream(budget).map(Dispatch::Done);
+                // Legacy and memory callers reject streams by shape without granting a read.
+                return Ok(Dispatch::Done(HostReply::Llm(Ok(ProviderOutput {
+                    texts: vec![Text::from_str("", budget)?], shape: OutputShape::Streamed,
+                    thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None,
+                }))));
             }
             Ok(Reply::Stream { mut reply }) => {
                 let first = Box::pin(plugin_transport::first_delta(&mut reply, transport)).await;
@@ -426,7 +407,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
         }
     } else {
         flags.server_error = if overloaded { Some(true) }
-            else if matches!(provider, CompatibleProvider::Anthropic(config) if !config.is_streaming())
+            else if matches!(provider, CompatibleProvider::Anthropic(_))
                 && matches!(outcome.settlement, Settlement::Failed(Failure::Provider { category: "http", .. })) { Some(false) }
             else { None };
         // Direct calls skip the outer retry policy. Google can repeat its own wire request.
@@ -456,13 +437,6 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
             CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_)
             | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Cohere(_)) =>
             Ok(HostReply::Failed { message: Text::from_str("Invalid provider response", budget)? }),
-        // A send shows `String(error)` of the error that ends a batch, and a caller here gets the error itself.
-        Settlement::Failed(Failure::Provider { detail: None, message: Some(message), .. }) if matches!(provider,
-            CompatibleProvider::Anthropic(config) if config.is_batch()) => {
-            let class: Vec<u16> = "Error: ".encode_utf16().collect();
-            let message: &[u16] = if message == class[..5] { &[] } else { message.strip_prefix(class.as_slice()).unwrap_or(&message) };
-            Ok(HostReply::Failed { message: Text::from_units(message, budget)? })
-        }
         // A thrown fetch or stream read cannot advance to another fallback model.
         Settlement::Failed(failure) if !allow_retry && !flags.no_retry => match failed(failure, http_error_prefix, budget)? {
             HostReply::Llm(Err(ProviderFailure { sdk_message: Some(message), .. })) => Ok(HostReply::Failed { message }),

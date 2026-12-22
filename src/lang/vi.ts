@@ -387,7 +387,6 @@ export const languageVietnamese = {
     "errors": {
         urlOpenFailed: "Không thể mở URL.",
         "toomuchtoken": "Lỗi: Số token tối thiểu cần cho yêu cầu vượt quá giới hạn “Kích thước ngữ cảnh tối đa”.",
-        chatTooLong: "Không thể gửi tin nhắn vì cuộc trò chuyện này quá dài. Hãy xóa các tin nhắn cũ hơn hoặc thử lại trong một cuộc trò chuyện mới.",
         "unknownModel": "Lỗi: Đã chọn mô hình không xác định",
         "httpError": "Lỗi yêu cầu:",
         unexpectedToolUse: "Mô hình đã yêu cầu một công cụ không được cung cấp.",

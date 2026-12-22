@@ -1,7 +1,6 @@
 //! The stored `hypaV2Data` record: released legacy conversion, current-format decoding, invalid-entry cleanup and the
 //! serializable value a successful run stores (`src/ts/process/memory/hypav2.ts:146-332`).
 use super::key::{unique, Key, KeyIndex};
-use crate::record::{copies, text_field, unreadable, StoredText};
 use risunest_ir::chat::{copy_value, PromptMessage};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -18,6 +17,7 @@ pub(crate) struct Memory {
     pub(crate) last_id: f64,
 }
 
+fn decline(field: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(field)) }
 fn text(value: &str, budget: &Budget) -> Result<Text, StageError> { Ok(Text::from_str(value, budget)?) }
 
 fn object(keys: &[&str], budget: &Budget) -> Result<Value, StageError> {
@@ -79,23 +79,25 @@ impl Memory {
         Ok(Self { root: object(keys, budget)?, mains: OwnedVec::new(budget)?, details: OwnedVec::new(budget)?, last_id: 0.0 })
     }
 
-    /// Converts the captured record after the conversation is known. A record without the shape HypaV2 stores is
-    /// unreadable, which ends the run before any dependency call. A text of another type reads as text.
+    /// Converts the captured record after the conversation is known. A shape the TS policy throws on, or handles
+    /// in a way this port does not model, declines before any dependency call.
     pub(crate) fn decode(stored: Option<Value>, chats: &[PromptMessage], raw_memos: &[(usize, Value)],
         memos: &KeyIndex, budget: &Budget) -> Result<Self, StageError> {
         let Some(mut stored) = stored.filter(Value::truthy) else {
             return Self::empty(&["lastMainChunkID", "chunks", "mainChunks"], budget);
         };
         if is_legacy(&stored, budget)? { return Self::legacy(stored, chats, raw_memos, memos, budget); }
-        if !matches!(stored, Value::Object(_)) { return Err(unreadable()); }
-        let mains = take_array(&mut stored, b"mainChunks", budget)?.ok_or_else(unreadable)?;
-        let details = take_array(&mut stored, b"chunks", budget)?.ok_or_else(unreadable)?;
+        if !matches!(stored, Value::Object(_)) { return Err(decline("hypaV2Data")); }
+        let mains = take_array(&mut stored, b"mainChunks", budget)?.ok_or_else(|| decline("hypaV2Data"))?;
+        let details = take_array(&mut stored, b"chunks", budget)?.ok_or_else(|| decline("hypaV2Data"))?;
         let mut memory = Self { root: stored, mains: OwnedVec::new(budget)?, details: OwnedVec::new(budget)?, last_id: 0.0 };
         let mut mains = mains;
         for entry in mains.as_mut_slice() {
             let mut value = std::mem::replace(entry, Value::Undefined);
-            let Some(Value::Number(id)) = value.get(b"id", budget)? else { return Err(unreadable()) };
+            if !matches!(value, Value::Object(_)) { return Err(decline("hypaV2Data.mainChunks")); }
+            let Some(Value::Number(id)) = value.get(b"id", budget)? else { return Err(decline("hypaV2Data.mainChunks")) };
             let id = *id;
+            if !matches!(value.get(b"text", budget)?, Some(Value::Text(_))) { return Err(decline("hypaV2Data.mainChunks")); }
             // A missing or non-array `chatMemos` is the released corruption recovery (`:317-330`): an empty set,
             // in place when the property exists and appended otherwise. The greeting has no ID, which JSON holds as
             // null.
@@ -113,7 +115,9 @@ impl Memory {
         let mut details = details;
         for entry in details.as_mut_slice() {
             let value = std::mem::replace(entry, Value::Undefined);
-            if !matches!(value, Value::Object(_)) { return Err(unreadable()); }
+            if !matches!(value, Value::Object(_)) || !matches!(value.get(b"text", budget)?, Some(Value::Text(_))) {
+                return Err(decline("hypaV2Data.chunks"));
+            }
             memory.details.push(value)?;
         }
         Ok(memory)
@@ -213,12 +217,18 @@ impl Memory {
         Key::of(main.value.get(b"lastChatMemo", budget)?.unwrap_or(&Value::Undefined), budget)
     }
 
-    pub(crate) fn main_text(&self, index: usize, budget: &Budget) -> Result<StoredText<'_>, StageError> {
-        text_field(&self.mains.as_slice()[index].value, b"text", budget)
+    pub(crate) fn main_text(&self, index: usize, budget: &Budget) -> Result<&Text, StageError> {
+        match self.mains.as_slice()[index].value.get(b"text", budget)? {
+            Some(Value::Text(text)) => Ok(text),
+            _ => Err(StageError::Invalid(Cow::Borrowed("hypa-v2-main-text"))),
+        }
     }
 
-    pub(crate) fn detail_text(&self, index: usize, budget: &Budget) -> Result<StoredText<'_>, StageError> {
-        text_field(&self.details.as_slice()[index], b"text", budget)
+    pub(crate) fn detail_text(&self, index: usize, budget: &Budget) -> Result<&Text, StageError> {
+        match self.details.as_slice()[index].get(b"text", budget)? {
+            Some(Value::Text(text)) => Ok(text),
+            _ => Err(StageError::Invalid(Cow::Borrowed("hypa-v2-detail-text"))),
+        }
     }
 
     /// Appends a summarized main chunk and its details with the next ID (`:524-548`).
@@ -237,12 +247,6 @@ impl Memory {
             self.details.push(detail_value(id, detail.take().expect("each detail is appended once"), budget)?)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
-        let mut mains = OwnedVec::new(budget)?;
-        for main in self.mains.as_slice() { mains.push(Main { value: copy_value(&main.value, 0, budget)?, id: main.id })?; }
-        Ok(Self { root: copy_value(&self.root, 0, budget)?, mains, details: copies(&self.details, budget)?, last_id: self.last_id })
     }
 
     /// `toSerializableHypaV2Data` (`:307-315`): memo sets are already ordered arrays.

@@ -1,7 +1,7 @@
 //! `requestOobaLegacy`: the same template and sampling body for buffered HTTP and WebSocket streaming.
 //! Only the buffered reply is cut at the first speaker chunk.
 
-use super::{http_failure, stop_list, LegacyServer, OobaBuffered, OobaInputs, OobaOutcome};
+use super::{http_failure, stop_list, OobaBuffered, OobaInputs, OobaOutcome};
 use crate::common::built::{finish, url_text, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::jsprop::read;
@@ -24,27 +24,14 @@ fn api_url(source: &Text, path: &str, budget: &Budget) -> Result<Text, BuildErro
     Ok(js::from_units(&output, budget)?)
 }
 
-/// The body preview of a send. A stock model shows the buffered request even when the send streams, and a custom one the
-/// socket address without a key.
-pub fn preview(call: &ProviderCall, inputs: &OobaInputs<'_>, stream: bool, budget: &Budget) -> Result<Text, BuildError> {
-    if !stream || matches!(inputs.settings.legacy_server, LegacyServer::Stock) { return Ok(build_request(call, inputs, budget)?.preview(budget)?); }
-    let url = api_url(&inputs.settings.stream_url, "/api/v1/stream", budget)?;
-    let headers = js::new_object();
-    let body = request_body(inputs, &mut js::new_object(), budget)?;
-    Ok(finish(url_text(&url), body, &headers, false, budget)?.preview(budget)?)
-}
-
-/// The buffered request.
+/// Buffered request and stock body preview, including when the actual send streams.
 pub fn build_request(call: &ProviderCall, inputs: &OobaInputs<'_>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     if call.model.format != LlmFormat::OobaLegacy { return Err(BuildError::Unsupported("format")); }
-    let stock = || api_url(&inputs.settings.blocking_url, "/api/v1/generate", budget);
-    let (url, key) = match &inputs.settings.legacy_server {
-        LegacyServer::Stock => (stock()?, (!inputs.ai_model.equals_ascii(b"textgen_webui")).then_some(&inputs.settings.mancer_header)),
-        LegacyServer::WithoutKey => (stock()?, None),
-        LegacyServer::Custom { url, key } => (url.copy(budget)?, Some(key)),
-    };
+    let url = api_url(&inputs.settings.blocking_url, "/api/v1/generate", budget)?;
     let mut headers = js::new_object();
-    if let Some(key) = key { js::set_str(&mut headers, "X-API-KEY", J::Str(key.copy(budget)?), budget)?; }
+    if !inputs.ai_model.equals_ascii(b"textgen_webui") {
+        js::set_str(&mut headers, "X-API-KEY", J::Str(inputs.settings.mancer_header.copy(budget)?), budget)?;
+    }
     let body = request_body(inputs, &mut headers, budget)?;
     finish(url_text(&url), body, &headers, false, budget)
 }

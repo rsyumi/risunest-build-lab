@@ -101,23 +101,22 @@ impl OpenAiConfig {
     /// `arg.multiGen` of a Chat Completions request; the Responses API leaves it out.
     pub(super) fn multi_gen(&self) -> bool { !self.is_responses() && self.projected.multi_gen(self.continuing, self.no_multi_gen) }
 
-    /// Takes the choice counts of the page, whose settings can be newer than the stored ones: genTime, and the nonempty
-    /// additional parameters named `n`, which replace it in order.
-    pub(super) fn set_choices(&mut self, gen_time: Option<f64>, overrides: &[String], budget: &Budget) -> Result<(), Error> {
-        let settings = &mut self.projected.settings;
-        if let Some(count) = gen_time { settings.gen_time = count; }
-        let mut live = overrides.iter();
-        let mut params = Vec::with_capacity(settings.additional_params.len());
-        for (key, value) in std::mem::take(&mut settings.additional_params) {
-            if !key.equals_ascii(b"n") || value.len_units() == 0 {
-                params.push((key, value));
-            } else if let Some(value) = live.next() {
-                params.push((key, Text::from_str(value, budget)?));
+    /// The n selected by genTime, before additional parameters and body interceptors.
+    pub(super) fn multi_gen_count(&self) -> Option<f64> {
+        self.multi_gen().then_some(self.projected.settings.gen_time)
+    }
+
+    // Chat applies nonempty additional parameters in order after setting n from genTime.
+    pub(super) fn matches_n_overrides(&self, expected: &[String]) -> bool {
+        if self.is_responses() { return true; }
+        let mut live = expected.iter();
+        for (key, value) in &self.projected.settings.additional_params {
+            if key.equals_ascii(b"n") && value.len_units() != 0
+                && !live.next().is_some_and(|raw| value.units().eq(raw.encode_utf16())) {
+                return false;
             }
         }
-        for value in live { params.push((Text::from_str("n", budget)?, Text::from_str(value, budget)?)); }
-        settings.additional_params = params;
-        Ok(())
+        live.next().is_none()
     }
 
     pub(super) fn with_tool_loop(mut self, settings: ToolLoopSettings) -> Self {
@@ -129,7 +128,6 @@ impl OpenAiConfig {
     pub(super) fn offer(&mut self, tools: Vec<ToolSpec>) { self.offered = tools; }
 
     pub(super) fn take_offered(&mut self) -> Vec<ToolSpec> { std::mem::take(&mut self.offered) }
-    pub(super) fn rejects_tools(&self) -> bool { self.multi_gen() && !self.offered.is_empty() }
 
     fn chat_loop_options(&self, http_error_prefix: &Text, budget: &Budget) -> Result<ChatLoopOptions, Error> {
         // `arg.tools.find(t => t.name === name)` matches only a text name.
@@ -187,9 +185,6 @@ impl OpenAiConfig {
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
 
     #[cfg(test)]
-    pub(super) fn has_fixed_url(&self) -> bool { self.projected.provider_is_openai || self.projected.custom_url.is_none() }
-
-    #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) {
         let (_, path) = self.direct_test_destination();
         let parsed = reqwest::Url::parse(&url).expect("direct test loopback URL");
@@ -229,8 +224,7 @@ impl OpenAiConfig {
         } else if self.is_deepinfra() {
             ("api.deepinfra.com", "/v1/openai/chat/completions")
         } else {
-            // A model that no list has also goes to OpenAI.
-            assert!(self.has_fixed_url());
+            assert!(self.projected.provider_is_openai);
             ("api.openai.com", if self.is_responses() { "/v1/responses" } else { "/v1/chat/completions" })
         }
     }
@@ -319,8 +313,7 @@ fn wire_request(spec: HttpRequestSpec, _config: &OpenAiConfig) -> HttpRequestSpe
         return request;
     }
     #[cfg(test)]
-    assert!(!["https://ollama.com/", "https://api.openai.com/"].iter().any(|origin| spec.url.starts_with(origin)),
-        "a test sends its requests to a loopback origin");
+    assert!(!spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
     spec
 }
 
@@ -338,7 +331,7 @@ fn build_failure(failure: BuildError, config: &OpenAiConfig, budget: &Budget) ->
 
 // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
 pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<Text, Failure> {
-    build_for_send(messages, config, budget)?.preview(budget).map_err(|error| build_failure(error, config, budget))
+    build(messages, config, budget)?.preview(budget).map_err(|error| build_failure(error, config, budget))
 }
 
 /// A buffered reply: one text, or the texts of a `multiline` result in choice order.
@@ -348,7 +341,7 @@ fn build_for_send(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &
     let (messages, prompt) = format_messages(messages, config, budget)?;
     build_formatted(messages, config, prompt, budget).map_err(|error| match error {
         // requestOpenAI returns this failure before globalFetch, without the localized HTTP error prefix.
-        BuildError::Fail(message) if config.rejects_tools() =>
+        BuildError::Fail(message) if config.multi_gen() && !config.offered.is_empty() =>
             http::diagnostic("decode", Stage::Request, Some("multi-gen-tools"), None, Some(message.units().collect())),
         error => build_failure(error, config, budget),
     })
