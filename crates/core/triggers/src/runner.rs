@@ -58,7 +58,7 @@ use risunest_ir::num::{number_to_text, to_number};
 use risunest_ir::provider::OutputShape;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, PatternEngine,
+    Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, Pattern, PatternEngine,
     ScopedTextProcessor, StageError, Step, SubRequest, TextContext, TextScope, TextVariables, TokenCounter, TokenInput,
     TriggerCbsVariables, TriggerMode, TriggerOutput, TriggerRequest, TriggerRunner,
 };
@@ -67,6 +67,8 @@ use risunest_ir::value::Value;
 use risunest_records::edits::{window_at_index, window_index, window_slice, window_splice_index};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub use risunest_ir::stage::SimilaritySearch;
 
@@ -103,6 +105,9 @@ impl Default for Dependencies {
     fn default() -> Self { Self { tokenizer: None, similarity: false, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, records: false, page: false } }
 }
 
+/// Takes the display refreshes of a run as [`TriggerRun::take_refreshes`] names them.
+pub type RefreshSink = Arc<dyn Fn(Option<&Value>) + Send + Sync>;
+
 /// One `runTrigger` call over a [`TriggerInput`]: build it per run, call [`TriggerRunner::run`] once and drive it
 /// to the end. `P` evaluates CBS against the trigger variables, `C` counts tokens, `E` compiles regular expressions,
 /// `R` is `Math.random` and `I` draws the ids of appended messages. Without [`TriggerRun::with_similarity`] a run that
@@ -118,6 +123,10 @@ pub struct TriggerRun<P, C, E, R, I> {
     phase: Phase,
     effects: Vec<Effect>,
     console: Vec<Value>,
+    refreshes: Vec<Option<Value>>,
+    refresh: Option<RefreshSink>,
+    rejected: Option<(Text, Text)>,
+    stop: Option<Arc<AtomicBool>>,
     /// A request TS could not repeat has gone out (`risunest_ir::stage::HostKind::commits`).
     committed: bool,
     buffered_output: bool,
@@ -213,6 +222,7 @@ impl<P, C, E, R, I> TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
+            refreshes: Vec::new(), refresh: None, rejected: None, stop: None,
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
             tokens: None, records: false, page: false }
     }
@@ -271,6 +281,27 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         self
     }
 
+    /// Once `stop` is set, no further effect starts and the run ends with what it did, as an aborted `arg.generation`
+    /// ends it.
+    pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
+    /// Hands over each display refresh whenever the run stops for the host or ends, for an owner that keeps the run
+    /// behind [`TriggerRunner`].
+    pub fn with_refresh_sink(mut self, sink: RefreshSink) -> Self {
+        self.refresh = Some(sink);
+        self
+    }
+
+    /// The display refreshes asked for since the last call: the message index of `v2UpdateChatAt`, or none for
+    /// `v2UpdateGUI`. The page makes them.
+    pub fn take_refreshes(&mut self) -> Vec<Option<Value>> { std::mem::take(&mut self.refreshes) }
+
+    /// The source and flags of the last pattern the RegExp constructor rejects, which names them in its error.
+    pub fn rejected_pattern(&self) -> Option<&(Text, Text)> { self.rejected.as_ref() }
+
     fn dependencies(&self) -> Dependencies {
         Dependencies { tokenizer: self.counter.decline(), similarity: self.similarity.is_some(), llm: self.llm, lua: self.lua,
             stop_sending: self.stop_sending, send_ai_prompt: self.send_ai_prompt, records: self.records, page: self.page }
@@ -284,6 +315,9 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 
     fn settle(&mut self, result: Result<Step<TriggerOutput>, StageError>) -> Result<Step<TriggerOutput>, StageError> {
         if !matches!(result, Ok(Step::NeedsHost(_))) { self.running = None; }
+        if let Some(refresh) = &self.refresh {
+            for row in self.refreshes.drain(..) { refresh(row.as_ref()); }
+        }
         match result {
             Ok(Step::NeedsHost(request)) => {
                 let flush_variables = matches!(&request, HostRequest::Wait { .. }
@@ -356,7 +390,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             program, top, mode: *mode, manual_name: manual_name.as_ref(), input: &self.input, chat, vars, system,
             effects: &mut self.effects, applied, processor: &mut self.processor, counter: &mut self.counter,
             similarity: self.similarity.as_deref_mut(), patterns: &mut self.patterns, rng: &mut self.rng, ids: &mut self.ids,
-            console: &mut self.console, current_id, queue, budget, called: false, site: None, waiting: None,
+            console: &mut self.console, refreshes: &mut self.refreshes, rejected: &mut self.rejected, stop: self.stop.as_deref(), current_id, queue, budget, called: false, site: None, waiting: None,
             buffered_output: self.buffered_output, record_writes: self.records, shown, returned: false, stored,
         };
         if let Some(answer) = answer {
@@ -1038,6 +1072,9 @@ struct Interp<'a, P, C, E, R, I> {
     rng: &'a mut R,
     ids: &'a mut I,
     console: &'a mut Vec<Value>,
+    refreshes: &'a mut Vec<Option<Value>>,
+    rejected: &'a mut Option<(Text, Text)>,
+    stop: Option<&'a AtomicBool>,
     /// `CurrentTriggerIdStore` during the run.
     current_id: Option<Text>,
     queue: Vec<Text>,
@@ -1320,7 +1357,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                         Value::Undefined => literal("", budget)?,
                         value => string_of(Var { value, id: 0 }, budget)?,
                     };
-                    let pattern = self.patterns.compile(&source, &literal("i", budget)?, budget)?;
+                    let pattern = self.pattern(&source, &literal("i", budget)?)?;
                     for (at, comment) in comments {
                         let input = string_of(Var { value: comment, id: 0 }, budget)?;
                         if pattern.exec(&input, 0, budget)?.is_some() { found.push(Value::Number(at as f64)); }
@@ -1841,12 +1878,18 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         Ok(caught_string(value, self.budget)?.map(|key| units(&key)))
     }
 
+    fn pattern(&mut self, source: &Text, flags: &Text) -> Result<Box<dyn Pattern + Send>, StageError> {
+        let compiled = self.patterns.compile(source, flags, self.budget);
+        if matches!(&compiled, Err(StageError::Invalid(_))) { *self.rejected = Some((source.copy(self.budget)?, flags.copy(self.budget)?)); }
+        compiled
+    }
+
     /// `regexOperation('exec', source, flags, input)`, which converts each argument to a string; `None` for no match.
     /// A pattern JS rejects is `Invalid`.
     fn exec(&mut self, source: Var, flags: Var, input: Var) -> Result<Option<Vec<Option<Vec<u16>>>>, StageError> {
         let source = string_of(source, self.budget)?;
         let flags = string_of(flags, self.budget)?;
-        let pattern = self.patterns.compile(&source, &flags, self.budget)?;
+        let pattern = self.pattern(&source, &flags)?;
         let input = string_of(input, self.budget)?;
         let Some(found) = pattern.exec(&input, 0, self.budget)? else { return Ok(None) };
         let input = units(&input);
@@ -1858,7 +1901,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let budget = self.budget;
         let regex = string_of(regex, budget)?;
         let flags = string_of(flags, budget)?;
-        let pattern = self.patterns.compile(&regex, &flags, budget)?;
+        let pattern = self.pattern(&regex, &flags)?;
         // `input.replace`: any other value has no such method.
         let input = receiver(source)?;
         let flags = units(&flags);
@@ -1927,6 +1970,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         loop {
             self.budget.check()?;
             let current = stack.last_mut().ok_or_else(|| invalid("trigger-stack"))?;
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+                current.active = None;
+                current.trigger = program.triggers.len();
+            }
             if let Some(active) = current.active.as_mut() {
                 let body = program.triggers.get(current.trigger).and_then(|trigger| trigger.body.as_ref())
                     .ok_or_else(|| invalid("trigger-admission"))?;
@@ -2662,7 +2709,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let seconds = self.number(frame, value)?;
                 self.waiting = Some((Waiting::Page, HostRequest::Wait { milliseconds: timer_delay(seconds * 1000.0) }));
             }
-            Op::Refresh => {}
+            Op::Refresh { row } => {
+                let row = match row { Some(row) => Some(copy_value(row, budget)?), None => None };
+                self.refreshes.push(row);
+            }
         }
         Ok(here)
     }

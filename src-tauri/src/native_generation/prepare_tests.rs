@@ -228,7 +228,8 @@ fn prepare_case(case: &Value) -> Value {
 #[test]
 fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let data = database(&json!({}));
-    let (_directory, mut store, intent) = stored(&data);
+    let (_directory, mut store, mut intent) = stored(&data);
+    crate::persistent_store::tests::put_root_field(&mut store, "account", &json!({"token":"synthetic"}));
     let root = store.read_root(None).unwrap().value;
     let preset = store.read_preset("preset-a", None).unwrap().unwrap().value;
     let character = store.read_character("character", None).unwrap().unwrap().value;
@@ -243,6 +244,13 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     assert_eq!(prepared.messages.first().unwrap().content, "Synthetic main.");
     assert_eq!(prepared.messages.last().unwrap().content, "Synthetic author note.");
     assert_eq!(prepared.last_memory, Some(Some(json!("NewChat"))));
+    // A page that reported its plugins needs no stored copy of them.
+    let mut host = lore_host();
+    host.plugins = Some(Default::default());
+    intent.host = Some(host);
+    let mut without_plugins = root.clone();
+    without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
+    assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     assert_eq!(store.read_root(None).unwrap().value, root);
     assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value, conversation);
@@ -1903,11 +1911,15 @@ fn every_admission_refusal_is_in_the_ledger() {
         manifest.join("../crates/core/providers/src/novelai/project.rs"),
         manifest.join("../crates/core/providers/src/novellist/project.rs"),
         manifest.join("../crates/core/providers/src/legacy_instruct/project.rs")];
-    for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
-        for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {
+    let app = manifest.join("src");
+    let mut directories = ["src/native_generation", "src/persistent_store/generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"]
+        .map(|directory| manifest.join(directory)).to_vec();
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
             if name.ends_with(".rs") && !name.ends_with("_tests.rs") { sources.push(path); }
+            else if path.is_dir() && path.starts_with(&app) { directories.push(path); }
         }
     }
     let mut found = BTreeSet::new();
@@ -2984,35 +2996,16 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
     let host = |excluded| HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000)
         .with_regex_excluded(excluded);
     let rule = |pattern: &str, replacement: &str, flag: &str| json!({"type":"editoutput","in":pattern,"out":replacement,"flag":flag,"ableFlag":!flag.is_empty()});
-    let predicate = "{{greater::{{chatindex}}::0}}";
-    let cases = [
-        (rule(predicate, "safe", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{screenwidth}}", "safe", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{getvar::unsafe}}", "@@emo happy", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{setvar::x::value}}", "safe", "g<cbs>"), "regex.replacementCbs"),
+    let mut cases: Vec<_> = [
         (rule("{{char}}", "safe", "gv<cbs>"), "regex.engine"),
         (rule("absent", "@@inject", ""), "regex.inject"),
         (rule("absent", "safe", "g<inject>"), "regex.inject"),
         (rule("absent", "safe", "gv"), "regex.engine"),
-        (rule("absent", "{{screenwidth}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{getvar::{{random::safe::unsafe}}}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{getvar::$1}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{description}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", ""), "regex.replacementCbs"),
-        (rule("(absent)", "{{setvar::mood::$1}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{setvar::mood::{{user}}}}", ""), "regex.replacementCbs"),
-    ];
-    let mut cases: Vec<_> = cases.into_iter().map(|(script, name)| (vec![script], name)).collect();
-    // A stored <cbs> still parses the cache key with Custom Flag off, even for an invalid static pattern.
-    for pattern in ["({{setvar::x::value}}", predicate] {
-        let mut cache_only = rule(pattern, "safe", "g<cbs>");
-        cache_only["ableFlag"] = json!(false);
-        cases.push((vec![cache_only], "regex.replacementCbs"));
-    }
+    ].into_iter().map(|(script, name)| (vec![script], name)).collect();
     let large_nan_plan: Vec<_> = (0..64).map(|index| rule("absent", "safe", if index == 0 { "g<order NaN>" } else { "g" })).collect();
     cases.push((large_nan_plan, "regex.engine"));
     for (scripts, name) in cases {
-        let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$safe":"literal","$unsafe":"{{screenwidth}}"}}});
+        let patch = json!({"character":{"customscript":scripts}});
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(host(false));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -3021,27 +3014,21 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert!(service::active_generations(&store).unwrap().is_empty());
     }
-    // Invalid/empty patterns cannot execute their replacement, while the supported rules retain their order.
-    let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""),
-        rule("{{char}}", predicate, "g<cbs>"), rule("absent", "@@repeat_back end", ""),
-        rule("seed", "{{getvar::{{getvar::key}}}} {{char}} {{user}}", "")]);
-    let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$key":"safe","$safe":"literal","$unused":"{{screenwidth}}"}}});
-    let (_directory, mut store, mut intent) = stored(&database(&patch));
-    intent.host = Some(host(false));
-    assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok());
-    // `@@emo` names an emotion with the rest of its replacement, which is never parsed.
+    // What the CBS of a rule does is left to the reply, whether or not the rule matches.
+    let mut cache_only = rule("({{setvar::x::value}}", "safe", "g<cbs>");
+    cache_only["ableFlag"] = json!(false);
+    let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""), cache_only,
+        rule("{{screenwidth}}", "safe", "g<cbs>"), rule("absent", "@@repeat_back end", ""), rule("absent", "@@emo {{screenwidth}}", ""),
+        rule("(seed)", "{{getvar::$1}} {{setvar::mood::$1}}{{#if 0}}{{settempvar::x::1}}{{/if}}{{description}}", "g")]);
     for streaming in [false, true] {
-        let patch = json!({"root":{"useStreaming":streaming},"character":{"customscript":[
-            rule("absent", "@@emo {{screenwidth}}", ""),
-            rule("seed", "{{setvar::mood::bright}}{{addvar::n::1}}{{setdefaultvar::color::blue}}bright", "g")
-        ]}});
+        let patch = json!({"root":{"useStreaming":streaming},"character":{"customscript":scripts}});
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(host(false));
         assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{patch}");
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
     }
-    // Exclusion removes an unsafe preset rule; the engine admits property classes and a small NaN-order plan.
-    for patch in [json!({"preset":{"regex":[rule("absent", "{{screenwidth}}", "")]}}),
+    // Exclusion removes a refused preset rule; the engine admits property classes and a small NaN-order plan.
+    for patch in [json!({"preset":{"regex":[rule("absent", "@@inject", "")]}}),
         json!({"character":{"customscript":[rule("\\p{L}", "safe", "gu")]}}),
         json!({"character":{"customscript":[rule("absent", "safe", "g<order NaN>")]}})] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
@@ -3857,8 +3844,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
             "lua-edit-request"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"_G['onOutput'] = function(id) end"}]}]}),
             "lua-host:_G"),
-        (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
-            {"type":"triggerlua","code":"onStart = async(function(id) LLM(id, {{role='user',content='hi'}}) end)"}]}]}), "lua-host:LLMMain"),
         // `mcp.startsWith` throws on a truthy URL that is not text.
         (json!({"mcp":{"url":5}}), "modules"),
     ] {

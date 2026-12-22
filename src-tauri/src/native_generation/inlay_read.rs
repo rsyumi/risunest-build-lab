@@ -129,6 +129,16 @@ async fn read_until_stop(request: InlayRead, reader: Reader, settings: SendImage
     Ok(None)
 }
 
+/// The inlay as it is stored, as `getInlayAsset` returns it.
+pub(super) async fn original(id: Text, reader: Option<&Reader>, operation: &Operation) -> Result<InlayAnswer, OwnerError> {
+    let settings = SendImageSettings { quality: 100, still_frame: false, low_spec: false, image_input: true, original: true };
+    let reader = reader.cloned().ok_or_else(invalid)?;
+    match read_until_stop(InlayRead::Inlay { id }, reader, settings, operation, None).await? {
+        Some(Read::Answer(answer)) => Ok(answer),
+        _ => Err(invalid()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn answer(request: InlayRead, snapshot: &PreparationSnapshot, image_input: bool, reader: Option<&Reader>,
     port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>, lost: Option<&(dyn Fn() + Send + Sync)>)
@@ -138,6 +148,7 @@ pub(super) async fn answer(request: InlayRead, snapshot: &PreparationSnapshot, i
         still_frame: snapshot.root["risunestInlayAnimationStillFrame"] != false,
         low_spec: snapshot.host.as_ref().is_some_and(|host| host.low_spec),
         image_input,
+        original: false,
     };
     let reader = reader.cloned().ok_or_else(invalid)?;
     let Some(read) = read_until_stop(request, reader, settings, operation, stop).await? else { return Ok(HostReply::Cancelled) };
@@ -212,7 +223,7 @@ mod tests {
             })
         };
         let request = || InlayRead::Inlay { id: Text::from_str("remote", operation.budget()).unwrap() };
-        let settings = SendImageSettings { quality: 85, still_frame: true, low_spec: false, image_input: true };
+        let settings = SendImageSettings { quality: 85, still_frame: true, low_spec: false, image_input: true, original: false };
         let read = read_until_stop(request(), reader, settings, &operation, Some(&stop));
         let (result, ()) = tokio::join!(read, async { started.notified().await; stop.cancel(); });
         assert!(matches!(result, Ok(None)));

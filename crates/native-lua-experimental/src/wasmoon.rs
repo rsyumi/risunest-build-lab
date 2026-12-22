@@ -1,6 +1,6 @@
 //! The main-thread Wasmoon engine profile: its injected globals, the JS string crossing and the listener and handler
 //! entries.
-use super::{InteractionReply, ValueLimits};
+use super::{HostValue, InteractionReply, ValueLimits};
 use mlua::{ffi, Function, Lua, MultiValue, TerminalReason, Value};
 use std::{cell::RefCell, ffi::c_int, rc::Rc};
 
@@ -156,6 +156,10 @@ pub(super) fn interaction_reply(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, l
     -> mlua::Result<(Option<u32>, Value, Option<&'static str>)> {
     let limit = || decline_error(lua, slot, b"lua-host-limit");
     let mut room = limits.utf8_bytes;
+    if let InteractionReply::Value(id, value) = reply {
+        let mut room = limits;
+        return Ok((Some(id), host_value(lua, value, &mut room, &limit)?, None));
+    }
     let mut text = |units: Vec<u16>| {
         let bytes = js_string_bytes(&units);
         room = room.checked_sub(bytes.len()).ok_or_else(limit)?;
@@ -175,8 +179,33 @@ pub(super) fn interaction_reply(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, l
         }
         InteractionReply::Rejected(id, message) => (Some(id), text(message)?, Some("value")),
         InteractionReply::Error(id, message) => (Some(id), text(message)?, Some("error")),
+        InteractionReply::Value(..) => unreachable!("a value has returned"),
         InteractionReply::Timer => (None, Value::Nil, None),
         InteractionReply::Cancelled => unreachable!("a cancelled wait retires the VM"),
+    })
+}
+
+fn host_value(lua: &Lua, value: HostValue, room: &mut ValueLimits, limit: &impl Fn() -> mlua::Error) -> mlua::Result<Value> {
+    room.nodes = room.nodes.checked_sub(1).ok_or_else(limit)?;
+    Ok(match value {
+        HostValue::Boolean(value) => Value::Boolean(value),
+        HostValue::Text(units) => {
+            let bytes = js_string_bytes(&units);
+            room.utf8_bytes = room.utf8_bytes.checked_sub(bytes.len()).ok_or_else(limit)?;
+            Value::String(lua.create_string(bytes)?)
+        }
+        HostValue::List(items) => {
+            let table = lua.create_table()?;
+            for (index, item) in items.into_iter().enumerate() {
+                table.raw_set(index + 1, host_value(lua, item, room, limit)?)?;
+            }
+            Value::Table(table)
+        }
+        HostValue::Fields(fields) => {
+            let table = lua.create_table()?;
+            for (name, value) in fields { table.raw_set(name, host_value(lua, value, room, limit)?)?; }
+            Value::Table(table)
+        }
     })
 }
 

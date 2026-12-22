@@ -13,7 +13,7 @@ import { captureNativeHost, capturePreparingProviders, pinNativeProviders } from
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import type { NativeHostAnswerPart, NativeHostCall, NativeHostExchange } from '../storage/nativeGeneration'
 import { registerMCPModule, unregisterMCPModule } from './mcp/pluginmcp'
-import { captureNativePreviewHooks, handoffNativePluginHost, startNativeInferenceHost, startNativeInputHost, startNativePluginHost } from './nativePluginHost'
+import { captureNativePreviewHooks, handoffNativePluginHost, startNativeInferenceHost, startNativeInputHost, startNativeInteractionHost, startNativePluginHost } from './nativePluginHost'
 
 const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
@@ -85,12 +85,17 @@ afterEach(async () => {
 })
 
 function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<NativeHostExchange>,
-    options?: Parameters<typeof startNativePluginHost>[2]) {
+    options?: Parameters<typeof startNativePluginHost>[2], owner: 'send' | 'input' | 'interaction' = 'send') {
     boundary.invoke.mockImplementation(async (command: string, args: ExchangeArgs) => {
-        if (command !== 'native_generation_host_exchange') throw new Error(`Unexpected native command: ${command}`)
+        if (command !== (owner === 'send' ? 'native_generation_host_exchange' : 'native_script_input_host_exchange')) {
+            throw new Error(`Unexpected native command: ${command}`)
+        }
         return respond(args)
     })
-    return host = startNativePluginHost(ticket, undefined, options)
+    return host = owner === 'send' ? startNativePluginHost(ticket, undefined, options)
+        : owner === 'input' ? startNativeInputHost('synthetic')
+        : startNativeInteractionHost('synthetic', { target: { characterId: 'character', conversationId: 'conversation' },
+            avatarTarget: { characterId: 'character', assertCurrent() {} }, preparingProviders: new Map() })
 }
 
 describe('native MCP page entries', () => {
@@ -1107,7 +1112,7 @@ describe('native trigger dialogs', () => {
         }
     })
 
-    it('queues overlapping Lua questions once and sends their answers under the original ids', async () => {
+    it.each(['send', 'input', 'interaction'] as const)('queues overlapping Lua questions once and sends their answers under the original ids (%s)', async owner => {
         const input = dialog('9007199254740997', { kind: 'dialog', type: 'input', msg: 'Name?', deferred: true })
         const confirm = dialog('9007199254740998', { kind: 'dialog', type: 'confirm', msg: 'Save?', deferred: true })
         const calls = [input, confirm]
@@ -1126,7 +1131,7 @@ describe('native trigger dialogs', () => {
                 if (answer.id === confirm.id) observation.resolve(closed)
             }
             return { state: 'idle' }
-        })
+        }, undefined, owner)
         try {
             await vi.waitFor(() => expect(opened).toEqual([input.id, input.id, confirm.id].map(id =>
                 ({ opened: true, id, index: 0, last: true, text: '' }))))
