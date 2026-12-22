@@ -1,0 +1,39 @@
+{
+  "username": "W8 profile",
+  "globalChatVariables": { "incoming": "from the legacy file" },
+  "explicitGlobalChatVariables": { "stale": "from the previous projection" },
+  "doNotChangeFallbackModels": true,
+  "fallbackModels": { "model": ["synthetic-root-model"], "memory": [], "emotion": [], "translate": [], "otherAx": [] },
+  "fallbackWhenBlankResponse": true,
+  "protectedPresetValues": { "fallbackWhenBlankResponse": false },
+  "botPresetsId": 1,
+  "botPresets": [
+    { "id": "incoming-first", "name": "One" },
+    { "id": "incoming-second", "name": "Two", "fallbackWhenBlankResponse": false }
+  ],
+  "selectedPersona": 1,
+  "personas": [
+    { "id": "w8-persona-a", "name": "One" },
+    { "id": "w8-persona-b", "name": "Two" }
+  ],
+  "characters": [
+    {
+      "chaId": "w8-keep",
+      "name": "Synthetic W8 character",
+      "type": "character",
+      "image": "C:\\synthetic\\legacy\\assets\\w8-avatar.png",
+      "chats": [{
+        "id": "w8-thread",
+        "name": "Synthetic W8 chat",
+        "message": [{ "chatId": "w8-message", "role": "char", "data": "Restored W8" }]
+      }]
+    },
+    { "chaId": "w8-omit", "name": "Synthetic W8 group", "type": "group", "chats": [] }
+  ],
+  "characterOrder": ["w8-keep", "w8-omit"],
+  "pluginCustomStorage": {
+    "w8-string": "synthetic inline value",
+    "w8-object": { "nested": [null, 0] },
+    "w8-null": null
+  }
+}

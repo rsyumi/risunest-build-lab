@@ -69,6 +69,7 @@ export function buildImageTranslationRequest(mode: 'auto' | 'manual', prompt: st
         ]
     }
     return {
+        nativeAux: true,
         formated: [{
             role: 'user' as const,
             content: prompt.replace('{{slot}}', selLang),
