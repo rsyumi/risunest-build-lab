@@ -58,6 +58,7 @@ function bridge(reply: (request: Record<string, any>, progress?: { onmessage(tex
                 if (!exchange) throw new Error('Unexpected auxiliary host exchange')
                 return exchange(args as AuxExchange)
             case 'native_mcp_order': return []
+            case 'text_cbs': return { revision: 42, texts: args!.request.texts.map(({ text }: { text: string }) => ({ text, writes: [], reads: [], untracked: false })) }
             case 'native_image_start': return { done: { outcome: { returned: args!.request.prompt }, alerts: [], emotion: null } }
             default: throw new Error('Unexpected command ' + command)
         }
@@ -370,11 +371,9 @@ it('sends a direct V3 request with the effective model, original prompt and prov
         const selected = await run({ mode: 'otherAx', messages, staticModel: '' })
         db.genTime = 1
         const explicit = await run({ mode: 'memory', messages, staticModel: 'echo_model', allowPlugins: true })
-        const unlisted = await run({ mode: 'model', messages, staticModel: 'gpt-0-removed' })
         expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_host_exchange')
         expect(selected.result).toStrictEqual(success)
         expect(explicit.result).toStrictEqual(success)
-        expect(unlisted.result).toStrictEqual(success)
     } finally {
         pluginV2.replacerafterRequest.delete(replace)
     }
@@ -387,10 +386,6 @@ it('sends a direct V3 request with the effective model, original prompt and prov
             options: { ...direct, expectedGenTime: 5, expectedModel: 'echo_model', blockPlugins: true },
         },
         expect.objectContaining({ mode: 'memory', options: { ...direct, expectedGenTime: 1, staticModel: 'echo_model', blockPlugins: false } }),
-        expect.objectContaining({
-            host: expect.objectContaining({ models: expect.arrayContaining([{ id: 'gpt-0-removed' }]) }),
-            options: { ...direct, expectedGenTime: 1, staticModel: 'gpt-0-removed', blockPlugins: true },
-        }),
     ])
 })
 

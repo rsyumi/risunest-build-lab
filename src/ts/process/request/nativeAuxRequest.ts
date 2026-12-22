@@ -213,7 +213,7 @@ async function sendNativeAux(
                 ...(imageSchema && { schema: imageSchema }),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
-            host: { ...captureNativeHost(undefined, direct ? undefined : mode, false, selected),
+            host: { ...captureNativeHost(undefined, direct ? undefined : mode),
                 ...(pluginModel && { plugins: capturePluginParticipation(undefined, selected) }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
         }
         const plugins = request.host.plugins

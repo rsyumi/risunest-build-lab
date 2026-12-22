@@ -7,7 +7,7 @@ use super::local_time::{self, time_clip};
 use super::parser;
 use super::processor::{CallArgs, Database, HistoryRead, LocalTime, MetadataScope, Platform};
 use super::{array_ops, json_string, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
-use risunest_ir::clock::Clock;
+use risunest_ir::clock::{Clock, LocalDate};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{MessageEdit, StageError};
 use risunest_ir::{Budget as StageBudget, Charge, Text, Value};
@@ -174,6 +174,21 @@ pub struct Host {
 impl Host {
     pub fn has_character(&self) -> bool {
         self.data.character.is_some()
+    }
+}
+
+impl Clock for Host {
+    fn now_ms(&self) -> f64 { self.clock.now_ms() }
+}
+
+impl LocalDate for Host {
+    fn offset(&self, instant: f64) -> Option<f64> {
+        self.data.local_time.as_ref().and_then(|local| local_time::nearest_offset(&local.zone, instant))
+    }
+    fn instant(&self, local: f64) -> Option<f64> {
+        let zone = &self.data.local_time.as_ref()?.zone;
+        let instant = local_time::local_to_utc(zone, local).ok().or_else(|| Some(local - local_time::nearest_offset(zone, local)?))?;
+        Some(time_clip(instant))
     }
 }
 

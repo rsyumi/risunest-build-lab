@@ -116,7 +116,7 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;
     if matches!(stage, AdmissionStage::Preview)
-        && targets.iter().any(|target| target.uses_responses(snapshot)) {
+        && targets.iter().any(|target| profile::uses_responses(target.id, &snapshot.preset, &snapshot.root)) {
         super::tool_entries::admit_model_tools(db)?;
     }
     let banned = BannedScripts::compile(db)?;
@@ -216,6 +216,12 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     if preview && lua.request { return Err(unsupported("lua-host:request")); }
     let local_lua = admit_lua_hosts(snapshot, &db, &lua, page_calls(snapshot))
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
+    let model_page = super::lua_models::admit(&lua.models, snapshot, &budget)?;
+    if model_page {
+        if preview { return Err(unsupported("plugins")); }
+        let output = super::lua_admission::output_interactions(&snapshot.history.character, evaluation.module_lua.as_slice());
+        super::lua_models::admit_output(&output.models, snapshot, &budget)?;
+    }
     if lua.tokens || tokenize { profile::script_tokenizer_provider(snapshot)?; }
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
@@ -227,7 +233,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let local_distil_bart = super::memory::local_distil_bart(snapshot, &db);
     let summary_calls = super::memory::summary_page_calls(snapshot);
     let image_page = inline_image(&snapshot.history.character);
-    let page_calls = page_calls || output_page || lua.page.is_some() || igp_page || summary_calls || image_page
+    let page_calls = page_calls || output_page || lua.page.is_some() || model_page || igp_page || summary_calls || image_page
         || tools.has_page() || graphmem_page;
     let mut record_units = record_units(snapshot, records.into_iter().chain(super::lua_admission::record_writes(&snapshot.history.character)))?;
     for unit in &output_record_units {

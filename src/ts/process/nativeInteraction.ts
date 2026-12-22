@@ -14,7 +14,7 @@ import { holdScriptRun } from './generationBackground'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
 import { captureNativeHost, capturePreparingProviders, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
-import { rebuildScriptDisplayRow, requestScriptDisplayRefresh } from './scriptDisplayRefresh'
+import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import type { CommandGeneration } from './command'
 
@@ -185,10 +185,7 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
 /** Shows what the end of a run leaves to the page, and throws what TypeScript throws. */
 function finish(end: InteractionEnd, isCurrent: () => boolean): Outcome {
     if (isCurrent()) {
-        for (const row of end.redraw ?? []) {
-            if (row === null) requestScriptDisplayRefresh({ all: true })
-            else rebuildScriptDisplayRow(row)
-        }
+        applyScriptRedraws(end.redraw ?? [])
         if (end.timedOut) noticeScriptTimeout(false)
     }
     if (end.error !== undefined) throw new Error(end.error)
@@ -239,7 +236,12 @@ export async function runChatInteraction(interaction: ChatInteraction, index: ()
 /** Runs the manual triggers named `name`, for `/trigger` in the composer, which holds the generation reservation. */
 export async function runTriggerCommand(name: string, generation: CommandGeneration | undefined): Promise<void> {
     await interact({ kind: 'trigger', name }, async () => {
-        await runTriggerCommandInTypeScript(name, { generation })
+        const run = async () => {
+            await runTriggerCommandInTypeScript(name, { generation })
+            return true
+        }
+        if (!generation?.withCompleteConversation) return run()
+        if (await generation.withCompleteConversation(run) === null) throw new ConversationSessionInactiveError()
         return true
     }, { reserved: true, signal: generation?.signal })
 }

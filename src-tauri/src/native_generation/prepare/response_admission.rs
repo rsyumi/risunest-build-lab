@@ -89,6 +89,10 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
     if admit_lua_hosts(snapshot, &snapshot.root, &lua, page)? && !embedding {
         return Err(StageError::Unsupported("memory-local-embedding".into()));
     }
+    if !lua.models.is_empty() {
+        let budget = Budget::new(PREPARATION_LIMITS, Arc::default())?;
+        super::lua_models::admit_output(&lua.models, snapshot, &budget).map_err(output_script_error)?;
+    }
     if lua.similarity && !cache { return Err(StageError::Unsupported("lua-host:similarity".into())); }
     if evaluation.dynamic_assets {
         if super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local && !embedding {

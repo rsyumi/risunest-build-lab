@@ -134,6 +134,8 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
             "outputVar":"parts","indent":0}
     ]});
     vec![
+        (json!({"preset":{"aiModel":"xcustom:::missing"}}), "model"),
+        (json!({"preset":{"aiModel":"xcustom:::other"},"root":{"customModels":[{"id":"xcustom:::other","format":17}]}}), "model"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
         (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
@@ -149,8 +151,8 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"useStreaming":true,"enabledModules":["active"],"modules":[{"id":"active","trigger":[cut]}]}}), "triggers"),
         (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
         (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
-        (json!({"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"hf:::synthetic/page-model"}}}), "model"),
-        (json!({"preset":{"fallbackModels":{"model":["hf:::synthetic/page-model"]}}}), "model"),
+        (json!({"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"unwired-target"}}}), "model"),
+        (json!({"preset":{"fallbackModels":{"model":["unwired-target"]}}}), "model"),
         (json!({"root":{"banCharacterset":["NotAScript"]}}), "banCharacterset"),
 
     ]
@@ -164,7 +166,7 @@ fn persona(id: &str, name: Value, prompt: Value) -> Value {
 // Refusals the admission makes from the stored records, with the refusal name.
 fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"preset":{"fallbackModels":{"model":["","hf:::synthetic/page-model"]}}}), "model"),
+        (json!({"preset":{"fallbackModels":{"model":["","unwired-target"]}}}), "model"),
         (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
     ]
 }
@@ -282,7 +284,7 @@ fn preset_defaults_and_protected_values_override_stale_mirrors() {
     assert_eq!(prepared.max_context.as_u64(), Some(4000));
     assert_eq!(prepared.messages[0].content, "Synthetic main.");
     snapshot.root["doNotChangeFallbackModels"] = json!(true);
-    snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["hf:::synthetic/page-model"]}});
+    snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["active-protected-fallback"]}});
     assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("model".into()));
 }
 
@@ -475,12 +477,12 @@ fn response_features_decline_before_the_reservation() {
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2},"preset":{"subModel":"gpt-5.5"}}), "multiGen"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2,"openAIKey":"synthetic"},
             "preset":{"fallbackModels":{"emotion":["gpt4o-response-api","gpt4o"]}}}), "multiGen"),
-        (json!({"root":{"subModel":"hf:::synthetic/page-model"},
+        (json!({"root":{"subModel":"xcustom:::missing"},
             "character":{"viewScreen":"emotion","inlayViewScreen":false,"emotionImages":[["happy","assets/happy.png"]]}}), "model"),
         (json!({"host":legacy,"root":{"sdProvider":"webui","subModel":"ollama-hosted"},
             "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
         (json!({"host":merge(&image_host, &json!({"pageCalls":false})),"character":{"viewScreen":"imggen","inlayViewScreen":true}}), "inlayViewScreen"),
-        (json!({"host":image_host,"root":{"sdProvider":"webui","subModel":"hf:::synthetic/page-model"},
+        (json!({"host":image_host,"root":{"sdProvider":"webui","subModel":"xcustom:::missing"},
             "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "model"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
@@ -1218,6 +1220,7 @@ fn assert_claude_model_availability(data: &Value) {
 fn buffered_openai_refuses_unserved_settings_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
     let cases = [
+        ("model", json!({"preset":{"customAPIFormat":1}})), // OpenAI Legacy Instruct
         ("requestBuild", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
     ];
     for (field, case) in cases {
@@ -1252,6 +1255,7 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
     for (model, settings, field) in [
         ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
         ("deepinfra_deepseek-ai/DeepSeek-V3", json!({"cipherChat":true}), "cipherChat"),
+        ("gpt-unregistered-response-api", json!({}), "model"),
     ] {
         let card = database(&json!({ "root": settings, "preset": { "aiModel": model } }));
         let (_directory, mut store, intent) = stored(&card);
@@ -1375,8 +1379,13 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         patch
     };
     for (model, patch, field) in [
+        // The Custom API in the Gemini format falls under the same static declines.
+        ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
         // The count API prints the stored key into its URL.
         ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
+        ("gemini-unregistered-flash", json!({}), "model"),
+        ("gemini-2.5-flash-image-vertex", json!({"preset":{"enableCustomFlags":true,"customFlags":[1]}}), "model"),
+        ("gemini-flash-latest-vertex", json!({"preset":{"enableCustomFlags":true,"customFlags":[3]}}), "model"),
     ] {
         let mut card = database(&patch);
         if card["google"].is_null() { card["google"] = json!({"accessToken":"synthetic"}); }
@@ -1608,7 +1617,9 @@ fn anthropic_refuses_unserved_features_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
 
     let cases = [
+        ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":17}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
+        ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
         ("requestBuild", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
     ];
     for (name, patch) in cases {
@@ -1872,12 +1883,12 @@ fn editprocess_scripts_run_natively_or_decline() {
 fn every_admission_refusal_is_in_the_ledger() {
     use std::collections::BTreeSet;
     // Names built at run time include boolean options, host refusals and pattern-engine limits.
-    // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
-    // also for the Lua host's failures without a label of their own.
+    // `lua-host` stands for the `lua-host:<name>` declines of the Lua screen and for the Lua host's failures without a
+    // label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 13] = [
+    const BUILT: [&str; 12] = [
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
-        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
+        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
@@ -1919,7 +1930,7 @@ fn every_admission_refusal_is_in_the_ledger() {
             found.extend(pattern.captures_iter(production).map(|captures| {
                 let name = &captures[1];
                 match name.split_once(':') {
-                    Some((family @ ("lua-host" | "lua-std"), _)) => family.to_owned(),
+                    Some(("lua-host", _)) => "lua-host".to_owned(),
                     _ => name.to_owned(),
                 }
             }));
@@ -2106,7 +2117,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.preset.as_object_mut().unwrap().remove("subModel");
     snapshot.root.as_object_mut().unwrap().remove("subModel");
     assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.root["subModel"] = json!("hf:::synthetic/page-model");
+    snapshot.root["subModel"] = json!("unsupported-summary");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(280);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -2114,7 +2125,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("hf:::synthetic/page-model");
+    snapshot.preset["seperateModels"]["memory"] = json!("unsupported-summary");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -2202,7 +2213,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         if mode == "HypaV2" {
             // The summary model and its hooks are checked whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.preset["subModel"] = json!("hf:::synthetic/page-model");
+            snapshot.preset["subModel"] = json!("unsupported-summary");
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
@@ -2770,7 +2781,6 @@ fn a_screened_lua_source_declines_the_reservation() {
         {"type":"triggerlua","code":code}]}]}});
     let long = "-".repeat(risunest_native_lua_experimental::Limits::default().source_bytes + 1);
     for (card, name, without_thread) in [
-        (lua("function onStart(id) os.time() end"), "lua-std:os", false),
         (lua("function onStart(id) _G['get' .. 'Tokens'](id, 'x') end"), "lua-host:_G", false),
         (lua(&long), "lua-host:source-bytes", false),
         (lua("function onStart(id) end"), "lua-host:thread", true),
@@ -3276,7 +3286,7 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     let ordinary = prepare_ollama_owned(&snapshot);
     assert!(ordinary.variables.assignments.is_empty());
     let mut refused = snapshot;
-    refused.preset["aiModel"] = json!("hf:::synthetic/page-model");
+    refused.preset["aiModel"] = json!("unsupported-model");
     let attempt = prepare_ollama_owned(&refused);
     assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("model".into()));
     assert!(attempt.variables.assignments.is_empty());
@@ -3823,6 +3833,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         (json!({"trigger":[{"type":"input","effect":[
             {"type":"v2SetVar","var":"late","value":"bad","operator":"="},{"type":"triggercode","code":"synthetic"}]}]}), "modules"),
         (json!({"trigger":[unsupported_output_cut()]}), "triggers"),
+        (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
+            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"unknown","outputVar":"llm"}]}]}), "model"),
         (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)"}]}]}),
             "lua-output"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"function onOutput(id) setFullChat(id, {}) end"}]}]}),
@@ -3831,8 +3843,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
             "lua-edit-request"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"_G['onOutput'] = function(id) end"}]}]}),
             "lua-host:_G"),
-        (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
-            {"type":"triggerlua","code":"onStart = async(function(id) LLM(id, {{role='user',content='hi'}}) end)"}]}]}), "lua-host:LLMMain"),
         // `mcp.startsWith` throws on a truthy URL that is not text.
         (json!({"mcp":{"url":5}}), "modules"),
     ] {

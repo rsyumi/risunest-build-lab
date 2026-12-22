@@ -15,7 +15,7 @@ use crate::render_display_cbs::history::History;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaReply, LuaTrigger, PageCall, ScopedTextProcessor};
 use risunest_ir::{Budget, Charge, Text, Value};
 use risunest_lorebook::selector::LoreInput;
-use risunest_native_lua_experimental::{Cancellation, Limits, Scalar, ValueLimits, VariableValue};
+use risunest_native_lua_experimental::{Cancellation, DateRead, Limits, Scalar, ValueLimits, VariableValue};
 use risunest_records::edits::window_at_index;
 use serde_json::Value as Json;
 use std::{cell::RefCell, collections::VecDeque, hash::{DefaultHasher, Hash, Hasher}, ops::ControlFlow, ops::Range, rc::Rc,
@@ -366,6 +366,7 @@ impl Conversation for DisplaySource {
     fn lore_input(&self, budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> { self.overlay.lore_input(budget) }
     fn expand_cbs(&self, input: &Text, budget: &Budget) -> Result<Text, String> { self.overlay.expand_cbs(input, budget) }
     fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> { self.overlay.persona_description(budget) }
+    fn date(&self, read: DateRead) -> Option<f64> { self.overlay.date(read) }
 
     fn length(&self) -> Result<i64, String> { i64::try_from(self.rows.len()).map_err(|_| "history length exceeds the index range".into()) }
 

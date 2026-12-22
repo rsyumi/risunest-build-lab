@@ -175,6 +175,14 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
             true
         }))
     });
+    let host = host.with_redraw({
+        let (scope, ticket) = (scope.clone(), ticket.clone());
+        Arc::new(move |row| update_operation(&scope, &ticket, claim_id, |operation| {
+            if operation.run != Run::Running { return false; }
+            operation.redraw.push(row);
+            true
+        }))
+    });
     let host = host.with_process_emotions({
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |names| update_operation(&scope, &ticket, claim_id, |operation| {

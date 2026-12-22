@@ -22,7 +22,10 @@ const REQUESTS_EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/r
 const RUN_ARGUMENTS: [&str; 8] = ["customModels", "mode", "maxTokens", "tools", "schema", "imageResponse", "decodings", "mint"];
 
 /// The selected cases the projection refuses by name before any request is built.
-const REFUSED: [(&str, &str); 1] = [("reverse-proxy-vertex", "model")];
+const REFUSED: [(&str, &str); 2] = [
+    ("reverse-proxy-vertex", "model"),
+    ("reverse-proxy-output-modality-flags", "model"),
+];
 
 #[derive(Default)]
 struct Stored {
@@ -226,7 +229,7 @@ fn projected_google_requests_match_oracle() {
     let mut table: Vec<_> = REFUSED.iter().map(|(id, _)| id.to_string()).collect();
     table.sort();
     assert_eq!(refused, table, "every refusal in the table is reached");
-    assert_eq!((built, thrown, declined, missing, invalid_url), (113, 7, 0, 2, 1), "the replayed cases changed");
+    assert_eq!((built, thrown, declined, missing, invalid_url), (112, 7, 0, 2, 1), "the replayed cases changed");
 }
 
 #[test]

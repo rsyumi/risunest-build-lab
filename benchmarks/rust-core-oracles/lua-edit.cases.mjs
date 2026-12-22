@@ -394,9 +394,9 @@ write('edit', [
             setFullChatMain(id, '[]')
             return value .. getChatLength(id)
         end)`], { rows: fieldRows, index: 0 }),
-    // TS runs these; this host declines them by name.
+    // TS runs these. This host declines them by name, the first because the replay gives it no clock.
     base('decline-os-library', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) return value .. type(os.time()) end)`],
-        { decline: 'lua-std:os.time' }),
+        { decline: 'lua-host-capability:os' }),
     base('decline-unported-host-function', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) return value .. tostring(getGlobalVar(id, 'k')) end)`],
         {}),
     base('decline-safe-alert', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) alertNormal(id, 'hi') return value end)`],

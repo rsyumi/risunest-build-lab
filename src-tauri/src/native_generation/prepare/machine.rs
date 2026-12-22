@@ -1,6 +1,7 @@
 //! The prompt machine and the stages that serve it.
 
 use super::*;
+use super::super::redraw::{self, Redraws};
 
 // The machine ends the send if the owner cannot serve a yielded host request.
 pub(in crate::native_generation) fn host_refusal(request: &HostRequest) -> &'static str {
@@ -60,6 +61,8 @@ struct MachineTrace {
     /// The run's CBS processor, which the request's own CBS reads after the machine finishes.
     text: Option<SharedText>,
     schema: Option<RequestSchema>,
+    /// The display refreshes of trigger effects the owner has not passed on.
+    redraws: Arc<Mutex<Redraws>>,
 }
 
 impl MachineTrace {
@@ -107,6 +110,13 @@ pub(in crate::native_generation) struct RawMachineCompletion {
 pub(in crate::native_generation) enum CoreYield {
     NeedsHost { core: MachineCore, request: HostRequest },
     Done(RawMachineCompletion),
+}
+
+impl CoreYield {
+    pub(in crate::native_generation) fn take_redraws(&self) -> Vec<Option<Value>> {
+        let trace = match self { Self::NeedsHost { core, .. } => &core.trace, Self::Done(done) => &done.trace };
+        std::mem::take(&mut *trace.redraws.lock().unwrap_or_else(PoisonError::into_inner)).rows
+    }
 }
 
 impl MachineCore {
@@ -242,11 +252,11 @@ fn chat_accounting(settings: &Settings<'_>, host: Option<&HostCapture>, budget: 
     let flags = if let Some(meta) = host.and_then(HostCapture::provider).and_then(|p| p.model_for(model.as_unicode()?)) {
         super::cbs::PluginProvider::flags(meta)
     } else {
-        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?.with_models(host);
-        risunest_providers::catalog::model_flags(&model, &source).map_err(|error| match error {
+        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?;
+        risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
             risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
             _ => StageError::Unsupported(Cow::Borrowed("model")),
-        })?
+        })?.flags
     };
     let low_vision_quality = match settings.get("gptVisionQuality", budget)? {
         None | Some(Ir::Null) => true,
@@ -406,7 +416,9 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
             None => None,
         };
         let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot));
+        let redraws = trace.redraws.clone();
+        let refresh = redraw::from_triggers(Arc::new(move |row| redraws.lock().unwrap_or_else(PoisonError::into_inner).push(row)));
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot), refresh);
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
