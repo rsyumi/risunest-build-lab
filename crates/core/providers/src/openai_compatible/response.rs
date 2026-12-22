@@ -188,6 +188,16 @@ fn choice_list(dat: &J) -> Result<&[J], Failed> {
     }
 }
 
+/// `dat.choices?.length` as a condition: an answer without a reply is read like a single one, which fails.
+fn has_choices(dat: &J) -> Result<bool, Failed> {
+    Ok(match read(Some(dat), "choices")? {
+        Some(J::Arr(items)) => !items.is_empty(),
+        Some(J::Str(text)) => text.len_units() != 0,
+        Some(choices @ J::Obj(_)) => truthy(js::get(choices, "length")),
+        _ => false,
+    })
+}
+
 fn tool_call_entries(dat: &mut J, context: &ParseContext<'_>, budget: &Budget) -> Result<Option<ToolCalls>, Failed> {
     // `allToolCalls`: every choice's calls, in choice order.
     let mut all: Vec<J> = Vec::new();
@@ -262,7 +272,7 @@ fn failure_with_dump(context: &ParseContext<'_>, dat: &J, budget: &Budget) -> Re
 
 fn buffered_ok(dat: &mut J, context: &ParseContext<'_>, budget: &Budget) -> Result<Buffered, Failed> {
     if let Some(calls) = tool_call_entries(dat, context, budget)? { return Ok(Buffered::ToolCalls(calls)); }
-    if context.multi_gen && truthy(read(Some(dat), "choices")?) {
+    if context.multi_gen && has_choices(dat)? {
         let mut texts = Vec::new();
         for choice in choice_list(dat)? {
             let content = read(read(Some(choice), "message")?, "content")?;

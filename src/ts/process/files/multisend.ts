@@ -7,8 +7,8 @@ import { reserveUserGeneration } from '../userGeneration';
 import { HypaProcesser } from '../memory/hypamemory';
 import { BufferToText as BufferToText, selectMultipleFile } from 'src/ts/util';
 import { InlayInputTooLargeError, postInlayAsset } from './inlays';
-import { openPoSaveTarget } from './poSaveTarget';
-import { alertError } from 'src/ts/alert';
+import { openPoSaveTarget, type PoSaveTarget } from './poSaveTarget';
+import { alertError, alertNormal } from 'src/ts/alert';
 import { language } from 'src/lang';
 import {
     acquireCompleteConversation,
@@ -39,6 +39,7 @@ async function sendPofile(arg:sendFileArg){
     if (!reservation) return
     let completeLease: CompleteConversationLease | null = null
     let replacementPin: ActiveConversationPin | undefined
+    let saveTarget: PoSaveTarget | null = null
     try {
     const navigation = getPersistentNavigationGeneration()
     const authority = getPersistentStorageAuthorityEpoch()
@@ -89,9 +90,10 @@ async function sendPofile(arg:sendFileArg){
         mutationTarget = refreshedTarget
         return true
     }
-    const saveTarget = await openPoSaveTarget('translated.po')
+    saveTarget = await openPoSaveTarget('translated.po')
     if (!saveTarget) return
     const lines = arg.file.split('\n')
+    let linesDone = 0
     for(let i=0;i<lines.length;i++){
         console.log(i)
         const line = lines[i]
@@ -135,7 +137,7 @@ async function sendPofile(arg:sendFileArg){
             continue
         }
         if(line.startsWith('#. Note =')){
-            note = line.replace('#. Notes =', '').trim()
+            note = line.replace('#. Note =', '').trim()
             continue
         }
         if(line.startsWith('#. Speaker =')){
@@ -172,15 +174,20 @@ async function sendPofile(arg:sendFileArg){
         result += line + '\n'
 
         if(i > 100){
+            if(lines.slice(i + 1).some(line => line.trim())) linesDone = i + 1
             break //prevent too long message in testing
         }
 
     }
-    if (!controller.signal.aborted && ownerIsCurrent()) await saveTarget.finish(result)
+    if (!controller.signal.aborted && ownerIsCurrent()) {
+        await saveTarget.finish(result)
+        if(linesDone) alertNormal(language.fileMessages.poLinesTranslated(linesDone, arg.file.trimEnd().split('\n').length))
+    }
     } finally {
         replacementPin?.release()
         completeLease?.release()
         reservation.release()
+        await saveTarget?.close()
     }
 }
 
@@ -200,7 +207,7 @@ async function sendPDFFile(arg:sendFileArg) {
     }
     console.log(texts)
     const hypa = new HypaProcesser()
-    hypa.addText(texts)
+    await hypa.addText(texts)
     const result = await hypa.similaritySearch(arg.query)
     let message = ''
     for(let i = 0; i<result.length; i++){
@@ -218,7 +225,7 @@ async function sendTxtFile(arg:sendFileArg) {
         return a !== ''
     })
     const hypa = new HypaProcesser()
-    hypa.addText(lines)
+    await hypa.addText(lines)
     const result = await hypa.similaritySearch(arg.query)
     let message = ''
     for(let i = 0; i<result.length; i++){
@@ -240,7 +247,7 @@ async function sendXMLFile(arg:sendFileArg) {
     for(const node of nodes){
         nodeTexts.push(node.textContent)
     }
-    hypa.addText(nodeTexts)
+    await hypa.addText(nodeTexts)
     const result = await hypa.similaritySearch(arg.query)
     let message = ''
     for(let i = 0; i<result.length; i++){

@@ -475,7 +475,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
                 cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone(), receive: receive.clone() };
             let graph = prepared.tools.has_graphmem().then(|| tools::GraphMem {
-                access: access.clone(), owner: owner.clone(), port: host_port.clone(), transport: limits.transport,
+                access: access.clone(), owner: owner.clone(), port: host_port.clone(),
                 records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(),
             });
             match list_tools(send_tools, std::mem::take(&mut prepared.tools), host_port.clone(), graph, &context).await {

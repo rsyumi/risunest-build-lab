@@ -1607,9 +1607,8 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         let mut database = buffered_oracle_database(first, result, &server.origin);
         // A multiline result keeps the same choices even when their script is banned on single replies.
         if id == "buffered-two-choices" { database["banCharacterset"] = json!(["Latin"]); }
-        // A missing choice must not advertise a Continue over the previous user row.
-        if id == "buffered-no-choices" { database["autoContinueMinTokens"] = json!(100); }
         let mut harness = setup_database(database);
+        let before = harness.messages();
         let hooks = result["hooks"].as_array();
         if hooks.is_some() { harness = plugin_editoutput::sampled(harness, 1, 0); }
         else { harness.intent.host = Some(output_host(false)); }
@@ -1633,7 +1632,7 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
             assert_eq!(json!(speech), result["speech"], "{id}");
             execution
         } else { finish(harness.execute(ready)).await };
-        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+        assert_eq!(phase(&execution), if choices.is_empty() { Phase::Failed } else { Phase::Completed }, "{id}: {execution:?}");
         let requests = server.requests();
         assert_eq!(requests.len(), 1, "{id}");
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
@@ -1643,57 +1642,14 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
         assert_eq!(persisted.value["message"], json!(rows), "{id}");
         if choices.is_empty() {
-            assert!(execution.output.is_none(), "{id}: {execution:?}");
-            assert!(spoken.lock().unwrap().is_empty(), "{id}");
-            assert_eq!(rows.len(), harness.message_count, "{id}");
-            let settled = execution.result.as_ref().unwrap();
-            assert_eq!(settled.follow_up, None, "{id}");
-            let status = service::owner_status(&reopened, &settled.ticket).unwrap();
-            assert_eq!(status.status.follow_up, None, "{id}");
-            assert_eq!((status.status.phase, status.output), (Phase::Completed, OutputState::EmptyChoices), "{id}");
-            let mut saved = json!({"messages": rows, "scriptstate": persisted.value["scriptstate"]});
-            if let Some(timing) = saved["messages"].as_array_mut().unwrap().last_mut()
-                .and_then(|row| row.pointer_mut("/generationInfo/stageTiming")) {
-                for key in ["stage3", "stage4"] {
-                    assert!(timing[key].is_u64(), "{id}: {key}");
-                    timing[key] = json!("{measured}");
-                }
-            }
-            assert_eq!(saved, result["history"], "{id}");
+            assert_eq!(rows, before, "{id}");
+            let diagnostic = execution.diagnostic.unwrap();
+            assert_eq!(String::from_utf16_lossy(&diagnostic.message.unwrap()), result["alert"], "{id}");
         } else {
             assert_eq!(rows.len(), harness.message_count + 1, "{id}");
             assert_eq!(multigen_row(rows.last().unwrap()), result["row"], "{id}");
         }
     }
-
-    // The output trigger still runs on an empty choice list. A later failed match keeps the earlier description.
-    let case = oracle["cases"].as_array().unwrap().iter().find(|case| case["id"] == "buffered-no-choices-trigger").unwrap();
-    let server = serve(vec![Reply::Respond { status: "200 OK", body: br#"{"choices":[]}"#.to_vec() }]).await;
-    let mut database = buffered_oracle_database(first, &case["result"], &server.origin);
-    let character = &mut database["characters"][0];
-    character["lowLevelAccess"] = json!(true);
-    character["triggerscript"][0]["effect"] = json!([
-        {"type":"v2SetCharacterDesc","valueType":"value","value":"Kept description.","indent":0},
-        {"type":"extractRegex","value":"no match","regex":"^only$","flags":"","result":"$0","inputVar":"missing"}
-    ]);
-    let mut harness = setup_database(database);
-    harness.intent.host = Some(output_host(false));
-    let mut ready = harness.ready().await;
-    ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
-    let ticket = ready.ticket().clone();
-    let before = harness.messages();
-    let execution = finish(harness.execute(ready)).await;
-    let reopened = PersistentStore::open(harness.directory.path()).unwrap();
-    assert_eq!(reopened.read_character("character", None).unwrap().unwrap().value["desc"], "Kept description.",
-        "empty choices must keep writes before the trigger failed");
-    assert_eq!(reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"], json!(before));
-    let status = service::owner_status(&reopened, &ticket).unwrap();
-    assert_eq!((status.status.phase, status.output), (Phase::Failed, OutputState::EmptyChoices));
-    assert_eq!(status.failure, failure("invalid", Some("trigger-extract-null"), Some("output")));
-    let evidence = reopened.generation_effects_evidence(&ticket).unwrap().unwrap();
-    assert!(evidence.affected_unit_keys.iter().any(|key| key == r#"["character","character","desc"]"#));
-    assert!(execution.output.is_none());
-    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -4095,19 +4051,19 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_owner_oracle() 
 }
 
 #[tokio::test]
-async fn buffered_anthropic_extracts_the_literal_schema_key_from_the_bound_preset() {
+async fn buffered_anthropic_extracts_the_key_of_the_bound_preset() {
     use super::anthropic_transport::tests::completion;
 
     let captured: Value = serde_json::from_slice(ANTHROPIC_CAPTURE).unwrap();
     let baseline = &captured["cases"][1]["result"];
-    let response = r#"{"answer":"Extracted answer.","":"Empty key selected."}"#;
+    let response = r#"{"answer":"Extracted answer.","other":"Another value."}"#;
     for (enabled, extract, format, output) in [
-        (true, Some("enable extraction"), Some("answer"), "Extracted answer."),
-        (true, Some("enable extraction"), Some("{{getvar::field}}"), "Extracted answer."),
-        (true, Some("enable extraction"), None, "Empty key selected."),
+        (true, Some("answer"), Some("other"), "Extracted answer."),
+        (true, Some("{{getvar::field}}"), Some("other"), "Extracted answer."),
+        (true, Some("answer"), None, "Extracted answer."),
         (true, Some(""), Some("answer"), response),
         (true, None, Some("answer"), response),
-        (false, Some("enable extraction"), Some("answer"), response),
+        (false, Some("answer"), Some("answer"), response),
     ] {
         let server = serve(vec![Reply::Respond { status: "200 OK", body: completion(response).to_string().into_bytes() }]).await;
         let mut database = buffered_oracle_database(&captured["cases"][0]["result"], baseline, &server.origin);
@@ -6131,8 +6087,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
             assert_eq!(messages.last().unwrap()["data"], case["expectedOutput"], "{id}");
         }
         if id == "lua-edit-request-listener" || id.starts_with("lua-module-")
-            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline"
-                | "trigger-decline-command" | "trigger-decline-request-type") {
+            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline") {
             let requests = server.requests();
             assert_eq!(requests.len(), 1);
             assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
@@ -6140,7 +6095,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 44);
+    assert_eq!(compared, 39);
 }
 
 #[tokio::test]
@@ -6364,8 +6319,7 @@ fn response_fixture_sequence(id: &str) -> u64 {
     match id {
         "output-trigger-select-image" | "output-lua-trigger-order" | "output-lua-trigger-windowed-error-prefix"
         | "output-lua-module-listener-selected" | "output-lua-module-trigger-selected" | "output-lua-module-trigger-only"
-        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" | "output-trigger-nested-calls"
-        | "output-trigger-any-mode" => 2,
+        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" => 2,
         _ => 1,
     }
 }
@@ -6378,7 +6332,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 33);
+    assert_eq!(cases.len(), 29);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -6583,11 +6537,11 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     }
 }
 
-// Response revalidation keeps the same structural edit boundary as prompt admission.
+// Response revalidation keeps the same structural edit and triggercode boundaries as prompt admission.
 #[test]
-fn response_admission_refuses_structural_output_lua() {
+fn response_admission_refuses_triggercode_and_structural_output_lua() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for (first, code, refusal) in [("triggercode", "synthetic", None),
+    for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
         ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
@@ -6600,7 +6554,7 @@ fn response_admission_refuses_structural_output_lua() {
             None => assert!(refused.is_ok(), "{code}: {refused:?}"),
         }
     }
-    // A writer added after dispatch does not lose the reply's scripts. Its write of a unit that is not reserved fails.
+    // A writer added after dispatch cannot gain access to a unit the page is no longer guarding.
     let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
         {"comment":"","type":"output","conditions":[],"effect":[{"type":"v2SetCharacterDesc","valueType":"value","value":"reply","indent":0}]}
     ]}}));
@@ -6608,7 +6562,8 @@ fn response_admission_refuses_structural_output_lua() {
     snapshot.record_units = Some(vec![super::preparation_effects::RecordUnit::Character("desc")]);
     assert!(super::prepare::admit_response(&snapshot, &snapshot).is_ok());
     snapshot.record_units = Some(vec![]);
-    assert!(super::prepare::admit_response(&snapshot, &snapshot).is_ok());
+    assert!(matches!(super::prepare::admit_response(&snapshot, &snapshot),
+        Err(risunest_ir::stage::StageError::Unsupported(name)) if name == "triggers"));
 }
 
 #[test]
@@ -6733,7 +6688,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 43);
+    assert_eq!(scoped.len(), 40);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -6875,7 +6830,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 43);
+    assert_eq!(compared, 40);
 }
 
 #[test]
@@ -7408,12 +7363,12 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
     ]}]});
     let trigger = "function onOutput(id) setChatVar(id, 'seen', 'yes') end";
     let structural = "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'char') return value end)";
-    for (code, empty) in [(listener, false), (listener, true), (trigger, false), (structural, false)] {
+    for code in [listener, trigger, structural] {
         let release = Arc::new(Notify::new());
-        let choices = if empty { json!([]) } else { json!([
+        let choices = json!([
             {"index":0,"message":{"role":"assistant","content":"  Paid first.  "}},
             {"index":1,"message":{"role":"assistant","content":"Second."}}
-        ]) };
+        ]);
         let response = Reply::Respond { status: "200 OK", body: json!({"choices":choices}).to_string().into_bytes() };
         let server = serve(vec![gated(&release, response)]).await;
         let mut root = json!({"genTime":2,"openAIKey":"synthetic-key"});
@@ -7442,11 +7397,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
         assert_eq!(requests.len(), 1);
         assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap()["n"], 2);
         let rows = harness.messages();
-        if empty {
-            assert_eq!((phase(&execution), harness.evidence(&ticket).output), (Phase::Completed, OutputState::EmptyChoices));
-            assert_eq!(rows.len(), harness.message_count);
-            assert!(harness.conversation()["scriptstate"].get("$seen").is_none());
-        } else if code == listener {
+        if code == listener {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             assert_eq!(harness.conversation()["scriptstate"]["$seen"], "Second.");
             let row = &rows[harness.message_count];

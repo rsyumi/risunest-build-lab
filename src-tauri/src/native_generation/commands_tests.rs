@@ -1747,19 +1747,34 @@ async fn reserve_choices_for_card(server: &loopback::Server, streamed: bool, plu
     (harness, ticket)
 }
 
+/// The answer to a [`rowless`] send.
+const ROWLESS_REPLY: &str = r#"{"data":[""]}"#;
+
+/// Select NovelList with a reply that holds no line. It drops a trailing speaker name, here the whole prefix it gives
+/// the empty reply.
+fn rowless(card: &mut Value) {
+    card["preset"]["aiModel"] = json!("novellist");
+    card["root"]["novellistAPI"] = json!("synthetic-novellist-key");
+    card["root"]["personas"][0]["name"] = json!(format!("{} 「", card["character"]["name"].as_str().unwrap()));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn empty_choices_commit_output_trigger_resend_without_a_reply() {
+async fn a_reply_without_a_line_commits_the_resend_of_the_output_trigger() {
     for messages in [json!([{"role":"user","chatId":"prior","data":"Question."}]), json!([])] {
-        let server = serve("200 OK", r#"{"choices":[]}"#, false).await;
+        let server = serve("200 OK", ROWLESS_REPLY, false).await;
         let mut card = fixture();
-        card["messages"] = messages.clone();
+        rowless(&mut card);
         card["root"]["ttsAutoSpeech"] = json!(true);
         card["character"]["lowLevelAccess"] = json!(true);
         card["character"]["triggerscript"] = json!([{"type":"output","conditions":[],"effect":[
             {"type":"setvar","operator":"=","var":"seen","value":"yes"},
             {"type":"sendAIprompt"}
         ]}]);
-        let (harness, ticket) = reserve_choices_for_card(&server, false, false, card).await;
+        card["conversation"]["message"] = messages.clone();
+        card["character"]["chats"] = json!([card["conversation"]]);
+        let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
+        harness.app.manage(commands::NovelListTestOrigin(server.origin.clone()));
+        let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(page_host(false)).await else { panic!("not reserved") };
         harness.execute(&ticket).await;
         let status = harness.settled(&ticket).await;
         assert_eq!((status.phase.clone(), status.output), (Phase::Completed, RouteOutput::EmptyChoices), "{status:?}");
@@ -3291,16 +3306,18 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0});
     let listener = json!({"id":"module","trigger":[{"type":"start","effect":[
         {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
-    let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card.clone());
-    let revision = harness.revision();
-    assert_eq!(harness.reservation().await, Reservation::Unsupported { unsupported: "model".into() });
-    assert!(harness.active().await.is_empty());
-    assert_eq!(harness.revision(), revision);
+    for (settings, host, reason) in [
+        (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
+        (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
+    ] {
+        let harness = setup_character(&server.origin, settings, None, card.clone());
+        let revision = harness.revision();
+        assert_eq!(harness.reservation_with_host(host).await, Reservation::Unsupported { unsupported: reason.into() });
+        assert!(harness.active().await.is_empty());
+        assert_eq!(harness.revision(), revision);
+    }
     let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, card.clone());
     assert!(matches!(harness.reservation_with_host(plugins).await, Reservation::Ticket { page_calls: true, .. }));
-    // Only the main request runs an editRequest listener.
-    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), None, card.clone());
-    assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
     card["lowLevelAccess"] = json!(false);
     let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));

@@ -5,6 +5,7 @@
 use super::js::{self, J};
 pub use crate::common::built::BuiltRequest;
 use crate::common::built::{finish, url_text};
+use crate::common::tools::arguments_text;
 use super::params;
 use super::schema::simplify_schema;
 use super::settings::Settings;
@@ -113,7 +114,7 @@ fn tool_call_message(original: &J, call: &DecodedToolCall, content: Text, budget
     js::set_str(&mut message, "content", J::Str(content), budget)?;
     let mut function = js::new_object();
     js::set_str(&mut function, "name", J::Str(call.name.copy(budget)?), budget)?;
-    js::set_str(&mut function, "arguments", js::from_value(&call.arguments, budget)?, budget)?;
+    js::set_str(&mut function, "arguments", arguments_text(&call.arguments, budget)?, budget)?;
     let mut entry = js::new_object();
     js::set_str(&mut entry, "id", J::Str(call.id.copy(budget)?), budget)?;
     js::set_str(&mut entry, "type", js::str_value("function", budget)?, budget)?;

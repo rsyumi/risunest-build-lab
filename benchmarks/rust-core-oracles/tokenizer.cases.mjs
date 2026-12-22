@@ -179,7 +179,7 @@ for (const tokenizer of ['gemma', 'cohere']) {
 }
 write('accounting', accounting)
 
-// --- strong-ban: strongBan(data, bias) and its localStorage cache ---
+// --- strong-ban: strongBan(data, bias) and its localStorage cache, where @ stands for the active tokenizer ---
 const bans = []
 const ban = (id, data, fields = {}) => bans.push({ id, tokenizer: 'cl100k_base', data: str(data), bias: '{}', ...fields })
 ban('hello', 'Hello')
@@ -190,12 +190,16 @@ ban('final-sigma', 'ΟΔΟΣ')
 ban('titlecase', 'ǅungla')
 ban('astral-first', '🙂smile')
 ban('lone-surrogate', 'a\ud800b')
-ban('cache-hit', 'cached', { cache: '{"5":-100,"x":1}' })
+ban('cache-hit', 'cached', { cache: '{"tokenizer":@,"tokens":[5,900,5]}', bias: '{"7":3,"900":1}' })
+ban('cache-hit-empty', 'cached', { cache: '{"tokenizer":@,"tokens":[]}', bias: '{"7":3}' })
+ban('cache-other-tokenizer', 'cached', { cache: '{"tokenizer":"synthetic","tokens":[5]}' })
+ban('cache-without-tokens', 'cached', { cache: '{"tokenizer":@}' })
+ban('cache-earlier-version', 'cached', { cache: '{"5":-100,"x":1}' })
 ban('cache-empty', 'cached', { cache: '' })
 ban('cache-invalid', 'cached', { cache: 'not json' })
 ban('cache-number', 'cached', { cache: '7' })
 ban('empty-data', '')
-ban('empty-data-cached', '', { cache: '{"1":-100}' })
+ban('empty-data-cached', '', { cache: '{"tokenizer":@,"tokens":[1]}' })
 ban('special-token', '<|endoftext|>')
 ban('plugin-code-points', 'Hi', { tokenizer: 'plugin', reply: 'code-points' })
 ban('plugin-half-length-cached', 'Ab ', { tokenizer: 'plugin', reply: 'half-length', caching: true })

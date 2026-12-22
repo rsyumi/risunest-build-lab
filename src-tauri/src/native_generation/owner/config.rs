@@ -46,7 +46,7 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => schema.uses_variables(config.sends_schema(), preview),
             Self::Gemini(config) if !config.has_retry_request() => schema.uses_variables(true, preview),
-            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_anthropic_variables(),
+            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_variables(false, false),
             _ => false,
         }
     }
@@ -56,16 +56,14 @@ impl CompatibleProvider {
         let send_schema = match self {
             Self::OpenAiCompatible(config) => config.sends_schema(),
             Self::Gemini(config) if !config.has_retry_request() => true,
-            Self::Anthropic(config) if !preview && !config.is_streaming() => {
-                config.set_extract_json(schema.resolve_anthropic(budget).map_err(schema_failure)?);
-                return Ok(());
-            }
+            Self::Anthropic(config) if !preview && !config.is_streaming() => false,
             _ => return Ok(()),
         };
         let (schema, extract) = schema.resolve(send_schema, preview, budget).map_err(schema_failure)?;
         match self {
             Self::OpenAiCompatible(config) => config.set_schema(schema, extract),
             Self::Gemini(config) => config.set_schema(schema, extract),
+            Self::Anthropic(config) => config.set_extract_json(extract),
             _ => unreachable!(),
         }
         Ok(())
@@ -399,9 +397,6 @@ impl ReadyOllama {
         if let Some(notice) = &host.regex_notice { self.response.set_regex_notice(notice.clone()); }
         self.response.set_speech(host.speech.clone());
         self.response.lua_request = host.lua_request.clone();
-        // A script's model call reads the stored bans. The page can have stopped its updates by now.
-        self.response.lua_host = Some(OwnerHost { ban_updates: None, ..host.clone() });
-        self.response.redraw = host.redraw.clone();
         self.response.user_agent = host.user_agent.clone();
     }
 

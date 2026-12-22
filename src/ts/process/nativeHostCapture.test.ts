@@ -268,7 +268,7 @@ describe('native plugin participation capture', () => {
             expect(scripts()?.scriptProviders, 'script providers').toEqual([alpha, beta])
             db.fallbackModels = { ...fallbackModels, model: ['custom', 'pluginmodel:::missing'] }
             const selected = scripts()
-            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }, alpha])
+            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }])
             expect(selected?.auxProviders).toEqual([alpha])
             expect(selected?.provider).toEqual(capture())
             // An emotion or image request can use a plugin that neither the reply nor a summary selects.

@@ -300,8 +300,9 @@ async function observe(entry: Case) {
     const stdioUrl = 'stdio' in entry.client ? `stdio:${JSON.stringify(entry.client.stdio)}` : null
     let client: InstanceType<typeof mcplib.MCPClient> | undefined
     if ('url' in entry.client) {
-        // As `initializeMCPs` creates an HTTP client, with the refresh token store as the host's.
+        // As the app creates an HTTP client for a person who looks at the servers, with the refresh token store as the host's.
         client = new mcplib.MCPClient(entry.client.url)
+        client.mayLogin = true
         client.registerRefreshToken = (arg) => { current.stored.push(Object.fromEntries(Object.entries(arg).map(([key, value]) => [key, encode(value)])) as Record<string, Json>) }
         client.getRefreshToken = () => new Promise(resolve => {
             loads.push(resolve as (record: unknown) => void)
@@ -329,11 +330,7 @@ async function observe(entry: Case) {
             if (call === 'connect') {
                 if (stdioUrl !== null) {
                     // Approval and spawn are the host's; the start of the stdio session is the ping loop and handshake.
-                    mcp.MCPs['internal:risuai'] = { checkHandshake: async () => ({}), destroy: () => {} } as never
-                    track(op, async () => {
-                        await mcp.initializeMCPs([stdioUrl])
-                        return (mcp.MCPs[stdioUrl] as InstanceType<typeof mcplib.MCPClient> | undefined)?.serverInfo
-                    })
+                    track(op, async () => (await mcp.getMCPMeta([stdioUrl]))[stdioUrl])
                 } else track(op, () => client!.checkHandshake())
             }
             else if (call === 'listTools') track(op, () => target().getToolList())

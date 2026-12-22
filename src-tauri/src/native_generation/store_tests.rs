@@ -927,8 +927,9 @@ fn hypa_v3_summary_keeps_covered_rows_for_active_schema_history_reads() {
         ("summary", "ollama-hosted", HISTORY_SCHEMA, "", 0),
         ("fallback", "ollama-hosted", HISTORY_SCHEMA, "", 0),
         ("extract", "gpt-5.4-pro", literal, first, 0),
-        ("claude-key", "claude-sonnet-4-6", first, "answer", 0),
-        ("claude-stream", "claude-sonnet-4-6", first, "answer", 4),
+        ("claude-key", "claude-sonnet-4-6", literal, first, 0),
+        ("claude-schema", "claude-sonnet-4-6", first, "answer", 4),
+        ("claude-stream", "claude-sonnet-4-6", literal, first, 4),
         ("raw-json", "gpt4o", literal, "answer", 4),
         ("no-structured-output", "gpt-5.4-pro", HISTORY_SCHEMA, "", 4),
         ("disabled", "gpt4o", HISTORY_SCHEMA, first, 4),
@@ -1726,7 +1727,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
         let mut case = json!({"messages":[row]});
-        if refuse { case["character"] = super::preparation_tests::unsupported_start_card(); }
+        if refuse { case["character"] = json!({"triggerscript":super::preparation_tests::unsupported_start_command()}); }
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
@@ -1740,7 +1741,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         assert_eq!(effects_conversation(&store), before);
         let reservation = store.generation_reserve_ollama_limited(&intent, None, 1, bound);
         if refuse {
-            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "memory-local-embedding"));
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
             continue;
         }
