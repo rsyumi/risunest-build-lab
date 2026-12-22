@@ -1746,40 +1746,32 @@ impl CheckpointSink {
         let processed = self.response_worker(move || {
             let preview = match setup {
                 Some((response, access, owner, port, records)) => {
-                    let followed = response.followed_preset();
-                    let (mut current, time) = response_context(run_segment(&*access, move |store|
-                        store.generation_live_response_snapshot(&owner, followed.as_deref())))?;
+                    let (mut current, time) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
                     if let Some((graph, records)) = graph.take().zip(records) {
                         if !records.retired_graph(&graph) { tools::GraphMem::overlay(&graph, &mut current); }
                     }
-                    match response.preview(current, time, limits, &cancel, port, lua_edit_output)? {
-                        Previewed::Ready(preview) => Some(preview),
-                        Previewed::Withheld(prefix) => return owner_response::withheld_text(prefix, &snapshot.value, limits, &cancel, maximum).map(Err),
-                    }
+                    response.preview(current, time, limits, &cancel, port, lua_edit_output)?
                 }
                 None => preview,
             };
-            let mut preview = preview.expect("a stream observes through a ready preview");
+            let Some(mut preview) = preview else { return Ok(None); };
             let result = preview.process(&snapshot.value, maximum, previous.as_deref(), graph.as_deref());
-            Ok(Ok((preview, result)))
+            Ok(Some((preview, result)))
         }).await?;
         let pass = match processed {
-            Ok((preview, Ok((text, names)))) => Ok((preview, text, names)),
-            Ok((mut preview, Err(error))) => {
+            Some((preview, Ok((text, names)))) => Some((preview, text, names)),
+            Some((mut preview, Err(error))) => {
                 self.failure_message = preview.take_message();
                 return Err(error);
             }
-            Err(withheld) => Err(withheld),
+            None => None,
         };
         if self.cancel.is_cancelled() { return Err(Refusal::Cancelled); }
         let stream = self.stream.as_mut().expect("stream remained live during its preview");
-        match pass {
-            Ok((preview, text, names)) => {
-                let inlays = self.host_port.as_deref().map(HostPort::take_prepared_inlays).unwrap_or_default();
-                if !stream.latest.publish_pass(text, names, &inlays) { return Err(Refusal::Cancelled); }
-                stream.preview = Some(preview);
-            }
-            Err(withheld) => if !stream.latest.withhold(withheld) { return Err(Refusal::Cancelled); }
+        if let Some((preview, text, names)) = pass {
+            let inlays = self.host_port.as_deref().map(HostPort::take_prepared_inlays).unwrap_or_default();
+            if !stream.latest.publish_pass(text, names, &inlays) { return Err(Refusal::Cancelled); }
+            stream.preview = Some(preview);
         }
         let cost = start.elapsed().saturating_mul(2);
         stream.ready_at = start + STREAM_DISPLAY_INTERVAL.max(cost);
@@ -1846,13 +1838,8 @@ impl CheckpointSink {
         }
         let (access, owner, budget) = (self.access.clone(), self.owner.clone(), self.budget.clone());
         let prepared = self.response_worker(move || {
-            let followed = response.followed_preset();
-            let (mut current, _) = response_context(run_segment(&*access, |store|
-                store.generation_live_response_snapshot(&owner, followed.as_deref())))?;
-            response.refresh_host(&mut current);
-            if response.history_withheld(&current) {
-                return Err(Refusal::Failed(descriptor("unsupported-output", Some("memory"), Some("igp"))));
-            }
+            let (mut current, _) = response_context(run_segment(&*access, |store| store.generation_owned_response_snapshot(&owner)))?;
+            response.refresh_host(&mut current)?;
             let Some(request) = super::igp::prepare(&current, &budget, &response.draws(), &response.user_agent)?
                 else { return Ok(None); };
             let primary = current.history.messages.last_mut().and_then(|row| row.get_mut("data")).map(serde_json::Value::take);
@@ -2022,9 +2009,7 @@ impl OutputSink for CheckpointSink {
         let storage = self.response_worker(move || {
             // Inline image replies add IDs between checkpoints on this worker.
             let inlays = std::cell::RefCell::new(inlays);
-            let followed = response.followed_preset();
-            let (mut current, time) = response_context(run_segment(&*access, |store|
-                store.generation_live_response_snapshot(&owner, followed.as_deref())))?;
+            let (mut current, time) = response_context(run_segment(&*access, |store| store.generation_owned_response_snapshot(&owner)))?;
             let (records, graph) = tool_calls.as_ref().map(|records| records.effects()).unwrap_or_default();
             info.tool_calls = records;
             if let Some(graph) = &graph { tools::GraphMem::overlay(graph, &mut current); }
@@ -2515,12 +2500,11 @@ impl CheckpointSink {
         let owner = self.owner.clone();
         let snapshot = joined(segment(&self.access, move |store| {
             let filter: Option<fn(&serde_json::Value) -> bool> = if request_triggers { None } else { Some(super::triggers::has_card_request) };
-            store.generation_owned_response_snapshot_with_history(&owner, filter, None)
+            store.generation_owned_response_snapshot_with_history(&owner, filter)
         })).await;
         let (mut current, _) = response_context(snapshot).map_err(BeforeFailure::Trigger)?;
         budget.check().map_err(input_error)?;
-        response.refresh_host(&mut current);
-        response.keep_issued_modules(&mut current);
+        response.refresh_host(&mut current).map_err(BeforeFailure::Trigger)?;
         let refresh = |mut conversation: serde_json::Value| -> Result<(), BeforeFailure> {
             if let Some((schema, previous)) = schema {
                 let current = &conversation["scriptstate"];
@@ -2530,8 +2514,7 @@ impl CheckpointSink {
             }
             Ok(())
         };
-        // A trigger added to the card may read the history this send never loaded. It starts with the next send.
-        if !request_triggers && (!super::triggers::has_card_request(&current.history.character) || response.history_withheld(&current)) {
+        if !request_triggers && !super::triggers::has_card_request(&current.history.character) {
             refresh(current.history.conversation)?;
             return edit.without_trigger(retry_available).map_err(BeforeFailure::Replacer);
         }

@@ -851,11 +851,8 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         preset["regex"] = json!([{"type":"editoutput","in":"x","out":"y"}]);
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), replace_presets: Some(vec![preset]),
             ..Default::default() }).unwrap();
-        // The owner stores the reply unprocessed: the new rule may need the rows this send skipped.
-        let response = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
-        assert_eq!(response.history.offset(), start);
-        assert!(!service::hypa_v3_boundary_response_allowed(&response).unwrap());
-        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Running);
+        assert!(store.generation_owned_response_snapshot(&owner).unwrap().is_none());
+        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Stale);
     }
 }
 
