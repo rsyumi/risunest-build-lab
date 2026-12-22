@@ -52,7 +52,6 @@ const storeMembers = {
     rebaseConversationHistory: 'optional',
     readNativeReceiveEvidence: 'optional',
     readConflictCopySource: 'optional',
-    verifyConflictCopyTarget: 'optional',
     hydrateConflictCopy: 'optional',
     copyConflictedConversation: 'optional',
     archiveReconcileHistories: 'optional',

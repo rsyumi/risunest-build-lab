@@ -22,21 +22,11 @@ fn batch(values: &[Option<&[f64]>], b: &Budget) -> EmbeddingBatch {
     out
 }
 type Durable = Arc<Mutex<Vec<(CacheKey, Vec<u32>)>>>;
-#[derive(Clone)]
 struct Cache { durable: Durable, cancel_after_write: Option<Arc<AtomicBool>>, reads: Arc<Mutex<usize>> }
 impl ImmediateCache for Cache {
-    fn read_batch(&mut self, keys: &[CacheKey], b: &Budget) -> Result<OwnedVec<Option<CacheRow>>, CacheError> {
+    fn read_batch(&mut self, _: &[CacheKey], b: &Budget) -> Result<OwnedVec<Option<CacheRow>>, CacheError> {
         *self.reads.lock().unwrap() += 1;
-        let mut rows = OwnedVec::new(b).map_err(|e| CacheError::Terminal(e.into()))?;
-        let durable = self.durable.lock().unwrap();
-        for &key in keys {
-            if let Some((_, values)) = durable.iter().rev().find(|(stored, _)| *stored == key) {
-                let mut bits = OwnedVec::new(b).unwrap();
-                bits.extend(values).unwrap();
-                rows.push(Some(CacheRow { key, dimensions: values.len(), bits })).unwrap();
-            }
-        }
-        Ok(rows)
+        OwnedVec::new(b).map_err(|e| CacheError::Terminal(e.into()))
     }
     fn write_batch(&mut self, _: &EmbeddingTarget, entries: &[CacheWrite], _: &Budget) -> Result<(), CacheError> {
         if entries.iter().any(|entry| entry.key.is_none() || entry.bits.as_slice().is_empty()) { return Err(CacheError::Unavailable); }
@@ -108,91 +98,6 @@ fn yielding_service_preserves_purpose_shape_and_fresh_precision() {
         let requests = requests.lock().unwrap();
         assert_eq!((requests[0].0, requests[0].1, requests[0].2.len()), (EmbeddingPurpose::Document, false, 2));
         assert_eq!((requests[1].0, requests[1].1, requests[1].2.len()), (EmbeddingPurpose::Query, true, 1));
-    }
-}
-struct Voyage;
-impl EmbeddingService for Voyage {
-    fn embed(&mut self, request: EmbeddingRequest, b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        assert_eq!(request.purpose, EmbeddingPurpose::Query);
-        Ok(Step::Done(batch(&[Some(&[0.0, 1.0])], b)))
-    }
-    fn embed_document_groups(&mut self, target: EmbeddingTarget, groups: OwnedVec<OwnedVec<Text>>, b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        let mut texts = Vec::new();
-        for group in groups.as_slice() {
-            assert_eq!(group.as_slice().len(), 2);
-            for chunk in group.as_slice() { texts.push(chunk.copy(b)?); }
-        }
-        Ok(Step::NeedsHost(HostRequest::Embed(EmbedRequest { model: target.model().copy(b)?, texts })))
-    }
-    fn resume(&mut self, reply: HostReply, b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        let HostReply::Embeddings(rows) = reply else { panic!("expected grouped vectors") };
-        let mut result = OwnedVec::new(b)?;
-        for row in rows { result.push(Some(vector(&row, b)))?; }
-        Ok(Step::Done(result))
-    }
-}
-fn voyage(cache: Cache, b: &Budget) -> HypaV1Retrieval<Cache, Voyage> {
-    let target = EmbeddingTarget::capture(&text("voyageContext4", b), None, &text("", b), &text("", b), b).unwrap();
-    HypaV1Retrieval::new(target, cache, Voyage, 1).unwrap().for_summary_chunks()
-}
-fn sent(step: Step<RetrievalOutput>, expected: &[&str]) {
-    let Step::NeedsHost(HostRequest::Embed(request)) = step else { panic!("expected document groups") };
-    assert_eq!(request.texts.len(), expected.len());
-    for (text, &original) in request.texts.iter().zip(expected) {
-        assert!(text.as_unicode() == Some(original), "preserve chunk text and order");
-    }
-}
-#[test]
-fn voyage_summary_group_batches_withhold_writes_on_late_failure() {
-    let b = ample();
-    let (cache, _, durable) = dependencies(vec![], 0);
-    let mut stage = voyage(cache, &b);
-    // The first two groups cost exactly 32,000 bytes after NFC and 64 bytes of framing per chunk.
-    let first = "e\u{301}".repeat(7935);
-    let second = "é".repeat(7936);
-    let large = "🚀".repeat(4000);
-    let chunks = [first.as_str(), "a", second.as_str(), "b", "c", "d", large.as_str(), large.as_str(), "e", "f"];
-    let step = stage.prepare_groups(chunks.map(|s| text(s, &b)).into(), &[2; 5], &b).unwrap();
-    sent(step, &chunks[..4]);
-    let reply = |count| HostReply::Embeddings(vec![vec![1.0]; count]);
-    sent(stage.resume(reply(4), &b).unwrap(), &chunks[4..6]);
-    sent(stage.resume(reply(2), &b).unwrap(), &chunks[6..8]);
-    sent(stage.resume(reply(2), &b).unwrap(), &chunks[8..]);
-    let wrong_width = HostReply::Embeddings(vec![vec![1.0, 0.0]; 2]);
-    assert!(matches!(stage.resume(wrong_width, &b), Err(StageError::Invalid(_))));
-    assert!(durable.lock().unwrap().is_empty());
-}
-#[test]
-fn voyage_summary_groups_refresh_partial_and_stale_vectors() {
-    let b = ample();
-    let (cache, _, durable) = dependencies(vec![], 0);
-    let start = || {
-        let mut stage = voyage(cache.clone(), &b);
-        let chunks = ["a", "b", "x", "x"].map(|s| text(s, &b)).into();
-        let step = stage.prepare_groups(chunks, &[2, 2], &b).unwrap();
-        (stage, step)
-    };
-    let (mut cold, step) = start();
-    sent(step, &["a", "b", "x", "x"]);
-    let initial = HostReply::Embeddings(vec![vec![1.0], vec![2.0], vec![3.0], vec![4.0]]);
-    assert!(matches!(cold.resume(initial, &b), Ok(Step::Done(RetrievalOutput::Prepared))));
-    durable.lock().unwrap().retain(|(_, bits)| bits[0] != 4f32.to_bits());
-
-    // Losing one repeated chunk refreshes its whole group. The new width invalidates the other group.
-    let (mut stage, step) = start();
-    sent(step, &["x", "x"]);
-    let retry = stage.resume(HostReply::Embeddings(vec![vec![0.0, 0.25], vec![0.0, 1.0]]), &b);
-    assert!(matches!(retry, Ok(Step::NeedsHost(_))));
-    sent(retry.unwrap(), &["a", "b"]);
-    assert_eq!(durable.lock().unwrap().len(), 3, "do not publish until the retry succeeds");
-    let fresh = HostReply::Embeddings(vec![vec![0.0, 0.5], vec![0.0, 0.75]]);
-    assert!(matches!(stage.resume(fresh, &b), Ok(Step::Done(RetrievalOutput::Prepared))));
-
-    let (warm, step) = start();
-    assert!(matches!(step, Step::Done(RetrievalOutput::Prepared)));
-    for mut ready in [stage, warm] {
-        let Step::Done(RetrievalOutput::Scored(results)) = ready.query(text("q", &b), &b).unwrap() else { panic!() };
-        assert_eq!(results.iter().map(|r| r.score).collect::<Vec<_>>(), [0.5, 0.75, 0.25, 1.0]);
     }
 }
 #[test]

@@ -29,9 +29,6 @@ export function serverSyncErrorCode(error: unknown): string {
     if ('message' in error && typeof error.message === 'string' && integrityCodes.includes(error.message)) return error.message
     return 'code' in error ? String(error.code) : ''
 }
-// A replacement registration or disconnect in Settings can resolve these failures.
-export const isServerSyncCredentialFailure = (error: unknown): boolean =>
-    ['unauthorized', 'invalid-device-token', 'server-epoch-changed', 'device-credential-unavailable'].includes(serverSyncErrorCode(error))
 const isCancellation = (error: unknown) => serverSyncErrorCode(error) === 'cancelled' || (typeof error === 'object' && !!error && 'name' in error && error.name === 'AbortError')
 export function isServerSyncUnavailable(error: unknown): boolean {
     if (typeof error === 'object' && error && 'retryable' in error && error.retryable === false) return false

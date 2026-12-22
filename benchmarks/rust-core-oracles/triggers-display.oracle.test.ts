@@ -49,8 +49,8 @@ import type { ProcessScriptCaptureContext } from '../../src/ts/process/scripts'
 
 type Fields = { [key: string]: unknown }
 type DisplayCase = OracleCase & {
-    // A request passes the formatted messages as JSON over the selected chat. Only the streaming row is detached.
-    variant: 'live' | 'transient' | 'request'
+    // `live` runs over the selected chat, `transient` over the detached chat of the live streaming row.
+    variant: 'live' | 'transient'
     // The `displayData` the caller passes; absent is undefined.
     display?: string
     // The `tempVars` object the caller passes; absent passes none.
@@ -115,7 +115,7 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
-it('records real display and request trigger runs over synthetic characters and chats', async () => {
+it('records real display trigger runs over synthetic characters and chats', async () => {
     // Regex operations run on the main thread, as on a host without Worker support.
     vi.stubGlobal('Worker', undefined)
     vi.mocked(processMultiCommand).mockImplementation(async (command: string) => { runtime.hosts.push(['command', command]); return '' })
@@ -155,7 +155,7 @@ it('records real display and request trigger runs over synthetic characters and 
         let result: Awaited<ReturnType<typeof runTrigger>> | undefined
         let error: { name: string; message: string } | undefined
         try {
-            result = await runTrigger(currentChar, entry.variant === 'request' ? 'request' : 'display', {
+            result = await runTrigger(currentChar, 'display', {
                 chat: preview ? currentChar.chats[currentChar.chatPage] : chat,
                 displayMode: true,
                 ...(entry.display !== undefined ? { displayData: entry.display } : {}),
@@ -169,7 +169,7 @@ it('records real display and request trigger runs over synthetic characters and 
         vi.mocked(console.log).mockRestore()
         results.push({
             returned: result === undefined ? 'undefined' : result === null ? 'null' : 'result',
-            // The returned text (including the complete request JSON), or the caller's input on failure.
+            // What the caller shows: `d?.displayData ?? data` (`src/ts/process/scripts.ts:684`), or its data after a throw.
             shown: result?.displayData ?? entry.display ?? null,
             tempVars: tempVars ? Object.entries(tempVars) : null,
             scriptstate: Object.entries(chat.scriptstate ?? {}),

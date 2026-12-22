@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { trackAbortListeners, withoutAbortSignalAny } from '../../../../../tests/support/abortSignalAny'
 import type { BindingContext, SyncBindingTransport } from '../bindingFlow'
-import { nativeReceiveCompletion } from '../../nativeReceive.testSupport'
 import type { ExternalStorageState } from './types'
 const fixture = vi.hoisted(() => ({
     native: true, os: 'windows' as 'windows' | 'android' | 'ios',
@@ -42,7 +41,6 @@ beforeEach(() => {
     fixture.state.mockResolvedValue(binding); fixture.listen.mockResolvedValue(() => {})
     fixture.resumeCurrent.mockReset(); fixture.resumeCurrent.mockImplementation(async target => { const current = await fixture.state(); await fixture.registrations.get(target.connectionId)!.resumeBinding({ state: current, signal: new AbortController().signal }) })
     fixture.apply.mockReset(); fixture.flush.mockReset(); vi.mocked(runWithMobileBackgroundTask).mockReset(); vi.mocked(beginDeferredMobileBackgroundTask).mockReset()
-    fixture.apply.mockResolvedValue(nativeReceiveCompletion('staged'))
     fixture.download.mockReset(); fixture.download.mockResolvedValue(undefined)
     fixture.outbox.mockReset(); fixture.outbox.mockResolvedValue({ revision: 12, entries: [] })
     fixture.storageMutation.mockReset(); fixture.storageMutation.mockImplementation(async work => { await work(12) })
@@ -51,8 +49,7 @@ beforeEach(() => {
 })
 afterEach(() => { dispose?.(); dispose = undefined; vi.useRealTimers() })
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
-const page = (requestId: string) => ({ bindingAuthority: '4', requestId, changes: [] })
-const assetPage = (requestId = 'asset-page') => ({ ...page(requestId), changes: [{ key: '["asset","synthetic-image"]', value: { kind: 'inline', value: { objectHash: 'synthetic-hash' } } }] })
+const assetPage = (requestId = 'asset-page') => ({ header: { bindingAuthority: '4', requestId }, changes: [{ key: '["asset","synthetic-image"]', value: { kind: 'inline', value: { objectHash: 'synthetic-hash' } } }] })
 describe('external sync asset downloads', () => {
     it('waits for external assets before file work and keeps them stopped across picker visibility changes', async () => {
         const admission = await import('../../libraryFileOperation')
@@ -99,7 +96,7 @@ describe('external sync asset downloads', () => {
     it('downloads new references only after application and coalesces changes received during a download', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle(); fixture.download.mockClear()
         let apply!: () => void; let finish!: () => void
-        fixture.apply.mockImplementationOnce(() => new Promise(resolve => { apply = () => resolve(nativeReceiveCompletion('staged')) }))
+        fixture.apply.mockImplementationOnce(() => new Promise<void>(resolve => { apply = resolve }))
         fixture.download.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
         fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce(assetPage())
         const first = requestExternalLwwNow('sync'); await settle()
@@ -341,16 +338,13 @@ describe('native external LWW adapter', () => {
     it('receives available changes through runtime admission and propagates failures', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle()
         const transport = fixture.registrations.get('sync') as SyncBindingTransport & { receiveAvailableChanges(context: BindingContext): Promise<void> }
-        const request = page('synthetic-receive')
-        const next = page('synthetic-receive-next')
+        const request = { header: { bindingAuthority: '4', requestId: 'synthetic-receive' }, changes: [] }
+        const next = { header: { bindingAuthority: '4', requestId: 'synthetic-receive-next' }, changes: [] }
         fixture.invoke.mockClear(); fixture.apply.mockClear()
         fixture.invoke.mockResolvedValueOnce(request).mockResolvedValueOnce(next); await transport.receiveAvailableChanges(context())
         // Every call asks native code to list again after a batch, so the final null means nothing is left.
         expect(fixture.invoke.mock.calls.map(([command, args]) => [command, args.request.completeAvailable])).toEqual(Array(3).fill(['external_lww_receive', true]))
-        expect(fixture.apply.mock.calls).toEqual([[request, expect.any(AbortSignal)], [next, expect.any(AbortSignal)]])
-        fixture.invoke.mockResolvedValueOnce(request)
-        fixture.apply.mockResolvedValueOnce(nativeReceiveCompletion('staged', 'superseded'))
-        await expect(transport.receiveAvailableChanges(context())).rejects.toMatchObject({ name: 'AbortError' })
+        expect(fixture.apply.mock.calls).toEqual([[request], [next]])
         fixture.invoke.mockRejectedValueOnce({ kind: 'corrupt' })
         await expect(transport.receiveAvailableChanges(context())).rejects.toEqual({ kind: 'corrupt' })
 
@@ -583,7 +577,7 @@ describe('bounded production calls and lifecycle ownership', () => {
             if (command === 'external_lww_receive') {
                 calls.push('receive')
                 if (++pages === 1) fixture.revision!(14, 'generation-complete')
-                return pages <= 9 ? page(String(pages)) : null
+                return pages <= 9 ? { header: { bindingAuthority: '4', requestId: String(pages) }, changes: [] } : null
             }
             if (command === 'external_lww_publish') {
                 calls.push('publish')
@@ -600,7 +594,7 @@ describe('bounded production calls and lifecycle ownership', () => {
         let received = 0
         fixture.invoke.mockImplementation(async (command, args) => {
             if (command === 'external_lww_publish') { expect(args.request).not.toHaveProperty('turnLimit'); return { segments: '7', more: false } }
-            if (command === 'external_lww_receive') return ++received <= 9 ? page(String(received)) : null
+            if (command === 'external_lww_receive') return ++received <= 9 ? { header: { bindingAuthority: '4', requestId: String(received) }, changes: [] } : null
         })
         await requestExternalLwwNow('sync')
         expect(received).toBe(10)
@@ -631,7 +625,7 @@ describe('bounded production calls and lifecycle ownership', () => {
         fixture.invoke.mockImplementation(async command => {
             if (command === 'external_lww_receive') {
                 if (++pages === 1) await gate
-                return pages <= 9 ? page(String(pages)) : null
+                return pages <= 9 ? { header: { bindingAuthority: '4', requestId: String(pages) }, changes: [] } : null
             }
             if (command === 'external_lww_publish') return { segments: '0', more: false }
         })
@@ -702,7 +696,7 @@ describe('bounded production calls and lifecycle ownership', () => {
         fixture.invoke.mockImplementation(async command => {
             if (command === 'external_lww_receive') {
                 if (++pages === 1) await gate
-                return pages <= 40 ? page(String(pages)) : null
+                return pages <= 40 ? { header: { bindingAuthority: '4', requestId: String(pages) }, changes: [] } : null
             }
             if (command === 'external_lww_publish') return { segments: '0', more: false }
         })
@@ -723,7 +717,7 @@ describe('bounded production calls and lifecycle ownership', () => {
         fixture.invoke.mockImplementation(async command => {
             if (command === 'external_lww_receive') {
                 if (++pages === 1) await gate
-                return pages <= 40 ? page(String(pages)) : null
+                return pages <= 40 ? { header: { bindingAuthority: '4', requestId: String(pages) }, changes: [] } : null
             }
             if (command === 'external_lww_publish') return { segments: '0', more: false }
         })

@@ -1,7 +1,5 @@
-import { get } from 'svelte/store'
-import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
+import { capturePluginParticipation } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
-import { CurrentTriggerIdStore } from '../stores.svelte'
 import { appVer, getDatabase, type Database } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
@@ -21,7 +19,7 @@ export function templateMonthNames() {
 }
 
 export type NativeSendPreset = Partial<Pick<Database,
-    'aiModel' | 'customAPIFormat' | 'useInstructPrompt' | 'seperateModelsForAxModels' | 'seperateModels' | 'fallbackModels'>>
+    'aiModel' | 'customAPIFormat' | 'useInstructPrompt' | 'seperateModelsForAxModels' | 'seperateModels'>>
 
 export function nativeRequestModel(preset: NativeSendPreset, db: Database): string | undefined {
     const settings = db.doNotChangeSeperateModels ? db : preset
@@ -30,42 +28,8 @@ export function nativeRequestModel(preset: NativeSendPreset, db: Database): stri
     return settings.seperateModelsForAxModels && typeof model === 'string' && model ? model : preset.aiModel
 }
 
-function primaryFallbacks(preset: NativeSendPreset, db: Database) {
-    const models = (db.doNotChangeFallbackModels ? db : preset).fallbackModels?.model
-    return Array.isArray(models) ? models : undefined
-}
-
-export function nativePrimaryRequestModel(preset: NativeSendPreset, db: Database): string | undefined {
-    const first = primaryFallbacks(preset, db)?.[0]
-    return typeof first === 'string' && first ? first : nativeRequestModel(preset, db)
-}
-
-/** Keep the participating wrappers in this document, outside the reservation payload. */
-export function pinNativeProviders(plugins: NativeGenerationHost['plugins']): typeof pluginV2.providers | undefined {
-    if (!plugins?.provider && !plugins?.requestProvider && !plugins?.fallbackProviders?.length) return
-    const pins: typeof pluginV2.providers = new Map()
-    for (const entry of [plugins.provider, plugins.requestProvider, ...(plugins.fallbackProviders ?? [])]) {
-        if (!entry?.registered) continue
-        const provider = pluginV2.providers.get(entry.name)
-        if (provider) pins.set(entry.name, provider)
-    }
-    return pins
-}
-
-export function capturePreparingProviders(plugins: NativeGenerationHost['plugins']) {
-    const providers: typeof pluginV2.providers = new Map()
-    for (const selected of [plugins?.scriptProviders, plugins?.auxProviders]) {
-        for (const { name, registered } of selected ?? []) {
-            const provider = registered && pluginV2.providers.get(name)
-            if (provider) providers.set(name, provider)
-        }
-    }
-    return providers
-}
-
 export function captureNativeEnvironment(now: number) {
     const { language } = getDatabase()
-    const triggerId = get(CurrentTriggerIdStore)
     return {
         cbs: {
             screenWidth: window.innerWidth,
@@ -73,7 +37,6 @@ export function captureNativeEnvironment(now: number) {
             appVersion: appVer,
             language: typeof language === 'object' ? '' : String(language ?? ''),
             browserLanguage: navigator.language,
-            ...(triggerId !== null && { triggerId }),
         },
         timeZone: localTimeZone(now),
         regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
@@ -81,13 +44,12 @@ export function captureNativeEnvironment(now: number) {
 }
 
 /** The WebView state the native route reads at reservation. */
-export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send', includeScriptProviders = false): NativeGenerationHost {
+export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send'): NativeGenerationHost {
     // Send and preview have applied the target's preset and can also request a memory summary.
     const db = mode === 'send' ? getDatabase() : undefined
     return {
         ...captureNativeEnvironment(now),
-        plugins: capturePluginParticipation(mode === 'send' ? 'memory' : mode,
-            db && nativeRequestModel(db, db), db && primaryFallbacks(db, db), includeScriptProviders),
+        plugins: capturePluginParticipation(mode === 'send' ? 'memory' : mode, db && nativeRequestModel(db, db)),
         ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }
 }

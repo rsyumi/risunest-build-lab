@@ -3,15 +3,12 @@
 use super::access::{FullMessage, HistorySelection, NumberArgument};
 use super::lua_edit::copy_value;
 use super::lua_variables::{assigned_from_ir, assigned_input, matches_ir, matches_json, BindingPolicy,
-    RawOperation, RawVariables, ScopeKind, VariableFinish, VariableRead, VariableReader};
+    RawOperation, RawVariables, ScopeKind, VariableFinish, VariableReader};
 use super::lua_values::{project_rows, HistoryText, Rows};
-use crate::native_generation::lua_lore::LoreRng;
-use crate::native_generation::operation::{first_prompt_row, history_id_vacant, StoredHistory};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, LuaView, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextScope, TextVariables};
 use risunest_ir::{json, Budget, Charge, Error as IrError, OwnedVec, Text, Value};
-use risunest_lorebook::{decorators, entry::LoreEntry, scan::{slice_start, LoreMessage}, selector::LoreInput};
 use risunest_native_lua_experimental::{Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
 use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use risunest_records::modules::strict_equals;
@@ -27,8 +24,6 @@ pub(crate) struct ConversationSnapshot {
     pub messages: Vec<Json>,
     pub history_start: usize,
     pub root: Json,
-    pub module_lore: Arc<[Value]>,
-    pub lore_rng: LoreRng,
 }
 
 /// The deepest a chat variable's value may nest for TS's next save, which refuses a value past `MAX_NATIVE_VALUE_DEPTH`
@@ -251,21 +246,9 @@ pub(super) trait Conversation {
     /// Whether the source takes Lua's character and local lorebook writes, which only a send's preparation stores.
     fn writes_records(&self) -> bool { false }
     /// A Lua write of `character` `field` or of the conversation's `localLore`, which later reads of the call see.
-    fn set_record_field(&self, _record: &str, _field: &str, _value: Value, _effect: &Effect) -> Result<(), String> { Err("lua-view-record".into()) }
+    fn set_record_field(&self, _record: &str, _field: &str, _value: Value) -> Result<(), String> { Err("lua-view-record".into()) }
     fn refresh_persona_history(&self, _processor: &PersonaProcessor, _budget: &Budget) -> Result<(), String> { Ok(()) }
-    fn has_processor(&self) -> bool { false }
-    fn module_lore(&self) -> &[Value] { &[] }
-    fn lore_input(&self, _budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> {
-        Err("lua-host-capability:loadLoreBooksMain".into())
-    }
-    fn apply_lore(&self, _write: &Effect, _prepare: &mut dyn FnMut(&RawOperation) -> Result<(), String>) -> Result<(), String> {
-        Err("lua-host-capability:loadLoreBooksMain".into())
-    }
-    fn expand_lore_count(&self, _input: &Text, _budget: &Budget) -> Result<Text, String> {
-        Err("lua-host-capability:loadLoreBooksMain".into())
-    }
-    fn expand_cbs(&self, _input: &Text, _budget: &Budget) -> Result<Text, String> { Err("lua-host-capability:cbs".into()) }
-    fn persona_description(&self, _budget: &Budget) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
+    fn persona_description(&self, _effects: &[Effect]) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String>;
     fn length(&self) -> Result<i64, String>;
     fn first_loaded_index(&self) -> i64 { 0 }
@@ -296,14 +279,13 @@ fn unicode(text: &Text, label: &str) -> Result<String, String> { text.as_unicode
 // A variable name of an earlier write as it is stored, each isolated surrogate one U+FFFD.
 fn stored_name(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
 
-/// The JSON length and most escapes in one string for `getFullChat`, including the 36-byte IDs the send can assign.
+/// What `getFullChat` reads of `messages` as the send gives them, each row whose `chatId` is nullish holding a
+/// 36-character ID: the JSON text's length in bytes and the most escapes in one of its strings, or `None` past `limits`.
 /// A row the read cannot coerce fails inside the handler, so it fits.
-pub(crate) fn history_projection(history: &StoredHistory, limits: ValueLimits) -> Option<(usize, usize)> {
+pub(crate) fn history_projection(messages: &[Json], limits: ValueLimits) -> Option<(usize, usize)> {
     const ID: &str = "00000000-0000-4000-8000-000000000000";
-    let messages = &history.messages;
-    let start = first_prompt_row(messages);
-    let named: Vec<Option<Json>> = messages.iter().enumerate().map(|(index, row)| match row {
-        Json::Object(fields) if history_id_vacant(row, history.window.is_some() || index >= start && row["disabled"] != true) => {
+    let named: Vec<Option<Json>> = messages.iter().map(|row| match row {
+        Json::Object(fields) if fields.get("chatId").is_none_or(Json::is_null) => {
             let mut fields = fields.clone();
             fields.insert("chatId".into(), Json::String(ID.into()));
             Some(Json::Object(fields))
@@ -412,8 +394,6 @@ struct State {
     rows_charge: Option<Charge>,
     committed_rows: Option<(Vec<Row>, Charge)>,
     history_generation: u64,
-    /// Local row positions since the last scoped CBS read. Structural edits and rollback invalidate the generation.
-    data_edits: Option<OwnedVec<usize>>,
     /// An edit listener's view variables, which TS reads from the stored chat after the earlier commit.
     stored: Vec<(String, Value)>,
     /// `pendingVariables`: this request's writes and, for trigger Lua, the view's variables, which TS still holds in the
@@ -469,15 +449,6 @@ impl Overlay {
     }
 
     fn budget(&self) -> Budget { self.budget.borrow().clone() }
-
-    fn read_variable(&self, key: &VariableValue, limits: ValueLimits, scope: VariableRead) -> Result<VariableValue, String> {
-        let mut state = self.state.borrow_mut();
-        let State { raw, stored, defaults, defaults_charge, chat_fields, character_fields, .. } = &mut *state;
-        let raw = raw.as_ref().ok_or("variable scope missing")?;
-        let mut reader = OverlayVariables { snapshot: &self.snapshot, budget: &self.budget(), stored, defaults,
-            defaults_charge, chat_fields, character_fields };
-        raw.input_for(key, limits, &mut reader, scope)
-    }
 
     fn write_raw_variable(&self, key: VariableValue, value: Assigned, force: bool,
         prepare: &mut dyn FnMut(&RawOperation) -> Result<(), String>) -> Result<bool, String> {
@@ -639,13 +610,8 @@ impl Overlay {
         match value { Some(value) => { object.insert(field.to_owned(), value); } None => { object.remove(field); } }
         let row = self.owned(message)?;
         self.prepare_rows(state, 0)?;
-        if field == "data" && self.processor.is_some() && self.processor_generation.get() == state.history_generation {
-            if state.data_edits.is_none() { state.data_edits = Some(OwnedVec::new(&self.budget()).map_err(ir_error)?); }
-            state.data_edits.as_mut().ok_or("lua-view-rows")?.push(at).map_err(ir_error)?;
-        } else {
-            state.history_generation = state.history_generation.wrapping_add(1);
-        }
         state.rows.as_mut().ok_or("lua-view-rows")?[at] = row;
+        state.history_generation = state.history_generation.wrapping_add(1);
         Ok(())
     }
 
@@ -672,7 +638,6 @@ impl Overlay {
         };
         match edit {
             MessageEdit::SetData { index, data } => self.set_field(state, *index, "data", stored(data)?),
-            MessageEdit::SetId { index, chat_id } => self.set_field(state, *index, "chatId", Some(Json::String(unicode(chat_id, "lua-view-text")?))),
             MessageEdit::SetRole { index, role: name } => self.set_field(state, *index, "role", Some(role(*name))),
             MessageEdit::Cut { start, end } => {
                 let range = window_slice(*start, *end, self.snapshot.history_start, self.len(state));
@@ -874,34 +839,7 @@ impl VariableReader for OverlayVariables<'_> {
     }
 }
 
-// A trigger writes the selected persona, even when the conversation reads a different one.
-fn bound_elsewhere(snapshot: &ConversationSnapshot) -> bool {
-    let Some(id) = snapshot.conversation.get("bindedPersona").and_then(Json::as_str).filter(|id| !id.is_empty()) else { return false };
-    let Some(Json::Array(personas)) = snapshot.root.get("personas") else { return false };
-    let bound = personas.iter().take_while(|persona| !persona.is_null()).position(|persona| persona["id"] == id);
-    bound.is_some() && bound != selected_persona(&snapshot.root, personas)
-}
-
-/// Replay only the processor's inputs. TextScope reads variables directly from the live overlay.
-pub(crate) fn apply_cbs_view(processor: &mut dyn ScopedTextProcessor, view: &LuaView, budget: &Budget,
-    snapshot: &ConversationSnapshot) -> Result<(), StageError> {
-    budget.check()?;
-    for effect in &view.effects {
-        match effect {
-            Effect::ChatField { field, value } if field.equals_ascii(b"message") => {
-                let messages = copy_value(value, budget)?;
-                processor.apply(&Effect::Message(MessageEdit::Replace { messages }), budget)?;
-            }
-            Effect::ChatVariable { .. } => {}
-            Effect::ChatField { field, .. } if !field.equals_ascii(b"note") && !field.equals_ascii(b"localLore") => {}
-            Effect::PersonaPrompt { .. } if bound_elsewhere(snapshot) => {}
-            _ => processor.apply(effect, budget)?,
-        }
-    }
-    Ok(())
-}
-
-struct PersonaVariables<'a>(&'a dyn Fn(&VariableValue, ValueLimits) -> Result<VariableValue, String>);
+struct PersonaVariables<'a>(&'a dyn Conversation);
 
 impl TextVariables for PersonaVariables<'_> {
     fn get(&mut self, key: Option<&Text>, budget: &Budget) -> Result<Text, StageError> {
@@ -917,7 +855,7 @@ impl TextVariables for PersonaVariables<'_> {
             },
             None => super::lua_variables::string_key("undefined", budget).map_err(|_| StageError::Limit("lua-persona-variable".into()))?,
         };
-        let input = (self.0)(&key, limits).map_err(|error| if error.contains("Limit") || error.contains("limit") {
+        let input = self.0.raw_variable_input(&key, limits).map_err(|error| if error.contains("Limit") || error.contains("limit") {
             StageError::Limit("lua-persona-variable".into())
         } else { StageError::Unsupported("lua-persona-variable".into()) })?;
         if input.is_structured() {
@@ -939,30 +877,19 @@ impl TextVariables for PersonaVariables<'_> {
     }
 }
 
-fn process_cbs(source: &dyn Conversation, processor: Option<&PersonaProcessor>, input: &Text, budget: &Budget,
-    read: impl Fn(&VariableValue, ValueLimits) -> Result<VariableValue, String>) -> Result<Text, String> {
-    let processor = processor.ok_or("lua-host-capability:cbs")?;
-    source.refresh_persona_history(processor, budget)?;
-    let mut variables = PersonaVariables(&read);
-    processor.borrow_mut().process_scoped(input, &TextContext::default(),
-        TextScope { variables: &mut variables, trigger_id: None }, budget)
-        .map_err(|error| match error {
-            StageError::Invalid(_) => "lua-script-error:CBS matcher result".to_owned(),
-            StageError::Limit(_) => "lua-host-limit".to_owned(),
-            error => format!("lua-cbs: {error:?}"),
-        })
-}
-
-fn process_persona(source: &dyn Conversation, budget: &Budget) -> Result<Option<Value>, String> {
-    if !source.has_processor() { return Err("lua-host-capability:getPersonaDescription".into()); }
-    let input = match persona_field(source, "personaPrompt", "", budget)? {
-        Some(Value::Text(text)) => text,
-        value => match value.unwrap_or(Value::Undefined).stored_text(budget).map_err(ir_error)? {
-            Some(text) => text,
-            None => Text::from_str("", budget).map_err(ir_error)?,
-        },
-    };
-    source.expand_cbs(&input, budget).map(|text| Some(Value::Text(text)))
+fn process_persona(source: &dyn Conversation, processor: Option<&PersonaProcessor>, budget: &Budget) -> Result<Option<Value>, String> {
+        let processor = processor.ok_or("lua-host-capability:getPersonaDescription")?;
+        source.refresh_persona_history(processor, budget)?;
+        let Some(Value::Text(input)) = persona_field(source, "personaPrompt", "", budget)? else { return Err("lua-persona-input".into()) };
+        let mut variables = PersonaVariables(source);
+        let result = processor.borrow_mut().process_scoped(&input, &TextContext::default(),
+            TextScope { variables: &mut variables, trigger_id: None }, budget)
+            .map_err(|error|match error{
+                StageError::Invalid(_)=>"lua-script-error:persona matcher result".to_owned(),
+                StageError::Limit(_)=>"lua-host-limit".to_owned(),
+                error=>format!("lua-persona: {error:?}"),
+            })?;
+        Ok(Some(Value::Text(result)))
 }
 
 // The persona a root without a usable `selectedPersona` selects, as a load selects it (`inputs::selected_persona`).
@@ -991,72 +918,6 @@ fn root_field<'a>(snapshot: &'a ConversationSnapshot, persona: Option<&Value>, f
 }
 
 struct OverlayRecords<'a> { snapshot: &'a ConversationSnapshot, state: &'a State, budget: &'a Budget }
-
-impl OverlayRecords<'_> {
-    fn project(&self, record: &str, fields: &[&str]) -> Result<Value, String> {
-        let mut projected = Value::Object(OwnedVec::new(self.budget).map_err(ir_error)?);
-        for field in fields {
-            if let Some(value) = self.field(record, field)? {
-                projected.define(Text::from_str(field, self.budget).map_err(ir_error)?, value, self.budget).map_err(ir_error)?;
-            }
-        }
-        Ok(projected)
-    }
-
-    fn lore(&self) -> Result<LoreInput, String> {
-        let budget = self.budget;
-        let root = self.project("root", &["username", "templateDefaultVariables", "loreBookDepth", "loreBookToken"])?;
-        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables"])?;
-        let mut chat = self.project("conversation", &["localLore", "fmIndex"])?;
-        let mut variables = match self.field("conversation", "scriptstate")? {
-            Some(value @ Value::Object(_)) => value,
-            _ => Value::Object(OwnedVec::new(budget).map_err(ir_error)?),
-        };
-        for (name, value) in &self.state.stored {
-            let key = Text::from_str(&format!("${name}"), budget).map_err(ir_error)?;
-            variables.define(key, copy_value(value, budget).map_err(ir_error)?, budget).map_err(ir_error)?;
-        }
-        for (name, value) in self.state.raw.as_ref().ok_or("variable scope missing")?.chat_values() {
-            let mut key = Text::from_str("$", budget).map_err(ir_error)?;
-            key.append(name).map_err(ir_error)?;
-            variables.define(key, value.value(budget).map_err(ir_error)?, budget).map_err(ir_error)?;
-        }
-        chat.define(Text::from_str("scriptstate", budget).map_err(ir_error)?, variables, budget).map_err(ir_error)?;
-        let error = |error: StageError| format!("lua-lore: {error:?}");
-        let mut input = LoreInput::from_records(&root, &character, &chat, budget).map_err(error)?;
-        for entry in self.snapshot.module_lore.iter() {
-            input.entries.push(LoreEntry::from_value(entry, budget).map_err(error)?).map_err(ir_error)?;
-        }
-        Ok(input)
-    }
-}
-
-/// Keep only searchable rows. Include every possible fallback decorator, even when a preceding one
-/// may suppress it in the actual selection.
-fn lore_start(input: &LoreInput, total: usize, budget: &Budget) -> Result<usize, String> {
-    if input.entries.as_slice().is_empty() { return Ok(total); }
-    let mut start = slice_start(total, input.settings.scan_depth);
-    for entry in input.entries.as_slice() {
-        if start == 0 { break; }
-        budget.work(entry.content.len_units()).map_err(ir_error)?;
-        if entry.content.as_unicode().is_some_and(|text| !text.contains("@@scan_depth")) { continue; }
-        decorators::parse(&entry.content, budget, |name, args| {
-            if name.iter().copied().eq("scan_depth".encode_utf16()) {
-                start = start.min(slice_start(total, decorators::parse_int(args.first())));
-            }
-            Ok(false)
-        }).map_err(|error| format!("lua-lore: {error:?}"))?;
-    }
-    Ok(start)
-}
-
-fn lore_text(value: &Json, budget: &Budget) -> Result<Text, String> {
-    match value {
-        Json::String(text) => Text::from_str(text, budget).map_err(ir_error),
-        Json::Bool(_) | Json::Number(_) => ir_value(value, budget)?.to_text(budget).map_err(ir_error),
-        _ => Text::from_str("", budget).map_err(ir_error),
-    }
-}
 
 impl RecordValues for OverlayRecords<'_> {
     fn field(&self, record: &str, field: &str) -> Result<Option<Value>, String> {
@@ -1097,7 +958,12 @@ impl Conversation for Overlay {
     }
 
     fn raw_variable_input(&self, key: &VariableValue, limits: ValueLimits) -> Result<VariableValue, String> {
-        self.read_variable(key, limits, VariableRead::Script)
+        let mut state = self.state.borrow_mut();
+        let State { raw, stored, defaults, defaults_charge, chat_fields, character_fields, .. } = &mut *state;
+        let raw = raw.as_ref().ok_or("variable scope missing")?;
+        let mut reader = OverlayVariables { snapshot: &self.snapshot, budget: &self.budget(), stored, defaults,
+            defaults_charge, chat_fields, character_fields };
+        raw.input(key, limits, &mut reader)
     }
 
     fn set_raw_variable(&self, key: VariableValue, value: Assigned,
@@ -1168,35 +1034,18 @@ impl Conversation for Overlay {
 
     fn writes_records(&self) -> bool { self.record_writes }
 
-    fn set_record_field(&self, record: &str, field: &str, value: Value, effect: &Effect) -> Result<(), String> {
+    fn set_record_field(&self, record: &str, field: &str, value: Value) -> Result<(), String> {
         if !self.record_writes { return Err("lua-view-record".into()); }
         let mut state = self.state.borrow_mut();
         let fields = match record { "character" => &mut state.character_fields, "conversation" => &mut state.chat_fields, _ => return Err("lua-view-record".into()) };
-        if let Some(processor) = &self.processor {
-            processor.borrow_mut().apply(effect, &self.budget()).map_err(|error| format!("lua-cbs: {error:?}"))?;
-        }
         upsert(fields, field.to_owned(), value);
         Ok(())
     }
 
     fn refresh_persona_history(&self, processor: &PersonaProcessor, budget: &Budget) -> Result<(), String> {
-        let mut state = self.state.borrow_mut();
+        let state = self.state.borrow();
         let generation = state.history_generation;
-        if generation == self.processor_generation.get() {
-            if let Some(edits) = &mut state.data_edits { edits.as_mut_slice().sort_unstable(); }
-            let Some(edits) = &state.data_edits else { return Ok(()) };
-            let mut processor = processor.borrow_mut();
-            for group in edits.as_slice().chunk_by(|a, b| a == b) {
-                let at = group[0];
-                let data = self.row(&state, at)["data"].as_str().ok_or("lua-view-text")?;
-                let edit = MessageEdit::SetData { index: (self.snapshot.history_start + at) as f64,
-                    data: Value::Text(Text::from_str(data, budget).map_err(ir_error)?) };
-                processor.apply(&Effect::Message(edit), budget).map_err(|error| format!("lua-persona: {error:?}"))?;
-            }
-            state.data_edits = None;
-            return Ok(());
-        }
-        state.data_edits = None;
+        if generation == self.processor_generation.get() { return Ok(()); }
         let mut messages = OwnedVec::new(budget).map_err(ir_error)?;
         for index in 0..self.len(&state) { messages.push(ir_value(self.row(&state, index), budget)?).map_err(ir_error)?; }
         drop(state);
@@ -1206,67 +1055,8 @@ impl Conversation for Overlay {
         Ok(())
     }
 
-    fn has_processor(&self) -> bool { self.processor.is_some() }
-
-    fn module_lore(&self) -> &[Value] { &self.snapshot.module_lore }
-
-    fn lore_input(&self, budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> {
-        let state = self.state.borrow();
-        let records = OverlayRecords { snapshot: &self.snapshot, state: &state, budget };
-        let mut input = records.lore()?;
-        let total = self.snapshot.history_start + self.len(&state);
-        input.history_start = lore_start(&input, total, budget)?.max(self.snapshot.history_start);
-        let count = total - input.history_start;
-        let rows = budget.reserve_owned(count.saturating_mul(std::mem::size_of::<LoreMessage>())).map_err(ir_error)?;
-        input.messages.try_reserve_exact(count).map_err(|_| "lua-view-row-allocation")?;
-        let character = records.field("character", "name")?.unwrap_or(Value::Undefined);
-        let speaker = character.stored_text(budget).map_err(ir_error)?.unwrap_or(Text::from_str("", budget).map_err(ir_error)?);
-        let id = records.field("character", "chaId")?.unwrap_or(Value::Undefined);
-        for at in input.history_start..total {
-            budget.work(1).map_err(ir_error)?;
-            let row = self.row(&state, at - self.snapshot.history_start);
-            let data = lore_text(&row["data"], budget)?;
-            let user = row["role"] == "user";
-            let name = if user {
-                Text::from_str("", budget).map_err(ir_error)?
-            } else if !row["name"].is_null() {
-                lore_text(&row["name"], budget)?
-            } else if !row["saying"].is_null() {
-                let saying = ir_value(&row["saying"], budget)?;
-                if saying.truthy() && !strict_equals(&id, &saying) {
-                    Text::from_str("Unknown Character", budget).map_err(ir_error)?
-                } else { speaker.copy(budget).map_err(ir_error)? }
-            } else { speaker.copy(budget).map_err(ir_error)? };
-            input.messages.push(LoreMessage { data, user, name });
-        }
-        let max = self.snapshot.root["maxContext"].as_f64().unwrap_or(f64::NAN);
-        Ok((input, max, self.snapshot.lore_rng.clone(), rows))
-    }
-
-    fn apply_lore(&self, write: &Effect, prepare: &mut dyn FnMut(&RawOperation) -> Result<(), String>) -> Result<(), String> {
-        let Effect::ChatVariable { name, value } = write else { return Err("lua-lore-write".into()) };
-        let budget = self.budget();
-        let limits = risunest_native_lua_experimental::Limits::default().values;
-        let held = Arc::new(budget.reserve_owned(name.len_units().saturating_mul(2).saturating_add(128)).map_err(ir_error)?);
-        let key = VariableValue::text(name.units().collect(), limits).retain(held);
-        let mut state = self.state.borrow_mut();
-        let raw = state.raw.as_mut().ok_or("variable scope missing")?;
-        let prepared = raw.prepare_chat(key, assigned_from_ir(value, limits, &budget)?)?;
-        prepare(prepared.operation())?;
-        raw.publish(prepared);
-        Ok(())
-    }
-
-    fn expand_lore_count(&self, input: &Text, budget: &Budget) -> Result<Text, String> {
-        process_cbs(self, self.processor.as_ref(), input, budget, |key, limits| self.read_variable(key, limits, VariableRead::Chat))
-    }
-
-    fn expand_cbs(&self, input: &Text, budget: &Budget) -> Result<Text, String> {
-        process_cbs(self, self.processor.as_ref(), input, budget, |key, limits| self.raw_variable_input(key, limits))
-    }
-
-    fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> {
-        process_persona(self, budget)
+    fn persona_description(&self, _effects: &[Effect]) -> Result<Option<Value>, String> {
+        process_persona(self, self.processor.as_ref(), &self.budget())
     }
 
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String> {
@@ -1550,14 +1340,8 @@ mod store {
             Ok(())
         }
 
-        fn has_processor(&self) -> bool { self.processor.is_some() }
-
-        fn expand_cbs(&self, input: &Text, budget: &Budget) -> Result<Text, String> {
-            process_cbs(self, self.processor.as_ref(), input, budget, |key, limits| self.raw_variable_input(key, limits))
-        }
-
-        fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> {
-            process_persona(self, budget)
+        fn persona_description(&self, _effects: &[Effect]) -> Result<Option<Value>, String> {
+            process_persona(self, self.processor.as_ref(), &self.budget())
         }
 
         fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String> {

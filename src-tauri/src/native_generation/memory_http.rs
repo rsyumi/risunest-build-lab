@@ -39,6 +39,7 @@ impl Operation {
         let budget = Budget::new(limits, cancel.flag())?;
         Self::admit_pair(slots, budget, cancel, witness)
     }
+    #[cfg(test)]
     pub(crate) fn admit(slots: Arc<Semaphore>, budget: Budget, cancel: Cancellation) -> Result<Self, Failure> { Self::admit_pair(slots, budget, cancel, None) }
     fn admit_pair(slots: Arc<Semaphore>, budget: Budget, cancel: Cancellation, witness: Option<Arc<()>>) -> Result<Self, Failure> {
         budget.check()?;

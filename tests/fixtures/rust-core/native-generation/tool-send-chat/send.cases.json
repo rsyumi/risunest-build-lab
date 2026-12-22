@@ -10,9 +10,6 @@
     { "id": "partial", "responses": ["roll", "failure"] },
     { "id": "failed", "responses": ["failure"] },
     { "id": "interceptor", "intercept": true, "retries": 1, "responses": ["roll", "failure", "rolled"] },
-    { "id": "retry", "retries": 1, "responses": ["roll", "failure", "again", "rolled"] },
-    { "id": "stream-dice", "stream": true, "intercept": true, "responses": ["roll", "rolled"] },
-    { "id": "stream-remote", "stream": true, "server": "lookup", "responses": ["lookup", "nextLookup", "found"] },
-    { "id": "stream-failed", "stream": true, "server": "lookup", "retries": 1, "responses": ["lookup", "failure", "failure"] }
+    { "id": "retry", "retries": 1, "responses": ["roll", "failure", "again", "rolled"] }
   ]
 }

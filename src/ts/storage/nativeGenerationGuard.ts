@@ -1,4 +1,4 @@
-import type { ContentChangeKey, DataRevision } from './persistentDataStore'
+import type { ContentChangeKey } from './persistentDataStore'
 
 // Guards the conversation a native generation writes, from install until its
 // committed state is adopted. Install, reinstall and the hold checks are
@@ -52,7 +52,7 @@ export type NativeGenerationHoldOutcome = 'released' | 'fenced'
 
 export interface NativeGenerationHold {
     readonly tickets: readonly NativeGenerationGuardTicket[]
-    /** Resolves once each ticket adopts the conflicting revision, releases or fences. */
+    /** Resolves, never rejects, once every held ticket is released or fenced. */
     readonly settled: Promise<NativeGenerationHoldOutcome>
 }
 
@@ -126,8 +126,7 @@ interface Entry<S extends NativeGenerationGuardStatus> {
     cancelled: boolean
     status: S | null
     adoption: Promise<NativeGenerationSettlement> | null
-    /** Only conflicts with a known revision can resume before terminal adoption. */
-    readonly waiters: Map<DataRevision | undefined, Deferred<NativeGenerationHoldOutcome>>
+    waiter: Deferred<NativeGenerationHoldOutcome> | null
 }
 
 function deferred<T>(): Deferred<T> {
@@ -250,7 +249,7 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
         }
         this.guarded.set(id, {
             id, ticket: { epoch: ticket.epoch, sequence: ticket.sequence }, scope,
-            state: 'holding', cancelled: false, status: null, adoption: null, waiters: new Map(),
+            state: 'holding', cancelled: false, status: null, adoption: null, waiter: null,
         })
     }
 
@@ -283,35 +282,14 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
         return this.hold(held)
     }
 
-    /** A callback may write through its own ticket only. Native checks the held call and the row changes. */
-    permitsRequestPatch(ticket: NativeGenerationGuardTicket, target: NativeGenerationGuardTarget, write: NativeGenerationTargetWrite): boolean {
-        const entry = this.guarded.get(ticketId(ticket))
-        const { characterId, conversationId } = target
-        if (!entry || entry.state !== 'holding' || entry.cancelled ||
-            entry.scope.target.characterId !== characterId || entry.scope.target.conversationId !== conversationId) return false
-        const variables = JSON.stringify(['conversation', characterId, conversationId, 'scriptstate'])
-        if (write.unitMutations?.some(unit => unit.key !== variables) || write.conversations?.some(range =>
-            range.type !== 'replace-range' || range.characterId !== characterId || range.conversationId !== conversationId)) return false
-        for (const other of this.guarded.values()) {
-            if (other !== entry && writeTouches(write, other.scope)) return false
-        }
-        return true
-    }
-
     /**
      * Holds, without cancelling, a write that lost a revision race to a guarded target's
      * conversation, so it retries after that ticket's adoption. Returns null otherwise.
      */
-    holdConflict(changed: readonly ContentChangeKey[], revision?: DataRevision): NativeGenerationHold | null {
+    holdConflict(changed: readonly ContentChangeKey[]): NativeGenerationHold | null {
         const held = [...this.guarded.values()].filter((entry) => changed.some((key) => key.kind === 'conversation' &&
             key.key1 === entry.scope.target.characterId && key.key2 === entry.scope.target.conversationId))
-        return held.length === 0 ? null : this.hold(held, revision)
-    }
-
-    /** A request callback can read through a flush that raced the ticket's issued writes. */
-    releaseAdoptedConflicts(ticket: NativeGenerationGuardTicket, revision: DataRevision): void {
-        const entry = this.guarded.get(ticketId(ticket))
-        if (entry?.state === 'holding' && !entry.cancelled) this.resolveWaiters(entry, 'released', revision)
+        return held.length === 0 ? null : this.hold(held)
     }
 
     /**
@@ -397,30 +375,18 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
         }))
     }
 
-    private hold(entries: readonly Entry<S>[], revision?: DataRevision): NativeGenerationHold {
-        const outcomes = entries.map((entry) => this.outcome(entry, revision))
+    private hold(entries: readonly Entry<S>[]): NativeGenerationHold {
+        const outcomes = entries.map((entry) => this.outcome(entry))
         return {
             tickets: entries.map((entry) => ({ ...entry.ticket })),
             settled: Promise.all(outcomes).then((values) => values.includes('fenced') ? 'fenced' : 'released'),
         }
     }
 
-    private outcome(entry: Entry<S>, revision?: DataRevision): Promise<NativeGenerationHoldOutcome> {
+    private outcome(entry: Entry<S>): Promise<NativeGenerationHoldOutcome> {
         if (entry.state === 'fenced') return Promise.resolve('fenced')
-        let waiter = entry.waiters.get(revision)
-        if (!waiter) {
-            waiter = deferred<NativeGenerationHoldOutcome>()
-            entry.waiters.set(revision, waiter)
-        }
-        return waiter.promise
-    }
-
-    private resolveWaiters(entry: Entry<S>, outcome: NativeGenerationHoldOutcome, through?: DataRevision): void {
-        for (const [revision, waiter] of entry.waiters) {
-            if (through !== undefined && (revision === undefined || revision > through)) continue
-            entry.waiters.delete(revision)
-            waiter.resolve(outcome)
-        }
+        entry.waiter ??= deferred()
+        return entry.waiter.promise
     }
 
     private cancelOnce(entry: Entry<S>, reason: NativeGenerationGuardCancelReason): void {
@@ -452,7 +418,9 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
 
     private releaseEntry(entry: Entry<S>): void {
         if (this.guarded.get(entry.id) === entry) this.guarded.delete(entry.id)
-        this.resolveWaiters(entry, 'released')
+        const waiter = entry.waiter
+        entry.waiter = null
+        waiter?.resolve('released')
     }
 
     private fenceEntry(entry: Entry<S>, reason: NativeGenerationFenceReason, error?: unknown): void {
@@ -466,7 +434,9 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
         } catch (fenceError) {
             this.report(fenceError)
         }
-        this.resolveWaiters(entry, 'fenced')
+        const waiter = entry.waiter
+        entry.waiter = null
+        waiter?.resolve('fenced')
     }
 
     private report(error: unknown): void {

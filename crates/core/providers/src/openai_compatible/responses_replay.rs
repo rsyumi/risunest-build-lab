@@ -232,37 +232,6 @@ fn request_bytes_match_the_typescript_requests() {
     assert_eq!(sent + failed.len() + thrown + declined + refused.len(), REQUEST_CASES);
 }
 
-#[test]
-fn projected_search_matches_the_wire_with_and_without_functions() {
-    use super::project::{project, FIELDS, RESPONSES_FIELDS};
-    use crate::catalog::{describe, Source};
-    use crate::common::tool_loop_kit::record_of;
-    use risunest_ir::Value;
-
-    struct Stored(Vec<(&'static str, Value)>);
-    impl Source for Stored {
-        fn get(&self, name: &str) -> Option<&Value> { self.0.iter().find(|(field, _)| *field == name).map(|(_, value)| value) }
-        fn default(&self, _: &str) -> Option<&Value> { None }
-    }
-
-    let b = budget();
-    let fixture = parse(CASES[0], &b);
-    let expected = parse(EXPECTED[0], &b);
-    same_hash(CASES[0], &expected);
-    for id in ["basic", "search-tool", "tools-and-search-tool"] {
-        let (entry, result) = record_of(&fixture, &expected, id);
-        let prepared = prepare(&fixture, entry, result.need("model"), &b);
-        let db = Db::new(&fixture, entry);
-        let mut fields = vec![("aiModel", Value::Text(entry.need("model").text(&b)))];
-        fields.extend(FIELDS.iter().chain(RESPONSES_FIELDS).filter_map(|&name| db.get(name).map(|v| (name, to_value(v, &b)))));
-        let source = Stored(fields);
-        let model = describe(&prepared.ai_model, &source, &b).unwrap();
-        let projected = project(&source, model, &prepared.call.mode, &b).unwrap();
-        let built = projected.build_responses_request(&prepared.call, &mut |_| Ok(None), &b).unwrap();
-        assert_request(id, "projected", &built.spec, &result.need("requests").list()[0]);
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Replies.
 

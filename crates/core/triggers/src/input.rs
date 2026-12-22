@@ -227,6 +227,14 @@ pub struct RandomIds<R>(pub R);
 
 impl<R: Rng> MessageIds for RandomIds<R> {
     fn next_id(&mut self, budget: &Budget) -> Result<Text, StageError> {
-        Ok(risunest_ir::rng::uuid_v4(&mut self.0, budget)?)
+        // Each draw carries 53 uniform bits.
+        let mut bits: u128 = 0;
+        for _ in 0..3 { bits = (bits << 53) | (self.0.random()? * (1u64 << 53) as f64) as u128; }
+        let mut bytes = bits.to_be_bytes();
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let id = format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]);
+        Ok(Text::from_str(&id, budget)?)
     }
 }

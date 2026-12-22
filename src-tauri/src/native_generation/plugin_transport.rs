@@ -67,7 +67,7 @@ fn build_failure(error: BuildError, config: &PluginConfig, budget: &Budget) -> F
 
 pub(super) enum Reply<'a> {
     Buffered(Text),
-    Stream { reply: ProviderReply<'a> },
+    Stream { reply: ProviderReply<'a>, first: Option<Text> },
 }
 
 enum Unit { Success(Text), Open { chunked: bool }, Delta(Text), End }
@@ -89,16 +89,8 @@ async fn receive(reply: &mut ProviderReply<'_>, budget: &Budget, streaming: bool
     }
 }
 
-pub(super) async fn start<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
-    context: &'a TransportContext, sink: &mut dyn OutputSink) -> Result<Reply<'a>, Failure> {
-    let result = start_request(messages, config, port, context, true).await?;
-    // A read error after Open belongs to the accepted stream, even before any delta.
-    if matches!(result, Reply::Stream { .. }) { sink.stream_opened(); }
-    Ok(result)
-}
-
-pub(super) async fn start_request<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
-    context: &'a TransportContext, read_stream: bool) -> Result<Reply<'a>, Failure> {
+async fn request_provider<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
+    context: &'a TransportContext) -> Result<(Unit, ProviderReply<'a>), Failure> {
     let budget = &context.budget;
     let port = port.ok_or_else(|| failure(HostAnswer::Lost))?;
     let name = Text::from_str(&config.name, budget).map_err(request)?;
@@ -106,21 +98,38 @@ pub(super) async fn start_request<'a>(messages: Vec<PromptMessage>, config: &Plu
     let argument = if config.registered {
         config.projected.argument(messages, budget).map_err(|error| build_failure(error, config, budget))?
     } else { Value::Null };
-    let mut reply = port.provider(name, argument, read_stream, &context.cancel, budget).map_err(failure)?;
-    match receive(&mut reply, budget, false).await? {
-        Unit::Success(text) => Ok(Reply::Buffered(text)),
-        Unit::Open { chunked: false } if read_stream => Err(failure(HostAnswer::Invalid)),
-        Unit::Open { .. } => Ok(Reply::Stream { reply }),
+    let mut reply = port.provider(name, argument, &context.cancel, budget).map_err(failure)?;
+    let first = receive(&mut reply, budget, false).await?;
+    Ok((first, reply))
+}
+
+// These callers reject streams by shape. Do not wait for a first delta, which may never arrive.
+pub(super) async fn buffered(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&HostPort>,
+    context: &TransportContext) -> Result<Option<Text>, Failure> {
+    match request_provider(messages, config, port, context).await?.0 {
+        Unit::Success(text) => Ok(Some(text)),
+        Unit::Open { .. } => Ok(None),
         _ => unreachable!(),
     }
 }
 
-pub(super) async fn first_delta(reply: &mut ProviderReply<'_>, context: &TransportContext) -> Result<Option<Text>, Failure> {
-    receive(reply, &context.budget, true).await.map(|unit| match unit {
-        Unit::Delta(text) => Some(text),
-        Unit::End => None,
+pub(super) async fn start<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
+    context: &'a TransportContext) -> Result<Reply<'a>, Failure> {
+    let budget = &context.budget;
+    let (first, mut reply) = request_provider(messages, config, port, context).await?;
+    match first {
+        Unit::Success(text) => Ok(Reply::Buffered(text)),
+        Unit::Open { chunked: false } => Err(failure(HostAnswer::Invalid)),
+        Unit::Open { chunked: true } => {
+            let first = match receive(&mut reply, budget, true).await? {
+                Unit::Delta(text) => Some(text),
+                Unit::End => None,
+                _ => unreachable!(),
+            };
+            Ok(Reply::Stream { reply, first })
+        }
         _ => unreachable!(),
-    })
+    }
 }
 
 pub(super) fn retryable(failure: &Failure) -> bool {
@@ -159,7 +168,6 @@ async fn stream(mut reply: ProviderReply<'_>, first: Option<Text>, limits: Trans
         match unit {
             Ok(Unit::Delta(delta)) => {
                 latest.append(&delta).map_err(request)?;
-                delivery.stream_updated();
                 pending = true;
             }
             Ok(Unit::End) => return delivery.publish_snapshot(Value::Text(latest), limits, false, true).await,

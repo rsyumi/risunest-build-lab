@@ -263,50 +263,11 @@ fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> 
                     WireRequest::StoreRefresh { entry, record, .. } => {
                         page.stored.lock().unwrap().push((entry, serde_json::from_str(record.get()).unwrap()));
                     }
-                    WireRequest::LoadGoogleSearch { .. } | WireRequest::StoreGoogleSearch { .. } => panic!("unexpected search settings request"),
                     WireRequest::Unhandled { error, .. } => panic!("unhandled rejection {}", error.get()),
                 }
             }
         }
     })
-}
-
-pub(crate) async fn google_page(owner: &McpOwner, settings: &Json, answers: &[&str], mut store: impl FnMut(Json, Json) -> bool) {
-    let consumer = Uuid::new_v4();
-    let mut after = 0;
-    let mut loaded = None;
-    let mut prompts = ["Please enter your Google Custom Search API Key:", "Please enter your Google Custom Search Engine ID:"]
-        .into_iter().zip(answers);
-    loop {
-        let requests = match owner.page.next(consumer, after, MAX_PAGE_WAIT).await {
-            PageBatch::Requests { requests, through } => { after = through; requests }
-            PageBatch::Idle => continue,
-            PageBatch::Closed => panic!("Google Search page closed during Send"),
-        };
-        for request in requests {
-            let (id, answer) = match request {
-                WireRequest::LoadGoogleSearch { id } => {
-                    loaded = Some(id);
-                    (id, settings.to_string())
-                }
-                WireRequest::Prompt { id, message } => {
-                    let (expected, answer) = prompts.next().expect("unexpected Google Search prompt");
-                    assert_eq!(message, expected);
-                    (id, json!(answer).to_string())
-                }
-                WireRequest::StoreGoogleSearch { id, load_id, key, engine } => {
-                    assert_eq!(loaded.take(), Some(load_id));
-                    if !store(serde_json::from_str(key.get()).unwrap(), serde_json::from_str(engine.get()).unwrap()) {
-                        owner.page.answer(consumer, id, None);
-                        continue;
-                    }
-                    (id, "true".to_owned())
-                }
-                _ => panic!("unexpected MCP page request"),
-            };
-            owner.page.answer(consumer, id, Some(answer));
-        }
-    }
 }
 
 fn parse(json: Option<String>) -> Json { json.map_or(Json::Null, |json| serde_json::from_str(&json).unwrap()) }
@@ -1001,7 +962,7 @@ mod process {
     async fn start(owner: &McpOwner, entry: &str) -> Result<bool, &'static str> {
         owner.order(&[entry.to_owned()], &[]);
         let consumer = Uuid::new_v4();
-        let mut opening = Box::pin(owner.ensure_stdio(entry, Default::default()));
+        let mut opening = Box::pin(owner.ensure_stdio(entry));
         tokio::select! {
             result = &mut opening => result,
             Some((id, requested)) = approval(&owner.page, consumer) => {
@@ -1044,7 +1005,7 @@ mod process {
                 "a stale first open must not prompt after deselection");
             owner.order(&[ENTRY.into()], &[]);
             let mut page = Box::pin(owner.open_stdio(ENTRY, Some(consumer)));
-            let mut send = Box::pin(owner.ensure_stdio(ENTRY, Default::default()));
+            let mut send = Box::pin(owner.ensure_stdio(ENTRY));
             assert!(futures::poll!(&mut page).is_pending());
             assert!(futures::poll!(&mut send).is_pending());
             let (id, requested) = approval(&owner.page, consumer).await.expect("missing approval");
@@ -1079,52 +1040,12 @@ mod process {
     }
 
     #[test]
-    fn native_mcp_stdio_stop_before_approval_prevents_launch() {
-        run(async {
-            let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
-            owner.order(&[ENTRY.into()], &[]);
-            let consumer = Uuid::new_v4();
-            let stop = Arc::new(AtomicBool::new(false));
-            let mut send = Box::pin(owner.ensure_stdio(ENTRY, stop.clone()));
-            assert!(futures::poll!(&mut send).is_pending());
-            let (id, _) = approval(&owner.page, consumer).await.expect("missing approval");
-            stop.store(true, Ordering::SeqCst);
-            owner.page.answer(consumer, id, Some("true".into()));
-            let result = send.await;
-            assert_eq!(log.launches(), 0, "approval after Stop launched a command");
-            assert!(result.is_err());
-        });
-    }
-
-    #[test]
-    fn native_mcp_stdio_stop_keeps_the_page_waiting_on_the_same_approval() {
-        run(async {
-            let (owner, log) = scripted(Mode::Serve, json!({"tools": tools()}));
-            owner.order(&[ENTRY.into()], &[]);
-            let consumer = Uuid::new_v4();
-            let stop = Arc::new(AtomicBool::new(false));
-            let mut send = Box::pin(owner.ensure_stdio(ENTRY, stop.clone()));
-            assert!(futures::poll!(&mut send).is_pending());
-            let (id, _) = approval(&owner.page, consumer).await.expect("missing approval");
-            let mut page = Box::pin(owner.open_stdio(ENTRY, Some(consumer)));
-            assert!(futures::poll!(&mut page).is_pending());
-            stop.store(true, Ordering::SeqCst);
-            drop(send);
-            owner.page.answer(consumer, id, Some("true".into()));
-            let Opened::Opened { instance } = page.await else { panic!("Stop withdrew the page's approval") };
-            assert_eq!(log.launches(), 1);
-            assert_eq!(returned(owner.list_tools(instance).await), tools());
-            owner.reset();
-        });
-    }
-
-    #[test]
     fn native_mcp_stdio_stale_approval() {
         run(async {
             for action in ["replace", "deselect", "gate-off", "reset"] {
                 let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
                 owner.order(&[ENTRY.into()], &[]);
-                let mut opening = Box::pin(owner.ensure_stdio(ENTRY, Default::default()));
+                let mut opening = Box::pin(owner.ensure_stdio(ENTRY));
                 assert!(futures::poll!(&mut opening).is_pending());
                 let consumer = Uuid::new_v4();
                 let (id, _) = approval(&owner.page, consumer).await.expect("missing approval");

@@ -498,14 +498,6 @@ pub(crate) enum GenerationCountError {
     Tokenizer(String),
 }
 
-impl From<StageError> for GenerationCountError {
-    fn from(error: StageError) -> Self { Self::Stage(error) }
-}
-
-impl From<risunest_ir::Error> for GenerationCountError {
-    fn from(error: risunest_ir::Error) -> Self { Self::Stage(error.into()) }
-}
-
 fn tiktoken_input(text: &Text) -> Cow<'_, str> {
     match text.as_unicode() {
         Some(value) => Cow::Borrowed(value),
@@ -559,21 +551,11 @@ impl GenerationCounter {
         }
     }
 
-    fn check_id_input(text: &Text, budget: &Budget) -> Result<(), GenerationCountError> {
-        if text.utf8_accounting_len(budget)? > MAX_AGGREGATE_INPUT_BYTES {
-            return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit")).into());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn strong_ban_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
-        Self::check_id_input(text, budget)?;
-        risunest_tokenizer::counter::ban::local_ids(text, budget, |input| self.model_ids(input, budget))
-    }
-
     pub(crate) fn model_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
         use GenerationCountError::{Stage, Tokenizer};
-        Self::check_id_input(text, budget)?;
+        if text.utf8_accounting_len(budget).map_err(|error| Stage(error.into()))? > MAX_AGGREGATE_INPUT_BYTES {
+            return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))));
+        }
         match self {
             Self::PluginMissing => Ok(vec![0]),
             Self::Tiktoken(encoding) => encoding.encode(&tiktoken_input(text))

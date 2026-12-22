@@ -25,7 +25,7 @@ fn units(value: &Json) -> Vec<u16> {
     value.as_array().unwrap().iter().map(|unit| u16::try_from(unit.as_u64().unwrap()).unwrap()).collect()
 }
 fn request(row: &Json, budget: &Budget) -> SubRequest {
-    SubRequest { mode: Text::from_str("memory", budget).unwrap(), collect_plugin_stream: false,
+    SubRequest { mode: Text::from_str("memory", budget).unwrap(),
         messages: row["messages"].as_array().unwrap().iter().map(|message| {
             let mut wire = message.clone();
             let fields = wire.as_object_mut().unwrap();
@@ -102,7 +102,7 @@ async fn memory_subrequest_replays_actual_typescript_contracts_at_the_product_en
                     let next = SubRequest { mode: Text::from_str("memory", &budget).unwrap(), messages: vec![
                         PromptMessage::new(Role::User, output.texts[0].copy(&budget).unwrap()),
                         PromptMessage::new(Role::System, Text::from_str("Summarize again.", &budget).unwrap()),
-                    ], options: Value::Undefined, collect_plugin_stream: false };
+                    ], options: Value::Undefined };
                     let reused = tokio::time::timeout(Duration::from_secs(5), execute(&next, &config, limits(), &context, false)).await.unwrap().unwrap();
                     assert!(matches!(reused, HostReply::Llm(Ok(ref value)) if value.texts.len() == 1
                         && value.texts[0].as_unicode() == expected["reuseValue"]["result"].as_str()), "{id}: {reused:?}");

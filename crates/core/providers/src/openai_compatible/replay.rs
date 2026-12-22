@@ -148,7 +148,7 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Prepared {
     };
     let existing: Vec<(Text, f64)> = entry.get("bias").map(|bias| bias.entries().iter().map(|(id, value)| (t(id, b), value.num())).collect()).unwrap_or_default();
     let bias_string: Vec<(Text, f64)> = entry.get("biasString").map(|items| items.list().iter().map(|pair| (pair.list()[0].text(b), pair.list()[1].num())).collect()).unwrap_or_default();
-    let logit_bias = resolve_logit_bias::<f64, Error>(
+    let logit_bias = resolve_logit_bias(
         &existing, &bias_string, &mut |text| Ok(lookup(tokens, text)), &mut |text| Ok(lookup(strong, text)), b,
     ).unwrap();
 
@@ -203,10 +203,9 @@ fn build_with(prepared: &Prepared, decode: &mut dyn FnMut(&Text) -> Result<Optio
         logit_bias: &prepared.logit_bias,
         multi_gen: prepared.multi_gen,
         main_model_has_image_input: prepared.main_model_has_image_input,
-        instruct_prompt: None,
         settings: &prepared.settings,
     };
-    build_request(&prepared.call, inputs, decode, b)
+    build_request(&prepared.call, &inputs, decode, b)
 }
 
 fn text_of(bytes: &[u8]) -> String { String::from_utf8(bytes.to_vec()).expect("utf-8") }
@@ -330,31 +329,6 @@ fn replay_requests(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, decl
 }
 
 #[test]
-fn instruct_keeps_cloned_messages_and_clears_shared_new_chat() {
-    let b = budget();
-    let fixture = parse(CASES[0], &b);
-    let entry = fixture.need("cases").list().iter().find(|entry| entry.need("id").string() == "openrouter-basic").unwrap();
-    let mut settings = settings(&Db::new(&fixture, entry), &t("openrouter", &b), &[], &b);
-    let rows = parse(br#"[
-        {"role":"system","memo":"NewChat-1","content":"start"},
-        {"role":"user","memo":"NewChat","content":"caption","multimodals":[{"type":"image","base64":"inline"}]},
-        {"role":"assistant","memo":"NewChat","content":"<tool_call>stored</tool_call>"},
-        {"role":"system","content":"summary instruction"},
-        {"role":"system","content":"<tool_call>original</tool_call>"},
-        {"role":"user","content":"next"}
-    ]"#, &b);
-    let mut messages: Vec<_> = rows.list().iter().map(|row| message(row, &b)).collect();
-    settings.new_oai_handle = false;
-    super::request::prepare_instruct_messages(&mut messages, &[], &settings, &b).unwrap();
-    assert_eq!(s(&messages[0].content), "start");
-    assert_eq!(s(&messages[3].content), "summary instruction");
-    settings.new_oai_handle = true;
-    super::request::prepare_instruct_messages(&mut messages, &[LlmFlag::DeveloperRole], &settings, &b).unwrap();
-    assert_eq!(messages.iter().map(|row| s(&row.content)).collect::<Vec<_>>(),
-        ["", "caption", "<tool_call>stored</tool_call>", "<tool_call>original</tool_call>", "next"]);
-}
-
-#[test]
 fn unsupported_inputs_decline_instead_of_guessing() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
@@ -373,10 +347,11 @@ fn unsupported_inputs_decline_instead_of_guessing() {
     let (entry, record) = find("openrouter-basic");
     let mut prepared = prepare(&fixture, entry, record.need("result").need("model"), &b);
     prepared.settings.use_instruct_prompt = true;
-    assert!(matches!(build(&prepared, &b), Err(BuildError::Fail(_))), "instruct mode requires the rendered prompt");
-    prepared.settings.use_instruct_prompt = false;
+    assert_eq!(declined(&prepared), "openrouter-instruct-prompt");
 
     // `risu/free` is resolved by a network call in the owner; the literal id is not a model.
+    let (entry, record) = find("openrouter-basic");
+    let mut prepared = prepare(&fixture, entry, record.need("result").need("model"), &b);
     prepared.settings.openrouter_request_model = t("risu/free", &b);
     assert_eq!(declined(&prepared), "openrouter-free-model-unresolved");
     prepared.settings.openrouter_request_model = t("openai/gpt-4o-mini", &b);

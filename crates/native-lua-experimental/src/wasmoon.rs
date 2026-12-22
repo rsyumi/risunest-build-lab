@@ -164,7 +164,6 @@ pub(super) fn interaction_reply(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, l
     Ok(match reply {
         InteractionReply::Text(id, value) => (Some(id), text(value)?, None),
         InteractionReply::Boolean(id, value) => (Some(id), Value::Boolean(value), None),
-        InteractionReply::Integer(id, value) => (Some(id), Value::Integer(value), None),
         InteractionReply::List(id, items) => {
             if items.len() >= limits.nodes { return Err(limit()); }
             let table = lua.create_table_with_capacity(items.len(), 0)?;

@@ -38,7 +38,6 @@ type Fixture = { schema: number; baseDb: Record<string, Json>; cases: Case[] }
 type Case = OracleCase & {
     model: string
     stream?: boolean
-    events?: Json[]
     persona?: string
     db?: Record<string, Json>
     customModels?: Json[]
@@ -97,25 +96,20 @@ function resolvedModel(entry: Case) {
 }
 
 const originalFetch = globalThis.fetch
-const originalWebSocket = globalThis.WebSocket
 const captured: Captured[] = []
-const frames: { url: string; body: string }[] = []
-let events: Json[] = []
 let replyQueue: Reply[] = []
 
 beforeEach(() => {
     captured.length = 0
     for (const level of ['log', 'warn', 'error', 'debug'] as const) vi.spyOn(console, level).mockImplementation(() => {})
-    // Record exactly what requestOobaLegacy sends and feed its real message handler the synthetic server events.
+    // The legacy stream opens a WebSocket; no socket is opened here, it fails as an unreachable server does.
     vi.stubGlobal('WebSocket', class {
         onopen: (() => void) | null = null
-        onmessage: ((event: { data: string }) => void) | null = null
-        constructor(public url: string) { queueMicrotask(() => this.onopen?.()) }
+        onerror: (() => void) | null = null
+        onclose: ((event: { code: number }) => void) | null = null
+        constructor(public url: string) { setTimeout(() => this.onerror?.(), 0) }
         close() {}
-        send(body: string) {
-            frames.push({ url: this.url, body })
-            for (const event of events) this.onmessage?.({ data: JSON.stringify(event) })
-        }
+        send() {}
     })
     vi.stubGlobal('fetch', async (input: unknown, init: RequestInit = {}) => {
         const target = await fetchTarget(input)
@@ -129,7 +123,6 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-    globalThis.WebSocket = originalWebSocket
     globalThis.fetch = originalFetch
     vi.restoreAllMocks()
 })
@@ -144,30 +137,17 @@ function settled(response: requestDataResponse) {
 async function observe(fixture: Fixture, entry: Case, wire: boolean) {
     configure(fixture, entry)
     replyQueue = structuredClone(wire ? entry.replies ?? [] : [])
-    events = entry.events ?? []
-    frames.length = 0
     captured.length = 0
     templateTape.prompts.length = 0
     // The names the reply cleanup receives, as the TS helpers report them.
     const names = { char: getCurrentCharacter()?.name ?? '', user: getUserName() }
-    let outcome: ReturnType<typeof settled> | { type: 'thrown'; error: string } | { type: 'streaming'; snapshots: unknown[]; frames: typeof frames }
+    let outcome: ReturnType<typeof settled> | { type: 'thrown'; error: string }
     try {
         const response = await requestChatDataMain({
             formated: structuredClone(entry.messages) as never, bias: {}, staticModel: entry.model, maxTokens: entry.maxTokens, previewBody: !wire,
             useStreaming: entry.stream ?? false,
         } as never, entry.mode ?? 'model')
-        if (response.type === 'streaming') {
-            const snapshots: unknown[] = []
-            const reader = response.result.getReader()
-            for (;;) {
-                const chunk = await reader.read()
-                if (chunk.done) break
-                snapshots.push(chunk.value)
-            }
-            outcome = { type: response.type, snapshots, frames: frames.splice(0) }
-        } else {
-            outcome = settled(response)
-        }
+        outcome = settled(response)
     } catch (error) {
         outcome = { type: 'thrown', error: String(error) }
     }

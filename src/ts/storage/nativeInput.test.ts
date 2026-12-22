@@ -5,7 +5,7 @@ const native = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke } satisfies typeof import('@tauri-apps/api/core')))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
-import { alertStore, CharEmotion, CurrentTriggerIdStore, selectedCharID } from '../stores.svelte'
+import { alertStore, CharEmotion, selectedCharID } from '../stores.svelte'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import type { Database, Message } from './database.svelte'
 import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
@@ -307,16 +307,14 @@ describe('runNativeInput with editinput plugin handlers', () => {
 
         const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390)
         const height = vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(844)
-        CurrentTriggerIdStore.set('clicked-input')
         const host = captureNativeInputHost()
-        CurrentTriggerIdStore.set(null)
         width.mockReturnValue(844)
         height.mockReturnValue(390)
         await expect(runNativeInput(runtime, { ...SUBMIT, host })).resolves.toEqual({ kind: 'stored' })
         const cbs = { screenWidth: 390, screenHeight: 844, appVersion: appVer,
             language: getDatabase().language, browserLanguage: navigator.language }
-        for (const request of inputRequests()) expect(request).toMatchObject({ host: { cbs: { ...cbs, triggerId: 'clicked-input' } } })
-        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390 })
+        for (const request of inputRequests()) expect(request).toMatchObject({ host: { cbs } })
+        expect(captureNativeInputHost().cbs).toEqual({ ...cbs, screenWidth: 844, screenHeight: 390 })
         expect(seen).toEqual([['hello {{user}}', 0], ['hello {{user}} [first]', 0]])
         const [trigger, handlers, rest] = inputRequests()
         expect(trigger).toMatchObject({ phase: 'trigger', text: 'hello {{user}}' })

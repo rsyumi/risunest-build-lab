@@ -52,7 +52,6 @@ export interface PreviousStorageFilesContext extends BindingContext {
     targetId: string
 }
 export const PREVIOUS_FILES_DOWNLOAD_FAILED = 'previous-files-download-failed'
-export const SERVER_DISCONNECT_REQUIRED = 'server-disconnect-required'
 export class PreviousStorageFilesDownloadError extends Error {
     readonly code = PREVIOUS_FILES_DOWNLOAD_FAILED
     constructor(cause: unknown) {
@@ -84,7 +83,6 @@ export interface SyncBindingTransport {
 }
 export interface SyncBindingNative {
     state(): Promise<SyncBindingState>
-    prepareServerSwitch?(): Promise<void>
     // initialPublication persists that the switched-to target still needs this device's shared state queued.
     switchTarget(expected: SyncBindingState, target: BindingTarget, inspection: InspectedSyncTarget | null, requestId: string, initialPublication: boolean): Promise<SyncBindingState>
     assertAuthority(state: SyncBindingState): Promise<void>
@@ -107,7 +105,7 @@ export interface SyncBindingDependencies {
     resolveTransport?(target: Exclude<BindingTarget, { kind: 'none' }>): SyncBindingTransport | undefined
     gate: StorageMutationGate
     plugins: BindingPluginLifecycle
-    withPausedWrites<T>(operation: () => Promise<T>, mode?: 'resume' | 'unbind'): Promise<T>
+    withPausedWrites<T>(operation: () => Promise<T>): Promise<T>
     // A device without characters is replaced without asking.
     hasLocalCharacters(): Promise<boolean>
     hasNonDefaultSharedData(): Promise<boolean>
@@ -266,8 +264,6 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                 const reason: ReplacementReason | undefined = inspected.serverRestored === true ? 'server-restored' : undefined
                 const replace = newDevice || (!inspected.empty && !inspected.previouslyBoundLibrary)
                 const switchRequired = replace || !sameTarget(state.target, target) || state.libraryId !== inspected.libraryId
-                const leavingServer = state.target.kind === 'server' && (switchRequired || freshWriter)
-                if (leavingServer) await dependencies.native.prepareServerSwitch?.()
                 let acknowledged = false
                 if (replace && await dependencies.hasLocalCharacters()) {
                     if (!await confirm(() => dependencies.confirmReplacement(reason))) return { kind: 'cancelled' }
@@ -287,8 +283,6 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                 }
                 jobsFenced = true
                 await fenceOld(transport, context)
-                // A receive could have started during confirmation or staging.
-                if (leavingServer) await dependencies.native.prepareServerSwitch?.()
                 if (previousFiles === 'download-then-connect') {
                     try { await dependencies.downloadPreviousStorageFiles!({ ...context, target, libraryId: inspected.libraryId, targetId: inspected.targetId }) } catch (error) {
                         if (!isCancelled(error)) throw new PreviousStorageFilesDownloadError(error)
@@ -399,7 +393,7 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                     }
                     await check(nextContext)
                     return { kind: 'bound', action: newDevice ? 'new-device' : staged ? 'replaced' : inspected.empty ? 'initialized' : 'resumed', state: next, ...(newDeviceResult ? { newDevice: newDeviceResult } : {}) }
-                }, !switchRequired && !freshWriter && target.kind === 'server' ? 'resume' : undefined)
+                })
                 if (result.kind === 'cancelled') {
                     jobsFenced = false
                     await resumeOld(mode)
@@ -447,7 +441,7 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                     const next = await dependencies.gate.runTransition(() => dependencies.native.switchTarget(state, { kind: 'none' }, null, crypto.randomUUID(), false))
                     active = undefined
                     return next
-                }, state.target.kind === 'server' ? 'unbind' : undefined)
+                })
             } finally { running = false }
         },
     }

@@ -7,12 +7,12 @@
 use super::js::{self, J};
 use super::owner::{stream_start_failure, tool_arguments_error};
 use super::responses_request::{push_tool_outputs, sanitize_continuation};
-use super::responses_response::{read_buffered_round, ResponsesContext, ResponsesOutcome, ResponsesRead, ResponsesRound};
+use super::responses_response::{read_buffered_round, ResponsesContext, ResponsesOutcome, ResponsesRead};
 use super::responses_stream::StreamSession;
 use super::BuildError;
 use crate::common::built::BuiltRequest;
 use crate::common::jsprop::{to_text, Failed};
-use crate::common::tool_loop::{out_of_order, texts, tool_call_code, Fetched, KeptParts, Outcome, Reply, ReplyFilter, Step, ToolCallRecord, ToolInvocation, ToolLoop};
+use crate::common::tool_loop::{out_of_order, texts, tool_call_code, Fetched, KeptParts, Outcome, Reply, Step, ToolCallRecord, ToolInvocation, ToolLoop};
 use crate::common::wire;
 use risunest_ir::provider::{HttpRequestSpec, ProviderFailure};
 use risunest_ir::{json, Budget, Error, Text, Value};
@@ -42,8 +42,6 @@ struct Round {
     /// The assistant text the round's prefix starts with.
     text: Text,
     calls: Vec<J>,
-    /// The continuation item for each call. Incomplete streamed calls may have none.
-    call_items: Vec<Option<usize>>,
     index: usize,
     /// What the follow-up appends to `body.input`.
     items: Vec<J>,
@@ -73,9 +71,7 @@ enum State {
 pub struct ResponsesToolLoop {
     request: BuiltRequest,
     options: ResponsesLoopOptions,
-    reply_filter: ReplyFilter,
     stream: bool,
-    paced: bool,
     session: StreamSession,
     /// `prefix` of the stream wrapper.
     prefix: Text,
@@ -107,14 +103,8 @@ impl ResponsesToolLoop {
     /// [`Reply::Response`].
     pub fn new(request: BuiltRequest, options: ResponsesLoopOptions, stream: bool, budget: &Budget) -> Result<Self, Error> {
         let session = StreamSession::new(options.extract_json.as_ref().map(|text| text.copy(budget)).transpose()?);
-        Ok(Self { request, options, reply_filter: ReplyFilter::default(), stream, paced: false, session, prefix: s("", budget)?, last_shown: s("", budget)?, pending: VecDeque::new(), waiting: Vec::new(), aborted: false, state: State::Idle })
+        Ok(Self { request, options, stream, session, prefix: s("", budget)?, last_shown: s("", budget)?, pending: VecDeque::new(), waiting: Vec::new(), aborted: false, state: State::Idle })
     }
-
-    /// Filters provider echoes before sharing a tool round with the host or follow-up request.
-    pub fn set_reply_filter(&mut self, filter: ReplyFilter) { self.reply_filter = filter; }
-
-    /// Keep only the latest cumulative snapshot per read for a paced consumer.
-    pub fn pace_stream(&mut self) { self.paced = true; }
 
     /// The request a [`Step::Send`] sends.
     pub fn request(&self) -> &BuiltRequest { &self.request }
@@ -134,41 +124,25 @@ impl ResponsesToolLoop {
         }
     }
 
-    /// Starts a buffered loop when the transport has already decoded the first response.
-    pub fn start_buffered_round(&mut self, round: ResponsesRound, budget: &Budget) -> Result<Step, BuildError> {
-        if self.stream || !matches!(self.state, State::Idle) { return Err(out_of_order()); }
-        self.state = State::Done;
-        self.begin(round.text, round.output, round.calls, budget)
-    }
 
     /// Starts a round: the response's output items first, then the calls one by one. `body.input` must take them
     /// before the first tool runs, where TS pushes the first item.
-    fn begin(&mut self, mut text: Text, output: Vec<J>, mut calls: Vec<J>, budget: &Budget) -> Result<Step, BuildError> {
+    fn begin(&mut self, text: Text, output: Vec<J>, calls: Vec<J>, budget: &Budget) -> Result<Step, BuildError> {
         if !matches!(js::get(&self.request.body, "input"), Some(J::Arr(_))) { return Err(BuildError::Unsupported("body-input")); }
-        self.reply_filter.text(&mut text, budget)?;
-        for call in &mut calls { self.reply_filter.json(call, budget)?; }
         let mut items = Vec::new();
-        let mut call_items = Vec::with_capacity(calls.len());
         for item in &output {
-            let Some(mut sanitized) = sanitize_continuation(item, budget)? else {
-                if self.stream { call_items.push(None); }
-                continue;
-            };
-            if matches!(js::get(item, "type"), Some(J::Str(kind)) if kind.equals_ascii(b"function_call")) {
-                call_items.push(Some(items.len()));
-            }
+            let Some(mut sanitized) = sanitize_continuation(item, budget)? else { continue };
             if self.options.simplified_tool_use && matches!(js::get(item, "type"), Some(J::Str(kind)) if kind.equals_ascii(b"message")) {
                 js::set_str(&mut sanitized, "content", J::Arr(Vec::new()), budget)?;
             }
-            self.reply_filter.json(&mut sanitized, budget)?;
             items.push(sanitized);
         }
-        self.answer(Round { text, calls, call_items, index: 0, items, codes: Vec::new(), output: None, name: None }, budget)
+        self.answer(Round { text, calls, index: 0, items, codes: Vec::new(), output: None, name: None }, budget)
     }
 
     fn answer(&mut self, mut round: Round, budget: &Budget) -> Result<Step, BuildError> {
         while round.index < round.calls.len() {
-            let call = &mut round.calls[round.index];
+            let call = &round.calls[round.index];
             round.output = Some(s("Tool call failed with no text response", budget)?);
             let arguments = js::get(call, "arguments").unwrap_or(&J::Undefined);
             let parsed = if js::truthy(arguments) {
@@ -183,15 +157,7 @@ impl ResponsesToolLoop {
                     }
                 }
             } else { Some(Value::Object(risunest_ir::OwnedVec::new(budget)?)) };
-            if let Some(mut parsed) = parsed {
-                // A JSON escape can hide a match in the argument string. Only rewrite changed arguments.
-                if self.reply_filter.value(&mut parsed, budget)? {
-                    let safe = json::stringify(&parsed, budget)?.ok_or_else(out_of_order)?;
-                    if let Some(item) = round.call_items[round.index] {
-                        js::set_str(&mut round.items[item], "arguments", J::Str(safe.copy(budget)?), budget)?;
-                    }
-                    js::set_str(call, "arguments", J::Str(safe), budget)?;
-                }
+            if let Some(parsed) = parsed {
                 let name = match js::get(call, "name") { Some(J::Str(name)) => self.options.tool_names.iter().find(|tool| tool.equals(name)), _ => None };
                 match name {
                     Some(name) => {
@@ -253,8 +219,7 @@ impl ResponsesToolLoop {
                     ResponsesOutcome::Fail(text) => Outcome::Fail { text, failure, server_error: None },
                 }));
             };
-            // A stopped request cannot send again, even when an outer round has retries left.
-            if !self.aborted && matches!(result, ResponsesOutcome::Fail(_)) && f64::from(*attempt) <= self.options.request_retries {
+            if matches!(result, ResponsesOutcome::Fail(_)) && f64::from(*attempt) <= self.options.request_retries {
                 *attempt += 1;
                 return self.send(budget);
             }
@@ -369,14 +334,13 @@ impl ToolLoop for ResponsesToolLoop {
             (State::Body { .. }, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Raised(error.copy(budget)?))),
             (State::Reading, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Errored(error.copy(budget)?))),
             (State::Reading, Reply::Chunk(chunk)) => {
-                if self.paced { self.pending.extend(self.session.feed_latest(chunk, budget)?); }
-                else { self.pending.extend(self.session.feed(chunk, budget)?); }
+                let snapshots = self.session.feed(chunk, budget)?;
+                self.pending.extend(snapshots);
                 self.show(false, budget)
             }
             (State::Reading, Reply::Ended) => {
-                let end = if self.paced { self.session.finish_latest(budget)? } else { self.session.finish(budget)? };
-                // A paced consumer already has the current snapshot until another data event arrives.
-                if !self.paced || end.final_event { self.pending.extend(end.snapshots); }
+                let end = self.session.finish(budget)?;
+                self.pending.extend(end.snapshots);
                 self.show(true, budget)
             }
             (State::Showing { ended }, Reply::Ack) => self.show(ended, budget),

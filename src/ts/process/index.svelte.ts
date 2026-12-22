@@ -5,7 +5,7 @@ import { openGenerationRequestPhase } from './generationRequestPhase'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
-import { get, toStore, writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import { type character, type MessageGenerationInfo, type Chat, type Database, type MessagePresetInfo, activatePresetOverride, activateRequestPresetBinding, getEffectivePresetId, resolveConversationPresetBinding, setCurrentChat, type Message } from "../storage/database.svelte";
 import { getEffectivePresetOverride, isLoadedPreset, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { DBState } from '../stores.svelte';
@@ -18,8 +18,7 @@ import { loadLoreBookV3Prompt } from "./lorebook.svelte";
 import { effectiveAuthorNote } from "../authorNotePresets";
 import { findCharacterbyId, getAuthorNoteDefaultText, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand } from "../util";
 import { requestChatData } from "./request/request";
-import { generateAIImage, stableDiff } from "./stableDiff";
-import { captureNativeImageSettings } from './nativeImage'
+import { stableDiff } from "./stableDiff";
 import { createPromptScriptOperationScope, editProcessHasEffects, processScript, processScriptFull, risuChatParser, type PromptScriptOperationScope } from "./scripts";
 import { exampleMessage } from "./exampleMessages";
 import { sayTTS } from "./tts";
@@ -117,10 +116,9 @@ import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
-import type { NativeRerollAttempt } from '../durableReroll'
 import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
-import { nativePrimaryRequestModel, nativeRequestModel, type NativeSendPreset } from './nativeHostCapture'
-import { runNativeOllamaPreview, runNativeOllamaRoute, type FinishNativeEmotion } from './nativeOllamaRoute'
+import { nativeRequestModel, type NativeSendPreset } from './nativeHostCapture'
+import { runNativeOllamaPreview, runNativeOllamaRoute } from './nativeOllamaRoute'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import {
     attachHistoryWindow,
@@ -688,10 +686,6 @@ function hasObservableHistoryTokenizer(): boolean {
 }
 
 export function getSelectedBoundedGenerationFallbackReason(): string | null {
-    return selectedBoundedGenerationFallbackReason(false)
-}
-
-function selectedBoundedGenerationFallbackReason(native: boolean): string | null {
     const owner = DBState.db.characters[get(selectedCharID)]
     const conversation = owner?.chats[owner.chatPage]
     const hypaSettings = owner?.supaMemory
@@ -726,15 +720,6 @@ function selectedBoundedGenerationFallbackReason(native: boolean): string | null
                 owner.alternateGreetings,
                 conversation,
                 getPersonaPrompt(),
-                ...(native ? [
-                    effectiveAuthorNote(DBState.db.authorNotePresets, conversation),
-                    DBState.db.promptPreprocess ? DBState.db.descriptionPrefix : '',
-                    DBState.db.bias,
-                    owner.bias,
-                    owner.depth_prompt?.prompt,
-                    DBState.db.igpPrompt,
-                    hypaSettings?.summarizationPrompt,
-                ] : []),
             ],
             indirections: DBState.db.globalChatVariables,
         })
@@ -753,8 +738,7 @@ function selectedBoundedGenerationFallbackReason(native: boolean): string | null
         lorebooks: ((owner?.globalLore?.length ?? 0) > 0) || (conversation?.localLore?.length ?? 0) > 0 || getModuleLorebooks().length > 0,
         additionalText: !!owner?.additionalText,
         inlayView: !!owner?.inlayViewScreen,
-        // The native suffix has no projection for CBS reads outside the loaded rows.
-        dynamicHistory: parserHistory?.requiresFullHistory !== false || (native && parserHistory.requirements.length > 0),
+        dynamicHistory: parserHistory?.requiresFullHistory !== false,
         explicitHistory: (parserHistory?.absoluteMessageIndices.length ?? 0) > 0,
     })
 }
@@ -809,7 +793,6 @@ type SendChatArgs = {
     preview?:boolean
     previewPrompt?:boolean
     nativeIntent?: 'ordinary'
-    nativeReroll?: NativeRerollAttempt
     /** Only a live Send can carry its target and the reply it just committed into another round. */
     autoContinueTarget?: { messageId: string; data: string; parentTicket?: NativeGenerationTicket }
     followUpIsCurrent?: () => boolean
@@ -817,13 +800,8 @@ type SendChatArgs = {
     historyLimit?:boolean
 }
 
-function sameViewReply(row: Message | undefined, expected: Message | null): boolean {
-    return expected === null ? !row : !!row && row.chatId === expected.chatId && row.data === expected.data && row.role === expected.role
-}
-
 /** Shows a native failure as `throwError` shows it: the error response when it is on, otherwise the alert. */
-async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycle, error: string,
-    generationInfo?: MessageGenerationInfo, expected?: Message | null): Promise<void> {
+async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycle, error: string): Promise<void> {
     if (!lifecycle.isTargetCurrent() || !DBState.db.inlayErrorResponse) {
         alertError(error)
         return
@@ -853,14 +831,7 @@ async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycl
             alertError(error)
             return
         }
-        if (expected !== undefined) {
-            const tail = !controller && session ? session.readLatest(1).messages[0] : chat.message.at(-1)
-            if (!sameViewReply(tail, expected)) {
-                alertError(error)
-                return
-            }
-        }
-        const { suffix, appendMessage } = generationErrorResponseRows(error, character.chaId, generationInfo)
+        const { suffix, appendMessage } = generationErrorResponseRows(error, character.chaId)
         const applied = applyGenerationErrorResponse({
             windowedController: controller,
             session,
@@ -886,65 +857,60 @@ async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycl
     }
 }
 
-function checkPluginModel(db: Database, blockPlugins: boolean) {
-    if (blockPlugins && (db.aiModel?.startsWith('pluginmodel:::') || nativeRequestModel(db, db)?.startsWith('pluginmodel:::'))) {
-        throw new Error('Sending chat with plugin-based model is currently blocked')
-    }
-}
-
-function hasNativeSendProfile(preset: NativeSendPreset, db: Database): boolean {
-    const aiModel = nativePrimaryRequestModel(preset, db)
-    const { customAPIFormat } = preset
+function hasNativeSendProfile(preset: NativeSendPreset, db: Database, continuing: boolean | undefined): boolean {
+    const aiModel = nativeRequestModel(preset, db)
+    const { customAPIFormat, useInstructPrompt } = preset
     const { customModels } = db
     if (aiModel === 'reverse_proxy') {
         return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
             || customAPIFormat === LLMFormat.Anthropic
-            || customAPIFormat === LLMFormat.OpenAIResponseAPI
-            || customAPIFormat === LLMFormat.Mistral
-            || customAPIFormat === LLMFormat.GoogleCloud
-            || customAPIFormat === LLMFormat.Cohere
+            || (!continuing && customAPIFormat === LLMFormat.OpenAIResponseAPI)
+            || (!continuing && customAPIFormat === LLMFormat.Mistral)
+            || (!continuing && customAPIFormat === LLMFormat.GoogleCloud)
+            || (!continuing && customAPIFormat === LLMFormat.Cohere)
     }
-    if (aiModel === 'custom' || aiModel?.startsWith('pluginmodel:::')) return true
-    if (aiModel === 'openrouter') return true
-    if (aiModel === 'nanogpt') return true
+    if (aiModel === 'custom' || aiModel?.startsWith('pluginmodel:::')) return !continuing
+    if (aiModel === 'openrouter') return !continuing && !useInstructPrompt
+    if (aiModel === 'nanogpt') return !continuing
     if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
-        return true
+        return !continuing
     }
     if (aiModel === 'mistral-small-latest' || aiModel === 'mistral-medium-latest' || aiModel === 'mistral-large-2411'
         || aiModel === 'open-mistral-nemo' || aiModel === 'mistral-large-latest') {
-        return true
+        return !continuing
     }
     if (aiModel?.startsWith('deepinfra_')) {
-        return LLMModels.some(model => model.id === aiModel && model.provider === LLMProvider.DeepInfra)
+        return !continuing && LLMModels.some(model => model.id === aiModel && model.provider === LLMProvider.DeepInfra)
     }
-    if (aiModel?.startsWith('horde:::')) return true
-    if (aiModel === 'kobold' || aiModel === 'ooba' || aiModel === 'mancer') return true
-    if (aiModel === 'novellist' || aiModel === 'novellist_damsel') return true
+    if (aiModel?.startsWith('horde:::')) return !continuing
+    if (aiModel === 'kobold' || aiModel === 'ooba' || aiModel === 'mancer') return !continuing
+    if (aiModel === 'novellist' || aiModel === 'novellist_damsel') return !continuing
     if (aiModel === 'novelai' || aiModel === 'novelai_kayra' || aiModel === 'instructgpt35' || aiModel === 'echo_model') {
-        return true
+        return !continuing
     }
     if (aiModel === 'cohere-command-r' || aiModel === 'cohere-command-r-plus' || aiModel === 'cohere-command-r-08-2024'
         || aiModel === 'cohere-command-r-03-2024' || aiModel === 'cohere-command-r-plus-08-2024' || aiModel === 'cohere-command-r-plus-04-2024') {
-        return true
+        return !continuing
     }
-    if (aiModel === 'ollama-cloud') return true
+    if (aiModel === 'ollama-cloud') return !continuing
     if (aiModel?.startsWith('xcustom:::')) {
         const format = customModels?.find(model => model.id === aiModel)?.format
-        return format === LLMFormat.OpenAICompatible || format === LLMFormat.OpenAIResponseAPI
+        return !continuing && (format === LLMFormat.OpenAICompatible || format === LLMFormat.OpenAIResponseAPI
             || format === LLMFormat.Anthropic || format === LLMFormat.GoogleCloud
-            || format === LLMFormat.Mistral || format === LLMFormat.Cohere
+            || format === LLMFormat.Mistral || format === LLMFormat.Cohere)
     }
     return aiModel === 'ollama-hosted'
-        || OpenAIModels.some(model => (model.id === aiModel || `${model.id}-response-api` === aiModel)
+        || (!continuing && OpenAIModels.some(model => (model.id === aiModel || `${model.id}-response-api` === aiModel)
             && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible
             && model.flags.includes(LLMFlags.hasStreaming)
-            && (model.tokenizer === LLMTokenizer.tiktokenCl100kBase || model.tokenizer === LLMTokenizer.tiktokenO200Base))
-        || GoogleModels.some(model => (model.id === aiModel || `${model.id}-vertex` === aiModel)
+            && (model.tokenizer === LLMTokenizer.tiktokenCl100kBase || model.tokenizer === LLMTokenizer.tiktokenO200Base)))
+        || (!continuing && GoogleModels.some(model => (model.id === aiModel
+            || (!model.flags.includes(LLMFlags.hasImageOutput) && `${model.id}-vertex` === aiModel))
             && model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
             && model.tokenizer === LLMTokenizer.GoogleCloud
-            && !model.flags.includes(LLMFlags.hasAudioOutput))
-        || LLMModels.some(model => model.id === aiModel
-            && model.provider === LLMProvider.AWS && model.format === LLMFormat.AWSBedrockClaude)
+            && !model.flags.includes(LLMFlags.hasAudioOutput)))
+        || (!continuing && LLMModels.some(model => model.id === aiModel
+            && model.provider === LLMProvider.AWS && model.format === LLMFormat.AWSBedrockClaude))
         || AnthropicModels.some(model => model.id === aiModel
             && model.provider === LLMProvider.Anthropic
             && (model.format === LLMFormat.Anthropic || model.format === LLMFormat.AnthropicLegacy))
@@ -952,8 +918,7 @@ function hasNativeSendProfile(preset: NativeSendPreset, db: Database): boolean {
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
     if (!isTauri || !getNativeOllamaGeneration()) return 'unavailable'
-    if (arg.continue && (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt)
-        && getHistoryWindowMemoryMode(arg.historyLimit) === 'hypaV3') return 'unavailable'
+    if (arg.continue && getHistoryWindowMemoryMode(arg.historyLimit) === 'hypaV3') return 'unavailable'
     if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
     return 'native'
 }
@@ -965,10 +930,10 @@ export async function getNativeOllamaSendRoute(arg: SendChatArgs, chat: Chat): P
     const db = DBState.db
     const presetId = resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id
     if (!presetId) return 'unavailable'
-    if (peekEffectivePresetId(db) === presetId) return hasNativeSendProfile(db, db) ? 'native' : 'unavailable'
+    if (peekEffectivePresetId(db) === presetId) return hasNativeSendProfile(db, db, arg.continue) ? 'native' : 'unavailable'
     const preset = isLoadedPreset(db, presetId) ? db.botPresets.find(preset => preset.id === presetId)
         : (await getPersistentDataRuntime().store.readPreset(presetId).catch(() => null))?.value
-    return preset && hasNativeSendProfile(preset, db) ? 'native' : 'unavailable'
+    return preset && hasNativeSendProfile(preset, db, arg.continue) ? 'native' : 'unavailable'
 }
 
 export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
@@ -982,8 +947,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     }
     const initialCharacter = DBState.db.characters[get(selectedCharID)]
     const initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
-    const { nativeReroll } = arg
-    if (nativeReroll && (nativeReroll.page?.departure.aborted || initialConversation?.rerollRecovery?.attemptId !== nativeReroll.attemptId)) return false
     const characterId = initialCharacter?.chaId
     const conversationId = initialConversation?.id
     const navigationGeneration = getPersistentNavigationGeneration()
@@ -1066,80 +1029,11 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     }
     const nativeRoute = getNativeSendRoute(arg)
     let documentCurrent = true
-    let imageController: AbortController | undefined
-    const documentHidden = () => { documentCurrent = false; imageController?.abort() }
-    const trackDocument = nativeRoute === 'native' && typeof window !== 'undefined'
+    const documentHidden = () => { documentCurrent = false }
+    const trackDocument = nativeRoute === 'native' && !arg.followUpIsCurrent && typeof window !== 'undefined'
     const canFollowUp = arg.followUpIsCurrent
         ?? (() => documentCurrent && reservation.isCurrent() && isTargetCurrent())
     let nativeRouteSelected = false
-    let pendingEmotion: FinishNativeEmotion | undefined
-    let imageView = false
-    const captureImageView = (db: Database) => {
-        const { image, newGenData } = initialCharacter
-        const { prompt, negative, instructions } = newGenData ?? {}
-        const bans = Array.isArray(db.banCharacterset) ? [...db.banCharacterset] : []
-        let matches = captureNativeImageSettings(db)
-        return {
-            image, prompt, negative, instructions, bans, imagePreset: peekEffectivePresetId(db),
-            sameImageSettings: (current: Database) => matches(current),
-            onAccountRestored: () => { matches = captureNativeImageSettings(DBState.db) },
-        }
-    }
-    let imageSettings: ReturnType<typeof captureImageView> | undefined
-    const finishEmotion = async (run: boolean, expected?: Message | null) => {
-        const finish = pendingEmotion
-        pendingEmotion = undefined
-        if (!finish) return
-        if (!imageView) {
-            const error = await finish(run && documentCurrent)
-            if (typeof error === 'string') await showNativeGenerationError(lifecycle, error, undefined, expected)
-            return
-        }
-        const target = lifecycle.generationTarget
-        if (!run || !expected || !target || !canFollowUp() || !imageSettings) {
-            await finish(false)
-            return
-        }
-        const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
-        const current = () => {
-            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
-            const db = DBState.db
-            const character = db.characters[get(selectedCharID)]
-            const chat = character?.chats[character.chatPage]
-            const rules = db.banCharacterset ?? []
-            return character?.viewScreen === 'imggen' && !character.inlayViewScreen && character.image === image
-                && sameImageSettings(db) && peekEffectivePresetId(db) === imagePreset
-                && character.newGenData?.prompt === prompt && character.newGenData?.negative === negative
-                && character.newGenData?.instructions === instructions
-                && rules.length === bans.length && bans.every((value, i) => value === rules[i])
-                && !!chat && (isMetadataOnlySelectedConversation(chat) || sameViewReply(chat.message.at(-1), expected))
-        }
-        const controller = new AbortController()
-        const joined = joinGenerationSignal(generationSignal?.signal, controller.signal)
-        // The auxiliary request can retry. Revoke it on a live settings or target change as well as Stop.
-        const unwatch = toStore(current).subscribe(valid => { if (!valid) controller.abort() })
-        const ownsReply = async () => {
-            if (joined.signal?.aborted || !current()) return false
-            const output = await getPersistentDataRuntime().store.readConversationWindow({ ...target, limit: 1 })
-            return !joined.signal?.aborted && current() && sameViewReply(output?.value.messages[0], expected)
-        }
-        try {
-            const result = await finish(current(), joined.signal)
-            if (result === undefined || !await ownsReply() || !current()) return
-            if (typeof result === 'string') alertError(result)
-            else {
-                imageController = controller
-                await generateAIImage(result.prompt, { chaId: target.characterId, image }, result.negative, '', undefined, joined.signal,
-                    { ownsReply, onAccountRestored })
-            }
-        } catch (error) {
-            if (!controller.signal.aborted) throw error
-        } finally {
-            unwatch()
-            joined.release()
-            imageController = undefined
-        }
-    }
     diagnostics.phase('send-admitted', 'enter')
     diagnostics.admission(nativeRoute === 'native-send-mode'
         ? { ...lifecycle.admission, fallback: nativeRoute }
@@ -1150,8 +1044,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     let generationReturned = false
     const background = reservation.background
     let generationSignal: ReturnType<typeof joinGenerationSignal> | undefined
-    let fallbackSignal: ReturnType<typeof joinGenerationSignal> | undefined
-    let stopReroll: (() => void) | undefined
     const isCompletionCurrent = () => nativeRouteSelected ? isAuthorityCurrent() : lifecycle.isTargetCurrent()
     try {
         if (trackDocument) window.addEventListener('pagehide', documentHidden, { once: true })
@@ -1164,24 +1056,17 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             if (!current() || !await activateNativeRoutePreset(lifecycle.generationTarget, current) || !current()) return false
             const db = DBState.db
             const presetId = peekEffectivePresetId(db)
-            const blockPlugins = reservation.origin === 'plugin-v3'
-            checkPluginModel(db, blockPlugins)
-            preparedPreset = () => {
-                if (!current() || DBState.db !== db || peekEffectivePresetId(db) !== presetId) return false
-                checkPluginModel(db, blockPlugins)
-                return true
-            }
+            preparedPreset = () => current() && DBState.db === db && peekEffectivePresetId(db) === presetId
             // Check the preset on entry to the paused queue. Later edits cannot revoke an executing owner.
             let entering = true
             const isPreparationTargetCurrent = () => {
-                if (nativeReroll?.page?.departure.aborted) return false
                 if (!entering) return arg.preview || arg.previewPrompt ? current() : isTargetCurrent()
                 entering = false
                 return preparedPreset()
             }
             if (typeof presetId !== 'string') {
                 diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
-            } else if ((arg.preview || arg.previewPrompt) && hasNativeSendProfile(DBState.db, DBState.db)) {
+            } else if ((arg.preview || arg.previewPrompt) && hasNativeSendProfile(DBState.db, DBState.db, arg.continue)) {
                 const preview = await runNativeOllamaPreview({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
@@ -1195,7 +1080,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
                     return lifecycle.isTargetCurrent() && !('stopped' in preview)
                 }
-            } else if (hasNativeSendProfile(DBState.db, DBState.db)) {
+            } else if (hasNativeSendProfile(DBState.db, DBState.db, arg.continue)) {
                 nativeRouteSelected = true
                 enteredGeneration = true
                 const restoreStarted = noteGenerationStarted(lifecycle.generationTarget)
@@ -1203,11 +1088,10 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 generationSignal = joinGenerationSignal(arg.signal, background?.signal)
                 if (background) lifecycle.onProgress = completed => background.progress(completed)
                 const outputTarget = lifecycle.generationTarget
-                let continuedIndex: number | undefined
                 const stillOwnsOutput = async (messageId: string, expectedText?: string) => {
-                    const output = await runtime.store.readConversationWindow(continuedIndex === undefined
-                        ? { ...outputTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1 }
-                        : { ...outputTarget, startIndex: continuedIndex, limit: 1 }).catch(() => null)
+                    const output = await runtime.store.readConversationWindow({
+                        ...outputTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
+                    }).catch(() => null)
                     return output?.value.messages.some(row => row.chatId === messageId
                         && (expectedText === undefined || row.data === expectedText))
                 }
@@ -1215,9 +1099,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 // after the listeners, and a reroll shows a speech failure without failing the send. Like TS, it reads Auto
                 // Speech when it speaks, speaks only while the send's chat is selected, and a stream only while its row
                 // outlasts the listeners.
-                const canPresent = () => !nativeReroll?.page?.departure.aborted && isAuthorityCurrent()
                 const speak = async (speech: NativeGenerationStatus['speech'], streamed: boolean, messageId?: string,
-                    signal = generationSignal?.signal, current = canPresent) => {
+                    signal = generationSignal?.signal, current = isAuthorityCurrent) => {
                     const skipSpeech = () => !DBState.db.ttsAutoSpeech || signal?.aborted || !current() || !isChatCurrent()
                     for (const item of speech ?? []) {
                         if (item.streamed !== streamed) continue
@@ -1230,12 +1113,12 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             await sayTTS(DBState.db.characters.find(value => value.chaId === outputTarget.characterId) ?? initialCharacter, item.text)
                         } catch (error) {
                             if (!lifecycle.reroll) throw error
-                            if (current()) alertError(error)
+                            alertError(error)
                         }
                     }
                 }
                 const presentOutput = async (messageId: string | undefined, speech: NativeGenerationStatus['speech'], chatOutputSampled: boolean,
-                    signal = generationSignal?.signal, current = canPresent) => {
+                    signal = generationSignal?.signal, current = isAuthorityCurrent) => {
                     await speak(speech, false, undefined, signal, current)
                     if (chatOutputSampled && messageId && pluginV2.chatOutput.size > 0 && !signal?.aborted && current()) {
                         const { characterId, conversationId } = outputTarget
@@ -1246,9 +1129,9 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         })
                         if (adopted && !signal?.aborted && current()) {
                             const chat = adopted.value
-                            const messageIndex = continuedIndex ?? chat.message.findIndex(row => row.chatId === messageId)
+                            const messageIndex = chat.message.findIndex(row => row.chatId === messageId)
                             const character = DBState.db.characters.find(value => value.chaId === characterId) ?? initialCharacter
-                            if (messageIndex >= 0 && chat.message[messageIndex]?.chatId === messageId) {
+                            if (messageIndex >= 0) {
                                 await runChatOutputListeners(
                                     character, chat, messageIndex, signal, diagnostics, current,
                                 )
@@ -1258,11 +1141,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     }
                     await speak(speech, true, messageId, signal, current)
                 }
-                const requestModel = nativePrimaryRequestModel(DBState.db, DBState.db)
+                const requestModel = nativeRequestModel(DBState.db, DBState.db)
                 const cloudFormat = DBState.db.ollamaRequestFormat
-                if (initialCharacter.viewScreen === 'imggen' && !initialCharacter.inlayViewScreen) {
-                    imageSettings = captureImageView(DBState.db)
-                }
                 const result = await runNativeOllamaRoute({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue
@@ -1272,19 +1152,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     continuedMessageId: arg.autoContinueTarget?.messageId,
                     historyWindow: arg.historyLimit === true && deviceSettings.generationHistoryLimitEnabled
                         ? { multiplier: deviceSettings.generationHistoryLimitMultiplier } : undefined,
-                    captureSummaryAwareTotal: revision => {
-                        if (lifecycle.reroll || arg.followUpIsCurrent || !DBState.db.hypaV3
-                            || !DBState.db.hypaV3Presets?.[DBState.db.hypaV3PresetId]
-                            || peekEffectivePresetId(DBState.db) !== presetId) return
-                        const authority = runtime.captureSelectedConversationAuthority()
-                        if (!authority || authority.characterId !== outputTarget.characterId
-                            || authority.conversationId !== outputTarget.conversationId
-                            || authority.storeRevision !== revision
-                            || authority.sessionVersion !== authority.persistedSessionVersion) return
-                        if (selectedBoundedGenerationFallbackReason(true) === null) return authority.totalMessages
-                    },
                     signal: generationSignal.signal, isPreparationTargetCurrent,
-                    ...(blockPlugins && { blockPlugins }),
                     residentNullishIndices: () => {
                         const needsHistoryId = (message: unknown) => isStoredMessageRow(message) && message.chatId == null
                         if (isMetadataOnlySelectedConversation(initialConversation)) {
@@ -1299,44 +1167,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         return indices
                     },
                     onProgress: lifecycle.onProgress,
-                    rerollDeparture: nativeReroll?.page?.departure,
-                    onRerollOwner: ticket => {
-                        if (!nativeReroll) return
-                        if (!ticket) {
-                            nativeReroll.finish = undefined
-                            return
-                        }
-                        if (stopReroll) return
-                        const signal = generationSignal?.signal
-                        const page = nativeReroll.page
-                        const live = (): boolean | 'detached' => {
-                            if (signal?.aborted || page?.aborted) return false
-                            if (page?.hidden ?? !documentCurrent) return 'detached'
-                            return nativeReroll.isCurrent() && reservation.isCurrent() && getPersistentDataRuntime() === runtime
-                                && isAuthorityCurrent() && isChatCurrent()
-                        }
-                        const settle = async (action: 'commit' | 'release') => {
-                            for (;;) {
-                                if (live() === 'detached') {
-                                    if (!page?.suspended) throw new PersistentMutationFencedError()
-                                    await page.suspended
-                                    continue
-                                }
-                                const outcome = await runtime.finishNativeReroll({ ticket, action }, authorityEpoch, live)
-                                // Pending means the page left during the flush, before any command was sent.
-                                if (outcome.kind !== 'pending') return outcome
-                            }
-                        }
-                        let result: ReturnType<typeof runtime.finishNativeReroll> | undefined
-                        const finish: NonNullable<NativeRerollAttempt['finish']> = action => result ??= settle(action)
-                        nativeReroll.finish = finish
-                        // A listener can outlive Stop. Release the pending reply before the page can go away.
-                        stopReroll = () => {
-                            if (nativeReroll.finish === finish) void finish('release').catch(() => {})
-                        }
-                        if (signal?.aborted) stopReroll()
-                        else signal?.addEventListener('abort', stopReroll, { once: true })
-                    },
                     onPrepared: lifecycle.reroll ? undefined : (ticket, status) => {
                         if (arg.continue) {
                             if (status.dispatch !== 'none') {
@@ -1356,17 +1186,15 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         && cloudFormat !== LLMFormat.OpenAICompatible && cloudFormat !== LLMFormat.OpenAIResponseAPI
                         && cloudFormat !== LLMFormat.Anthropic),
                     hanuraiMemory: DBState.db.hanuraiEnable,
-                    onIgpPrimary: async (messageId, speech, sampled, hostSignal, ownsOutput, index) => {
-                        continuedIndex = index
+                    onIgpPrimary: async (messageId, speech, sampled, hostSignal, ownsOutput) => {
                         const joined = joinGenerationSignal(generationSignal?.signal, hostSignal)
-                        const current = () => canPresent() && ownsOutput()
+                        const current = () => isAuthorityCurrent() && ownsOutput()
                         try {
                             await presentOutput(messageId, speech, sampled, joined.signal, current)
                             if (!joined.signal?.aborted && current()) lifecycle.responseCompleted = true
                         } finally { joined.release() }
                     },
                     speakBufferedOutput: speech => speak(speech, false),
-                    onEmotionPending: (finish, image) => { pendingEmotion = finish; imageView = image },
                 })
                 if ('refused' in result) {
                     // The refusal came before any native effect, so this send takes the TS route as if it never tried.
@@ -1388,7 +1216,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     lifecycle.responseCompleted = result.completed
                     if ('error' in result) {
                         lifecycle.diagnosticOutcome = 'failed'
-                        if (result.errorResponse) await showNativeGenerationError(lifecycle, result.error, result.generationInfo)
+                        if (result.errorResponse) await showNativeGenerationError(lifecycle, result.error)
                         else alertError(result.error)
                         return false
                     }
@@ -1397,7 +1225,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     if (result.completed) {
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
                         noteGenerationMessage(lifecycle.generationTarget, result.messageId)
-                        continuedIndex = result.continuedIndex
                         await presentOutput(result.messageId, result.speech, result.chatOutputSampled)
                         lifecycle.onProgress?.(3)
                         const followUp = result.followUp
@@ -1410,14 +1237,12 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             || (autoContinueChat && followUp.unfinished))) {
                             lifecycle.responseCompleted = false
                             if (!result.messageId) return false
-                            if (pendingEmotion) await finishEmotion(false)
                             lifecycle.responseCompleted = await sendChat({
                                 chatAdditonalTokens: arg.chatAdditonalTokens,
                                 continue: true,
                                 usedContinueTokens: followUp.usedContinueTokens,
                                 signal: generationSignal.signal,
                                 nativeIntent: 'ordinary',
-                                nativeReroll,
                                 followUpIsCurrent: canFollowUp,
                                 historyLimit: arg.historyLimit,
                                 autoContinueTarget: {
@@ -1429,7 +1254,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         }
                         if (result.resendChat) {
                             lifecycle.responseCompleted = false
-                            if (pendingEmotion) await finishEmotion(false)
                             const lostOutput = result.ownsEmptyChoices
                                 ? !await result.ownsEmptyChoices()
                                 : !result.messageId || !await stillOwnsOutput(result.messageId, result.message)
@@ -1437,38 +1261,10 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             lifecycle.responseCompleted = await sendChat({
                                 signal: generationSignal.signal,
                                 nativeIntent: 'ordinary',
-                                nativeReroll,
                                 followUpIsCurrent: canFollowUp,
                                 historyLimit: arg.historyLimit,
                             }, reservation)
                             return lifecycle.responseCompleted
-                        }
-                        if (pendingEmotion && nativeReroll?.page?.departure.aborted) await finishEmotion(false)
-                        if (pendingEmotion) {
-                            // A listener or deferred receive can replace the adopted row before the view starts.
-                            const expected = result.viewRow
-                            const ownsReply = async () => {
-                                if (expected === undefined) return false
-                                if (result.ownsEmptyChoices) return result.ownsEmptyChoices()
-                                if (expected?.chatId == null) return false
-                                const output = await runtime.store.readConversationWindow({
-                                    ...outputTarget, limit: 1,
-                                    ...(!imageView && continuedIndex === undefined
-                                        && { anchorMessageId: expected.chatId, before: 0, after: 0 }),
-                                })
-                                return !!output && (continuedIndex === undefined || output.value.startIndex === continuedIndex)
-                                    && sameViewReply(output.value.messages[0], expected)
-                            }
-                            if (!await ownsReply()) {
-                                lifecycle.diagnosticOutcome = 'stale'
-                                lifecycle.responseCompleted = false
-                                return false
-                            }
-                            await finishEmotion(true, expected)
-                        }
-                        if (nativeReroll && !nativeReroll.finish) {
-                            lifecycle.responseCompleted = false
-                            return false
                         }
                         if (!lifecycle.reroll) await notifyGenerationCompletion(result.message)
                     }
@@ -1476,14 +1272,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 }
             }
         }
-        if (nativeReroll?.finish) {
-            // A refused or disabled native child leaves its parent pending until the TS route takes over.
-            const outcome = await nativeReroll.finish('release')
-            if (outcome.kind !== 'released') return false
-            nativeReroll.finish = undefined
-            if (arg.signal?.aborted || !isTargetCurrent()) return false
-        }
-        if (nativeReroll?.page?.departure.aborted || (reservation.origin === 'plugin-v3' && !isTargetCurrent())) return false
         lifecycle.enterDiagnosticPhase('history-materialization')
         const initialTarget = captureSelectedConversationTarget()
         const mayUseBoundedHistory = (DBState.db.hypaV3 || getHistoryWindowMemoryMode(arg.historyLimit) !== null)
@@ -1497,19 +1285,15 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     initialTarget,
                 )
             } catch (error) {
-                if (error instanceof SelectedConversationPromotionStaleError && reservation.origin !== 'plugin-v3') {
-                    lifecycle.diagnosticOutcome = 'stale'
-                    return false
-                }
+                if (error instanceof SelectedConversationPromotionStaleError) { lifecycle.diagnosticOutcome = 'stale'; return false }
                 throw error
             }
         }
-        if (nativeReroll?.page?.departure.aborted || !lifecycle.isTargetCurrent()) return false
+        if (!lifecycle.isTargetCurrent()) return false
         enteredGeneration = true
         if (!arg.preview && !arg.previewPrompt) noteGenerationStarted(lifecycle.generationTarget)
         if (lifecycle.generationTarget) lifecycle.releaseGeneration = releaseGeneration = registerGeneratingConversation(lifecycle.generationTarget)
-        fallbackSignal = joinGenerationSignal(arg.signal, nativeReroll?.page?.departure)
-        generationSignal = joinGenerationSignal(fallbackSignal.signal, background?.signal)
+        generationSignal = joinGenerationSignal(arg.signal, background?.signal)
         if (background) lifecycle.onProgress = completed => background.progress(completed)
         const result = await sendChatInternal(
           { ...arg, signal: generationSignal.signal },
@@ -1522,10 +1306,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         lifecycle.diagnosticOutcome ??= result ? 'ok' : 'failed'
         return lifecycle.isTargetCurrent() && result
     } catch (error) {
-        if (reservation.origin === 'plugin-v3' && error instanceof SelectedConversationPromotionStaleError) {
-            lifecycle.diagnosticOutcome = 'stale'
-            throw error
-        }
         lifecycle.diagnosticReason ??= error instanceof PersistentMutationFencedError ? 'fenced' : 'error'
         if (nativeRouteSelected) generationReturned = true
         if (generationSignal?.signal?.aborted || arg.signal?.aborted) {
@@ -1542,14 +1322,10 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         if (lifecycle.reroll && lifecycle.responseCompleted && !arg.signal?.aborted) {
             alertError(error)
-            // A failed IGP can leave its already presented primary to the TS wrapper.
-            if (nativeReroll?.finish) lifecycle.responseCompleted = false
-            return lifecycle.responseCompleted
+            return true
         }
         throw error
     } finally {
-        if (stopReroll) generationSignal?.signal?.removeEventListener('abort', stopReroll)
-        if (pendingEmotion) await finishEmotion(false)
         if (trackDocument) window.removeEventListener('pagehide', documentHidden)
         let settledSavePath: GenerationSavePath = 'unknown'
         try {
@@ -1580,7 +1356,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             await conversationResources.preparation?.release()
             conversationResources.completeLease?.release()
             generationSignal?.release()
-            fallbackSignal?.release()
             background?.settle(generationReturned && lifecycle.responseCompleted && !generationSignal?.signal?.aborted)
             if (background?.takeExpiry() && !arg.signal?.aborted) {
                 alertNormal(language.generationInterruptedInBackground)
@@ -1756,9 +1531,6 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         || hasMismatchedActiveConversationSession()
     ) return false
 
-    const blockPlugins = reservation.origin === 'plugin-v3'
-    if (!preparedPreset) checkPluginModel(DBState.db, blockPlugins)
-
     const target = captureSelectedConversationTarget()
     if (target) {
         const ownerIndex = get(selectedCharID)
@@ -1890,10 +1662,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                     target,
                 )
             } catch (error) {
-                if (error instanceof SelectedConversationPromotionStaleError && reservation.origin !== 'plugin-v3') {
-                    lifecycle.diagnosticOutcome = 'stale'
-                    return false
-                }
+                if (error instanceof SelectedConversationPromotionStaleError) { lifecycle.diagnosticOutcome = 'stale'; return false }
                 throw error
             }
         }
@@ -2654,7 +2423,6 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
             chatRole: msg.role,
         }, {
             promptOperationScope: promptScriptOperationScope ?? undefined,
-            promptInjectIndex: historyWindow ? undefined : entry.absoluteIndex,
             regexGeneration: abortSignal,
             regexScope: reservation.regexScope,
         })).data
@@ -3512,7 +3280,6 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
     lifecycle.enterDiagnosticPhase('awaiting-provider')
     try {
         req = await requestChatData({
-            blockPlugins,
             formated: formated,
             biasString: biases,
             currentChar: currentChar,

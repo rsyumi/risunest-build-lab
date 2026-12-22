@@ -179,10 +179,6 @@ export function stableDiffModule(overrides: Overrides<typeof import('../stableDi
     return { ...module, ...overrides }
 }
 
-export function nativeImageModule() {
-    return { captureNativeImageSettings: () => () => true } satisfies Partial<typeof import('../nativeImage')>
-}
-
 export function supaMemoryModule(overrides: Overrides<typeof import('../memory/supaMemory')> = {}) {
     const module = { supaMemory: vi.fn() } satisfies Partial<typeof import('../memory/supaMemory')>
     return { ...module, ...overrides }

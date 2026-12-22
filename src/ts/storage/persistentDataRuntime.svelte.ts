@@ -1,5 +1,6 @@
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import { generatingConversations } from './generatingConversationRegistry'
+import type { LwwStageReceive, LwwApplyResult } from './persistentDataStore'
 import type { NativeGenerationPort } from './nativeGenerationPort'
 import { flushPersistentIdentityEdits, derivePersistentIdentityMirrors } from './persistentIdentityHooks'
 import { applyReceivedDisplaySettings } from '../gui/receivedDisplaySettings'
@@ -70,7 +71,6 @@ import {
     type PersistentDestructiveReplacementFence,
     type PersistentDataRuntime,
     type PersistentDataRuntimeStateAdapter,
-    type PersistentReceiveConflict,
 } from './persistentDataRuntime'
 import type { OfficialRevisionPublisher } from './saveCoordinator'
 import type { PersistentPresetMutation } from './saveCoordinator'
@@ -101,9 +101,6 @@ export type {
     PersistentDestructiveReplacementFence,
     PersistentDataRuntime,
     PersistentDataRuntimeStateAdapter,
-    PersistentReceiveConflict,
-    PersistentReceiveConflictRequest,
-    PersistentReceiveConflictOutcome,
 } from './persistentDataRuntime'
 export { createPersistentDataRuntime } from './persistentDataRuntime'
 
@@ -433,7 +430,6 @@ export function createProductionStateAdapter(options: {
         onPluginStorageChanged(owner) {
             notifyPluginStorageOwnerChanged(owner)
         },
-        onPluginStorageAuthorityChanged: notifyPluginStorageAuthorityReplacement,
         onPluginDeviceStorageChanged(owner) {
             invalidatePluginDeviceKeyspaces(owner)
         },
@@ -484,12 +480,10 @@ const productionConfiguration: ProductionRuntimeConfiguration = {
 }
 let productionRuntime: PersistentDataRuntime | null = null
 const workingSetRefreshRevision = writable<DataRevision | null>(null)
-const receiveConflict = writable<PersistentReceiveConflict | null>(null)
 const destructiveReplacementActive = writable(false)
 const localSaveFailure = writable<unknown | null>(null)
 export const persistentLocalSaveFailure = readonly(localSaveFailure)
 export const persistentWorkingSetRefreshRevision = readonly(workingSetRefreshRevision)
-export const persistentReceiveConflict = readonly(receiveConflict)
 export const persistentWorkingSetInputBlocked = derived(
     [destructiveReplacementActive, workingSetRefreshRevision],
     ([active, revision]) => active || revision !== null,
@@ -517,11 +511,10 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
             getNativeGenerationPort: () => productionConfiguration.nativeGeneration ?? null,
             onNativeGenerationSettled: (event) => announceNativeGenerationSettlement(productionRuntime!, event,
                 (error) => productionConfiguration.onBackgroundError?.(error)),
-            startNativeLiveReply: (status, read, onEmotions) =>
-                startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read, onEmotions),
+            startNativeLiveReply: (status, read) =>
+                startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read),
             onLocalSaveFailure: (error) => localSaveFailure.set(error),
             onWorkingSetRefreshRequired: (revision) => workingSetRefreshRevision.set(revision),
-            onReceiveConflictChanged: (conflict) => receiveConflict.set(conflict),
             onDestructiveReplacementFenceChanged: (active) => destructiveReplacementActive.set(active),
             prepareDatabase: prepareDatabaseForPersistence,
             prepareRoot: (root) => preparePersistentRootForWorkingSet(root),
@@ -545,8 +538,6 @@ export const initializeActiveWorkingSet = (database: Database): Promise<void> =>
     getPersistentDataRuntime().initializeActiveWorkingSet(database)
 export const refreshActiveWorkingSetFromStore = (revision: DataRevision): Promise<CommittedApplyOutcome> =>
     getPersistentDataRuntime().refreshActiveWorkingSetFromStore(revision)
-export const resolveStoredReceiveConflict: PersistentDataRuntime['resolveStoredReceiveConflict'] = (request) =>
-    getPersistentDataRuntime().resolveStoredReceiveConflict(request)
 export const retryCommittedWorkingSetRefresh = async (): Promise<CommittedApplyOutcome | null> => {
     const runtime = getPersistentDataRuntime()
     return retryCommittedWorkingSetRefreshWithContinuation(
@@ -884,8 +875,8 @@ export const hasPendingOfficialPublication = (): boolean =>
 
 export const getPersistentRevision = (): DataRevision => getPersistentDataRuntime().revision
 export const adoptObservedRevision = (revision: DataRevision) => getPersistentDataRuntime().adoptObservedRevision(revision)
-export const applyPersistentLwwReceive: PersistentDataRuntime['applyLwwReceive'] = (request, signal) => getPersistentDataRuntime().applyLwwReceive(request, signal)
-export const applyPersistentStoredLwwReceive: PersistentDataRuntime['applyStoredLwwReceive'] = (request, apply, signal) => getPersistentDataRuntime().applyStoredLwwReceive(request, apply, signal)
+export const applyPersistentLwwReceive = (request: LwwStageReceive): Promise<LwwApplyResult> => getPersistentDataRuntime().applyLwwReceive(request)
+export const applyPersistentStoredLwwReceive: PersistentDataRuntime['applyStoredLwwReceive'] = (request, apply) => getPersistentDataRuntime().applyStoredLwwReceive(request, apply)
 export const commitPersistentUnitIntent: PersistentDataRuntime['commitPersistentUnitIntent'] = (reason, mutations, conversations, wholeMessages, projectionObserver, check) =>
     getPersistentDataRuntime().commitPersistentUnitIntent(reason, mutations, conversations, wholeMessages, projectionObserver, check)
 export const commitPreparedUnitIntent: PersistentDataRuntime['commitPreparedUnitIntent'] = (reason, prepare, applyToLive, lifecycle) =>

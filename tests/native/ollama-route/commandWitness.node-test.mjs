@@ -200,20 +200,6 @@ test('reserve records the ordinary intent and history multiplier without retaini
     assert.equal(JSON.stringify(events).includes('unobserved payload'), false)
 })
 
-test('only product reroll settlement is observed, without the document or unit keys', async () => {
-    const ticket = { epoch: '9007199254740993', sequence: '42' }
-    const request = { ticket, action: 'commit', document: 'synthetic-page' }
-    const reply = { kind: 'projected', revision: 8, affectedUnitKeys: ['synthetic-key'] }
-    const { witness } = boundary(async () => reply)
-    witness.begin()
-    assert.throws(() => witness.inspect('native_generation_finish_reroll', { request }), /inspection-command-refused/)
-    assert.equal(await witness.invoke('native_generation_finish_reroll', { request }), reply)
-    const { events } = witness.end()
-    assert.deepEqual(events.map(event => [event.command, event.state, event.rerollRequest, event.result]), [
-        ['native_generation_finish_reroll', 'resolved', { ticket, action: 'commit' }, { kind: 'projected', revision: 8 }],
-    ])
-})
-
 test('the native input stage records its text, window and reply apart from the generation events', async () => {
     const reply = { kind: 'committed', revision: 4, affectedUnitKeys: ['synthetic-unit'], emotions: [] }
     const { witness } = boundary(async command => {

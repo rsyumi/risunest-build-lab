@@ -3,10 +3,10 @@
 //! Also the other prepared items of `sendChatInternal` that are not chat history: the main and jailbreak prompts, the
 //! description, the persona prompt, the inlay instructions and the biases, and the inputs the machine declines.
 
-use crate::machine::{invalid, js, message, unsupported, Ctx, Prompt};
+use crate::machine::{js, message, unsupported, Ctx, Prompt};
 use risunest_ir::chat::Role;
-use risunest_ir::stage::{Effect, MessageEdit, StageError, Step};
-use risunest_ir::{Budget, OwnedVec, Text, TextBuilder, Value};
+use risunest_ir::stage::StageError;
+use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
 use risunest_records::modules::{ModuleSources, SelectedModules, select_conversation_modules_with_integration};
@@ -19,11 +19,17 @@ pub(crate) fn admit_records(db: &Settings<'_>, character: Character<'_>, convers
     modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
     // `sendChat` prepares a group chat through its members.
     if character.is_group(budget)? { return Err(unsupported("groupChat")); }
+    // The prompt text variant stores the prompt text on the response and runs the Lua `editRequest` listeners a second time.
+    if db.truthy("promptInfoInsideChat", budget)? && db.truthy("promptTextInfoInsideChat", budget)? {
+        return Err(unsupported("promptInfoInsideChat"));
+    }
     let module_lua = match modules {
         Some(modules) => !admit_selected_modules(modules, budget)?.lua.as_slice().is_empty(),
         None if modules_active(db, character, conversation, budget)? => return Err(unsupported("modules")),
         None => false,
     };
+    // `additionalInformations` searches the text with embeddings.
+    if character.truthy("additionalText", budget)? { return Err(unsupported("additionalText")); }
     Ok(module_lua)
 }
 
@@ -36,15 +42,12 @@ fn modules_active(db: &Settings<'_>, character: Character<'_>, conversation: Con
 pub struct SelectedModuleTriggers {
     pub lua: OwnedVec<(Text, bool)>,
     pub declarative_start: bool,
-    pub declarative_request: bool,
-    pub declarative_output: bool,
     pub manual_targets: OwnedVec<Text>,
 }
 
 pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Result<SelectedModuleTriggers, StageError> {
     let mut classified = SelectedModuleTriggers {
-        lua: OwnedVec::new(budget)?, declarative_start: false, declarative_request: false, declarative_output: false,
-        manual_targets: OwnedVec::new(budget)?,
+        lua: OwnedVec::new(budget)?, declarative_start: false, manual_targets: OwnedVec::new(budget)?,
     };
     for module in modules.records() {
         budget.work(1)?;
@@ -71,29 +74,20 @@ pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget)
                         continue;
                     }
                 }
-                let phase = trigger.get(b"type", budget)?;
-                if is_text(phase, "start") {
-                    classified.declarative_start = true;
-                } else if is_text(phase, "request") {
-                    classified.declarative_request |= !effects.is_empty();
-                } else if is_text(phase, "output") {
-                    classified.declarative_output = true;
-                } else if !is_text(phase, "input") {
+                if !is_text(trigger.get(b"type", budget)?, "start") {
                     return Err(unsupported("modules"));
                 }
-                // Input already ran at submission, but a named call can still reach its effects.
+                classified.declarative_start = true;
                 for effect in effects {
                     budget.work(1)?;
                     let Some(Value::Text(kind)) = effect.get(b"type", budget)? else {
                         return Err(unsupported("modules"));
                     };
-                    // Each phase's runner admits the declarative operations. Embedded script effects would bypass
+                    // The usual start runner admits the declarative operations. Embedded script effects would bypass
                     // the standalone Lua contribution's screens or run in phases the owner does not serve.
                     if kind.equals_ascii(b"triggerlua") || kind.equals_ascii(b"triggercode") {
                         return Err(unsupported("modules"));
                     }
-                    // Request mode skips both forms of manual invocation.
-                    if is_text(phase, "request") { continue; }
                     let target = if kind.equals_ascii(b"runtrigger") { b"value".as_slice() }
                         else if kind.equals_ascii(b"v2RunTrigger") { b"target".as_slice() }
                         else { continue };
@@ -331,106 +325,8 @@ pub(crate) fn author_note(ctx: &mut Ctx, prompt: &mut Prompt, db: &Settings<'_>,
     Ok(())
 }
 
-/// `additionalInformations` reads the first four rows of the active chat, before filtering disabled or `allBefore` rows.
-fn additional_query(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>, history_start: usize,
-    effects: &[Effect], budget: &Budget) -> Result<Text, StageError> {
-    let rows = conversation.get("message", budget)?.and_then(Value::array).unwrap_or_default();
-    let user = match persona::bound(db.root(), conversation, budget)? {
-        Some(bound) => js::stored_units(bound.get("name", budget)?, budget)?,
-        None => match db.get("username", budget)? {
-            None | Some(Value::Null) => js::s("User"),
-            name => js::stored_units(name, budget)?,
-        },
-    };
-    let name = js::stored_units(character.get("name", budget)?, budget)?;
-    // The current-chat parser has already rewritten data in the loaded rows. These edits use absolute indices.
-    let mut parsed = [None; 4];
-    for effect in effects {
-        budget.work(1)?;
-        if let Effect::Message(MessageEdit::SetData { index, data }) = effect {
-            if let Some(local) = risunest_records::edits::window_index(*index, history_start, parsed.len()) {
-                parsed[local] = Some(data);
-            }
-        }
-    }
-    let mut query = TextBuilder::new(budget)?;
-    for (index, row) in rows.iter().take(parsed.len()).enumerate() {
-        if index != 0 { query.character('\n')?; query.character('\n')?; }
-        let saying = js::stored_units(row.get(b"saying", budget)?, budget)?;
-        let speaker = if !saying.is_empty() { &saying }
-            else if is_text(row.get(b"role", budget)?, "user") { &user } else { &name };
-        for unit in speaker { query.unit(*unit)?; }
-        query.character(':')?;
-        query.character(' ')?;
-        let data = parsed[index].or(row.get(b"data", budget)?);
-        if let Some(Value::Text(text)) = data {
-            for unit in text.units() { query.unit(unit)?; }
-        } else {
-            for unit in js::stored_units(data, budget)? { query.unit(unit)?; }
-        }
-    }
-    Ok(query.finish()?)
-}
-
-async fn additional_info(ctx: &mut Ctx, db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>,
-    history_start: Option<usize>) -> Result<js::S, StageError> {
-    let budget = ctx.budget();
-    let stored = character.get("additionalText", &budget)?;
-    let converted;
-    let source = match stored {
-        Some(Value::Text(text)) => text,
-        Some(value @ (Value::Bool(_) | Value::Number(_))) => {
-            converted = value.to_text(&budget)?;
-            &converted
-        }
-        _ => return Ok(Vec::new()),
-    };
-    if source.len_units() == 0 { return Ok(Vec::new()); }
-    let mut search = ctx.stages.additional.take().ok_or_else(|| invalid("additional-search"))?;
-    let query = additional_query(db, character, conversation, history_start.unwrap_or_default(), &ctx.effects, &budget)?;
-    // Charge the list itself even when a long run of line breaks yields only empty paragraphs.
-    budget.work(source.len_units())?;
-    let mut count = 1usize;
-    let mut lf = false;
-    for unit in source.units() {
-        if lf && unit == 10 { count += 1; lf = false; }
-        else { lf = unit == 10; }
-    }
-    let _charge = budget.reserve_owned(count.saturating_mul(std::mem::size_of::<Text>()))?;
-    let mut documents = Vec::with_capacity(count);
-    if let Some(text) = source.as_unicode() {
-        for paragraph in text.split("\n\n") { documents.push(Text::from_str(paragraph, &budget)?); }
-    } else {
-        let units = js::units(source, &budget)?;
-        let mut start = 0;
-        while let Some(end) = js::find(&units, &[10, 10], start) {
-            documents.push(js::text(&units[start..end], &budget)?);
-            start = end + 2;
-        }
-        documents.push(js::text(&units[start..], &budget)?);
-    }
-    let mut step = search.search(documents, query, &budget)?;
-    let ranked = loop {
-        match step {
-            Step::Done(ranked) => break ranked,
-            Step::NeedsHost(request) => {
-                let reply = ctx.host(request)?.await;
-                step = search.resume(reply, &ctx.budget())?;
-            }
-        }
-    };
-    let mut selected = Vec::new();
-    for (index, text) in ranked.into_iter().take(3).enumerate() {
-        if index != 0 { selected.extend([10, 10]); }
-        ctx.budget().work(text.len_units())?;
-        selected.extend(text.units());
-    }
-    Ok(selected)
-}
-
-/// `baseDescriptionPrompt`: parse the description, selected information, personality and scenario in order.
-pub(crate) async fn description(ctx: &mut Ctx, prompt: &mut Prompt, db: &Settings<'_>, character: Character<'_>,
-    conversation: Conversation<'_>, history_start: Option<usize>) -> Result<usize, StageError> {
+/// `baseDescriptionPrompt`: the description with its prefix, personality and scenario. Returns its arena index.
+pub(crate) fn description(ctx: &mut Ctx, prompt: &mut Prompt, db: &Settings<'_>, character: Character<'_>) -> Result<usize, StageError> {
     let budget = ctx.budget();
     let prefix = if db.truthy("promptPreprocess", &budget)? {
         db.text("descriptionPrefix", &budget)?.as_ref().map_or_else(
@@ -438,12 +334,6 @@ pub(crate) async fn description(ctx: &mut Ctx, prompt: &mut Prompt, db: &Setting
     } else { Vec::new() };
     let desc = js::stored_units(character.get("desc", &budget)?, &budget)?;
     let mut content = ctx.parse_plain(&js::concat(&[&prefix, &desc]))?;
-    let additional = additional_info(ctx, db, character, conversation, history_start).await?;
-    if !additional.is_empty() {
-        content.extend([10, 10]);
-        content.extend(ctx.parse_plain(&additional)?);
-    }
-    let budget = ctx.budget();
     for (field, label) in [("personality", "\n\nDescription of {{char}}: "), ("scenario", "\n\nCircumstances and context of the dialogue: ")] {
         let Some(value) = character.text(field, &budget)?.filter(|value| value.len_units() != 0) else { continue };
         let parsed = ctx.parse_plain(&js::concat(&[&js::s(label), &js::units(&value, &budget)?]))?;

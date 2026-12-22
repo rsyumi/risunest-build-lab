@@ -79,9 +79,8 @@ fn decimal_length(mut value: usize) -> usize {
     while value >= 10 { value /= 10; length += 1; }
     length
 }
-pub(super) fn write_frame_length(producer: &str, model: &str, endpoint: Option<&str>, entries: &[CacheWrite], budget: &Budget) -> Result<usize, Failure> {
+pub(super) fn write_frame_length(model: &str, endpoint: Option<&str>, entries: &[CacheWrite], budget: &Budget) -> Result<usize, Failure> {
     let mut length = checked_add(HEADER_LENGTH_BYTES, b"{\"entries\":[]}".len())?;
-    let producer = quoted_length(producer, budget)?;
     let model = quoted_length(model, budget)?;
     let endpoint = match endpoint { Some(value) => quoted_length(value, budget)?, None => 4 };
     for (index, entry) in entries.iter().enumerate() {
@@ -89,7 +88,7 @@ pub(super) fn write_frame_length(producer: &str, model: &str, endpoint: Option<&
         let dimensions = entry.bits.as_slice().len();
         let bytes = checked_mul(dimensions, VECTOR_ELEMENT_BYTES)?;
         let fields = b"{\"key\":,\"producer\":,\"model\":,\"endpoint\":,\"preprocessVersion\":1,\"dimensions\":,\"byteLength\":,\"metadata\":null}".len();
-        for part in [usize::from(index != 0), fields, 66, producer, model, endpoint,
+        for part in [usize::from(index != 0), fields, 66, b"\"hypa-v1-text\"".len(), model, endpoint,
             decimal_length(dimensions), decimal_length(bytes), bytes] {
             length = checked_add(length, part)?;
         }
@@ -116,25 +115,16 @@ impl Segment {
 #[cfg(test)]
 pub(crate) struct CacheOpened(pub(crate) Arc<dyn Fn(&mut PersistentStore) + Send + Sync>);
 
-type ExistingRead = dyn Fn(&[CacheKey], NativeBatch<String>, &Budget) -> Result<OwnedVec<Option<CacheRow>>, Failure> + Send + Sync;
-
 #[derive(Clone)]
 pub(crate) struct NativeCache {
-    read_only: bool,
-    read_existing: Arc<ExistingRead>,
     open: Arc<dyn Fn(&Budget) -> Result<Segment, Failure> + Send + Sync>,
     notify: Arc<dyn Fn() + Send + Sync>,
     frame_limit: usize,
 }
 impl NativeCache {
     pub(crate) fn for_app<R: Runtime>(app: AppHandle<R>) -> Self {
-        let read_app = app.clone();
         let notify_app = app.clone();
         Self {
-            read_only: false,
-            read_existing: Arc::new(move |keys, names, budget| {
-                Self::read_existing(&read_app.state::<PersistentStoreState>(), keys, names, budget)
-            }),
             open: Arc::new(move |budget| {
                 let segment = Segment::open(&app.state::<PersistentStoreState>(), budget)?;
                 #[cfg(test)]
@@ -153,16 +143,7 @@ impl NativeCache {
     }
     #[cfg(test)]
     pub(crate) fn with_frame_limit(state: Arc<PersistentStoreState>, notify: Arc<dyn Fn() + Send + Sync>, frame_limit: usize) -> Self {
-        let read_state = state.clone();
-        Self {
-            read_only: false,
-            read_existing: Arc::new(move |keys, names, budget| Self::read_existing(&read_state, keys, names, budget)),
-            open: Arc::new(move |budget| Segment::open(&state, budget)), notify, frame_limit,
-        }
-    }
-    pub(crate) fn read_only(mut self) -> Self {
-        self.read_only = true;
-        self
+        Self { open: Arc::new(move |budget| Segment::open(&state, budget)), notify, frame_limit }
     }
     #[cfg(test)]
     pub(crate) fn observe_opens(mut self, opened: CacheOpened) -> Self {
@@ -186,25 +167,11 @@ impl NativeCache {
         }
         Ok(names)
     }
-    fn read_existing(state: &PersistentStoreState, keys: &[CacheKey], names: NativeBatch<String>, budget: &Budget) -> Result<OwnedVec<Option<CacheRow>>, Failure> {
-        // Opening a job store initializes its schema. A preview only borrows the live store for this batch.
-        budget.check()?;
-        let operation = state.admit_native_job_operation()?;
-        budget.check()?;
-        super::super::with_store_mutex_admitted(state, &operation, |store| {
-            Ok(Self::read_rows(store, keys, names, budget))
-        })?
-    }
-    pub(super) fn read_segment(segment: Segment, keys: &[CacheKey], names: NativeBatch<String>, budget: &Budget) -> Result<OwnedVec<Option<CacheRow>>, Failure> {
-        let output = Self::read_rows(&segment.store, keys, names, budget)?;
-        drop(segment);
-        budget.check()?;
-        Ok(output)
-    }
-    fn read_rows(store: &PersistentStore, keys: &[CacheKey], names: NativeBatch<String>, budget: &Budget) -> Result<OwnedVec<Option<CacheRow>>, Failure> {
+    pub(super) fn read_segment(mut segment: Segment, keys: &[CacheKey], names: NativeBatch<String>, budget: &Budget) -> Result<OwnedVec<Option<CacheRow>>, Failure> {
         budget.check()?;
         let mut output = OwnedVec::new(budget)?;
         {
+            let store = &mut segment.store;
             store.device_store()?.visit_hypa_embeddings(&names.values.value, |index, row| {
                 budget.work(1)?;
                 let Some((dimensions, bytes)) = row.filter(|(dimensions, bytes)| *dimensions > 0 && !bytes.is_empty()) else {
@@ -231,11 +198,12 @@ impl NativeCache {
                 Ok(())
             })
         }?;
+        drop(segment);
+        budget.check()?;
         Ok(output)
     }
     pub(super) fn prepare_write(&self, target: &EmbeddingTarget, entries: &[CacheWrite], budget: &Budget) -> Result<Option<NativeBatch<HypaEmbeddingWrite>>, Failure> {
         budget.check()?;
-        if self.read_only { return Ok(None); }
         if entries.len() > MAX_BATCH_ENTRIES { return Err(Failure::Storage); }
         for entry in entries {
             budget.work(1)?;
@@ -249,14 +217,13 @@ impl NativeCache {
         let endpoint = metadata(endpoint, budget)?;
         if model.value.is_empty() || model.value.len() > 256 { return Err(Failure::Storage); }
         let endpoint_ref = (!endpoint.value.is_empty()).then_some(endpoint.value.as_str());
-        let producer = target.producer();
-        let frame_bytes = write_frame_length(producer, &model.value, endpoint_ref, entries, budget)?;
+        let frame_bytes = write_frame_length(&model.value, endpoint_ref, entries, budget)?;
         validate_frame_length(frame_bytes, self.frame_limit)?;
         let mut writes = NativeBatch::new(entries.len(), budget)?;
         for entry in entries {
             budget.check()?;
             let key = native_string(&entry.key.ok_or(Failure::Storage)?.hex(), budget)?.keep(&mut writes.leases)?;
-            let producer = native_string(producer.as_bytes(), budget)?.keep(&mut writes.leases)?;
+            let producer = native_string(b"hypa-v1-text", budget)?.keep(&mut writes.leases)?;
             let model = native_string(model.value.as_bytes(), budget)?.keep(&mut writes.leases)?;
             let endpoint = endpoint_ref.map(|value| native_string(value.as_bytes(), budget)?.keep(&mut writes.leases)).transpose()?;
             let dimensions = entry.bits.as_slice().len();
@@ -281,7 +248,6 @@ impl NativeCache {
     }
     fn read(&self, keys: &[CacheKey], budget: &Budget) -> Result<OwnedVec<Option<CacheRow>>, Failure> {
         let names = Self::prepare_read(keys, budget)?;
-        if self.read_only { return (self.read_existing)(keys, names, budget); }
         Self::read_segment(self.segment(budget)?, keys, names, budget)
     }
     fn write(&self, target: &EmbeddingTarget, entries: &[CacheWrite], budget: &Budget) -> Result<(), Failure> {

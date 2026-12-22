@@ -268,55 +268,6 @@ fn single(case: Json) -> (tempfile::TempDir, DisplayRecords) {
 
 const PLAIN: DisplayScriptHost = DisplayScriptHost { regex_excluded: false, display_recovery: false, plugin_edit_display: 0 };
 
-// Serve the stored row's display request with the selected module listeners on the native Lua thread.
-pub(crate) fn stored_module_display(store: &crate::persistent_store::PersistentStore, recovery: bool) -> String {
-    use crate::native_script::lua_thread::{LuaJob, LuaThread, LuaThreadConfig};
-
-    let budget = budget();
-    let records = read_display_records(store, &TARGET, None, &budget).unwrap();
-    let index = records.messages.len() - 1;
-    let text = records.messages[index].get(b"data", &budget).unwrap().unwrap().stored_text(&budget).unwrap().unwrap();
-    let modules = script_records::selected_modules(&records.input, &budget).unwrap();
-    let listeners = risunest_prompt::machine::admit_selected_modules(&modules, &budget).unwrap();
-    let host = DisplayScriptHost { display_recovery: recovery, ..PLAIN };
-    let rng = SharedTape(Arc::new(Mutex::new(Tape::new(Vec::new()))));
-    let mut scripts = LiveDisplayScripts::new(records, &base_host(), &host, None, rng, &budget).unwrap();
-    let request = match scripts.start(DisplayScriptRow::Stored(index), &text, &budget).unwrap() {
-        Step::Done(output) => return string(&output.text),
-        Step::NeedsHost(request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditDisplay), .. }) => request,
-        other => panic!("unexpected display step: {other:?}"),
-    };
-    let thread = LuaThread::spawn(LuaThreadConfig { limits: Default::default(), deadlines: Default::default(), capacity: 1 }).unwrap();
-    let job = LuaJob {
-        request, owner: "character".into(), triggers: listeners.lua.as_slice().iter().map(|(code, _)| string(code)).collect(),
-        snapshot: Default::default(), processor: None, budget: budget.clone(), request_listener_notice: None,
-        record_writes: false, interactions: false, output_waits: false, calls: None,
-    };
-    let reply = thread.submit(job).ok().unwrap().recv().unwrap().unwrap();
-    let Step::Done(output) = scripts.resume(reply, &budget).unwrap() else { panic!("unexpected second display callback") };
-    string(&output.text)
-}
-
-#[test]
-fn live_display_calculation_reads_global_variables() {
-    on_stack(|| {
-        let budget = budget();
-        let (_directory, records) = single(json!({"index": 1, "text": "original",
-            "root": {"globalChatVariables": {"rate": "40"}},
-            "character": {"triggerscript": [{"comment": "", "type": "display", "conditions": [], "effect": [
-                {"type": "v2Calculate", "expression": "@rate+2", "expressionType": "value", "outputVar": "total", "indent": 0},
-                {"type": "v2SetDisplayState", "value": "total", "valueType": "var", "indent": 0}
-            ]}]}}));
-        let rng = SharedTape(Arc::new(Mutex::new(Tape::new(Vec::new()))));
-        let mut scripts = LiveDisplayScripts::new(records, &base_host(), &PLAIN, None, rng, &budget).unwrap();
-        let text = Text::from_str("original", &budget).unwrap();
-        let Step::Done(output) = scripts.start(DisplayScriptRow::Stored(1), &text, &budget).unwrap() else {
-            panic!("display calculation requested a host call")
-        };
-        assert_eq!(string(&output.text), "42");
-    });
-}
-
 /// `dynamicAssets` with `dynamicAssetsEditDisplay` sends the pass's output through the asset embedding matcher, which
 /// the pass declines; display recovery runs no script, so it reaches no matcher.
 #[test]

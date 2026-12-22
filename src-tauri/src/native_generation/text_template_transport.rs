@@ -12,8 +12,6 @@ use risunest_providers::{
     ooba::{completions, legacy, project::Projected as OobaProjected, OobaOutcome},
 };
 
-mod mancer;
-
 /// Models that send the rendered chat template. Horde also polls for the buffered reply.
 pub(super) enum Family { Kobold(KoboldProjected), Ooba(OobaProjected), Horde(HordeProjected) }
 
@@ -43,15 +41,6 @@ impl TextTemplateConfig {
         let (character, user) = self.template.names();
         character.len() + user.len() + self.template.retained_host_bytes()
     }
-
-    fn mancer_stream(&self) -> Option<&OobaProjected> {
-        match &self.family {
-            Family::Ooba(projected) if self.options.streaming && projected.legacy() => Some(projected),
-            _ => None,
-        }
-    }
-
-    pub(super) fn is_streaming(&self) -> bool { self.mancer_stream().is_some() }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
 
@@ -110,14 +99,10 @@ impl TextTemplateConfig {
 
     /// The request with an empty prompt, which reaches every refusal of the stored settings before a send starts.
     pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> {
-        let prompt = Text::from_str("", budget)?;
-        match self.mancer_stream() {
-            Some(projected) => legacy::build_stream_request(&projected.inputs(&prompt), budget).map(drop),
-            None => self.request(&prompt, budget).map(drop),
-        }
+        self.request(&Text::from_str("", budget)?, budget).map(drop)
     }
 
-    fn render(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<(Text, Vec<PromptMessage>), Failure> {
+    fn built(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Built, Failure> {
         let (flags, replacement) = match &self.family {
             Family::Horde(projected) => (&projected.descriptor.flags, projected.system_replacement()),
             Family::Kobold(projected) => (&projected.descriptor.flags, projected.system_replacement()),
@@ -125,11 +110,6 @@ impl TextTemplateConfig {
         };
         let formated = reformat(messages, flags, &replacement, budget).map_err(build_failure)?;
         let prompt = self.template.render(&formated, self.clock.as_ref(), budget)?;
-        Ok((prompt, formated))
-    }
-
-    fn built(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Built, Failure> {
-        let (prompt, formated) = self.render(messages, budget)?;
         let request = self.request(&prompt, budget).map_err(build_failure)?;
         Ok(Built { request, formated })
     }
@@ -207,12 +187,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limi
 /// One attempt. The third value is whether a failed attempt may be repeated.
 pub(super) async fn generate(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool, bool) {
-    if let Some(projected) = config.mancer_stream() {
-        let request = config.render(messages, &context.budget).and_then(|(prompt, _)| {
-            legacy::build_stream_request(&projected.inputs(&prompt), &context.budget).map_err(build_failure)
-        });
-        return mancer::generate(request, limits, context, sink).await;
-    }
     if config.is_horde() {
         let Built { request, formated } = match config.built(messages, &context.budget) {
             Ok(built) => built,

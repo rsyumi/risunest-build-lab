@@ -140,7 +140,6 @@ struct Pending {
     mode: ScriptMode,
     data: Text,
     chat_index: i64,
-    prompt_index: Option<usize>,
     conditions: CbsConditions,
     /// The Lua listeners' writes, already fed to the processor.
     effects: Vec<Effect>,
@@ -289,14 +288,12 @@ pub struct Runner<P> {
     config: ScriptRunnerConfig,
     display_trigger: Option<DisplayTrigger<P>>,
     output_limits: Option<Arc<OutputLimits>>,
-    next_prompt_index: Option<usize>,
     processor: P,
     cache: ResultCache,
     patterns: PatternCache,
     plans: [Option<ModePlan>; 4],
     phase: Phase,
     report: RunReport,
-    failed_effects: Vec<Effect>,
     /// The host answered a request of this run.
     served: bool,
 }
@@ -304,9 +301,8 @@ pub struct Runner<P> {
 impl<P: TextProcessor> Runner<P> {
     pub fn new(config: ScriptRunnerConfig, processor: P, cache_limits: ResultLimits) -> Self {
         let patterns = PatternCache::new(config.pattern_limits);
-        Self { config, processor, display_trigger: None, output_limits: None, next_prompt_index: None,
-            cache: ResultCache::new(cache_limits), patterns, plans: Default::default(), phase: Phase::Idle,
-            report: RunReport::default(), failed_effects: Vec::new(), served: false }
+        Self { config, processor, display_trigger: None, output_limits: None, cache: ResultCache::new(cache_limits), patterns, plans: Default::default(), phase: Phase::Idle,
+            report: RunReport::default(), served: false }
     }
 
     /// Runs the owner's display trigger against the processor's post-Lua view. None keeps the incoming text.
@@ -431,7 +427,7 @@ impl<P: TextProcessor> Runner<P> {
     }
 
     fn process(&mut self, pending: Pending, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
-        let Pending { mode, data, chat_index, prompt_index, conditions, effects, messages, stale } = pending;
+        let Pending { mode, data, chat_index, conditions, effects, messages, stale } = pending;
         let role = match (&conditions.chat_role, self.config.capture_context) {
             (Some(role), true) => Some(role.copy(budget)?),
             _ => None,
@@ -445,7 +441,7 @@ impl<P: TextProcessor> Runner<P> {
         let has_scripts = !recovery && !config.scripts.is_empty();
         let empty = ModePlan { entries: Vec::new(), key: Vec::new() };
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
-        let state = RunState { context, prompt_index, effects, emotion_changed: false, messages, stale };
+        let state = RunState { context, effects, emotion_changed: false, messages, stale };
         let mut run = Run { config, processor, patterns, report, budget, mode, state, output_limits: self.output_limits.as_deref() };
         let mut data = run.parse_output_data(Data::from_text(data))?;
         let key = if config.result_cache { Some(run.cache_key(plan, mode, &mut data)?) } else {
@@ -472,16 +468,12 @@ impl<P: TextProcessor> Runner<P> {
 
     /// Runs the plan from `rules.next`, first finishing the waiting `@@repeat_back` with its source.
     fn rules(&mut self, mut rules: Box<Rules>, source: Option<Source>, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
-        let Self { config, processor, cache, patterns, report, plans, phase, failed_effects, .. } = self;
+        let Self { config, processor, cache, patterns, report, plans, phase, .. } = self;
         let config: &ScriptRunnerConfig = config;
         let plan = plans[mode_slot(rules.mode)].as_ref().expect("plan");
         let mode = rules.mode;
         let mut run = Run { config, processor, patterns, report, budget, mode, state: std::mem::take(&mut rules.state),
             output_limits: self.output_limits.as_deref() };
-        // An editprocess injection has already changed the conversation even if a later rule or conversion fails.
-        let mut preserve = |state: &mut RunState| {
-            if mode == ScriptMode::EditProcess { *failed_effects = std::mem::take(&mut state.effects); }
-        };
         let mut index = rules.next;
         if let Some(source) = source {
             let entry = &plan.entries[index];
@@ -489,7 +481,7 @@ impl<P: TextProcessor> Runner<P> {
             match run.repeat_back(entry, &compiled, &mut rules.data, source) {
                 Ok(Some(next)) => rules.data = next,
                 Ok(None) => {}
-                Err(error) => run.skip_rule(entry, error).inspect_err(|_| preserve(&mut run.state))?,
+                Err(error) => run.skip_rule(entry, error)?,
             }
             index += 1;
         }
@@ -506,46 +498,26 @@ impl<P: TextProcessor> Runner<P> {
                     *phase = Phase::Rules(rules);
                     return Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })));
                 }
-                Err(error) => run.skip_rule(entry, error).inspect_err(|_| preserve(&mut run.state))?,
+                Err(error) => run.skip_rule(entry, error)?,
             }
             index += 1;
         }
         let Rules { mut data, key, .. } = *rules;
-        if let Some(key) = &key {
-            cache.set(&key.data, data.units(budget).inspect_err(|_| preserve(&mut run.state))?.to_vec());
-        }
-        let text = data.into_text(budget).inspect_err(|_| preserve(&mut run.state))?;
+        if let Some(key) = &key { cache.set(&key.data, data.units(budget)?.to_vec()); }
         let RunState { effects, emotion_changed, .. } = run.state;
-        Ok(Step::Done(ScriptOutput { text, emotion_changed, effects }))
+        Ok(Step::Done(ScriptOutput { text: data.into_text(budget)?, emotion_changed, effects }))
     }
 }
 
 impl<P: TextProcessor> ScriptRunner for Runner<P> {
-    fn take_failure_effects(&mut self) -> Vec<Effect> {
-        // Resolving a repeat-back source can fail before the prompt machine resumes us.
-        if let Phase::Rules(rules) = &mut self.phase {
-            if rules.mode == ScriptMode::EditProcess { return std::mem::take(&mut rules.state.effects); }
-        }
-        std::mem::take(&mut self.failed_effects)
-    }
-
-    fn set_prompt_message(&mut self, count: usize, index: usize) -> bool {
-        if !self.set_message_count(Some(count)) { return false; }
-        self.next_prompt_index = Some(index);
-        true
-    }
-
     fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
         if !matches!(self.phase, Phase::Idle) { return Err(invalid("script-runner-busy")); }
         self.report = RunReport::default();
-        self.failed_effects.clear();
         self.served = false;
         let ScriptRequest { mode, input, chat_index, conditions } = request;
-        let prompt_index = self.next_prompt_index.take();
         self.admit(mode, chat_index, budget)?;
         let live = self.live(mode);
-        let pending = Pending { mode, data: input, chat_index, prompt_index, conditions, effects: Vec::new(),
-            messages: self.config.message_count, stale: None };
+        let pending = Pending { mode, data: input, chat_index, conditions, effects: Vec::new(), messages: self.config.message_count, stale: None };
         if live && self.config.lua_listeners && mode != ScriptMode::EditProcess {
             let payload = Value::Text(pending.data.copy(budget)?);
             self.report.engines.push(EngineUse { stage: EngineStage::LuaEdit, engine: EngineClass::Host(HostKind::Lua) });
@@ -603,14 +575,9 @@ impl<P: TextProcessor> ScriptRunner for Runner<P> {
                     HostReply::Value(Value::Text(text)) => Source::Text(text),
                     HostReply::Value(_) => Source::Other,
                     HostReply::Failed { message } => Source::Failed(message.units().collect()),
-                    other => {
-                        if rules.mode == ScriptMode::EditProcess { self.failed_effects = rules.state.effects; }
-                        return Err(match other {
-                            HostReply::Unsupported(name) => after_host(StageError::Unsupported(name), served),
-                            HostReply::Cancelled => StageError::Cancelled,
-                            _ => invalid("repeat-back-reply"),
-                        });
-                    }
+                    HostReply::Unsupported(name) => return Err(after_host(StageError::Unsupported(name), served)),
+                    HostReply::Cancelled => return Err(StageError::Cancelled),
+                    _ => return Err(invalid("repeat-back-reply")),
                 };
                 self.rules(rules, Some(source), budget).map_err(|error| after_host(error, true))
             }
@@ -670,7 +637,6 @@ impl Data {
 #[derive(Default)]
 struct RunState {
     context: TextContext,
-    prompt_index: Option<usize>,
     effects: Vec<Effect>,
     emotion_changed: bool,
     /// [`ScriptRunnerConfig::message_count`] as the run stands; `None` once a Lua listener changed the messages in a way
@@ -881,14 +847,13 @@ impl<P: TextProcessor> Run<'_, P> {
             Directive::Inject => {
                 let replaced = self.replace(entry, &compiled, data, &[])?;
                 if self.config.capture_context { return Ok(Outcome::Data(replaced)); }
-                let index = self.state.prompt_index.or_else(|| usize::try_from(chat_index).ok())
-                    .ok_or_else(|| invalid("inject-message"))?;
+                let Ok(index) = usize::try_from(chat_index) else { return Err(invalid("inject-message")) };
                 let Some(length) = self.state.messages else { return Err(unsupported("@@inject")) };
                 if index >= length { return Err(invalid("inject-message")); }
                 let input = data.text(budget)?.copy(budget)?;
                 let edit = Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(input) });
-                // Later rules in the same operation read the edited chat through CBS.
-                if matches!(self.mode, ScriptMode::EditDisplay | ScriptMode::EditProcess) { self.processor.apply(&edit, budget)?; }
+                // Later display rules read the operation's edited chat.
+                if self.mode == ScriptMode::EditDisplay { self.processor.apply(&edit, budget)?; }
                 self.state.effects.push(edit);
                 Ok(Outcome::Data(replaced))
             }

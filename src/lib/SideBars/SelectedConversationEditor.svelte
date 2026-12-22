@@ -21,14 +21,14 @@
         active = true,
         allowWindowed = false,
         close,
-    }: { children?: Snippet; active?: boolean; allowWindowed?: boolean; close?: () => void } = $props()
+    }: { children: Snippet; active?: boolean; allowWindowed?: boolean; close?: () => void } = $props()
     let sourceVersion = $state(0)
     let ready = $state(false)
     let failed = $state(false)
     // Mounted children of the same character stay in place, inert, while the
     // next conversation is promoted, so a chat switch keeps their UI state.
     let retained = $state(false)
-    let mountedCharacterId = $state<string>()
+    let mountedCharacterId: string | undefined
     const runtime = getPersistentDataRuntime()
     let currentLease: CompleteConversationLease | undefined
     const STALE_PROMOTION_RETRIES = 2
@@ -63,23 +63,12 @@
             !!conversation && isMetadataOnlySelectedConversation(conversation),
         ])
     })
-    const metadataOnly = $derived.by(() => {
-        if (!active) return false
+    const waitingForGeneration = $derived.by(() => {
+        if (!active || !$doingChat) return false
         const character = DBState.db.characters[$selectedCharID]
         const conversation = character?.chats[character.chatPage]
         return !!conversation && isMetadataOnlySelectedConversation(conversation)
     })
-    const waitingForGeneration = $derived(metadataOnly && $doingChat)
-    // The child can switch tabs before the acquisition effect runs. Only render
-    // the editor that was admitted, even when retaining inputs across navigation.
-    const editorMode = $derived(!metadataOnly ? 'complete' : allowWindowed ? 'windowed' : 'promote')
-    let mountedMode = $state<typeof editorMode>()
-    // A full editor stays mounted across promotion of another chat. A windowed
-    // editor can follow a preview into complete ownership while its tab still allows it.
-    const sameEditor = $derived(mountedMode === editorMode ||
-        (mountedMode === 'windowed' && editorMode === 'complete' && allowWindowed) ||
-        (mountedMode === 'complete' && editorMode === 'promote') ||
-        (mountedMode === 'promote' && editorMode === 'complete'))
 
     onMount(() =>
         runtime.subscribeActiveConversationViewportSource(() => {
@@ -98,7 +87,6 @@
     $effect(() => {
         sourceVersion
         selectionKey
-        const mode = editorMode
         const waiting = waitingForGeneration
         let disposed = false
         let lease: CompleteConversationLease | undefined
@@ -110,7 +98,6 @@
             const conversationId = character?.chats[character.chatPage]?.id
             retained =
                 (ready || retained) &&
-                sameEditor &&
                 !!character &&
                 !isCatalogCharacterStub(character) &&
                 character.chaId === mountedCharacterId
@@ -121,10 +108,7 @@
                 ready = complete
                 failed = !complete
                 retained = false
-                if (complete) {
-                    mountedCharacterId = character.chaId
-                    mountedMode = mode
-                }
+                if (complete) mountedCharacterId = character.chaId
             }
             const target = runtime.captureSelectedConversationTarget()
             if (!target) {
@@ -146,7 +130,7 @@
                 settle(false)
                 return
             }
-            if (mode === 'windowed' && runtime.captureSelectedConversationAuthority()?.overlay) {
+            if (allowWindowed && isMetadataOnlySelectedConversation(character.chats[character.chatPage])) {
                 settle(true)
                 return
             }
@@ -203,14 +187,10 @@
 </script>
 
 {#if active}
-    {#if (ready || retained) && sameEditor}
-        {#if children}
-            <div class="contents" inert={!ready} aria-busy={!ready}>
-                {#key mountedCharacterId}
-                    {@render children()}
-                {/key}
-            </div>
-        {/if}
+    {#if ready || retained}
+        <div class="contents" inert={!ready} aria-busy={!ready}>
+            {@render children()}
+        </div>
     {:else}
         <!-- Overlay mounts pass `close` and get no backdrop from the parent. -->
         <div

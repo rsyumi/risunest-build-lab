@@ -64,7 +64,6 @@ type Case = {
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: unknown[] }
 
 const set = readOracleCases<Case>('prompt-info', 'send')
-const textSet = readOracleCases<Case>('prompt-info', 'text')
 const base = JSON.parse(readFileSync(resolve(set.root, 'tests/fixtures/native-generation/ollama-text.json'), 'utf8')) as Base
 const tsSources = [
     'src/ts/process/index.svelte.ts', 'src/ts/util.ts', 'src/ts/process/modules.ts', 'src/ts/process/moduleSelection.ts',
@@ -106,22 +105,20 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
-it('records the promptInfo real sendChat stores for synthetic toggles and template text', async () => {
+it('records the promptInfo real sendChat stores for synthetic toggles', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    let fetchHandler: ((url: string, init?: RequestInit) => Response) | null = null
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    let fetchHandler: ((url: string) => Response) | null = null
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
         if (!fetchHandler) throw new Error(`Unexpected request to ${url}`)
-        return fetchHandler(url, init)
+        return fetchHandler(url)
     }))
 
     const results: unknown[] = []
-    const textResults: unknown[] = []
-    for (const entry of [...set.cases, ...textSet.cases]) {
-        const captureText = textSet.cases.includes(entry)
+    for (const entry of set.cases) {
         ids.next = 0
         resetScriptCache()
         const database = normalizeDatabaseDefaults(databaseFor(entry))
@@ -132,19 +129,13 @@ it('records the promptInfo real sendChat stores for synthetic toggles and templa
         const db = getDatabase()
         // Outside Tauri every load turns the setting off, so it is set on the active database as a Tauri load keeps it.
         db.promptInfoInsideChat = entry.promptInfoInsideChat ?? true
-        db.promptTextInfoInsideChat = captureText
         // The chat screen derives the selected chat's toggle variables.
         deriveEffectiveToggleVariables(db, db.characters[0].chats[0])
         let presetId: string | undefined
         let requests = 0
-        let messages: unknown
-        fetchHandler = (url, init) => {
+        fetchHandler = (url) => {
             if (++requests !== 1) throw new Error(`${entry.id}: repeated provider request`)
             expect(url).toBe('http://synthetic-ollama.invalid:80/api/chat')
-            if (captureText) {
-                if (typeof init?.body !== 'string') throw new Error(`${entry.id}: missing provider body`)
-                messages = JSON.parse(init.body).messages
-            }
             presetId = getEffectivePresetId(db)
             if (entry.switch) {
                 Object.assign(db, structuredClone(entry.switch))
@@ -171,18 +162,7 @@ it('records the promptInfo real sendChat stores for synthetic toggles and templa
         // The setting was on at send start exactly when the stored reply carries a prompt name.
         expect(Object.hasOwn(boundary.promptInfo[0] as object, 'promptName'), entry.id).toBe(entry.promptInfoInsideChat ?? true)
         expect(typeof presetId, entry.id).toBe('string')
-        if (captureText) {
-            const stored = await getPersistentDataStore().readConversation('character', 'conversation')
-            const reply = stored?.value.message.at(-1)
-            expect(reply?.data, entry.id).toBe('Synthetic reply.')
-            expect(reply?.promptInfo, entry.id).toEqual(boundary.promptInfo[0])
-            expect(reply?.promptInfo?.promptText, entry.id).toHaveLength(entry.id === 'template' ? 2 : 0)
-            expect(messages, entry.id).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'user' })]))
-            textResults.push({ promptInfo: reply?.promptInfo, messages })
-        } else {
-            results.push({ presetId, promptInfo: boundary.promptInfo[0] })
-        }
+        results.push({ presetId, promptInfo: boundary.promptInfo[0] })
     }
     expect(settleOracle(set, results, { generator: import.meta.url, tsSources })).toMatch(/written|matched/)
-    expect(settleOracle(textSet, textResults, { generator: import.meta.url, tsSources })).toMatch(/written|matched/)
 }, 600000)

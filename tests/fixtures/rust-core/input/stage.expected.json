@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/input-stage.oracle.test.ts",
-  "fixtureSha256": "8603c32f09b573a084445f3ec74deca294fa9ac04da9893610da102586f8f9a9",
+  "fixtureSha256": "c9457d160209a423e06e17fb6bca2a75bc70ae7986ffb6d502b8160a4c4ac858",
   "tsSourceSha256": {
     "src/lib/ChatScreens/defaultChatInput.ts": "daec465ae78da6c8624aedc8b7c68ca27199daf413f10ea9c4c7128024dca25f",
     "src/ts/conversationMutations.ts": "0352b03cf7e88f86de97b24789884bc0f4d295bdddc7392b9a785468c6bc24c8",
@@ -6795,10 +6795,10 @@
             }
           },
           {
-            "role": "user",
             "data": "Hello [1]",
-            "time": 1765000000123,
             "name": null,
+            "role": "user",
+            "time": 1765000000123,
             "chatId": {
               "new": true
             }
@@ -8357,7 +8357,7 @@
                 "effect": [
                   {
                     "type": "triggerlua",
-                    "code": "function onInput(id) setChatVar(id, 'order', 'card') end\nlistenEdit('editInput', function(id, text, meta) return text .. ':card:' .. getPersonaDescription(id) end)"
+                    "code": "function onInput(id) setChatVar(id, 'order', 'card') end\nlistenEdit('editInput', function(id, text, meta) return text .. ':card' end)"
                   }
                 ]
               }
@@ -8458,15 +8458,6 @@
           },
           "rootChanges": {
             "set": {
-              "personas": [
-                {
-                  "id": "persona-a",
-                  "name": "Synthetic user",
-                  "personaPrompt": "Visiting {{char}}.",
-                  "note": "",
-                  "icon": ""
-                }
-              ],
               "modules": [
                 {
                   "name": "Synthetic module-lua",
@@ -8482,34 +8473,16 @@
                       "effect": [
                         {
                           "type": "triggerlua",
-                          "code": "function onInput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. ':module') end\nlistenEdit('editInput', function(id, text, meta) local topic = getLoreBooks(id, 'topic')[1]\n    return text .. ':module:' .. getChatVar(id, 'order') .. ':' .. cbs('{{getvar::order}}') .. ':' .. topic.content end)"
+                          "code": "function onInput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. ':module') end\nlistenEdit('editInput', function(id, text, meta) return text .. ':module:' .. getChatVar(id, 'order') end)"
                         }
                       ]
                     }
                   ]
-                },
-                {
-                  "name": "Synthetic module-lore",
-                  "description": "",
-                  "id": "module-lore",
-                  "regex": [],
-                  "lorebook": [
-                    {
-                      "comment": "topic",
-                      "key": "unused",
-                      "content": "Order {{getvar::order}}.",
-                      "insertorder": 10,
-                      "alwaysActive": false
-                    }
-                  ],
-                  "trigger": []
                 }
               ],
               "enabledModules": [
-                "module-lua",
-                "module-lore"
-              ],
-              "personaPrompt": "Visiting {{char}}."
+                "module-lua"
+              ]
             },
             "removed": []
           }
@@ -8527,7 +8500,7 @@
             "chatId": "message-b"
           },
           {
-            "data": "Hello:card:Visiting Synthetic character.:module:card:module:card:module:Order card:module.",
+            "data": "Hello:card:module:card:module",
             "name": null,
             "role": "user",
             "time": 1765000000123,
@@ -8543,9 +8516,9 @@
         "emotions": [],
         "errors": [],
         "lua": {
-          "text": "Hello:card:Visiting Synthetic character.:module:card:module:card:module:Order card:module.",
+          "text": "Hello:card:module:card:module",
           "desc": "",
-          "personaPrompt": "Visiting {{char}}.",
+          "personaPrompt": "Synthetic persona.",
           "localLore": []
         }
       }

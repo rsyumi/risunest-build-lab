@@ -67,7 +67,7 @@ type Case = Overrides & {
     keepAliveTicks?: number
 }
 
-export const activateRoots = () => {
+const activateRoots = () => {
     startup.ready = true
     for (const activate of startup.roots.splice(0)) activate()
 }
@@ -81,7 +81,7 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
-export async function installTokenizerAsset(root: string) {
+async function installTokenizerAsset(root: string) {
     const original = globalThis.fetch
     const bytes = readFileSync(resolve(root, 'public/token/claude/claude.json'))
     const { Tokenizer } = await import('@mlc-ai/web-tokenizers')

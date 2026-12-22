@@ -10,7 +10,7 @@ use crate::common::js::tests::budget;
 use crate::common::reformat::reformat;
 use crate::common::replay_kit::{clock_ms, lossy, message, model_descriptor, parse, same_hash, t, to_value, Db, Jv};
 use risunest_ir::chat::{PromptMessage, Role};
-use risunest_ir::provider::{LlmFlag, ProviderCall, ResponseKind};
+use risunest_ir::provider::{ProviderCall, ResponseKind};
 use risunest_ir::{json, Budget, Text, Value};
 
 const CATALOG: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/providers/google/catalog.cases.json");
@@ -69,8 +69,6 @@ fn static_catalog_matches_typescript_records_and_sampling_parameters() {
         expected.define(t("flags", &b), to_value(row.need("flags"), &b), &b).unwrap();
         assert_eq!(value_json(&actual, &b), value_json(&expected, &b), "{id_label} custom flags");
         let description = describe(&id, &normal, &b).unwrap();
-        let vertex = format!("{id_label}-vertex");
-        assert_eq!(crate::catalog::is_gemini_image_model(&vertex), description.flags.contains(&LlmFlag::HasImageOutput), "{vertex}");
         let parameters: Vec<_> = description.parameters.iter().map(|p| p.as_unicode().unwrap()).collect();
         assert_eq!(parameters, row.need("parameters").list().iter().map(Jv::string).collect::<Vec<_>>(), "{id_label}");
     }
@@ -229,7 +227,7 @@ fn projected_google_requests_match_oracle() {
     let mut table: Vec<_> = REFUSED.iter().map(|(id, _)| id.to_string()).collect();
     table.sort();
     assert_eq!(refused, table, "every refusal in the table is reached");
-    assert_eq!((built, thrown, declined, missing, invalid_url), (112, 7, 0, 2, 1), "the replayed cases changed");
+    assert_eq!((built, thrown, declined, missing, invalid_url), (111, 7, 0, 2, 1), "the replayed cases changed");
 }
 
 #[test]

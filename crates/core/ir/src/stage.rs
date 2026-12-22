@@ -104,8 +104,6 @@ pub enum MessageEdit {
     SetData { index: f64, data: Value },
     /// `message.role = role` under the [`MessageEdit::SetData`] rule (Lua `setChatRole`, `scriptings.ts:511-518`).
     SetRole { index: f64, role: MessageRole },
-    /// The ID assigned when an enabled row enters prompt history, under the [`MessageEdit::SetData`] index rule.
-    SetId { index: f64, chat_id: Text },
     /// `message = message.slice(start, end)` (`sliceHistory`, `historyWindowIndex.ts:61-83`): Lua `cutChat`
     /// (`scriptings.ts:519-525`) and trigger `cutchat` and `v2CutChat` (`triggers.ts:1586-1591`, `:2007-2019`). `end`
     /// is `None` for `undefined`, which keeps the messages to the end where `NaN` keeps none; an absent `start` is
@@ -146,7 +144,6 @@ impl MessageEdit {
         Ok(match self {
             Self::SetData { index, data } => Self::SetData { index: *index, data: copy_value(data, 0, budget)? },
             Self::SetRole { index, role } => Self::SetRole { index: *index, role: *role },
-            Self::SetId { index, chat_id } => Self::SetId { index: *index, chat_id: chat_id.copy(budget)? },
             Self::Cut { start, end } => Self::Cut { start: *start, end: *end },
             Self::Remove { index } => Self::Remove { index: *index },
             Self::Append { role, data, chat_id } => Self::Append { role: *role, data: copy_value(data, 0, budget)?, chat_id: chat_id.copy(budget)? },
@@ -238,8 +235,6 @@ pub struct SubRequest {
     pub messages: Vec<PromptMessage>,
     /// The other `requestChatData` arguments as TS passes them.
     pub options: Value,
-    /// Whether the caller collects a returned plugin stream, even if it requested a buffered reply.
-    pub collect_plugin_stream: bool,
 }
 
 #[derive(Debug)]
@@ -275,9 +270,6 @@ pub enum HostRequest {
     /// The plugin provider's `tokenizerFunc`.
     PluginTokenizer { text: Text },
     Llm(SubRequest),
-    /// DistilBART's `runSummarizer(text)`. The host returns the unmodified summary as `HostReply::Value(Value::Text(_))`
-    /// or the stringified inference error as `HostReply::Failed`.
-    LocalSummary { text: Text },
     Embed(EmbedRequest),
     Conversation(ConversationRead),
     /// A network call the stage built itself, sent as plain `fetch` sends it, such as the `countTokens` POST of
@@ -335,14 +327,12 @@ pub enum PageCall {
     Confirm(Value),
     /// Generate an inlay for the captured character. Only v2 stores "null" on a false result.
     Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool },
-    /// Copy the invocation character's or live persona's avatar to an inlay.
-    GetMainImage { persona: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
-pub enum HostKind { Lua, PluginHook, PluginTokenizer, Llm, LocalSummary, Embed, Conversation, Http, Page, Wait, Inlay }
+pub enum HostKind { Lua, PluginHook, PluginTokenizer, Llm, Embed, Conversation, Http, Page, Wait, Inlay }
 
 impl HostRequest {
     pub fn kind(&self) -> HostKind {
@@ -351,7 +341,6 @@ impl HostRequest {
             Self::PluginHook { .. } => HostKind::PluginHook,
             Self::PluginTokenizer { .. } => HostKind::PluginTokenizer,
             Self::Llm(_) => HostKind::Llm,
-            Self::LocalSummary { .. } => HostKind::LocalSummary,
             Self::Embed(_) => HostKind::Embed,
             Self::Conversation(_) => HostKind::Conversation,
             Self::Http(_) => HostKind::Http,
@@ -527,13 +516,6 @@ pub enum TokenInput<'a> {
     Messages(&'a [PromptMessage]),
 }
 
-/// `new HypaProcesser()`, `addText(documents)` and `similaritySearch(query)` (`src/ts/process/memory/hypamemory.ts`) as
-/// the owner configures them: the documents ordered by their similarity to `query`. Its embedding requests commit.
-pub trait SimilaritySearch {
-    fn search(&mut self, documents: Vec<Text>, query: Text, budget: &Budget) -> Result<Step<Vec<Text>>, StageError>;
-    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<Vec<Text>>, StageError>;
-}
-
 /// Token counts under the active tokenizer. Built-in tokenizers finish without the host.
 pub trait TokenCounter {
     fn count(&mut self, input: TokenInput<'_>, budget: &Budget) -> Result<Step<u32>, StageError>;
@@ -562,14 +544,8 @@ pub struct ScriptOutput {
 
 /// `processScriptFull` over the scripts the runner was built with.
 pub trait ScriptRunner {
-    /// Full message count and absolute write target for the next history row after start triggers.
-    /// ScriptRequest::chat_index can instead be relative to the filtered history.
-    /// Returns false if a previous run is still pending.
-    fn set_prompt_message(&mut self, _count: usize, _index: usize) -> bool { true }
     fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError>;
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<ScriptOutput>, StageError>;
-    /// Drains prompt edits made before a failed call. Successful calls deliver them only through ScriptOutput.
-    fn take_failure_effects(&mut self) -> Vec<Effect> { Vec::new() }
 }
 
 /// One active entry of `loadLoreBookV3Prompt`'s `actives`.
@@ -652,18 +628,11 @@ pub struct MemoryOutput {
 /// The selected memory mode (`hypaMemoryV3`, `hypaMemoryV2`, `supaMemory` or `hanuraiMemory`) over the conversation
 /// the stage was built with.
 pub trait MemoryStage {
-    /// The stored rows start immediately after a saved summary.
-    fn uses_summary_boundary(&self) -> bool { false }
     fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError>;
     /// Non-text stored message IDs, ordered by position in `input.chats`.
     fn run_with_memos(&mut self, input: MemoryInput, _raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
         -> Result<Step<MemoryOutput>, StageError> {
         self.run(input, budget)
-    }
-    /// The first history position in `input.chats`, after examples, the new-chat marker and the greeting.
-    fn run_with_history(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, _history_start_index: usize, budget: &Budget)
-        -> Result<Step<MemoryOutput>, StageError> {
-        self.run_with_memos(input, raw_memos, budget)
     }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError>;
 }
@@ -769,7 +738,6 @@ mod tests {
             Effect::CharacterField { field, value: text } => format!("character {} {}", units(field), units(text)),
             Effect::Message(MessageEdit::SetData { index, data }) => format!("set-data {} {}", bits(*index), value(data)),
             Effect::Message(MessageEdit::SetRole { index, role }) => format!("set-role {} {role:?}", bits(*index)),
-            Effect::Message(MessageEdit::SetId { index, chat_id }) => format!("set-id {} {}", bits(*index), units(chat_id)),
             Effect::Message(MessageEdit::Cut { start, end }) => format!("cut {} {:?}", bits(*start), end.map(bits)),
             Effect::Message(MessageEdit::Remove { index }) => format!("remove {}", bits(*index)),
             Effect::Message(MessageEdit::Append { role, data, chat_id }) => format!("append {role:?} {} {}", value(data), units(chat_id)),
@@ -793,7 +761,6 @@ mod tests {
             Effect::CharacterField { field: text("name"), value: text("N") },
             Effect::Message(MessageEdit::SetData { index: -1.0, data: Value::Number(f64::NAN) }),
             Effect::Message(MessageEdit::SetRole { index: 2.0, role: MessageRole::User }),
-            Effect::Message(MessageEdit::SetId { index: 3.0, chat_id: text("assigned") }),
             Effect::Message(MessageEdit::Cut { start: f64::NAN, end: Some(3.0) }),
             Effect::Message(MessageEdit::Cut { start: 1.0, end: None }),
             Effect::Message(MessageEdit::Remove { index: 1.5 }),

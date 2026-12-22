@@ -731,8 +731,8 @@ add('calculate-nan-infinity-undefined', {
 // `result.toString()` of an undefined result throws after the output name is parsed, and the `catch` parses it again.
 add('calculate-undefined-parses-output-twice', { random: [0.1, 0.9, 0.1], triggers: [S([calc('x|x', `u${twice}`)])] })
 // A substituted `$name` can leave a `$` before a digit, which the engine reads as a chat variable.
-add('calculate-substituted-dollar-declines', { triggers: [S([calc('$$missing', 'out')])] })
-add('calculate-global-variable-declines', { triggers: [S([calc('@g+1', 'out')])] })
+add('calculate-substituted-dollar-declines', { triggers: [S([calc('$$missing', 'out')])], native: 'unsupported-calc-variable', admitted: true })
+add('calculate-global-variable-declines', { triggers: [S([calc('@g+1', 'out')])], native: 'unsupported-calc-variable', admitted: true })
 add('calculate-fractional-power', { triggers: [S([set('a', '1'), calc('4^0.5', 'out')])] })
 
 // Errors after earlier writes.
@@ -772,7 +772,7 @@ add('tokenize-then-impersonate-and-system-prompt', {
 add('tokenize-then-error-keeps-variables', {
     triggers: [S([set('kept', '1'), tokenize('abcd'), impersonate('user', 'lost'), extract('x', '[', '', '$1', 'a')])],
 })
-add('tokenize-then-decline', { triggers: [S([set('a', '1'), tokenize('abcd'), calc('@g+1', 'res')])] })
+add('tokenize-then-decline', { triggers: [S([set('a', '1'), tokenize('abcd'), calc('@g+1', 'res')])], native: 'unsupported-calc-variable', admitted: true })
 add('tokenize-object-value-declines', {
     chat: { message: [msg('user', 'a', 'm0'), msg('char', { nested: 1 }, 'm1')] },
     triggers: [S([out('v2GetLastMessage', { outputVar: 'last' }), tokenize('last', 'var')])],
@@ -1111,63 +1111,25 @@ add('image-no-permission', { triggers: [S(imageEffects)] })
 add('image-inlays', { character: { lowLevelAccess: true }, triggers: [S(imageEffects)], images: ['one', 'two'] })
 add('image-failure', { character: { lowLevelAccess: true }, triggers: [S(imageEffects)], images: [false, false] })
 
-// Commands use the selected chat even when a local shadows a stored key. They see flushed trigger writes,
-// skip both kinds of default, and parse values from the pipe after splitting the command line.
-const command = (value, indent = 0) => e('v2Command', { value, valueType: 'value' }, indent)
-add('command-stored-variables', {
-    chat: { scriptstate: raw },
-    triggers: [S([
-        set('hp', '4'), local('hp', '99'), pick(0, 'one'), pick(2, 'yes'),
-        v1('command', { value: '/addvar key=hp 2 | /getvar key=hp | /setvar key=seen' }),
-        set('flushed', 'one', '=', 'var'),
-        command('/getvar key=dflt | /setvar key=missing | /addvar key=tmpl 1 | /addvar key=yes 1'),
-        set('localHp', 'hp', '=', 'var'), set('after', 'seen', '=', 'var'),
-    ])],
-})
-add('command-manual-pipes', {
-    earlier: [['title', '{{char}} | two']],
-    triggers: [S([run('sub')]), T('sub', 'manual', [
-        command('  pass "left|right"   line\nbreak | /setvar key=wrong key=joined=unused {{pipe}}:{{slot}} | /setvar key=cleared  '),
-        command('/getvar key=title | /setvar key=parsed'),
-    ])],
-})
-add('command-length-and-notices', {
-    triggers: [S([
-        command('/getvar key=arr | /len | /echo | /popup count:{{pipe}} | /setvar key=size'),
-        command('/pass kept | /len {} | /setvar key=still'),
-    ])],
-})
-
 // Declines: the native runner refuses before any effect. Unless a case is `admitted`, the refusal is admission's, which
 // an owner can ask for before its own first request.
-const declining = (indent = 0) => command('/input name', indent)
-add('decline-v1-command', { triggers: [S([v1('command', { value: '/input name' })])], dialog: ['Bob'], native: 'unsupported-trigger-effect-command' })
+add('decline-v1-command', { triggers: [S([v1('command', { value: '/pass x' })])], native: 'unsupported-trigger-effect-command' })
 add('decline-lua', { triggers: [T('lua', 'output', [{ type: 'triggerlua', code: 'x' }])], native: 'unsupported-trigger-effect-triggerlua' })
 add('decline-split-regex', { triggers: [S([split('a1b2c', '/\\d/', 'regex', 'out')])], native: 'unsupported-trigger-split-regex' })
-add('decline-command', {
-    triggers: [S([command('/setvar key=before 1 | /input name | /setvar key=answer')])], dialog: ['Bob'],
-    native: 'unsupported-trigger-effect-v2Command',
-})
-add('decline-command-dynamic', {
-    chat: { scriptstate: { $line: 'x | /input name' } }, triggers: [S([command('/pass {{getvar::line}}')])],
-    dialog: ['Bob'], native: 'unsupported-trigger-effect-v2Command',
-})
-add('decline-command-source', {
-    chat: { scriptstate: { $line: '/setvar key=dynamic yes' } },
-    triggers: [S([e('v2Command', { value: 'line', valueType: 'var' })])], native: 'unsupported-trigger-effect-v2Command',
-})
+add('decline-command', { triggers: [S([e('v2Command', { value: '/pass x', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Command' })
 add('decline-display-state-outside-display', { triggers: [S([set('a', '1'), out('v2GetDisplayState')])], native: 'unsupported-trigger-early-return' })
-add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [declining()])], dialog: ['Bob'], native: 'unsupported-trigger-effect-v2Command' })
-add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [declining()])] })
-add('decline-skipped-branch-still-declines', { triggers: [S([iff('hp', '=', '0'), declining(1), end(1)])], native: 'unsupported-trigger-effect-v2Command' })
-// Both modes write only temporary variables. triggers-display.oracle.test.ts compares their returned data.
+add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [e('v2Command', { value: '/pass x', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Command' })
+add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [e('v2Command', { value: '/pass x', valueType: 'value' })])] })
+add('decline-skipped-branch-still-declines', { triggers: [S([iff('hp', '=', '0'), e('v2Command', { value: '/pass x', valueType: 'value' }, 1), end(1)])], native: 'unsupported-trigger-effect-v2Command' })
+// The display trigger writes only its `tempVars`; triggers-display.oracle.test.ts covers what it shows.
 add('display-mode-writes-no-chat-variable', { mode: 'display', triggers: [T('d', 'display', [set('a', '1')])] })
-add('request-mode-writes-no-chat-variable', { mode: 'request', triggers: [T('r', 'request', [set('a', '1')])] })
+add('decline-request-mode', { mode: 'request', triggers: [T('r', 'request', [set('a', '1')])], native: 'unsupported-trigger-request-mode' })
 add('decline-indent-not-integer', { triggers: [S([iff('hp', '=', '10'), set('x', '1', '=', 'value', 1.5), end(1)])], native: 'unsupported-trigger-indent' })
 add('ifadv-approx-case', { triggers: [S([adv('value', 'ABC', '≒', 'value', 'abc'), set('pass', '1', '=', 'value', 1), end(1)])] })
 
 // Admission for each `runTrigger` caller's mode: it compiles what that mode reaches, through `v2RunTrigger` and module
 // triggers included, and not the triggers of other modes.
+const declining = (indent = 0) => e('v2Command', { value: '/pass x', valueType: 'value' }, indent)
 add('admit-output-skips-a-start-decline', { mode: 'output', triggers: [S([declining()]), T('o', 'output', [set('ran', '1')])] })
 add('admit-input-skips-an-output-decline', { mode: 'input', triggers: [T('o', 'output', [declining()]), T('i', 'input', [set('ran', '1')])] })
 add('admit-manual-skips-a-mode-decline', {
@@ -1175,7 +1137,7 @@ add('admit-manual-skips-a-mode-decline', {
 })
 add('admit-output-declines-a-module-trigger', {
     mode: 'output', triggers: [T('o', 'output', [set('ran', '1')])],
-    root: { modules: [module('m1', [T('mo', 'output', [declining()])])], enabledModules: ['m1'] }, dialog: ['Bob'],
+    root: { modules: [module('m1', [T('mo', 'output', [declining()])])], enabledModules: ['m1'] },
     native: 'unsupported-trigger-effect-v2Command',
 })
 // TS never makes the call, but admission compiles the trigger it names.
@@ -1183,9 +1145,9 @@ add('admit-output-declines-an-unrun-call', {
     mode: 'output', triggers: [T('o', 'output', [iff('hp', '=', '0'), run('sub', 1), end(1), set('ran', '1')]), T('sub', 'manual', [declining()])],
     native: 'unsupported-trigger-effect-v2Command',
 })
-// The output calculation reads the substituted chat variable after an earlier write.
+// The output owner admits before its provider request, so a decline while running comes after that request.
 add('admit-output-then-declines-while-running', {
-    mode: 'output', triggers: [T('o', 'output', [set('a', '1'), calc('$$missing', 'out')])],
+    mode: 'output', triggers: [T('o', 'output', [set('a', '1'), calc('$$missing', 'out')])], native: 'unsupported-calc-variable', admitted: true,
 })
 
 // Stored records of another type read by the stored-value rule, where TS gives the same result.
@@ -1255,24 +1217,6 @@ function addLua(id, spec, calls) {
     add(id, spec)
     cases[cases.length - 1].lua = calls
 }
-// Run the actual Lua setters. The piped argument reads the live character, while ordinary trigger
-// effects read the selected name and the description of their invocation's character copy.
-const rename = { name: 'Nova', desc: 'New captain' }
-const renameLua = handler => lua(`function ${handler}(id)
-  setName(id, '${rename.name}')
-  setDescription(id, '${rename.desc}')
-end`)
-const title = '{{char}}: {{description}}'
-addLua('lua-command-character', {
-    chat: { scriptstate: { $title: title } },
-    triggers: [S([renameLua('onStart'), command('/getvar key=title | /setvar key=seen'), set('after', title)])],
-}, [{ character: rename }])
-for (const nickname of ['', 'Skipper']) {
-    addLua(`lua-output-character-${nickname ? 'nickname' : 'name'}`, {
-        mode: 'output', bufferedOutput: true, character: { nickname },
-        triggers: [T('', 'output', [renameLua('onOutput'), set('seen', title)])],
-    }, [{ character: rename }])
-}
 addLua('lua-write', {
     triggers: [S([set('before', '1'),
         lua("function onStart(id)\n  setChatVar(id, 'hp', getChatVar(id, 'hp') .. '!')\n  setChatVar(id, 'fresh', 'new')\nend"),
@@ -1338,12 +1282,6 @@ for (const [version, effect] of [['v1', v1('sendAIprompt', {})], ['v2', e('v2Sen
         })
     }
 }
-add('calculate-global-chat-overrides', {
-    root: { globalChatVariables: { hp: '100', bonus_2: ' 2.5e1pts', empty: '3', sentinel: '4', word: '8', zero: '9' } },
-    chat: { useLocallySetGlobalVariables: false, GLGlobalVariables: { hp: '7px', empty: '', sentinel: 'null', word: 'abc', zero: '0' } },
-    triggers: [S([calc('$hp+@hp', 'mixed'), calc('(@bonus_2+@hp)*2', 'nested'), calc('@empty+@sentinel', 'fallback'),
-        calc('1+@word+@zero+@missing', 'zeroes'), e('v2ConsoleLog', { source: 'getGLChatVar', sourceType: 'value' })])],
-})
 
 const file = { schema: 1, base, cases }
 const casesPath = fileURLToPath(new URL('../../tests/fixtures/rust-core/triggers/run.cases.json', import.meta.url))

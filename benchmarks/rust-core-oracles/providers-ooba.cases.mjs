@@ -117,19 +117,7 @@ function writeRequests() {
     L('mancer-header-empty', { db: { mancerHeader: '' } })
     L('ooba-settings', { db: { ooba: { ...ooba, do_sample: false, top_p: 0.5, typical_p: 0.95, top_k: 0, num_beams: 2, ban_eos_token: true, add_bos_token: false } } })
     L('ooba-settings-missing-fields', { db: { ooba: { formating: ooba.formating, top_k: 3 } } })
-    L('stream', {
-        stream: true, messages: talk,
-        db: {
-            textgenWebUIStreamURL: 'wss://stream.example.test/route/api/v2?x=1',
-            localStopStrings: ['STOP\\n'], applyAdditionalParamsToAll: true,
-            additionalParams: [['seed', '7'], ['header::X-Test', 'preview-only']],
-        },
-        events: [{ event: 'text_stream', text: 'Hello 🌸' }, { event: 'ping' }, { event: 'text_stream', text: '\nMina: next' }, { event: 'stream_end' }],
-    })
-    L('stream-no-api', {
-        stream: true, db: { textgenWebUIStreamURL: 'ws://alternate.example.test/custom?x=1' },
-        events: [{ event: 'stream_end' }],
-    })
+    L('stream-declines', { declines: 'websocket-stream', stream: true })
     L('custom-model', {
         model: 'xcustom:::mancer', customModels: [{ id: 'xcustom:::mancer', name: 'M', internalId: 'm', url: 'http://ignored.example.test/', key: 'sk-synthetic-custom', format: 11, flags: [], tokenizer: 0, params: 'seed=9' }],
     })

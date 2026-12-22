@@ -42,23 +42,14 @@ const replies = {
     again: completion('One more roll.', { id: 'call_2', name: 'rollDice', args: { notation: '2d6' } }),
     rolled: completion('You rolled 5.'),
     lookup: completion('Looking up.', { id: 'call_remote', name: 'lookup', args: { query: 'cats' } }),
-    nextLookup: completion('Checking again.', { id: 'call_again', name: 'lookup', args: { query: 'dogs' } }),
     found: completion('Found it.'),
     missing: completion('No matching tool.'),
     failure: { status: 500, body: { error: { message: 'Synthetic provider failure.' } } },
 }
 
-function streamed(reply: ReturnType<typeof completion>) {
-    const { content, tool_calls } = reply.body.choices[0].message
-    const event = (delta: RecordValue) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n'
-    return (content ? event({ content }) : '') +
-        (tool_calls ? event({ tool_calls: tool_calls.map((call, index) => ({ index, ...call })) }) : '') +
-        'data: [DONE]\n\n'
-}
-
 type Case = {
     id: string; responses: (keyof typeof replies)[]; server?: 'lookup' | 'bad-name' | 'bad-list'
-    retries?: number; genTime?: number; stop?: boolean; intercept?: boolean; stream?: boolean
+    retries?: number; genTime?: number; stop?: boolean; intercept?: boolean
 }
 const set = readOracleCases<Case>('native-generation/tool-send-chat', 'send')
 const base = readBase(readOracleCases('native-generation/openai-compatible', 'send'))
@@ -78,7 +69,7 @@ async function capture(entry: Case, fixture: Fixture) {
     const url = remote ? fixture.origin + '/mcp' : 'internal:dice'
     const runtime = await installCase(databaseFor(base, {
         root: {
-            openAIKey: key, usePlainFetch: true, useStreaming: entry.stream ?? false, requestRetrys: entry.retries ?? 0, genTime: entry.genTime ?? 1,
+            openAIKey: key, usePlainFetch: true, useStreaming: false, requestRetrys: entry.retries ?? 0, genTime: entry.genTime ?? 1,
             rememberToolUsage: true, simplifiedToolUse: false, removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off',
             modules: [{ name: 'Synthetic tool', description: '', id: 'synthetic-tool', lorebook: [], mcp: { url } }],
             enabledModules: ['synthetic-tool'],
@@ -96,7 +87,7 @@ async function capture(entry: Case, fixture: Fixture) {
     if (!reservation) throw new Error(id + ' could not reserve a send')
     const random = vi.spyOn(Math, 'random')
     const forward = globalThis.fetch
-    const responses = entry.responses.map(name => entry.stream && name !== 'failure' ? streamed(replies[name]) : replies[name])
+    const responses = entry.responses.map(name => replies[name])
     let provider = 0
     let unexpected = false
     // Forward only to the owned fixture. The real MCP client chooses RPC IDs and sends the handshake and calls.
@@ -114,10 +105,7 @@ async function capture(entry: Case, fixture: Fixture) {
                 return pending
             }
             if (name) {
-                const reply = responses[provider - 1]
-                fixture.setReply(typeof reply === 'string'
-                    ? { kind: 'text', status: 200, contentType: 'text/event-stream', body: reply }
-                    : { kind: 'json', ...reply })
+                fixture.setReply({ kind: 'json', ...replies[name] })
                 const response = await forward(fixture.origin + path, init)
                 if (name === 'roll' || name === 'again') random.mockReturnValueOnce(0.5).mockReturnValueOnce(0)
                 return response
@@ -139,13 +127,12 @@ async function capture(entry: Case, fixture: Fixture) {
         unexpected = true
         throw new Error('Unexpected tool fixture request')
     })
-    const inputs: { label: string; body: RecordValue | string }[] = []
-    const rounds: { label: string; body: RecordValue | string; answer: string }[] = []
+    const inputs: { label: string; body: RecordValue }[] = []
+    const rounds: { label: string; body: RecordValue; answer: string }[] = []
     let recording = true
     const plugin = 'synthetic-tool-interceptor'
-    if (entry.intercept) bodyIntercepterStore.push({ id: plugin, callback: async (body: RecordValue | string, label: string) => {
+    if (entry.intercept) bodyIntercepterStore.push({ id: plugin, callback: async (body: RecordValue, label: string) => {
         if (recording) inputs.push({ label, body: JSON.parse(JSON.stringify(body)) })
-        if (typeof body === 'string') return JSON.stringify({ ...JSON.parse(body), label })
         body.counter = Number(body.counter ?? 0) + 1
         if (body.counter === 2) throw new Error('Synthetic follow-up interceptor failure.')
         return { ...body, replacement: true }
@@ -165,7 +152,7 @@ async function capture(entry: Case, fixture: Fixture) {
         await alerts.drain()
         recording = false
         for (const input of inputs) {
-            const answer = await runBodyIntercepters(input.label, structuredClone(input.body), undefined, !entry.stream)
+            const answer = await runBodyIntercepters(input.label, structuredClone(input.body), undefined, true)
             rounds.push({ ...input, answer })
         }
     } finally {
@@ -184,7 +171,7 @@ async function capture(entry: Case, fixture: Fixture) {
     expect(chat, id).toHaveLength(responses.length + Number(!!entry.stop))
     for (const request of chat) expect(request.headers.authorization, id).toBe('Bearer ' + key)
     if (remote) expect(remoteMethods, id).toEqual(['initialize', 'notifications/initialized', 'tools/list',
-        ...(server === 'lookup' ? entry.responses.filter(name => name === 'lookup' || name === 'nextLookup').map(() => 'tools/call') : [])])
+        ...(id === 'remote' ? ['tools/call'] : [])])
     const saved = await storedConversation()
     expect(saved.message.slice(0, before.length), id).toEqual(before)
     const text = saved.message.length > before.length ? saved.message.at(-1)!.data : null
@@ -193,23 +180,8 @@ async function capture(entry: Case, fixture: Fixture) {
     const rowless = ['listing-error', 'multigen', 'cancelled', 'failed'].includes(id)
     expect(saved.message, id).toHaveLength(before.length + Number(!rowless))
     if (id === 'multigen') expect(messages.join(' '), id).toContain('MultiGen mode cannot be used with tool calls.')
-    if (id === 'partial' || id === 'stream-failed') expect(messages, id).toContain('Failed to fetch model response after tool execution')
+    if (id === 'partial') expect(messages, id).toContain('Failed to fetch model response after tool execution')
     if (id === 'malformed') expect(requests[1].messages.at(-1).content, id).toBe('No tool found with name: lookup')
-    if (id === 'stream-failed') {
-        expect(text, id).toBe('Looking up.')
-        expect(requests[2], id).toEqual(requests[1])
-    } else if (entry.stream) {
-        expect(returned, id).toBe(true)
-        expect(text, id).toContain(server ? 'Found it.' : 'You rolled 5.')
-        expect(text, id).toContain(server ? '<tool_call>call_remote' : '<tool_call>call_1')
-        if (entry.intercept) {
-            expect(rounds.map(round => round.label), id + ': Streamed Chat interceptor labels').toEqual(['openai_streaming', 'openai_tool'])
-            for (const [i, round] of rounds.entries()) {
-                expect(typeof round.body, id).toBe('string')
-                expect(JSON.parse(JSON.parse(round.answer).value), id).toEqual(requests[i])
-            }
-        }
-    }
     if (id === 'interceptor') {
         expect(requests[0], id).toMatchObject({ counter: 1, replacement: true })
         expect(requests[1].counter, id).toBe(2)
@@ -225,14 +197,10 @@ async function capture(entry: Case, fixture: Fixture) {
         expect(toolCalls.call_1?.response[0], id).toMatchObject({ text: 'Rolled 2d6: 5 (Details: 2d6: [4, 1] = 5)' })
     }
     if (id === 'retry') expect(Object.keys(toolCalls), id).toEqual(['call_1', 'call_2'])
-    if (id === 'remote' || id === 'stream-remote' || id === 'stream-failed') {
+    if (id === 'remote') {
         const call = fixture.requests.find(request => request.json.method === 'tools/call')
         expect(call?.json.params, id).toEqual({ name: 'lookup', arguments: { query: 'cats' } })
         expect(toolCalls.call_remote?.response, id).toEqual(remote!.content)
-        if (id === 'stream-remote') {
-            expect(toolCalls.call_again?.response, id).toEqual(remote!.content)
-            expect(text, id).toContain('<tool_call>call_again')
-        }
     }
     return withoutOrigins(JSON.parse(JSON.stringify({ database, requests, replies: responses, remote, remoteMethods,
         events, rounds, returned, thrown, toolCalls, text, alerts: messages,
@@ -343,16 +311,13 @@ afterAll(() => {
     vi.restoreAllMocks()
 })
 
-it('captures Chat tool rounds and stored records from real Send', async () => {
+it('captures buffered Chat tool rounds and stored records from real Send', async () => {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
     const results: { database: { root?: RecordValue } }[] = []
     for (const entry of set.cases) {
         const { fixture, dispose } = await startFixture()
         try { results.push(await capture(entry, fixture)) }
-        catch (cause) {
-            if (cause instanceof Error && cause.name === 'AssertionError') throw cause
-            throw new Error('Tool send failed in ' + entry.id, { cause })
-        }
+        catch (cause) { throw new Error('Tool send failed in ' + entry.id, { cause }) }
         finally { await dispose() }
     }
     expect(settleOracle(set, compactRoots(results), { generator: import.meta.url, tsSources: [

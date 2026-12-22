@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { get } from 'svelte/store'
 
 const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], disposers: [] as (() => void)[], ready: false }))
@@ -15,10 +14,6 @@ vi.mock('svelte/internal/client', async original => {
     } }
 })
 
-vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('./happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
-
-import { luaAssetResponse } from './happyDomLuaRuntime'
-import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { getDatabase, type Chat } from '../../src/ts/storage/database.svelte'
 import { generateResponseCandidate, moveResponseCandidate } from '../../src/ts/durableReroll'
 import { precomputedResponseVariants, recoverRerollMessages } from '../../src/ts/responseVariants'
@@ -26,7 +21,6 @@ import type { ActiveConversationMutationEvent, ActiveConversationSession } from 
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { generationCancellation, reserveGeneration } from '../../src/ts/process/generationState'
 import { resetScriptCache } from '../../src/ts/process/scripts'
-import { CharEmotion } from '../../src/ts/stores.svelte'
 import { allowTestLoopbackOrigin } from '../../tests/support/testNetwork'
 import { startOllamaFixture } from '../../tests/native/ollamaFixture.mjs'
 import { databaseFor, installCase, outputObservation, storedConversation, writeFreshCapture, type Base } from './openaiOracleSupport'
@@ -42,7 +36,6 @@ type Scenario = {
     stopBefore?: number
     error?: string
     rules?: Rule[]
-    character?: Record<string, unknown>
     buffered?: string
     // Stored settings beside the streaming ones.
     root?: Record<string, unknown>
@@ -77,13 +70,6 @@ const scenarios: Scenario[] = [
         { type: 'editoutput', in: '^cat\\b', out: 'dog' },
         { type: 'editoutput', in: ' END\\.$', out: ' closed.' },
     ], visible: ['', 'dog', 'catalog', 'catalog closed.'], stored: 'catalog closed.' },
-    { id: 'output-emotion', steps: [line('smile'), held(line(' cry.', true))], terminalAfterStates: 2,
-        character: { emotionImages: [['Happy', 'assets/happy.png'], ['Sad', 'assets/sad.png']] },
-        rules: [
-            { type: 'editoutput', in: 'smile', out: '@@emo Happy' },
-            { type: 'editoutput', in: 'cry', out: '@@emo Sad' },
-            { type: 'editoutput', in: 'smile', out: '@@emo Missing' },
-        ], visible: ['', 'smile', 'smile cry.'], stored: 'smile cry.' },
     { id: 'provider-cbs', steps: [line('Hello '), line('{{user}}.{{addvar::n::1}}', true)], trackCounter: true,
         visible: ['', 'Hello', 'Hello Synthetic user.{{addvar::n::1}}'], stored: 'Hello Synthetic user.' },
     ...[0, 1, 2].map(stopBefore => ({ id: 'stop-before-' + stopBefore, steps: stopSteps, stopBefore,
@@ -129,7 +115,7 @@ async function observe(entry: Scenario) {
         const runtime = await installCase(databaseFor(base, {
             root: { ...entry.root, ollamaURL: fixture.origin, useStreaming: true, streamingDisplayOptimizationMode: 'off' },
             preset: { useStreaming: true },
-            character: { ...entry.character, escapeOutput: !streaming, customscript: entry.rules ?? [] },
+            character: { escapeOutput: !streaming, customscript: entry.rules ?? [] },
             ...(entry.trackCounter ? { conversation: { scriptstate: { preserve: 'value', $n: '0' } } } : {}),
         }), 'stream-oracle-' + entry.id, activateRoots)
         expect(getDatabase().useStreaming).toBe(true)
@@ -160,10 +146,6 @@ async function observe(entry: Scenario) {
             }
         }
         resetScriptCache()
-        CharEmotion.set({})
-        const emotionImages = entry.character?.emotionImages
-        const emotionNames = () => (get(CharEmotion).character ?? []).map(emotion => emotion[0])
-        let heldEmotions: string[] = []
         const reservation = reserveGeneration(() => controller.abort())
         if (!reservation) throw new Error('Could not reserve Send')
         let session: ActiveConversationSession | null = null
@@ -205,10 +187,6 @@ async function observe(entry: Scenario) {
                     expect(visibleStates).toEqual(entry.visible.slice(0, statesBeforeWrite))
                 }
             })
-            if (emotionImages) {
-                heldEmotions = emotionNames()
-                expect(heldEmotions).toEqual(['Happy'])
-            }
             if (stopHere) {
                 const stop = get(generationCancellation)
                 if (!stop) throw new Error('Stop action unavailable during Send')
@@ -220,8 +198,6 @@ async function observe(entry: Scenario) {
         }
         const outcome = await pending
         const ended = Date.now()
-        const settledEmotions = emotionNames()
-        if (emotionImages) expect(settledEmotions).toEqual(['Happy', 'Happy', 'Sad'])
         const settled = await storedConversation()
         await runtime.flushPendingDataLocally('stream-oracle-' + entry.id + '-result')
         const durable = await storedConversation()
@@ -265,7 +241,6 @@ async function observe(entry: Scenario) {
             rules: entry.rules ?? [], root: entry.root ?? {}, terminalAfterStates: entry.terminalAfterStates ?? null,
             request: { method: request.method, path: request.url, body: request.text },
             visibleStates, streamingStates, outcome,
-            ...(emotionImages ? { emotionImages, heldEmotions, settledEmotions } : {}),
             ...(entry.trackCounter ? { counter: {
                 name: 'n', initial: before.scriptstate?.$n, streaming: streamingCounters, stored: durable.scriptstate?.$n,
             } } : {}),
@@ -296,43 +271,6 @@ for (const entry of scenarios) {
         cases.push(await observe(entry))
     }, 30_000)
 }
-
-it('feeds the previous visible reply to streamed Lua before plugin and regex edits, then runs onOutput after parsing', async () => {
-    const fetch = globalThis.fetch
-    const edit = (text: string) => text + ' MARK'
-    const code = `listenEdit("editOutput", function(id, value, meta)
-    local previous = getChat(id, meta.index)
-    if previous.role ~= "char" then error("Missing reply") end
-    return value .. "[" .. previous.data .. "]"
-end)
-function onOutput(id)
-    setChatVar(id, "seen", getChatData(id, getChatLength(id) - 1))
-end`
-    const wasm = createRequire(import.meta.url).resolve('wasmoon/dist/glue.wasm')
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (input === wasm && init?.credentials === 'same-origin' && !init.method) {
-            return new Response(new Uint8Array(readFileSync(wasm)), { headers: { 'Content-Type': 'application/wasm' } })
-        }
-        return luaAssetResponse(input) ?? fetch(input, init)
-    })
-    pluginV2.editoutput.add(edit)
-    try {
-        await observe({
-            id: 'lua-visible-history', steps: [line('A'), held(line('B', true))], terminalAfterStates: 2,
-            character: { triggerscript: [{ type: 'start', comment: '', conditions: [], effect: [{ type: 'triggerlua', code }] }] },
-            rules: [
-                { type: 'editoutput', in: 'MARK$', out: 'RULE' },
-                { type: 'editoutput', in: '^AB', out: '{{setvar::parsed::yes}}AB' },
-            ],
-            visible: ['', 'A[] RULE', '{{setvar::parsed::yes}}AB[A[] RULE] RULE'],
-            stored: 'AB[A[] RULE] RULE',
-        })
-        expect((await storedConversation()).scriptstate).toMatchObject({ $parsed: 'yes', $seen: 'AB[A[] RULE] RULE' })
-    } finally {
-        pluginV2.editoutput.delete(edit)
-        vi.unstubAllGlobals()
-    }
-}, 30_000)
 
 it('persists a buffered reroll that auto-continues through two replacements', async () => {
     const fixture = await startOllamaFixture({ corsOrigin: globalThis.location.origin })

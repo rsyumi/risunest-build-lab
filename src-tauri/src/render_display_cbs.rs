@@ -8,7 +8,7 @@
 use crate::cbs_records;
 use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::persistent_store::{PersistentStore, StoreError};
-use risunest_cbs_experimental::cbs::processor::{text_units, Calculator, CallArgs, HistoryAccess, LocalTime, Platform, Processor, Snapshot,
+use risunest_cbs_experimental::cbs::processor::{text_units, CallArgs, HistoryAccess, LocalTime, Platform, Processor, Snapshot,
     Source};
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::Fixed;
@@ -302,12 +302,6 @@ pub(crate) struct DisplayCbs<R> {
     captured_time: Option<f64>,
 }
 
-enum DisplayCall {
-    Message,
-    Script,
-    Style,
-}
-
 impl<R: Rng + Send> DisplayCbs<R> {
     pub(crate) fn new(records: &DisplayRecords, host: &DisplayHost, rng: R, budget: &Budget) -> Result<Self, StageError> {
         Self::build(&records.input, host, rng, true, None, budget)
@@ -366,7 +360,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
     }
 
     // One `risuChatParser` call with the row's arguments; the style pass passes no `role`.
-    fn call(&mut self, text: &Text, row: &DisplayRow<'_>, history: HistoryAccess, pass: DisplayCall, budget: &Budget)
+    fn call(&mut self, text: &Text, row: &DisplayRow<'_>, history: HistoryAccess, with_role: bool, budget: &Budget)
         -> Result<TextOutput, StageError> {
         let (chat_index, projected_chat_id, history_offset) = match row.index {
             Some(index) => {
@@ -380,29 +374,15 @@ impl<R: Rng + Send> DisplayCbs<R> {
                 current_time: Some(current_time), trigger_id: None });
         }
         let chat_role = row.role.map(|role| Text::from_str(role, budget)).transpose()?;
-        let role = if !matches!(pass, DisplayCall::Style) && self.captured_time.is_some() {
-            row.role.map(|role| Text::from_str(role, budget)).transpose()?
-        } else { None };
-        let options = match pass {
-            DisplayCall::Message => TextContext { rm_var: true, visualize: true, ..TextContext::default() },
-            _ => TextContext::default(),
-        };
+        let role = if with_role && self.captured_time.is_some() { row.role.map(|role| Text::from_str(role, budget)).transpose()? } else { None };
         let context = TextContext { chat_index, role, conditions: CbsConditions { first_message: Some(row.first_message), chat_role },
-            ..options };
+            ..TextContext::default() };
         self.processor.process(text, &context, budget)
-    }
-
-    /// Chat.displaya runs before translation and editdisplay. It never applies variable writes.
-    pub(crate) fn message(&mut self, text: &Text, row: &DisplayRow<'_>, history: HistoryAccess, budget: &Budget)
-        -> Result<Text, StageError> {
-        let output = self.call(text, row, history, DisplayCall::Message, budget)?;
-        if !output.effects.is_empty() { return Err(StageError::Invalid("display-effect".into())); }
-        Ok(output.text)
     }
 
     /// The main pass over the text of `row`, reading `history`.
     pub(crate) fn run(&mut self, text: &Text, row: &DisplayRow<'_>, history: HistoryAccess, budget: &Budget) -> Result<TextOutput, StageError> {
-        self.call(text, row, history, DisplayCall::Script, budget)
+        self.call(text, row, history, true, budget)
     }
 
     /// The page passes surviving elements in DOM order. Identical payloads can draw different CBS values.
@@ -412,7 +392,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
         for payload in payloads {
             let decoded = decode_style_hex(payload, budget)?;
             let css = if has_cbs_syntax(&decoded) {
-                let output = self.call(&decoded, row, history()?, DisplayCall::Style, budget)?;
+                let output = self.call(&decoded, row, history()?, false, budget)?;
                 if !output.effects.is_empty() { return Err(StageError::Invalid("display-style-effect".into())); }
                 output.text
             } else { decoded };
@@ -430,12 +410,6 @@ impl<R: Rng + Send> TextProcessor for &mut DisplayCbs<R> {
 
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         self.processor.apply(effect, budget)
-    }
-}
-
-impl<R: Rng + Send> Calculator for &mut DisplayCbs<R> {
-    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
-        self.processor.calc_string(expression, budget)
     }
 }
 

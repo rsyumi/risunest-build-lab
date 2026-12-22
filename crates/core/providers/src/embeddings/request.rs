@@ -55,40 +55,29 @@ fn endpoint(value: &Text, budget: &Budget) -> Result<Text, Failure> {
     result.append(&Text::from_str("/embeddings", budget)?)?;
     Ok(result)
 }
-fn text_array(values: &[Text], budget: &Budget) -> Result<Value, Failure> {
-    let mut output = OwnedVec::new(budget)?;
-    for value in values { budget.work(1)?; output.push(Value::Text(value.copy(budget)?))?; }
-    Ok(Value::Array(output))
-}
 fn input_value(input: &Input, budget: &Budget) -> Result<Value, Failure> {
     Ok(match input {
         Input::Scalar(value) => Value::Text(value.copy(budget)?),
-        Input::Batch(values) => text_array(values.as_slice(), budget)?,
-        Input::DocumentGroups(_) => return Err(Failure::Invalid("embedding-document-groups")),
+        Input::Batch(values) => {
+            let mut output = OwnedVec::new(budget)?;
+            for value in values.as_slice() { budget.work(1)?; output.push(Value::Text(value.copy(budget)?))?; }
+            Value::Array(output)
+        }
     })
 }
-fn voyage_inputs(input: &Input, purpose: Purpose, budget: &Budget) -> Result<(Value, OwnedVec<usize>), Failure> {
-    let mut groups = OwnedVec::new(budget)?;
-    let mut lengths = OwnedVec::new(budget)?;
-    let mut add = |texts: &[Text]| -> Result<(), Failure> {
-        if texts.is_empty() { return Err(Failure::Invalid("embedding-document-groups")); }
-        groups.push(text_array(texts, budget)?)?;
-        lengths.push(texts.len())?;
-        Ok(())
+fn singleton_groups(input: &Input, budget: &Budget) -> Result<OwnedVec<Value>, Failure> {
+    let values = match input {
+        Input::Scalar(value) => std::slice::from_ref(value),
+        Input::Batch(values) => values.as_slice(),
     };
-    match input {
-        Input::Scalar(value) => add(std::slice::from_ref(value))?,
-        Input::Batch(values) => {
-            for value in values.as_slice() { add(std::slice::from_ref(value))?; }
-        }
-        Input::DocumentGroups(documents) => {
-            if purpose != Purpose::Document || documents.as_slice().is_empty() {
-                return Err(Failure::Invalid("embedding-document-groups"));
-            }
-            for document in documents.as_slice() { add(document.as_slice())?; }
-        }
+    let mut groups = OwnedVec::new(budget)?;
+    for value in values {
+        budget.work(1)?;
+        let mut group = OwnedVec::new(budget)?;
+        group.push(Value::Text(value.copy(budget)?))?;
+        groups.push(Value::Array(group))?;
     }
-    Ok((Value::Array(groups), lengths))
+    Ok(groups)
 }
 fn bearer(value: Option<&Text>, budget: &Budget) -> Result<Text, Failure> {
     let mut output = Text::from_str("Bearer ", budget)?;
@@ -96,7 +85,7 @@ fn bearer(value: Option<&Text>, budget: &Budget) -> Result<Text, Failure> {
     Ok(output)
 }
 
-pub(super) fn build(request: Request, budget: &Budget) -> Result<(HttpRequestSpec, Leases, Option<OwnedVec<usize>>), Failure> {
+pub(super) fn build(request: Request, budget: &Budget) -> Result<(HttpRequestSpec, Leases, Option<usize>), Failure> {
     let mut leases = OwnedVec::new(budget)?;
     let mut body = Value::Object(OwnedVec::new(budget)?);
     let mut groups = None;
@@ -106,10 +95,10 @@ pub(super) fn build(request: Request, budget: &Budget) -> Result<(HttpRequestSpe
                 .ok_or(Failure::Invalid("voyage-api-key"))?;
             let model = if matches!(request.target, RemoteTarget::VoyageContext3) { "voyage-context-3" } else { "voyage-context-4" };
             let purpose = match request.purpose { Purpose::Document => "document", Purpose::Query => "query" };
-            let (inputs, lengths) = voyage_inputs(&request.input, request.purpose, budget)?;
-            groups = Some(lengths);
+            let inputs = singleton_groups(&request.input, budget)?;
+            groups = Some(inputs.as_slice().len());
             body.define(Text::from_str("model", budget)?, Value::Text(Text::from_str(model, budget)?), budget)?;
-            body.define(Text::from_str("inputs", budget)?, inputs, budget)?;
+            body.define(Text::from_str("inputs", budget)?, Value::Array(inputs), budget)?;
             body.define(Text::from_str("input_type", budget)?, Value::Text(Text::from_str(purpose, budget)?), budget)?;
             (Text::from_str("https://api.voyageai.com/v1/contextualizedembeddings", budget)?, Some(bearer(Some(key), budget)?))
         }

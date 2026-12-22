@@ -4,17 +4,14 @@ use risunest_ir::stage::StageError;
 use risunest_ir::text::is_whitespace;
 use risunest_ir::{parse_json_text, Budget, Error, OwnedVec, Text, Value};
 
-pub fn is_interface(input: &Text) -> bool {
-    ["interface ", "export interface "].iter()
-        .any(|prefix| input.units().take(prefix.len()).eq(prefix.encode_utf16()))
-}
-
 /// Only interface declarations pass through the caller's CBS context.
 pub fn convert_interface_to_schema(
     input: &Text, budget: &Budget, render: impl FnOnce(&Text) -> Result<Text, StageError>,
 ) -> Result<Value, StageError> {
     budget.check()?;
-    if !is_interface(input) {
+    let interface = ["interface ", "export interface "].iter()
+        .any(|prefix| input.units().take(prefix.len()).eq(prefix.encode_utf16()));
+    if !interface {
         return parse_json_text(input, budget).map_err(|error| match error {
             Error::Syntax { byte } => StageError::Invalid(format!("Invalid JSON schema at byte {byte}").into()),
             other => other.into(),

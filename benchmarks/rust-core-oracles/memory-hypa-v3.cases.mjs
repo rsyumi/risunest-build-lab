@@ -284,7 +284,6 @@ const separatorCase = (id, summaryChunkSeparator, text) => add(id, {
 })
 separatorCase('separator-plain-literal', '---', 'a---b------ c ---')
 separatorCase('separator-regex-literal-form', '/--/g', 'x--y----z')
-separatorCase('separator-regex-captured-headings', '/\\n+(chapter|scene)\\s*:\\s*/gi', 'Dawn.\nChapter: A visit.\n\nSCENE: Return.')
 separatorCase('separator-empty-splits-units', '', 'ab c')
 separatorCase('separator-escapes', '\\n\\t\\.', 'p\n\t.q\n\t.r')
 separatorCase('separator-actual-newlines', '\n', 'one\ntwo\n\nthree')
@@ -320,88 +319,6 @@ add('summary-abort-after-success-persists', {
     chats: conversation(12), settings: { ...noSimilar, maxChatsPerSummary: 3 },
     invocations: [{ currentTokens: 120, maxContextTokens: 60 }],
     summaries: [success('Kept before abort.'), { abort: true }],
-})
-
-// The experimental implementation plans the entire reduction before starting the serial queue.
-const experimental = { ...noSimilar, useExperimentalImpl: true, maxChatsPerSummary: 1, queryChatCount: 1 }
-add('experimental-empty-at-budget', {
-    chats: conversation(1), settings: experimental, maxResponse: 5,
-    invocations: [{ currentTokens: 55, maxContextTokens: 50 }],
-})
-add('experimental-all-skipped', {
-    chats: [message('assistant', 'greeting', 'NewChat'), message('user', '   ', 'w0'), ...conversation(1)],
-    settings: experimental, invocations: [{ currentTokens: 36, maxContextTokens: 35 }],
-})
-add('experimental-impossible-before-requests', {
-    chats: conversation(5), settings: { ...experimental, queryChatCount: 4 },
-    invocations: [{ currentTokens: 51, maxContextTokens: 50 }],
-})
-add('experimental-mixed-batches-and-metrics', {
-    chats: [
-        message('assistant', 'stored', 'c0'), message('user', 'omitted', 'u0'),
-        message('assistant', 'example', 'NewChatExample'), message('assistant', 'first', 'a1'),
-        message('assistant', '   ', 'w0'), message('assistant', 'second', 'a2'), ...conversation(1, 'r'),
-    ],
-    settings: { ...experimental, doNotSummarizeUserMessage: true, summarizationRequestsPerMinute: 2 },
-    room: { hypaV3Data: { summaries: [summary('Important.', ['c0'], { isImportant: true }), summary('Orphan.', ['gone'])] } },
-    invocations: [{ currentTokens: 110, maxContextTokens: 100 }],
-    summaries: [success('First.'), success('Second.')],
-})
-const threeQueued = { chats: conversation(4), settings: experimental, invocations: [{ currentTokens: 55, maxContextTokens: 50 }] }
-add('experimental-failure-cancels-queue', {
-    ...threeQueued, summaries: [success('Kept.'), { reply: { type: 'fail', result: 'synthetic failure' } }],
-})
-add('experimental-abort-cancels-queue', {
-    ...threeQueued, summaries: [success('Kept.'), { abort: true }],
-})
-
-const ranked = { useExperimentalImpl: true, recentMemoryRatio: 0, similarMemoryRatio: 1, queryChatCount: 2, memoryTokensRatio: 0.1 }
-// A single summary fits. The repeated paragraph contributes twice to the newer chat's score.
-add('experimental-similar-ranked', {
-    chats: [...conversation(3), message('assistant', 'East', 'c3'), message('user', 'West\n\nWest\n\nNorth', 'c4')],
-    settings: ranked,
-    room: { hypaV3Data: { summaries: [summary('Eastern port', ['c0']), summary('Western port', ['c1']), summary('Northern port', ['c2'])] } },
-    embeddings: { vectors: { 'Eastern port': [5, 0, 0], 'Western port': [0, 1, 0], 'Northern port': [0, 0, 1],
-        East: [1, 0, 0], West: [0, 1, 0], North: [0, 0, 1] } },
-    invocations: [{ currentTokens: 25, maxContextTokens: 100 }],
-})
-// Both parents own a Stone chunk. River is also a query and shares the document cache.
-const windowBudget = { currentTokens: 15, maxContextTokens: 100 }
-add('experimental-similar-window-warm', {
-    chats: [message('user', 'Earlier', 'w0'), message('assistant', 'River\n\nNew', 'w1'), message('user', 'New', 'w2')],
-    settings: { ...ranked, summaryChunkSeparator: '---' }, prepared: { effectiveMessageMemos: ['old0', 'old1', 'w0', 'w1', 'w2'] },
-    room: { hypaV3Data: { summaries: [summary('River --- Stone', ['old0']), summary('Gone', ['missing']), summary('Stone --- Forest', ['old1', 'w0'])] } },
-    embeddings: { vectors: { River: [1, 0], Stone: [-1, 0], Forest: [0, 1], New: [0, 1] } },
-    invocations: [windowBudget, { ...windowBudget, persistPrevious: true }],
-})
-// The second send adds two equally relevant summaries. Only the later one was a query on the first send.
-add('experimental-similar-warm-tie', {
-    chats: [...conversation(7), message('assistant', 'Beacon', 'c7')],
-    settings: { ...ranked, maxChatsPerSummary: 2 },
-    room: { hypaV3Data: { summaries: [summary('Clouds', ['c0', 'c1'])] } },
-    summaries: [success('Lighthouse'), success('Beacon')],
-    embeddings: { vectors: { Clouds: [-1, 0], Lighthouse: [1, 0], Beacon: [1, 0], 'c message 6': [1, 0] } },
-    invocations: [{ currentTokens: 40, maxContextTokens: 100 }, { currentTokens: 115, maxContextTokens: 100, persistPrevious: true }],
-})
-add('experimental-similar-default-ratios', {
-    chats: conversation(8), settings: { useExperimentalImpl: true },
-    room: { hypaV3Data: { summaries: storedFive() } },
-    embeddings: { vectors: { ...similarVectors, 'Alpha fact.': [1, 0, 0], 'Beta fact.': [0, 1, 0],
-        'Gamma fact.': [0, 0, 1], 'Delta fact.': [-1, 0, 0] } },
-    invocations: [{ currentTokens: 40, maxContextTokens: 100 }], random: randomTape(10, 17),
-})
-const serialSimilarity = {
-    chats: [...conversation(5), message('assistant', 'East\n\nEast\n\nNorth\n\nSouth\n\nSouth', 'c5')],
-    settings: { ...ranked, maxChatsPerSummary: 2 },
-    summaries: [success('First.'), success('Second.')],
-    embeddings: { vectors: { 'First.': [1, 0, 0], 'Second.': [0, 1, 0], 'c message 4': [0, 1, 0],
-        East: [1, 0, 0], North: [0, 0, 1], South: [0, 0, -1] } },
-    invocations: [{ currentTokens: 105, maxContextTokens: 100 }],
-}
-add('experimental-similar-after-summary', serialSimilarity)
-add('experimental-similar-query-failure', {
-    ...serialSimilarity,
-    embeddings: { ...serialSimilarity.embeddings, fail: { purpose: 'query', message: 'synthetic query failure' } },
 })
 
 const directory = fileURLToPath(new URL('../../tests/fixtures/rust-core/memory/hypa-v3/', import.meta.url))

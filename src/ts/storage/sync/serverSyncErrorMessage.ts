@@ -1,7 +1,7 @@
 import { language } from 'src/lang'
 import { isTauri } from '../../platform'
 import { platform } from '@tauri-apps/plugin-os'
-import { PREVIOUS_FILES_DOWNLOAD_FAILED, SERVER_DISCONNECT_REQUIRED } from './bindingFlow'
+import { PREVIOUS_FILES_DOWNLOAD_FAILED } from './bindingFlow'
 
 export const writerRecoveryCodes = ['writer-collision', 'equal-stamp-integrity']
 export const registrationCodes = ['unauthorized', 'invalid-device-token', 'server-epoch-changed']
@@ -31,7 +31,6 @@ export function serverSyncErrorMessage(error: unknown, onboarding = false, bound
     if (registrationCodes.includes(token)) return language.lwwSync.registrationRevoked
     if (usedRegistrationCodes.includes(token)) return onboarding ? language.lwwSync.registrationUsedOnboarding : language.lwwSync.registrationUsed
     if (token === PREVIOUS_FILES_DOWNLOAD_FAILED) return language.lwwSync.downloadFailedNotConnected
-    if (token === SERVER_DISCONNECT_REQUIRED) return language.lwwSync.disconnectServerFirst
     if (token === 'previous-storage-unavailable') return language.lwwSync.previousStorageUnavailable
     if (token.startsWith('qr-')) return token.includes('permission') ? copy.cameraDenied : copy.cameraUnavailable
     return copy.errorHelp

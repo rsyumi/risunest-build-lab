@@ -17,42 +17,38 @@ fn declined() -> StageError { StageError::Unsupported(Cow::Borrowed("regex.repla
 // Numeric results contain no parser delimiters, but cannot select a statically known variable key.
 enum Values { Finite(Vec<Units>), Numeric }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Scope { Replacement, Strict, OutputTrigger, RequestTrigger }
-
-impl Scope {
-    fn is_trigger(self) -> bool { matches!(self, Self::OutputTrigger | Self::RequestTrigger) }
-}
-
-fn has_delimiter(value: &[u16]) -> bool {
-    value.iter().any(|unit| matches!(unit, 123 | 125 | 60))
-}
-
 struct Proof<'a> {
     snapshot: &'a Snapshot,
     budget: &'a Budget,
     charges: Vec<Charge>,
-    scope: Scope,
+    trigger_source: bool,
     direct_variable_read: bool,
 }
 
 pub(super) fn admit(snapshot: &Snapshot, replacement: &[u16], budget: &Budget) -> Result<(), StageError> {
-    admit_source(snapshot, replacement, Scope::Replacement, budget)
+    admit_source(snapshot, replacement, false, budget)
 }
 
-pub(super) fn admit_source(snapshot: &Snapshot, replacement: &[u16], scope: Scope, budget: &Budget) -> Result<(), StageError> {
+pub(super) fn admit_trigger_source(snapshot: &Snapshot, source: &[u16], budget: &Budget) -> Result<(), StageError> {
+    admit_source(snapshot, source, true, budget)
+}
+
+fn admit_source(snapshot: &Snapshot, replacement: &[u16], trigger_source: bool, budget: &Budget) -> Result<(), StageError> {
     if replacement.len() > MAX_PROOF_UNITS { return Err(declined()); }
     budget.work(replacement.len())?;
     let _tree = budget.reserve_owned(replacement.len().saturating_mul(64).saturating_add(128))?;
     let nodes = compile(replacement).map_err(|_| declined())?;
-    // Regex substitution runs before CBS. A capture can change even a block's boundaries.
-    let scope = match scope {
-        Scope::Replacement if replacement.contains(&36) => Scope::Strict,
-        _ => scope,
-    };
-    let mut proof = Proof { snapshot, budget, charges: Vec::new(), scope,
-        direct_variable_read: scope.is_trigger() && direct_variable_source(&nodes) };
-    proof.sequence(&nodes, false)
+    let mut proof = Proof { snapshot, budget, charges: Vec::new(), trigger_source,
+        direct_variable_read: trigger_source && direct_variable_source(&nodes) };
+    for node in &nodes {
+        match node {
+            Node::Text(value) if !has_cbs_syntax(value) => {}
+            Node::Text(_) => return Err(declined()),
+            Node::Macro(children) => { proof.call(children)?; }
+            Node::Block { .. } => return Err(declined()),
+        }
+    }
+    Ok(())
 }
 
 // A standalone read returns the stored text directly. Computed keys and nested calls still need the ordinary proof.
@@ -65,39 +61,6 @@ fn direct_variable_source(nodes: &[Node]) -> bool {
 }
 
 impl Proof<'_> {
-    fn sequence(&mut self, nodes: &[Node], in_block: bool) -> Result<(), StageError> {
-        // Removing a branch can join surrounding text into a new macro on the current-chat pass.
-        let conditional = in_block || nodes.iter().any(|node| matches!(node, Node::Block { .. }));
-        // A literal delimiter can join a preserved tag after an intervening macro disappears.
-        let allow_writes = self.scope == Scope::Replacement && !in_block
-            && !nodes.iter().any(|node| matches!(node, Node::Text(text) if has_delimiter(text)));
-        for node in nodes {
-            match node {
-                Node::Text(value) => {
-                    if conditional && has_delimiter(value) { return Err(declined()); }
-                    if has_cbs_syntax(value) { return Err(declined()); }
-                }
-                Node::Macro(children) if allow_writes && self.deferred_write(children) => {}
-                Node::Macro(children) => { self.call(children, !in_block)?; }
-                Node::Block { kind: 0 | 1, condition, body } if self.scope == Scope::Replacement => {
-                    self.sequence(condition, true)?;
-                    self.sequence(body, true)?;
-                }
-                Node::Block { .. } => return Err(declined()),
-            }
-        }
-        Ok(())
-    }
-
-    // Replacement CBS preserves these tags. Only the current-chat pass runs them.
-    fn deferred_write(&self, nodes: &[Node]) -> bool {
-        let [Node::Text(body)] = nodes else { return false };
-        let Some(end) = body.iter().position(|unit| *unit == 58) else { return false };
-        let Some(id) = registered_function_id(&body[..end]) else { return false };
-        matches!(id, "setvar" | "addvar" | "setdefaultvar") && !self.snapshot.declined.contains(&id)
-            && !has_delimiter(body) && matches!(arguments(body).as_slice(), [key, _] if !key.is_empty())
-    }
-
     fn copy(&mut self, value: &[u16]) -> Result<Units, StageError> {
         if value.len() > MAX_PROOF_UNITS { return Err(declined()); }
         self.budget.work(value.len().saturating_add(1))?;
@@ -108,18 +71,18 @@ impl Proof<'_> {
     fn inert(&mut self, value: &[u16]) -> Result<Units, StageError> {
         self.budget.work(value.len())?;
         let needs_proof = if self.direct_variable_read { false }
-        else if self.scope.is_trigger() {
+        else if self.trigger_source {
             // Interpolated and nested trigger values still have to be proven.
             has_cbs_syntax(value)
         } else {
             // A replacement delimiter can combine with a surrounding literal at the current-chat pass.
-            has_delimiter(value)
+            value.iter().any(|unit| matches!(unit, 123 | 125 | 60))
         };
         if needs_proof { return Err(declined()); }
         self.copy(value)
     }
 
-    fn expand(&mut self, nodes: &[Node], arity_only: bool) -> Result<Vec<Units>, StageError> {
+    fn expand(&mut self, nodes: &[Node]) -> Result<Vec<Units>, StageError> {
         let mut combinations = vec![self.copy(&[])?];
         for node in nodes {
             let choices = match node {
@@ -128,10 +91,8 @@ impl Proof<'_> {
                     if value.contains(&36) { return Err(declined()); }
                     vec![self.copy(value)?]
                 }
-                Node::Macro(children) => match self.call(children, false)? {
+                Node::Macro(children) => match self.call(children)? {
                     Values::Finite(values) => values,
-                    // Only argument boundaries matter for predicates. A number is nonempty and contains no colon.
-                    Values::Numeric if arity_only => vec![self.copy(&[48])?],
                     Values::Numeric => return Err(declined()),
                 },
                 Node::Block { .. } => return Err(declined()),
@@ -155,7 +116,7 @@ impl Proof<'_> {
         Ok(combinations)
     }
 
-    fn call(&mut self, nodes: &[Node], top_level: bool) -> Result<Values, StageError> {
+    fn call(&mut self, nodes: &[Node]) -> Result<Values, StageError> {
         let Some(Node::Text(first)) = nodes.first() else { return Err(declined()) };
         let end = match first.iter().position(|unit| *unit == 58) {
             Some(end) => end,
@@ -163,32 +124,13 @@ impl Proof<'_> {
             None => return Err(declined()),
         };
         let id = registered_function_id(&first[..end]).ok_or_else(declined)?;
-        if self.snapshot.declined.contains(&id) { return Err(declined()); }
-        // The output trigger parses its character copy's description again. Admit plain text only,
-        // and never use that captured value to prove a computed key.
-        if top_level && self.scope == Scope::OutputTrigger && id == "description" && nodes.len() == 1 && end == first.len() {
-            let Source::Database(database) = &self.snapshot.source else { return Err(declined()) };
-            let description = database.character.as_ref().and_then(|card| card.description.as_deref()).ok_or_else(declined)?;
-            return Ok(Values::Finite(vec![self.inert(description)?]));
-        }
-        let predicate_arity = match (self.scope, id) {
-            (Scope::Replacement, "not") => Some(1),
-            (Scope::Replacement, "equal" | "notequal" | "greater" | "greaterequal" | "less" | "lessequal" | "and" | "or") => Some(2),
-            _ => None,
-        };
-        if let Some(arity) = predicate_arity {
-            for body in self.expand(nodes, true)? {
-                if arguments(&body).len() != arity { return Err(declined()); }
-            }
-            // A dependent read must be safe for either result, regardless of the current snapshot.
-            return Ok(Values::Finite(vec![self.copy(&[48])?, self.copy(&[49])?]));
-        }
-        let last_message_index = self.scope.is_trigger() && id == "lastmessageid";
+        let last_message_index = self.trigger_source && id == "lastmessageid";
         if !last_message_index && !matches!(id, "char" | "user" | "chatindex" | "getvar" | "getglobalvar" | "random" | "blank" | "br"
-            | "screenwidth" | "screenheight" | "metadata" | "trigger_id") {
+            | "screenwidth" | "screenheight" | "metadata") {
             return Err(declined());
         }
-        let expanded = self.expand(nodes, false)?;
+        if self.snapshot.declined.contains(&id) { return Err(declined()); }
+        let expanded = self.expand(nodes)?;
         let mut output = Vec::new();
         for body in &expanded {
             let arguments = arguments(body);
@@ -205,12 +147,6 @@ impl Proof<'_> {
                     let Source::Database(database) = &self.snapshot.source else { return Err(declined()) };
                     let dimension = if id == "screenwidth" { database.viewport.0 } else { database.viewport.1 };
                     vec![self.copy(&units(&dimension.to_string()))?]
-                }
-                "trigger_id" if arguments.is_empty() => {
-                    let Source::Database(database) = &self.snapshot.source else { return Err(declined()) };
-                    // Output triggers run without a manual ID, even when the Send captured one.
-                    let id = database.trigger_id.as_deref().filter(|_| self.scope != Scope::OutputTrigger);
-                    vec![match id { Some(id) => self.inert(id)?, None => self.copy(&units("null"))? }]
                 }
                 "metadata" if arguments.len() == 1 => {
                     let Source::Database(database) = &self.snapshot.source else { return Err(declined()) };
@@ -335,7 +271,6 @@ mod tests {
         let database = Database { character: Some(character), ..Database::default() };
         send_snapshot(units("Synthetic user"), database, Some(&CbsHost {
             screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "{{char}}".into(),
-            trigger_id: Some("{{user}}".into()),
         }))
     }
 
@@ -344,26 +279,9 @@ mod tests {
         let snapshot = snapshot();
         for source in ["{", "}}", "$1 $& $<word>", "{{char}} {{user}} {{chatindex}} {{CHAT_INDEX}} {{random}} {{BLANK}}",
             "{{getvar::{{getvar::key}}}}", "{{random::{{char}}::{{user}}}}", "{{random::one,two}}",
-            "{{greater::{{chatindex}}::0}}",
             "{{getvar::{{random::mood::fallback::other}}}}", "{{getvar::{{random::mood::missing}}}}"] {
             assert!(admit(&snapshot, &units(source), &budget()).is_ok(), "{source}");
         }
-    }
-
-    #[test]
-    fn only_top_level_literal_replacements_can_defer_variable_writes() {
-        let mut snapshot = snapshot();
-        let clear = units("{{setvar::mood::}}");
-        assert_eq!(admit(&snapshot, &clear, &budget()), Ok(()));
-        assert_eq!(admit_source(&snapshot, &clear, Scope::OutputTrigger, &budget()), Err(declined()));
-        assert_eq!(admit_source(&snapshot, &clear, Scope::Strict, &budget()), Err(declined()));
-        for source in ["{{#if {{setvar::mood::bright}}}}ok{{/if}}", "{{getvar::{{addvar::n::1}}}}",
-            "{{setvar::::bright}}", "{{setdefaultvar::mood}}", "{{addvar::n::1::2}}",
-            "{{setvar::mood::a{b}}", "{{setvar::mood::bright}}$1", "{ {{blank}}{{setvar::mood::bright}}"] {
-            assert_eq!(admit(&snapshot, &units(source), &budget()), Err(declined()), "{source}");
-        }
-        snapshot.declined.push("setvar");
-        assert_eq!(admit(&snapshot, &clear, &budget()), Err(declined()));
     }
 
     #[test]
@@ -375,27 +293,10 @@ mod tests {
 
     #[test]
     fn captured_metadata_preserves_output_guards() {
-        let mut snapshot = captured_snapshot();
-        assert!(admit_source(&snapshot, &units("{{metadata::language}}"), Scope::OutputTrigger, &budget()).is_ok(), "captured metadata declined");
-        let id = units("{{triggerid}}");
-        assert_eq!(admit_source(&snapshot, &id, Scope::OutputTrigger, &budget()), Ok(()), "output trigger inherited a clicked ID");
-        assert_eq!(admit_source(&snapshot, &id, Scope::RequestTrigger, &budget()), Err(declined()), "request ignored the clicked ID");
-        assert_eq!(admit(&snapshot, &id, &budget()), Err(declined()), "clicked ID could introduce a macro");
+        let snapshot = captured_snapshot();
+        assert!(admit_trigger_source(&snapshot, &units("{{metadata::language}}"), &budget()).is_ok(), "captured metadata declined");
         for source in ["{{metadata::browserlanguage}}", "{{metadata::unknown}}", "{{metadata::language::extra}}"] {
             assert!(admit(&snapshot, &units(source), &budget()).is_err(), "{source}");
-        }
-        let name = units("{{metadata::modelname}}");
-        assert_eq!(admit_source(&snapshot, &name, Scope::OutputTrigger, &budget()), Err(declined()));
-        let Source::Database(database) = &mut snapshot.source else { unreachable!() };
-        database.model_info = Some(risunest_ir::json::parse_json(
-            r#"{"id":"390","name":null,"shortName":"","internalID":"{{char}}","format":null,"tokenizer":{}}"#, &budget()).unwrap());
-        assert!(admit_source(&snapshot, &name, Scope::OutputTrigger, &budget()).is_ok());
-        assert!(admit(&snapshot, &units("{{getvar::{{metadata::modelshortname}}}}"), &budget()).is_ok());
-        for source in ["{{getvar::{{metadata::modelname}}}}", "{{metadata::modelinternalid}}",
-            "{{metadata::modelformat}}", "{{metadata::modelprovider}}", "{{metadata::modeltokenizer}}",
-            "{{metadata::{{chatindex}}}}", "{{metadata::{{random::modelname::modelinternalid}}}}"] {
-            assert_eq!(admit(&snapshot, &units(source), &budget()), Err(declined()), "{source}");
-            assert_eq!(admit_source(&snapshot, &units(source), Scope::OutputTrigger, &budget()), Err(declined()), "{source}");
         }
     }
 
@@ -405,20 +306,8 @@ mod tests {
         for source in ["{{screenwidth}}", "{{metadata::language}}", "{{data}}", "{{getvar::unused}}", "{{{{getvar::key}}}}",
             "{{getvar::$1}}", "{{getvar::{{data}}}}", "{{getvar::{{random::mood::unused}}}}",
             "{{random::[\"safe\",\"\\u007b\\u007bscreenwidth\\u007d\\u007d\"]}}", "{{description}}",
-            "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", "{{u::007b007b}}", "{{#if 0}}{{screenwidth}}{{/if}}",
-            "{{getvar::{{chatindex}}}}", "{{#if 1}}$1{{/if}}", "{{#if 1}}a{ {{/if}}", "{{equal::a}}", "{{not::1::0}}"] {
+            "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", "{{u::007b007b}}", "{{#if 0}}{{screenwidth}}{{/if}}"] {
             assert!(admit(&snapshot, &units(source), &budget()).is_err(), "{source}");
-        }
-    }
-
-    #[test]
-    fn predicate_keys_check_both_digits_without_sampling() {
-        for (source, key) in [("{{getvar::{{equal::a::b}}}}", "1"), ("{{getvar::{{equal::a::a}}}}", "0")] {
-            let mut snapshot = snapshot();
-            assert!(admit(&snapshot, &units(source), &budget()).is_ok(), "{source}");
-            let Source::Database(database) = &mut snapshot.source else { unreachable!() };
-            database.character.as_mut().unwrap().chat.variables.insert(units(key), units("{{screenwidth}}"));
-            assert!(admit(&snapshot, &units(source), &budget()).is_err(), "{source}: unsafe key {key}");
         }
     }
 
@@ -431,7 +320,7 @@ mod tests {
         database.global_variables.insert(units("setting"), units("{{screenwidth}}"));
         character.chat.local_variables.insert(units("setting"), units("safe"));
         let budget = budget();
-        let mut proof = Proof { snapshot: &snapshot, budget: &budget, charges: Vec::new(), scope: Scope::Replacement, direct_variable_read: false };
+        let mut proof = Proof { snapshot: &snapshot, budget: &budget, charges: Vec::new(), trigger_source: false, direct_variable_read: false };
         for (global, key, expected) in [(false, "mood", "calm"), (false, "fallback", "first"),
             (false, " spaced", "literal"), (false, "spaced", "null"), (false, "empty", "safe"), (true, "setting", "safe")] {
             assert_eq!(proof.variable(global, Some(&units(key))).unwrap(), units(expected));
@@ -446,29 +335,11 @@ mod tests {
             let Source::Database(database) = &mut snapshot.source else { unreachable!() };
             database.character.as_mut().unwrap().chat.variables.insert(units("literal"), units(literal));
             let source = units("{{getvar::literal}}");
-            assert!(admit_source(&snapshot, &source, Scope::OutputTrigger, &budget()).is_ok(), "{literal}");
+            assert!(admit_trigger_source(&snapshot, &source, &budget()).is_ok(), "{literal}");
             assert!(admit(&snapshot, &source, &budget()).is_err(), "{literal}");
         }
-        assert!(admit_source(&snapshot, &units("{{screenwidth}}"), Scope::OutputTrigger, &budget()).is_err());
-        assert!(admit_source(&snapshot, &units("{{#if 1}}safe{{/if}}"), Scope::OutputTrigger, &budget()).is_err());
-        assert!(admit_source(&snapshot, &units("{{equal::a::a}}"), Scope::OutputTrigger, &budget()).is_err());
-        assert!(admit_source(&snapshot, &units("{{getvar::{{getvar::unused}}}}"), Scope::OutputTrigger, &budget()).is_err());
-    }
-
-    #[test]
-    fn output_trigger_description_accepts_plain_text_only_at_top_level() {
-        let mut snapshot = snapshot();
-        let Source::Database(database) = &mut snapshot.source else { unreachable!() };
-        database.character.as_mut().unwrap().description = Some(units("A test character"));
-        let source = units("{{char}}: {{description}}");
-        assert_eq!(admit_source(&snapshot, &source, Scope::OutputTrigger, &budget()), Ok(()));
-        for scope in [Scope::RequestTrigger, Scope::Replacement, Scope::Strict] {
-            assert_eq!(admit_source(&snapshot, &source, scope, &budget()), Err(declined()));
-        }
-        assert_eq!(admit_source(&snapshot, &units("{{getvar::{{chardesc}}}}"), Scope::OutputTrigger, &budget()), Err(declined()));
-        let Source::Database(database) = &mut snapshot.source else { unreachable!() };
-        database.character.as_mut().unwrap().description = Some(units("{{screenwidth}}"));
-        assert_eq!(admit_source(&snapshot, &source, Scope::OutputTrigger, &budget()), Err(declined()));
+        assert!(admit_trigger_source(&snapshot, &units("{{screenwidth}}"), &budget()).is_err());
+        assert!(admit_trigger_source(&snapshot, &units("{{getvar::{{getvar::unused}}}}"), &budget()).is_err());
     }
 
     #[test]

@@ -1,10 +1,4 @@
-import {
-    advancePluginStorageRemoteChanges,
-    beginPluginStorageReloadScope,
-    beginReceivePluginFences,
-    PluginStorageObservation,
-    setPluginStorageReloadHandler,
-} from './pluginStorageProtection'
+import { advancePluginStorageRemoteChanges, beginPluginStorageReloadScope, setPluginStorageReloadHandler } from './pluginStorageProtection'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     PluginDeviceKeyspace,
@@ -511,26 +505,14 @@ describe('native plugin device observations', () => {
         expect(backend.sequence).not.toHaveBeenCalled()
         await expect(storage.setItem('json', 'settings', 'stale')).rejects.toThrow('PLUGIN_STORAGE_STALE')
         expect(rows()[0].value).toBe('remote')
-        const { step, release } = beginReceivePluginFences({})
-        const fence = { keys: [JSON.stringify(['plugin-local', owner, 'json', 'settings'])], unknownDevice: false, unknownLibrary: false }
-        try {
-            step(fence)
-            await expect(storage.getItem('json', 'settings')).resolves.toBe('remote')
-            rows()[0].value = 'second remote'; sequence = 'epoch:2'
-            step(fence)
-            await expect(storage.getItem('json', 'settings')).resolves.toBe('second remote')
-            expect(reload).not.toHaveBeenCalled()
-            release()
-            expect(reload).toHaveBeenCalledOnce()
-            await storage.setItem('json', 'settings', 'fresh')
-            await expect(storage.getItem('json', 'settings')).resolves.toBe('fresh')
-            expect(reads).not.toHaveBeenCalled()
-            expect(backend.sequence).not.toHaveBeenCalled()
-        } finally {
-            release()
-            storage.dispose()
-            setPluginStorageReloadHandler(() => {})
-        }
+        advancePluginStorageRemoteChanges([JSON.stringify(['plugin-local', owner, 'json', 'settings'])])
+        await expect(storage.getItem('json', 'settings')).resolves.toBe('remote')
+        await storage.setItem('json', 'settings', 'fresh')
+        await expect(storage.getItem('json', 'settings')).resolves.toBe('fresh')
+        expect(reads).not.toHaveBeenCalled()
+        expect(backend.sequence).not.toHaveBeenCalled()
+        storage.dispose()
+        setPluginStorageReloadHandler(() => {})
     })
     it('captures before reading, keeps enumeration blind, and forwards stale tokens to the transaction', async () => {
         const owner = 'conditional-wrapper'
@@ -555,42 +537,6 @@ describe('native plugin device observations', () => {
         expect(rows().find(row => row.key === 'settings')?.value).toBe('fresh')
         expect(reload).toHaveBeenCalledOnce()
         storage.dispose()
-    })
-
-    it('reports stale observed writes while receive still blocks device commits', async () => {
-        const owner = 'receiving-device-storage'
-        const { backend, rows } = recordingBackend([{ owner, space: 'json', key: 'settings', value: 'old' }])
-        const busy = { code: 'commit-busy' }
-        let sequence = 'epoch:0'
-        let readable = true
-        backend.sequence = async (_, space, key) => {
-            if (!readable) throw new Error('sequence unavailable')
-            return space === 'json' && key === 'settings' ? sequence : 'epoch:0'
-        }
-        backend.write = async () => { throw busy }
-        const storage = new PluginDeviceKeyspace(owner, backend)
-        const fences = beginReceivePluginFences({})
-        try {
-            await storage.getItem('json', 'unchanged')
-            await expect(storage.getItem('json', 'settings')).resolves.toBe('old')
-            rows()[0].value = 'remote'
-            sequence = 'epoch:1'
-            fences.step({ keys: [JSON.stringify(['plugin-local', owner, 'json', 'settings'])], unknownDevice: false, unknownLibrary: false })
-            await expect(storage.setItem('json', 'settings', 'stale')).rejects.toThrow('PLUGIN_STORAGE_STALE')
-            await expect(storage.removeItem('json', 'settings')).rejects.toThrow('PLUGIN_STORAGE_STALE')
-            await expect(storage.clear('json')).rejects.toThrow('PLUGIN_STORAGE_STALE')
-            await expect(storage.setItem('json', 'unchanged', 'fresh')).rejects.toBe(busy)
-            await expect(storage.clear('string')).rejects.toBe(busy)
-            readable = false
-            await expect(storage.removeItem('json', 'settings')).rejects.toBe(busy)
-            readable = true
-            await expect(storage.getItem('json', 'settings')).resolves.toBe('remote')
-            await expect(storage.setItem('json', 'settings', 'fresh')).rejects.toBe(busy)
-            expect(rows()[0].value).toBe('remote')
-        } finally {
-            fences.release()
-            storage.dispose()
-        }
     })
 
     it('reloads a written-only key when a receive precedes the write IPC response', async () => {
@@ -642,9 +588,7 @@ it('reloads device-only observations once after unknown remote changes and refre
     const blind = new PluginDeviceKeyspace('unknown-device-blind', backend)
     const reload = vi.fn()
     setPluginStorageReloadHandler(reload)
-    const library = new PluginStorageObservation(owner)
-    library.observe('settings')
-    const { step, release } = beginReceivePluginFences({})
+    const release = beginPluginStorageReloadScope()
     try {
         await expect(observed.getItem('json', 'settings')).resolves.toBe('old observed')
         await expect(blind.keys('json')).resolves.toEqual(['settings'])
@@ -652,9 +596,8 @@ it('reloads device-only observations once after unknown remote changes and refre
         expect(reload).not.toHaveBeenCalled()
         rows()[0].value = 'new observed'
         rows()[1].value = 'new blind'
-        step({ keys: [], unknownLibrary: false, unknownDevice: true })
-        step({ keys: [], unknownLibrary: false, unknownDevice: true })
-        expect(() => library.prepareWrite([{ type: 'clear', owner }]).validate()).not.toThrow()
+        fenceUnknownPluginDeviceStorageRemoteChanges()
+        fenceUnknownPluginDeviceStorageRemoteChanges()
         expect(reload).not.toHaveBeenCalled()
         await expect(observed.getItem('json', 'settings')).resolves.toBe('new observed')
         await expect(blind.getItem('json', 'settings')).resolves.toBe('new blind')
@@ -664,34 +607,6 @@ it('reloads device-only observations once after unknown remote changes and refre
         release()
         observed.dispose()
         blind.dispose()
-        library.dispose()
-        setPluginStorageReloadHandler(() => {})
-    }
-})
-
-it.each([false, true])('ignores a pending device sequence check after disposal (failure %s)', async failure => {
-    const owner = 'device-disposed-during-check'
-    const { backend } = recordingBackend()
-    const fences = beginReceivePluginFences({})
-    const reload = vi.fn()
-    setPluginStorageReloadHandler(reload)
-    const storage = new PluginDeviceKeyspace(owner, backend)
-    backend.sequence = async () => {
-        fences.step({ keys: [], unknownLibrary: false, unknownDevice: true })
-        backend.sequence = async () => {
-            storage.dispose()
-            if (failure) throw new Error('connection lost')
-            return 'epoch:1'
-        }
-        return 'epoch:0'
-    }
-    try {
-        await expect(storage.getItem('json', 'settings')).resolves.toBeNull()
-        fences.release()
-        expect(reload).not.toHaveBeenCalled()
-    } finally {
-        fences.release()
-        storage.dispose()
         setPluginStorageReloadHandler(() => {})
     }
 })

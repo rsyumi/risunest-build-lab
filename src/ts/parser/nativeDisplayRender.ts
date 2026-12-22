@@ -4,7 +4,6 @@ import hljs from 'highlight.js/lib/core'
 import katex from 'katex'
 import { appVer } from '../appVersion'
 import type { CbsHistoryAccess } from '../cbsHistoryAccess'
-import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection'
 import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import { getHistoryMessage, historyLength, resolveHistoryWindowChat } from '../process/historyWindowIndex'
 import { displayTimeZone } from '../process/localTimeZone'
@@ -72,7 +71,7 @@ function cancelSession(session: number) {
 }
 
 function preparedHistory(history: CbsHistoryAccess, transientIndex?: number) {
-    // Native display supplies the transient row separately from the prepared prefix.
+    // A streamed reply participates in CBS, but the native store has no row for it.
     const prepared: number[] = []
     for (const [index] of history.preparedRows()) {
         if (index !== transientIndex) prepared.push(index)
@@ -133,7 +132,6 @@ export interface NativeDisplayContext {
     index: number
     chatId?: string
     transient?: Message
-    live?: BoundedLiveChatParserProjection['liveDelivery']
     scriptstate?: Record<string, unknown>
     prepared?: number[]
     searches?: string[]
@@ -171,7 +169,6 @@ export function nativeDisplayContext(
     if (conditions.firstmsg != null && conditions.firstmsg !== (index < 0)) return
     const parser = projection?.context.parserContext
     const transient = projection?.context.transientReply ? message : undefined
-    const live = transient ? projection?.liveDelivery : undefined
     const history = parser?.historyAccess
     const session = !projection ? peekSession?.() : null
     const { chaId: characterId } = char
@@ -183,11 +180,10 @@ export function nativeDisplayContext(
         revision: projection?.revision ?? revision ?? undefined,
         recordsCurrent: peekRevision && (() => revision != null && (!projection || projection.revision === revision)
             && preset() === presetId && peekRevision(characterId, conversationId) === revision),
-        totalMessages: projection ? projection.totalMessages - (transient && !live?.replaceTail ? 1 : 0) : historyLength(chat),
+        totalMessages: projection ? projection.totalMessages - (transient ? 1 : 0) : historyLength(chat),
         index,
         chatId: message?.chatId,
         transient,
-        live,
         scriptstate: parser?.character.chats[parser.character.chatPage]?.scriptstate,
         ...(history && !history.dependencies.all ? preparedHistory(history, transient ? index : undefined) : {}),
         currentTime: parser?.currentTime,
@@ -360,52 +356,12 @@ async function highlight(language: string, code: string): Promise<string | null>
     }
 }
 
-function wireContext(source: NativeDisplayContext) {
-    // Session identity stays in this document. Time values belong to the script host.
-    const { currentTime: _time, messageTimestamp: _timestamp, liveVersion: _version, recordsCurrent: _current,
-        transient, live, ...context } = source
-    if (live) return { ...context, live }
-    return { ...context, transient }
-}
-
-// Omit the text only when the native delivery already contains this exact input.
-function displayText(context: NativeDisplayContext | undefined, text: string) {
-    return context?.live && context.transient?.data === text ? {} : { text: wire(text) }
-}
-
-function checkDelivery(context: NativeDisplayContext | undefined, reason: string) {
-    if (context?.live && reason === 'display-live') throw new DOMException('Live display superseded', 'AbortError')
-}
-
-type PreparedText<T> = { text: T, reads: T[], untracked: boolean }
-
-export async function prepareDisplayNatively(
-    context: NativeDisplayContext, pluginModel?: LLMModel, signal?: AbortSignal,
-): Promise<PreparedText<string> | null> {
-    signal?.throwIfAborted()
-    if (!context.live) return null
-    const epoch = await rendererEpoch().catch(() => null)
-    signal?.throwIfAborted()
-    if (epoch == null || !Number.isSafeInteger(epoch) || context.recordsCurrent?.() === false) return null
-    const result = await renderCommand<PreparedText<WireText> | { declined: string } | { failed: string }>(
-        'render_display_prepare', { request: {
-            epoch, context: wireContext(context), host: displayHost(context.currentTime, context.messageTimestamp, pluginModel),
-        } }, signal,
-    ).catch(() => null)
-    signal?.throwIfAborted()
-    if (!result) return null
-    if (!('text' in result)) {
-        checkDelivery(context, 'declined' in result ? result.declined : result.failed)
-        return null
-    }
-    if (context.recordsCurrent?.() === false) throw new DOMException('Live display records changed', 'AbortError')
-    return { text: read(result.text), reads: result.reads.map(read), untracked: result.untracked }
-}
-
 function wireRequest(request: NativeDisplayRequest, firstSlot: number | null, epoch: number, assetMaxDifference?: number) {
     const { character, quotes } = request
+    // Session identity stays in this document. Time values belong to the script host.
+    const { currentTime: _time, messageTimestamp: _timestamp, liveVersion: _version, recordsCurrent: _current, ...context } = request.context ?? {}
     return {
-        ...displayText(request.context, request.text),
+        text: wire(request.text),
         mode: request.mode,
         character: character && {
             assetWidth: character.assetWidth,
@@ -429,7 +385,7 @@ function wireRequest(request: NativeDisplayRequest, firstSlot: number | null, ep
             blockquoteStyling: quotes.blockquoteStyling,
         },
         js, epoch, context: request.context ? {
-            ...wireContext(request.context), assetMaxDifference, legacyMediaFindings: assetMaxDifference === -1,
+            ...context, assetMaxDifference, legacyMediaFindings: assetMaxDifference === -1,
         } : undefined,
     }
 }
@@ -450,11 +406,11 @@ export async function renderDisplayNatively(
     let session: number | null = null
     const declined = (reason: string): NativeDisplayResult => ({ kind: 'declined', reason, scripted })
     const call = async (command: string, args: Record<string, unknown>): Promise<Response | null> => {
-        const response = await renderCommand<Response>(command, args, host.signal).catch(() => null)
-        if (response && !('step' in response)) {
-            checkDelivery(request.context, 'declined' in response ? response.declined : response.failed)
+        try {
+            return await renderCommand<Response>(command, args, host.signal)
+        } catch {
+            return null
         }
-        return response
     }
     const staleAssets = Symbol('display-records-changed')
     let stored = false
@@ -524,7 +480,7 @@ export async function renderDisplayNatively(
                 })
                 const data = await host.scripts(firstParsed, runner)
                 scripted = { firstParsed, data }
-                return { kind: step.kind, ...displayText(target, data) }
+                return { kind: step.kind, text: wire(data) }
             }
             case 'inlays': {
                 const found = await host.inlays(step.ids.map(read))
@@ -560,7 +516,6 @@ export async function renderDisplayNatively(
         host.signal?.throwIfAborted()
         if (epoch == null || !Number.isSafeInteger(epoch)) return declined('display-session')
         stored = request.context?.recordsCurrent?.() !== false
-        if (!stored && request.context?.live) return declined('display-records-changed')
         const start = stored ? request : { ...request, context: undefined }
         let response = await call('render_display_start', { request: wireRequest(start, firstSlot, epoch, host.assetMaxDifference) })
         for (;;) {

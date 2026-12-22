@@ -1734,7 +1734,6 @@ export const languageChineseTraditional = {
         downloadThenConnect: "下載後連線",
         downloadFailedNotConnected: "無法下載檔案，因此未進行連線。請重試，或不下載直接連線。",
         previousStorageUnavailable: "無法取得僅儲存在先前使用的伺服器或外部儲存空間中的檔案，同步已停止。請在可以連線時重試。",
-        disconnectServerFirst: "請在設定中中斷與個人同步伺服器的連線，然後重新連線。",
         registrationRevoked: "此裝置在伺服器上的註冊已被移除，無法同步。請在伺服器上重新註冊此裝置，然後輸入新的註冊碼。",
         registrationUsed: "此註冊碼已被使用，此裝置無法用它連線。請在伺服器上註冊新裝置，然後輸入新的註冊碼。",
         registrationUsedOnboarding: "此註冊碼已被使用，此裝置無法用它連線。請在伺服器上註冊新裝置，然後輸入新的註冊碼。",

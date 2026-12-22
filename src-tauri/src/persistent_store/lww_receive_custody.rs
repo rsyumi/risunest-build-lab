@@ -30,7 +30,7 @@ impl PersistentStore {
         Ok(true)
     }
 
-    pub(in crate::persistent_store) fn server_change_media_is_local(&self, cas: &PayloadCas, change: &Change) -> StoreResult<bool> {
+    fn server_change_media_is_local(&self, cas: &PayloadCas, change: &Change) -> StoreResult<bool> {
         let parts = change.key.components();
         let kind = parts[0].as_str();
         match &change.value {

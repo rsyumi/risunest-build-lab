@@ -1,8 +1,8 @@
-use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
+use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, SendMode}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
-use super::profile::{CapturedProvider, Profile, SendTarget};
-use crate::persistent_store::{generation::{CancelReason, StreamClosing, TerminalDecision}, PersistentStore, StoreError, StoreResult};
+use super::profile::{CapturedProvider, Profile};
+use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, PersistentStore, StoreError, StoreResult};
 use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -100,48 +100,38 @@ enum CapturedSettings {
 }
 
 impl CapturedSettings {
-    #[cfg(test)]
     fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
-        let target = super::profile::send_targets(snapshot)?.into_iter().next().expect("send target");
-        Self::for_target(snapshot, target, &mut None)
-    }
-
-    fn for_target(snapshot: &PreparationSnapshot, target: SendTarget<'_>,
-        records: &mut Option<super::tool_records::ToolRecords>) -> Result<Self, PreparationError> {
-        match target.capture_provider(snapshot, records)? {
+        let profile = Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?;
+        match profile.capture_provider(snapshot)? {
             Some(captured) => Ok(Self::Compatible(captured)),
-            None => capture_ollama(&snapshot.root, target.streaming, target.profile).map(Self::Ollama),
+            None => {
+                let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
+                capture_ollama(&snapshot.root, streaming, profile).map(Self::Ollama)
+            }
         }
     }
 
-    fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost,
-        renamed: Option<&str>, single: bool) -> ReadyConfig {
+    fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost) -> ReadyConfig {
         match self {
-            Self::Ollama(config) => ReadyConfig::Ollama(config.ready(host)),
+            Self::Ollama(config) => {
+                if prepared.ollama_format.is_none() { prepared.buffered_messages = None; }
+                ReadyConfig::Ollama(config.ready(host))
+            }
             Self::Compatible(CapturedProvider { mut provider, base_label, first_system }) => {
-                // applyChatTemplate reads the current character's name, even when CBS uses a nickname.
-                let char_name = || renamed.map(str::to_owned)
-                    .or_else(|| (!snapshot.history.character["name"].is_null()).then(|| prepared.character_name.clone()));
                 match &mut provider {
-                    CompatibleProvider::OpenAiCompatible(config) => {
-                        if single && !config.is_responses() { config.set_chat_bias(std::mem::take(&mut prepared.chat_bias)); }
-                        if let Some(template) = &mut config.instruct_template {
-                            template.set_names(char_name(), prepared.user_name.clone());
-                        }
-                    }
                     CompatibleProvider::Gemini(config) => config.capture_images(snapshot, host.inlay_encoder.as_ref()),
                     CompatibleProvider::TextTemplate(config) => {
-                        config.set_names(char_name(), prepared.user_name.clone());
-                        if single { config.set_stop_strings(prepared.stop_strings.take()); }
+                        let char_name = (!snapshot.history.character["name"].is_null()).then(|| prepared.character_name.clone());
+                        config.set_names(char_name, prepared.user_name.clone());
+                        config.set_stop_strings(prepared.stop_strings.take());
                     }
-                    CompatibleProvider::NovelList(config) if single => config.set_bias(std::mem::take(&mut prepared.bias)),
-                    CompatibleProvider::NovelAi(config) if single => {
+                    CompatibleProvider::NovelList(config) => config.set_bias(std::mem::take(&mut prepared.bias)),
+                    CompatibleProvider::NovelAi(config) => {
                         config.set_bias(std::mem::take(&mut prepared.bias), std::mem::take(&mut prepared.bias_tokens));
                     }
                     _ => {}
                 }
-                let messages = if single { prepared.buffered_messages.take().expect("profile prepared a provider prompt") }
-                    else { Vec::new() };
+                let messages = prepared.buffered_messages.take().expect("profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
                 ReadyConfig::Compatible { provider, messages, before_request, base_label, first_system }
             }
@@ -149,65 +139,10 @@ impl CapturedSettings {
     }
 }
 
-struct CapturedPlan {
-    first: CapturedSettings,
-    remaining: Vec<(CapturedSettings, Option<risunest_providers::common::reformat::MessageFormat>)>,
-    base_label: String,
-}
-
-impl CapturedPlan {
-    fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
-        let mut targets = super::profile::send_targets(snapshot)?.into_iter();
-        let mut records = None;
-        let first = CapturedSettings::for_target(snapshot, targets.next().expect("send target"), &mut records)?;
-        let mut remaining = Vec::with_capacity(targets.len());
-        for target in targets {
-            remaining.push(Self::capture_fallback(snapshot, target, &mut records)?);
-        }
-        Ok(Self { first, remaining, base_label: super::profile::base_label(snapshot)? })
-    }
-
-    fn capture_fallback(snapshot: &PreparationSnapshot, target: SendTarget<'_>, records: &mut Option<super::tool_records::ToolRecords>)
-        -> Result<(CapturedSettings, Option<risunest_providers::common::reformat::MessageFormat>), PreparationError> {
-        let settings = CapturedSettings::for_target(snapshot, target, records)?;
-        let format = if matches!(settings, CapturedSettings::Ollama(_)) {
-            let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                .map_err(|_| super::inputs::unsupported("requestBudget"))?;
-            super::ollama_transport::message_format(snapshot, target.profile == Profile::OllamaCloud, &budget)?
-        } else { None };
-        Ok((settings, format))
-    }
-
-    fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost, renamed: Option<&str>)
-        -> (ReadyConfig, owner::Fallbacks) {
-        let first = self.first.ready(prepared, snapshot, host, renamed, self.remaining.is_empty());
-        let remaining = self.remaining.into_iter().map(|(settings, format)| {
-            let config = settings.ready(prepared, snapshot, host, renamed, false);
-            owner::FallbackTarget { config, format }
-        }).collect();
-        let fallbacks = owner::Fallbacks::new(remaining, self.base_label, prepared, snapshot);
-        (first, fallbacks)
-    }
-}
-
-// A preview captures each later provider only if the preceding body was blank.
-pub(super) fn preview_config<'a>(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &'a PreparationSnapshot,
-    host: &OwnerHost, renamed: Option<&str>)
-    -> Result<(ReadyConfig, std::vec::IntoIter<SendTarget<'a>>), PreparationError> {
-    let mut targets = super::profile::send_targets(snapshot)?;
-    if !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
-    let mut targets = targets.into_iter();
-    let first = CapturedSettings::for_target(snapshot, targets.next().expect("send target"), &mut None)?;
-    let single = targets.len() == 0;
-    let config = first.ready(prepared, snapshot, host, renamed, single);
-    if single && matches!(config, ReadyConfig::Ollama(_)) && prepared.ollama_format.is_none() { prepared.buffered_messages = None; }
-    Ok((config, targets))
-}
-
-pub(super) fn preview_fallback(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot,
-    host: &OwnerHost, renamed: Option<&str>, target: SendTarget<'_>) -> Result<owner::FallbackTarget, PreparationError> {
-    let (settings, format) = CapturedPlan::capture_fallback(snapshot, target, &mut None)?;
-    Ok(owner::FallbackTarget { config: settings.ready(prepared, snapshot, host, renamed, false), format })
+// The provider configuration a send of `prepared` would dispatch with, captured from the same snapshot.
+pub(super) fn preview_config(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost)
+    -> Result<ReadyConfig, PreparationError> {
+    Ok(CapturedSettings::capture(snapshot)?.ready(prepared, snapshot, host))
 }
 
 pub(super) struct CapturedOllama {
@@ -252,14 +187,8 @@ pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent)
     reserve_ollama_with_route(store, intent, None).map(|(ticket, ..)| ticket)
 }
 
-#[derive(Debug)]
-pub(crate) struct ReservedInference {
-    pub local_embedding: Option<LocalEmbedding>,
-    pub local_summary: bool,
-}
-
 pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
-    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
+    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>, bool, bool, bool, Vec<String>), GenerationError> {
     owner::reconcile(store)?;
     store.generation_reserve_ollama(intent, parent_ticket)
 }
@@ -282,174 +211,6 @@ impl HypaV3WindowSettings {
 
 pub(crate) fn hypa_v3_window_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
     HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?)
-}
-
-pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
-    use super::inputs::{array, effective_settings, truth};
-    use super::profile::{local_stop_strings, send_targets};
-    let Some(host) = snapshot.host.as_ref().filter(|host| host.summary_aware_total.is_some()) else { return Ok(None) };
-    let chat = &snapshot.history.conversation;
-    if !snapshot.mode.is_ordinary() || !chat["rerollRecovery"].is_null()
-        || array(&chat["hypaV3Data"]["summaries"]).is_empty() { return Ok(None); }
-    let db = effective_settings(snapshot)?;
-    if truth(&db["googleClaudeTokenizing"]) || db["aiModel"] == "custom"
-        && host.provider().and_then(|provider| provider.tokenizer.as_deref()) == Some("custom")
-        || super::memory::experimental_hypa_v3(&db)
-        || db["hypaModel"].as_str().is_some_and(super::memory::voyage_model)
-        || !boundary_consumers_allowed(snapshot, &db, true) {
-        return Ok(None);
-    }
-    // The request model can differ from the prompt model. Only Ooba and Mancer parse these strings with CBS.
-    let Ok(targets) = send_targets(snapshot) else { return Ok(None) };
-    if uses_schema_cbs(snapshot, &db, &targets) { return Ok(None); }
-    if super::prepare::uses_local_stop_strings(&targets) {
-        let Ok(budget) = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))) else { return Ok(None) };
-        let Ok(stops) = local_stop_strings(snapshot, &budget) else { return Ok(None) };
-        if stops.iter().flatten().any(|stop| risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&stop.units().collect::<Vec<_>>())) {
-            return Ok(None);
-        }
-    }
-    match HypaV3WindowSettings::from_snapshot(snapshot, &db) {
-        // Imported zero asks similarity search to include the entire prompt history.
-        Ok(Some(settings)) if settings.query_chat_count <= 0.0 || settings.query_chat_count.fract() != 0.0 => Ok(None),
-        Err(PreparationError::Unsupported(_)) => Ok(None),
-        result => result,
-    }
-}
-
-// RequestSchema reads these unprotected fields from the bound preset, including for fallback models.
-// Recheck the active transports on reopen. After preparation the owner uses the captured schema.
-fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTarget<'_>]) -> bool {
-    use risunest_cbs_experimental::cbs::parser::has_cbs_syntax;
-    let dynamic = |text: &str| has_cbs_syntax(&text.encode_utf16().collect::<Vec<_>>());
-    let Some(sources) = SchemaSources::select(&snapshot.preset, dynamic) else { return false };
-    sources.reach(snapshot, targets) || super::memory::hypa_v3_summary_needs_history(snapshot, db)
-}
-
-/// Refuse a stored schema the request would render through a registration this route does not serve. It would
-/// otherwise fail at dispatch, after the summaries and plugin hooks.
-pub(super) fn admit_schema(snapshot: &PreparationSnapshot, preview: bool) -> Result<(), PreparationError> {
-    let host = snapshot.host.as_ref();
-    let unavailable = |text: &str| super::cbs::uses_unavailable_registration(text, host);
-    let Some(mut sources) = SchemaSources::select(&snapshot.preset, unavailable) else { return Ok(()) };
-    // A body preview has no reply to extract.
-    if preview { (sources.extract, sources.claude) = (false, false); }
-    if sources.reach(snapshot, &super::profile::send_targets(snapshot)?) { return Err(super::inputs::unsupported("cbs")); }
-    Ok(())
-}
-
-/// The stored schema texts a request can render, by what renders them.
-struct SchemaSources { extract: bool, interface: bool, claude: bool }
-
-impl SchemaSources {
-    /// The sources whose text `matches`, or none when no request can render one.
-    fn select(preset: &Value, matches: impl Fn(&str) -> bool) -> Option<Self> {
-        use super::inputs::truth;
-        use risunest_ir::{Budget, Text};
-        if !truth(&preset["jsonSchemaEnabled"]) { return None; }
-        let extract = preset["extractJson"].as_str().is_some_and(&matches);
-        let schema = preset["jsonSchema"].as_str().filter(|text| matches(text));
-        let interface = schema.is_some_and(|text| {
-            let Ok(budget) = Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default()) else { return true };
-            let Ok(input) = Text::from_str(text, &budget) else { return true };
-            risunest_prompt::templates::json_schema::is_interface(&input)
-        });
-        // Buffered Claude renders jsonSchema itself as the extraction key, even for a non-interface.
-        let claude = truth(&preset["extractJson"]) && schema.is_some();
-        (extract || interface || claude).then_some(Self { extract, interface, claude })
-    }
-
-    fn reach(&self, snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>]) -> bool {
-        let mut records = None;
-        targets.iter().any(|target| match target.profile.transport(&snapshot.root) {
-            Profile::Gemini => self.extract || self.interface,
-            Profile::OpenAiCompatible => self.extract || self.interface && !matches!(target.capture_provider(snapshot, &mut records),
-                Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
-            Profile::Anthropic => !target.streaming && !target.batch && self.claude,
-            _ => false,
-        })
-    }
-}
-
-// A live response may see newly enabled scripts. Recheck only those consumers, independently
-// of this send's own summary, variables and appended messages.
-pub(crate) fn hypa_v3_boundary_response_allowed(snapshot: &PreparationSnapshot) -> Result<bool, PreparationError> {
-    Ok(boundary_consumers_allowed(snapshot, &super::inputs::effective_settings(snapshot)?, false))
-}
-
-fn boundary_consumers_allowed(snapshot: &PreparationSnapshot, db: &Value, preparing: bool) -> bool {
-    use super::inputs::{array, selected_persona, truth};
-    use risunest_ir::{stage::StageError, Budget, Value as Ir};
-    use risunest_records::modules::{ModuleSources, select_conversation_modules};
-
-    let character = &snapshot.history.character;
-    let chat = &snapshot.history.conversation;
-    // IGP parses the current prompt again after the reply has been committed.
-    if db["igpPrompt"].as_str().is_some_and(|prompt|
-        risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&prompt.encode_utf16().collect::<Vec<_>>())) {
-        return false;
-    }
-    if snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|plugins| {
-        !plugins.settled || plugins.edit_output != 0 || plugins.chat_output != 0 || preparing && plugins.edit_process != 0
-    }) || !array(&character["triggerscript"]).is_empty() || truth(&character["inlayViewScreen"])
-        || preparing && (!array(&character["globalLore"]).is_empty() || !array(&chat["localLore"]).is_empty()
-            || snapshot.has_additional_text()) {
-        return false;
-    }
-    let uses_history = |mode: &str| mode == "editoutput" || preparing && mode == "editprocess";
-    if array(&db["presetRegex"]).iter().chain(array(&character["customscript"]))
-        .any(|script| script["type"].as_str().is_some_and(uses_history)) { return false; }
-    if array(&db["modules"]).is_empty() && !selected_persona(db, chat).1.is_some_and(|persona| persona["embeddedModule"].is_object()) {
-        return true;
-    }
-    let check = || -> Result<bool, StageError> {
-        let budget = Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))?;
-        let root = super::prepare::ir_value(db, 0, &budget)?;
-        let character = super::prepare::ir_value(character, 0, &budget)?;
-        let chat = super::prepare::ir_value(chat, 0, &budget)?;
-        let sources = ModuleSources::for_conversation(&root, &character, &chat, &budget)?;
-        for module in select_conversation_modules(&sources, &budget)? {
-            let list = |key: &[u8]| module.get(key, &budget).map(|value| value.map_or(&[][..], Ir::stored_list));
-            if !list(b"trigger")?.is_empty() || preparing && !list(b"lorebook")?.is_empty() { return Ok(false); }
-            for script in list(b"regex")? {
-                if let Some(Ir::Text(mode)) = script.get(b"type", &budget)? {
-                    if mode.equals_ascii(b"editoutput") || preparing && mode.equals_ascii(b"editprocess") { return Ok(false); }
-                }
-            }
-        }
-        Ok(true)
-    };
-    check().unwrap_or(false)
-}
-
-// The page proves the selected parser sources at reservation. The ordinary target fence
-// covers message rows and existence, so bind the proof to those sources across the reopen.
-pub(crate) fn hypa_v3_boundary_sources(snapshot: &PreparationSnapshot) -> Result<String, PreparationError> {
-    let db = super::inputs::effective_settings(snapshot)?;
-    let chat = &snapshot.history.conversation;
-    let (_, bound) = super::inputs::selected_persona(&db, chat);
-    let settings = ["mainPrompt", "additionalPrompt", "globalNote", "jailbreak", "promptTemplate", "messageNameTemplate",
-        "promptSettings", "personaPrompt", "globalChatVariables", "authorNotePresets", "promptPreprocess", "descriptionPrefix",
-        "bias", "igpPrompt", "aiModel", "hypaV3PresetId", "hypaV3Presets", "hypaV3Settings", "supaMemoryPrompt"]
-        .map(|name| &db[name]);
-    let character = ["systemPrompt", "desc", "personality", "scenario", "replaceGlobalNote", "exampleMessage",
-        "postHistoryInstructions", "firstMessage", "alternateGreetings", "depth_prompt", "bias"].map(|name| &snapshot.history.character[name]);
-    let provider = super::cbs::PluginProvider::current_name(&snapshot.preset, &snapshot.root);
-    let sources = (settings, provider, character, chat, bound.map(|persona| &persona["personaPrompt"]));
-    let bytes = serde_json::to_vec(&sources).map_err(|_| PreparationError::Invalid("history-window-hypa".into()))?;
-    Ok(risunest_sync_wire::hash(&bytes))
-}
-
-pub(crate) fn plan_hypa_v3_boundary(
-    snapshot: &PreparationSnapshot, memos: HistoryWindowMemos, settings: HypaV3WindowSettings,
-) -> Result<Option<(usize, PreparedHypaV3Window)>, PreparationError> {
-    let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
-        .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
-    let Ok(data) = super::prepare::ir_value(&snapshot.history.conversation["hypaV3Data"], 0, &budget) else { return Ok(None) };
-    let Ok(Some((start, memo))) = memos.summary_boundary(&data, settings.preserve_orphaned_memory, settings.query_chat_count, &budget)
-        else { return Ok(None) };
-    let boundary_memo = Some(memo.to_owned());
-    Ok(Some((start, PreparedHypaV3Window { boundary_memo, effective_memos: memos.into_effective_memos() })))
 }
 
 pub(crate) fn history_window_selector(
@@ -521,22 +282,11 @@ pub(crate) fn history_window_row(
 }
 
 pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, host: Option<&super::cbs::HostCapture>) -> Result<(), GenerationError> {
-    // Check delivery at admission, after reading the character's `escapeOutput`.
-    let mut hosted_seen = false;
-    for (index, target) in super::profile::targets_for(preset, root, host, mode, false)?.into_iter().enumerate() {
-        if !target.profile.is_ollama() { continue; }
-        let config = capture_ollama(root, target.streaming, target.profile)?;
-        // Hosted targets share one URL. Keep the initial target's transport diagnostic.
-        if target.profile == Profile::Ollama && !hosted_seen {
-            hosted_seen = true;
-            if index != 0 {
-                let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                    .map_err(|_| super::inputs::unsupported("requestBudget"))?;
-                super::ollama_transport::endpoint(&config.host, owner::OwnerLimits::production().transport, &budget)
-                    .map_err(|_| super::inputs::unsupported("requestBuild"))?;
-            }
-        }
-    }
+    let profile = Profile::select_for(preset, root, host)?;
+    // The character, whose `escapeOutput` turns streaming off, is read after this check, so the streamed Continue
+    // refusal waits for the admission.
+    let streaming = profile.check_streaming(mode, root, false)?;
+    if profile.is_ollama() { capture_ollama(root, streaming, profile)?; }
     Ok(())
 }
 
@@ -548,20 +298,9 @@ pub(crate) fn cancel_generation(store: &mut PersistentStore, ticket: &Ticket) ->
 pub(crate) fn cancel_generation_for(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Status> {
     let scope = owner::scope(store)?;
     let (presence, closing) = owner::signal_with_output(&scope, ticket, reason);
-    finish_cancel(store, &scope, ticket, reason, presence, closing)
-}
-
-pub(super) fn cancel_before_reply(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<Option<Status>> {
-    let scope = owner::scope(store)?;
-    let Some((presence, closing)) = owner::signal_before_reply(&scope, ticket) else { return Ok(None) };
-    finish_cancel(store, &scope, ticket, CancelReason::User, presence, closing).map(Some)
-}
-
-fn finish_cancel(store: &mut PersistentStore, scope: &str, ticket: &Ticket, reason: CancelReason,
-    presence: owner::Presence, closing: Option<(Owner, StreamClosing)>) -> StoreResult<Status> {
     let status = store.generation_cancel_with_output(ticket, reason, closing.as_ref())?;
     if reason == CancelReason::User && presence == owner::Presence::Live {
-        owner::signal_preparing_user_stop(scope, ticket);
+        owner::signal_preparing_user_stop(&scope, ticket);
     }
     match presence {
         owner::Presence::Live => Ok(status),
@@ -723,7 +462,7 @@ impl Drop for PreparationAbandonment {
 enum PreparingBegin { Started(PreparingSession), Existing(Status) }
 enum CapturedPreparation { Snapshot { session: PreparingSession, snapshot: PreparationSnapshot }, Finished(ReadyPreparation) }
 enum CompletedPreparation {
-    Promote { session: PreparingSession, payload: PreparationPayload, captured: CapturedPlan },
+    Promote { session: PreparingSession, payload: PreparationPayload, captured: CapturedSettings },
     Finished(ReadyPreparation),
 }
 
@@ -878,7 +617,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     };
     let outer_failed = matches!(&payload.value, CompletionValue::Failed { .. });
     let captured = if !outer_failed && matches!(&attempt.result, Ok(PreparedSend::Turn(_))) {
-        Some(CapturedPlan::capture(snapshot))
+        Some(CapturedSettings::capture(snapshot))
     } else { None };
     let stoppable_memory_failure = matches!(&attempt.result, Err(PreparationError::Memory(_)))
         && (attempt.stoppable_embedding_failure || super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root))
@@ -926,7 +665,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     Ok(CompletedPreparation::Promote { session, payload, captured })
 }
 
-fn promote_completion(store: &mut PersistentStore, session: PreparingSession, payload: PreparationPayload, captured: CapturedPlan, host: &OwnerHost) -> StoreResult<ReadyPreparation> {
+fn promote_completion(store: &mut PersistentStore, session: PreparingSession, payload: PreparationPayload, captured: CapturedSettings, host: &OwnerHost) -> StoreResult<ReadyPreparation> {
     // Recheck pending external hard requests after the prefix segment and before same-ID promotion.
     let preparing = joined_preparing_control(store, &session)?;
     if preparing.is_some_and(|preparing| preparing.hard_cancel) {
@@ -958,7 +697,7 @@ fn promote_completion(store: &mut PersistentStore, session: PreparingSession, pa
     let PreparationPayload { value, retention } = payload;
     let super::preparation_owner::CompletionValue::Prepared { snapshot, attempt } = value else { unreachable!("failed carriers never promote") };
     let Ok(PreparedSend::Turn(mut prepared)) = attempt.result else { unreachable!("only an actual turn promotes") };
-    let config = captured.ready(&mut prepared, &snapshot, host, attempt.variables.character_name_write());
+    let config = captured.ready(&mut prepared, &snapshot, host);
     let mut ready = ReadyOllama::new(session.owner, session.lifecycle, prepared, config, status, snapshot, attempt.variables);
     ready.set_output_notice(host);
     ready.retain_preparation(retention);
@@ -1022,7 +761,8 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
         })
     }).await?;
     let (session, snapshot) = match captured { CapturedPreparation::Snapshot { session, snapshot } => (session, snapshot), CapturedPreparation::Finished(result) => return Ok(result) };
-    // The cache is also shared with Lua in an embedded persona module.
+    // The cache is also shared with Lua in an embedded persona module. Retain the page's
+    // embedding port through a buffered response only when a trigger could use it there.
     let (_, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
     let embedded = bound.and_then(|persona| persona.get("embeddedModule"));
     let card = &snapshot.history.character;
@@ -1037,7 +777,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
         });
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
         || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
-        || snapshot.has_additional_text() || output_search || super::trigger_similarity::may_search(&snapshot, embedded) {
+        || output_search || super::trigger_similarity::may_search(&snapshot, embedded) {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
@@ -1058,10 +798,6 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     match completed {
         CompletedPreparation::Finished(result) => Ok(result),
         CompletedPreparation::Promote { session, payload, captured } => {
-            // Preparation already selected the effective scripts. Keep the embedding port for output
-            // and reuse the preparation cache when either stage also runs a similarity search.
-            let output_search = output_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
-            let cache = if output_search && cache.is_none() { Some(access.memory_cache()?) } else { cache };
             let mut result = preparing_segment(&access, completion_diagnostic(&payload.value), move |store, _|
                 store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;
             if output_search {
@@ -1087,11 +823,11 @@ pub(super) fn prepare_ready_ollama_limited(store: &mut PersistentStore, ticket: 
     if owner::registered(&owner::scope(store)?, ticket) { return Ok(ReadyPreparation::Existing(owner::resolve_owner(store, ticket)?)); }
     let slot = owner::admit(store, limits.capacity)?;
     let outcome = with_preparation(store, ticket, |store, owner, mut prepared, snapshot, variables| {
-        let captured = match CapturedPlan::capture(&snapshot) {
+        let captured = match CapturedSettings::capture(&snapshot) {
             Ok(captured) => captured,
             Err(error) => return failed_with_variables(store, &owner, error, &variables),
         };
-        let config = captured.ready(&mut prepared, &snapshot, host, variables.character_name_write());
+        let config = captured.ready(&mut prepared, &snapshot, host);
         let Ok(lifecycle) = Lifecycle::register(slot, &owner) else {
             return failed_with_variables(store, &owner, PreparationError::Invalid("lifecycle".into()), &variables);
         };

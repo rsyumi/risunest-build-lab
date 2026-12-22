@@ -503,11 +503,16 @@ function captureBaseProvider(id: string): NativePluginParticipation['provider'] 
     }
 }
 
-// Request targets outside the base model need only the wrapper name, registration and model flags.
-function captureTargetProviders(ids: string[], base?: string, request?: string): NonNullable<NativePluginParticipation['auxProviders']> {
+// Only the selected auxiliary models need provider facts. Omit tokenizer options and unrelated metadata.
+function captureAuxProviders(mode: ModelModeExtended): NonNullable<NativePluginParticipation['auxProviders']> {
+    const db = getDatabase()
+    const separate = db?.seperateModelsForAxModels && db.seperateModels?.[mode]
+    const selected = separate || (mode === 'model' ? db?.aiModel : db?.subModel)
+    const configured = db?.fallbackModels?.[mode]
+    const fallback = Array.isArray(configured) ? configured : []
+    const ids = [fallback[0] || selected, ...fallback.slice(1)]
     const providers: NonNullable<NativePluginParticipation['auxProviders']> = []
     for (const id of new Set(ids)) {
-        if (id === base || id === request) continue
         const entry = selectedProvider(id)
         if (!entry) continue
         const { name, registered, model } = entry
@@ -517,22 +522,7 @@ function captureTargetProviders(ids: string[], base?: string, request?: string):
     return providers
 }
 
-function captureAuxProviders(...modes: ModelModeExtended[]): NonNullable<NativePluginParticipation['auxProviders']> {
-    const db = getDatabase()
-    const ids: string[] = []
-    for (const mode of modes) {
-        const separate = db?.seperateModelsForAxModels && db.seperateModels?.[mode]
-        const selected = separate || (mode === 'model' ? db?.aiModel : db?.subModel)
-        const configured = db?.fallbackModels?.[mode]
-        const fallback = Array.isArray(configured) ? configured : []
-        ids.push(fallback[0] || selected)
-        for (let i = 1; i < fallback.length; i++) ids.push(fallback[i])
-    }
-    return captureTargetProviders(ids)
-}
-
-export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string,
-    fallbackModels?: string[], includeScriptProviders = false): NativePluginParticipation {
+export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string): NativePluginParticipation {
     const count = (registry: {
         [Key in keyof typeof pluginParticipationRegistries]:
             typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
@@ -541,11 +531,8 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
     const mcpIds = prepareNativePersistenceValue([...registeredCustomPluginMCPs.keys()], 'plugin MCP ids')
     const baseModel = getDatabase()?.aiModel
     const provider = captureBaseProvider(baseModel)
-    const selected = fallbackModels?.[0] ? undefined : requestModel
-    const requestProvider = selected && selected !== baseModel && captureProvider(selected)
-    const fallbackProviders = fallbackModels?.length ? captureTargetProviders(fallbackModels, baseModel, selected) : undefined
+    const requestProvider = requestModel && requestModel !== baseModel && captureProvider(requestModel)
     const auxProviders = auxMode && captureAuxProviders(auxMode)
-    const scriptProviders = includeScriptProviders && captureAuxProviders('model', 'submodel')
 
     return {
         settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && activePluginLoads === 0
@@ -560,9 +547,7 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
         ...(mcpIds.length ? { mcpIds } : {}),
         ...(provider && { provider }),
         ...(requestProvider && { requestProvider }),
-        ...(fallbackProviders?.length && { fallbackProviders }),
         ...(auxProviders?.length && { auxProviders }),
-        ...(scriptProviders && scriptProviders.length && { scriptProviders }),
     }
 }
 

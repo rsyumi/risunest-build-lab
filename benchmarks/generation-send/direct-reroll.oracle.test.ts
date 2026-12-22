@@ -336,16 +336,6 @@ it('records real Reroll dispatch, recovery, acceptance, Stop and kill for buffer
                 const visible = final.message.at(-1)!
                 expect(visible.data, id).toBe(text)
                 const variants = visible.responseVariants!
-                const previous = before.message.at(-1)!.responseVariants!
-                expect(final.message, id).toHaveLength(history.length + 1)
-                expect(variants.groupId, id).toBe(previous.groupId)
-                expect(variants.candidates.slice(0, -1), id).toEqual(previous.candidates)
-                expect(variants.selectedId, id).toBeTruthy()
-                expect(previous.candidates.map(candidate => candidate.id), id).not.toContain(variants.selectedId)
-                // The visible reply keeps the group ID, while its snapshot keeps the generated ID.
-                expect(row.chatId, id).not.toBe(previous.groupId)
-                expect(variants.candidates.at(-1), id).toEqual({ id: variants.selectedId, messages: [row] })
-                expect(visible, id).toEqual({ ...row, chatId: previous.groupId, responseVariants: variants })
                 expect(variants.candidates.map(candidate => candidate.messages.map(row => row.data)), id)
                     .toEqual([[original.data], ['Earlier alternative.'], [text]])
                 expect(variants.candidates.find(candidate => candidate.id === variants.selectedId)?.messages[0].data, id).toBe(text)
@@ -355,7 +345,7 @@ it('records real Reroll dispatch, recovery, acceptance, Stop and kill for buffer
             cases.push({ id, family, mode, streaming, stopped: mode === 'stop', effectivePresetId, requests,
                 database: { root: records.root, presets, character: records.character },
                 active, output: completed ? owner!.output : mode === 'kill' ? outputObservation(killed!.message.at(-1), started, Date.now()) : stoppedOutput,
-                tracked, killed, candidate: mode === 'replace' ? final.message.at(-1)! : null })
+                tracked, killed })
         } finally {
             abort.abort()
             release!()

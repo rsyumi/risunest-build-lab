@@ -2290,10 +2290,6 @@ export const languageEnglish = {
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
         },
-        imageTranslation: {
-            selectImage: 'Select an image first.',
-            selectArea: 'Select the area to translate.',
-        },
         syncStatus: {
             menuLabel: 'Sync',
             saving: 'Saving',
@@ -3653,7 +3649,6 @@ export const languageEnglish = {
         downloadThenConnect: "Download, then connect",
         downloadFailedNotConnected: "The files could not be downloaded, so the connection was not made. Try again, or connect without downloading.",
         previousStorageUnavailable: "Files kept only on the server or external storage used before could not be fetched, so sync stopped. Try again when it can be reached.",
-        disconnectServerFirst: "In Settings, select Disconnect under Personal sync server, then try connecting again.",
         registrationRevoked: "This device's registration was removed on the server, so it cannot sync. Register this device again on the server, then enter the new registration code.",
         registrationUsed: "This registration code was already used, so this device cannot connect with it. Register a new device on the sync server, then enter the new registration code.",
         registrationUsedOnboarding: "This registration code was already used, so this device cannot connect with it. Register a new device on the sync server, then enter the new registration code.",

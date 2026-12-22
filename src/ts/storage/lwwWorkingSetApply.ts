@@ -11,8 +11,6 @@ import { PersistentRootBaseline, RETAINED_ROOT_FIELDS, refreshRootBaselineField,
 import { captureMaterializedCharacter, diffFields, diffRecordCollection, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 import { isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
-import { isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
-import { windowedTtsDefault } from './characterTtsConfig'
 
 type CompleteCharacter = character
 
@@ -66,25 +64,14 @@ export function prepareLwwReceiveDiscardBaseline(baseline: LwwWorkingSetBaseline
     return { baseline: next, keys }
 }
 
-/** Only the resident catalog and conversation targets survive a native history page. */
-export interface ReceiveProjectionScope {
-    root: boolean
-    presets: boolean
-    additions: boolean
-    characters: Set<string>
-    messages: Map<string, Set<string>>
-    counts: Map<CompleteCharacter, number>
-}
-
 /** Keys needed to merge the current stored state after a receive outlives its original revision. */
 export async function readLwwReceiveRebaseKeys(
     database: Database, baseline: LwwWorkingSetBaseline, reader: PersistentRevisionReader, afterRevision: number, forceCurrentState = false,
-    scope?: ReceiveProjectionScope,
 ): Promise<{ keys: string[]; unknownPluginChanges: boolean }> {
     let changes: ContentChangeKey[] | null = []
     try {
-        if (forceCurrentState || (!scope && !reader.readWorkingSetChangePage)) changes = null
-        else if (!scope && reader.readWorkingSetChangePage) {
+        if (forceCurrentState || !reader.readWorkingSetChangePage) changes = null
+        else {
             let after: ContentChangeKey | null = null
             while (true) {
                 const page = await reader.readWorkingSetChangePage(afterRevision, after, CONTENT_CHANGE_PAGE_LIMIT)
@@ -101,7 +88,7 @@ export async function readLwwReceiveRebaseKeys(
     const fields = (parts: string[], before: object, after: object, excluded = new Set<string>()) => {
         for (const mutation of diffFields(parts, before, after, excluded)) keys.add(mutation.key)
     }
-    if (!changes || scope?.root || changes.some(key => key.kind === 'root' || key.kind === 'owner' && key.key1 !== 'character-additional-assets')) {
+    if (!changes || changes.some(key => key.kind === 'root' || key.kind === 'owner' && key.key1 !== 'character-additional-assets')) {
         const remote = (await reader.readRoot()).value as unknown as Record<string, unknown>
         for (const name of new Set([...baseline.rootDigests.keys(), ...Object.keys(remote)])) {
             if (canonicalJsonHasDigest(canonicalFieldJson(remote[name]), baseline.rootDigests.get(name))) continue
@@ -127,14 +114,14 @@ export async function readLwwReceiveRebaseKeys(
     }
     const liveCharacters = new Map(database.characters.map(value => [value.chaId, value]))
     const beforeCharacters = new Map(baseline.characters.map(value => [value.chaId, value]))
-    const characterIds = new Set(scope && changes ? scope.characters : changes?.flatMap(key => key.kind === 'character' || key.kind === 'conversation' ? [key.key1]
+    const characterIds = new Set(changes?.flatMap(key => key.kind === 'character' || key.kind === 'conversation' ? [key.key1]
         : key.kind === 'owner' && key.key1 === 'character-additional-assets' ? [key.key2] : []) ?? liveCharacters.keys())
-    if (!changes || scope?.additions) {
+    if (!changes) {
         for (const trash of [false, true]) {
             let cursor: string | undefined
             do {
                 const page = await reader.queryCharacters({ order: 'configured', trash, limit: 128, cursor })
-                for (const value of page.items) if (!changes || !liveCharacters.has(value.id)) characterIds.add(value.id)
+                for (const value of page.items) characterIds.add(value.id)
                 cursor = page.nextCursor
             } while (cursor)
         }
@@ -146,9 +133,6 @@ export async function readLwwReceiveRebaseKeys(
         if (summary.archived || getCatalogCharacterMetadata(live)?.residency === 'archived') {
             add('archive', id)
             if (summary.archived) continue
-        }
-        if (scope && getCatalogCharacterMetadata(live)?.conversationCount !== summary.conversationCount) {
-            scope.counts.set(live, summary.conversationCount)
         }
         if (isWorkingSetCharacterStub(live) || !before) {
             fields(['character', id], live, createCatalogCharacterStub(summary), new Set(['chaId', 'chats']))
@@ -165,13 +149,14 @@ export async function readLwwReceiveRebaseKeys(
         } while (cursor)
         const previous = new Map(before.chats.map(chat => [chat.id, chat]))
         const current = new Set(currentIds)
+        if (canonicalJson([...previous.keys()]) !== canonicalJson(currentIds) || canonicalJson(before.chatFolders ?? []) !== canonicalJson(detail.value.chatFolders ?? [])) add('order', 'conversations', id)
         for (const chatId of new Set([...previous.keys(), ...current])) {
             if (previous.has(chatId) !== current.has(chatId)) add('exists', 'conversation', id, chatId)
             if (!current.has(chatId) || !previous.has(chatId)) continue
             const metadata = await reader.readConversationMetadata(id, chatId)
             if (!metadata) { add('exists', 'conversation', id, chatId); continue }
             fields(['conversation', id, chatId], previous.get(chatId)!, metadata.value.conversation, new Set(['id', 'message']))
-            if (!changes || scope?.messages.get(id)?.has(chatId) || changes.some(key => key.kind === 'conversation' && key.key1 === id && key.key2 === chatId)) {
+            if (!changes || changes.some(key => key.kind === 'conversation' && key.key1 === id && key.key2 === chatId)) {
                 const old = previous.get(chatId)!
                 const current = live.chats.find(chat => chat.id === chatId)
                 if (Object.hasOwn(old, 'message') && current && Object.prototype.propertyIsEnumerable.call(current, 'message')) {
@@ -180,10 +165,8 @@ export async function readLwwReceiveRebaseKeys(
                 } else add('messages', id, chatId)
             }
         }
-        // Membership appends incoming chats. Apply the stored order only once they exist.
-        if (canonicalJson([...previous.keys()]) !== canonicalJson(currentIds) || canonicalJson(before.chatFolders ?? []) !== canonicalJson(detail.value.chatFolders ?? [])) add('order', 'conversations', id)
     }
-    if (!changes || scope?.presets || changes.some(key => key.kind === 'preset')) {
+    if (!changes || changes.some(key => key.kind === 'preset')) {
         const catalog = await reader.queryPresets()
         const previous = new Map([...(baseline.presets ?? []), ...baseline.presetRecords].map(value => [value['id'] as string, value]))
         const currentIds = catalog.items.map(value => value.id)
@@ -195,8 +178,6 @@ export async function readLwwReceiveRebaseKeys(
             if (remote) fields(['preset', id], previous.get(id)!, remote.value, new Set(['id']))
         }
     }
-    // The native driver fences storage independently of working-set publication.
-    if (scope) return { keys: [...keys], unknownPluginChanges: changes === null }
     if (changes) {
         for (const key of changes) if (key.kind === 'plugin') add('plugin', key.key1, key.key2)
     } else {
@@ -249,11 +230,6 @@ function patchRootField(live: object, baseline: LwwWorkingSetBaseline, remote: o
 export async function applyLwwWorkingSetUnits(
     database: Database, baseline: LwwWorkingSetBaseline, store: PersistentRevisionReader, affectedKeys: readonly string[], liveIndex?: ReadonlyMap<string, CompleteCharacter>, allowLocalFields = false, beforeProjection?: () => void, afterProjection?: () => void, nativeReceive = false,
     generation?: { characterId: string; conversationId: string } | null,
-    verifyProjection?: () => Promise<void>,
-    heldGenerations?: {
-        targets: readonly { characterId: string; conversationId: string }[]
-        replay(before: Chat['message'], live: Chat['message'], stored: Chat['message']): Chat['message']
-    },
 ): Promise<LwwWorkingSetBaseline> {
     const charactersById = liveIndex ?? new Map(database.characters.map((value) => [value.chaId,value]))
     // A stub holds only catalog fields, so no baseline describes it.
@@ -357,7 +333,6 @@ export async function applyLwwWorkingSetUnits(
         if (kind === 'exists' && id === 'conversation' && !metadata.has(pair(field, metadataField))) metadata.set(pair(field, metadataField), await store.readConversationMetadata(field, metadataField))
     }
     const presetSummaries = new Map(presetCatalog?.items.map((summary) => [summary.id, summary]))
-    if (verifyProjection) await verifyProjection()
     beforeProjection?.()
     for (const [kind, id] of keys) if (nativeReceive && kind === 'archive' && summaries.get(id)?.archived) {
         const live = charactersById.get(id), before = baselineById.get(id)
@@ -378,20 +353,6 @@ export async function applyLwwWorkingSetUnits(
                 throw new LwwWorkingSetConflictError('deleted-conversation', characterId, conversationId)
             }
         }
-    }
-    // A receive can see a native reply before the ticket adopts it. Rebase held edits before
-    // patchField moves the baseline, or the later adoption sees the new reply as a deleted row.
-    if (heldGenerations) {
-        const edits: Array<{ live: Chat; messages: Chat['message'] }> = []
-        for (const { characterId, conversationId } of heldGenerations.targets) {
-            const remote = conversations.get(pair(characterId, conversationId))
-            if (!remote) continue
-            const live = charactersById.get(characterId)?.chats.find(chat => chat.id === conversationId)
-            const before = baselineById.get(characterId)?.chats.find(chat => chat.id === conversationId)
-            if (!live || !before || canonicalJson(live.message) === canonicalJson(before.message)) continue
-            edits.push({ live, messages: heldGenerations.replay(before.message, live.message, remote.value.message) })
-        }
-        for (const { live, messages } of edits) live.message = messages
     }
     // Retained root fields changed in place are hashed once, after the last unit.
     const changedRootFields = new Set<string>()
@@ -446,14 +407,6 @@ export async function applyLwwWorkingSetUnits(
                 continue
             }
             if (!before) continue
-            const selected = live.chats[live.chatPage]
-            if (selected && isMetadataOnlySelectedConversation(selected)) {
-                // A default mounted during receive yields to the incoming config or a change of mode.
-                const config = windowedTtsDefault(before, live)
-                if (config && (field === config.field || (field === 'ttsMode' && live.ttsMode !== remote.ttsMode))) {
-                    delete live[config.field]
-                }
-            }
             for (const key of [field]) {
                 if (key !== 'statics' || allowLocalFields) { patchField(live, before, remote, key); continue }
                 const sharedStatics = (value: unknown) => value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'messages')) : value
@@ -478,10 +431,7 @@ export async function applyLwwWorkingSetUnits(
             } else {
                 const remote = metadata.get(pair(id, field))
                 if (!remote) continue
-                if (metadataField === 'toolCalls' && (
-                    generation?.characterId === id && generation.conversationId === field
-                    || heldGenerations?.targets.some(target => target.characterId === id && target.conversationId === field)
-                )) {
+                if (metadataField === 'toolCalls' && generation?.characterId === id && generation.conversationId === field) {
                     patchGenerationTools(live, before, remote.value.conversation)
                 } else patchField(live, before, remote.value.conversation, metadataField)
             }

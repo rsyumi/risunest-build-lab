@@ -5,7 +5,7 @@ use crate::machine::{clone_message, invalid, js, message, role_name, Ctx, Model,
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::chat_ml::{parse_chat_ml, ChatMlPart};
 use risunest_ir::stage::{StageError, TextContext};
-use risunest_ir::{Budget, OwnedVec, Text, Value};
+use risunest_ir::{Budget, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::root::Fields;
 use risunest_records::settings::Settings;
@@ -163,35 +163,21 @@ fn block_role(messages: &mut [PromptMessage], role: Option<Role>) {
     }
 }
 
-// The second template pass parses the unmerged prompt text for storage independently of the wire message.
-fn push_prompt_text(ctx: &mut Ctx, prompt_text: Option<&mut OwnedVec<Value>>, role: Role, source: &[u16]) -> Result<(), StageError> {
-    let Some(entries) = prompt_text else { return Ok(()) };
-    let budget = ctx.budget();
-    budget.work(source.len())?;
-    if source.iter().copied().all(js::is_space) { return Ok(()); }
-    let content = ctx.parse_plain(source)?;
-    let content = js::text(&content, &budget)?.trim(&budget)?;
-    entries.push(PromptMessage::new(role, content).to_value(&budget)?)?;
-    Ok(())
-}
-
 // The persona, description, author note and memory cards: copies of the prepared messages, wrapped in `innerFormat`.
-fn block(ctx: &mut Ctx, lore: &Placement, mut messages: Vec<PromptMessage>, card: &Card,
-    mut prompt_text: Option<&mut OwnedVec<Value>>) -> Result<Vec<PromptMessage>, StageError> {
+fn block(ctx: &mut Ctx, lore: &Placement, mut messages: Vec<PromptMessage>, card: &Card, positioned: bool) -> Result<Vec<PromptMessage>, StageError> {
     let budget = ctx.budget();
     if card.kind != Kind::Description { block_role(&mut messages, card.role2); }
     let Some(inner) = &card.inner else { return Ok(messages) };
     if messages.is_empty() { return Ok(messages); }
     for message in &mut messages {
         let location = match card.kind { Kind::Persona => "persona", Kind::Description => "description", Kind::AuthorNote => "authornote", _ => "" };
-        let format = if card.kind == Kind::Memory { inner.clone() } else { lore.position(inner, Some(&js::s(location)), &budget)? };
+        let format = if positioned { lore.position(inner, Some(&js::s(location)), &budget)? } else { inner.clone() };
         let format = ctx.parse_plain(&format)?;
         let mut content = js::units(&message.content, &budget)?;
         if card.kind == Kind::AuthorNote && content.is_empty() {
             content.clone_from(&card.default_text);
         }
         message.content = js::text(&js::replace(&format, &js::s("{{slot}}"), &content, false, &budget)?, &budget)?;
-        push_prompt_text(ctx, prompt_text.as_deref_mut(), message.role, inner)?;
     }
     Ok(messages)
 }
@@ -221,8 +207,7 @@ Example: <img src="{{ele::{{chardisplayasset}}::0}}">
 "#;
 
 // The plain, jailbreak and cot cards; `None` for a card the settings skip.
-fn plain(ctx: &mut Ctx, lore: &Placement, card: &Card, db: &Settings<'_>, character: Character<'_>,
-    prompt_text: Option<&mut OwnedVec<Value>>) -> Result<Option<PromptMessage>, StageError> {
+fn plain(ctx: &mut Ctx, lore: &Placement, card: &Card, db: &Settings<'_>, character: Character<'_>) -> Result<Option<PromptMessage>, StageError> {
     let budget = ctx.budget();
     if card.kind == Kind::Jailbreak && !db.truthy("jailbreakToggle", &budget)? { return Ok(None); }
     if card.kind == Kind::Cot && !db.truthy("chainOfThought", &budget)? { return Ok(None); }
@@ -231,8 +216,7 @@ fn plain(ctx: &mut Ctx, lore: &Placement, card: &Card, db: &Settings<'_>, charac
         Kind::Jailbreak => Some(js::s("jailbreak")), Kind::Cot => Some(js::s("cot")), _ => card.type2.clone(),
     };
     let mut content = lore.position(text, location.as_deref(), &budget)?;
-    let global_note = card.type2.as_deref().is_some_and(|type2| js::equals(type2, "globalNote"));
-    if global_note {
+    if card.type2.as_deref().is_some_and(|type2| js::equals(type2, "globalNote")) {
         if let Some(replace) = character.text("replaceGlobalNote", &budget)?.filter(|text| text.len_units() != 0) {
             let replace = lore.position(&js::units(&replace, &budget)?, location.as_deref(), &budget)?;
             content = js::replace(&replace, &js::s("{{original}}"), &content, true, &budget)?;
@@ -244,9 +228,7 @@ fn plain(ctx: &mut Ctx, lore: &Placement, card: &Card, db: &Settings<'_>, charac
     }
     let role = card.role.as_deref().map(|role| js::text(role, &budget)).transpose()?;
     let content = ctx.parse(&content, TextContext { role, ..TextContext::default() })?;
-    let role = card.prompt_role();
-    if !global_note { push_prompt_text(ctx, prompt_text, role, &content)?; }
-    Ok(Some(message(role, &content, &budget)?))
+    Ok(Some(message(card.prompt_role(), &content, &budget)?))
 }
 
 fn chat_ml(ctx: &mut Ctx, card: &Card) -> Result<Vec<PromptMessage>, StageError> {
@@ -284,15 +266,15 @@ pub(crate) async fn count_items(ctx: &mut Ctx, prompt: &Prompt, lore: &Placement
     for card in cards {
         budget.work(1)?;
         let messages = match card.kind {
-            Kind::Persona => block(ctx, lore, copies(prompt, &prompt.groups.persona_prompt, &budget)?, card, None)?,
-            Kind::Description => block(ctx, lore, description(prompt, base, card, &budget)?, card, None)?,
-            Kind::AuthorNote => block(ctx, lore, copies(prompt, &prompt.groups.author_note, &budget)?, card, None)?,
+            Kind::Persona => block(ctx, lore, copies(prompt, &prompt.groups.persona_prompt, &budget)?, card, true)?,
+            Kind::Description => block(ctx, lore, description(prompt, base, card, &budget)?, card, true)?,
+            Kind::AuthorNote => block(ctx, lore, copies(prompt, &prompt.groups.author_note, &budget)?, card, true)?,
             Kind::Lorebook => copies(prompt, &prompt.groups.lorebook, &budget)?,
             Kind::PostEverything => {
                 for index in &prompt.groups.post_everything { tokens += ctx.count(&prompt.arena[*index]).await?; }
                 post_end(template.using, prompt_settings, &budget)?.into_iter().collect()
             }
-            Kind::Plain | Kind::Jailbreak | Kind::Cot => plain(ctx, lore, card, db, character, None)?.into_iter().collect(),
+            Kind::Plain | Kind::Jailbreak | Kind::Cot => plain(ctx, lore, card, db, character)?.into_iter().collect(),
             Kind::ChatMl => chat_ml(ctx, card)?,
             // `unformated.chats` is still empty in this pass.
             Kind::Chat | Kind::Other => Vec::new(),
@@ -394,8 +376,8 @@ fn chat_range(card: &Card, length: usize) -> Option<(usize, usize)> {
 /// The second template pass, or the `formatingOrder` pass: the prompt array before its final trim.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn assemble(ctx: &mut Ctx, prompt: &mut Prompt, lore: &Placement, template: &Template, base: usize, memories: &[usize],
-    db: &Settings<'_>, character: Character<'_>, prompt_settings: Fields<'_>, model: Model, state: &CardState,
-    mut prompt_text: Option<&mut OwnedVec<Value>>) -> Result<Vec<usize>, StageError> {
+    db: &Settings<'_>, character: Character<'_>, prompt_settings: Fields<'_>, model: Model, state: &CardState)
+    -> Result<Vec<usize>, StageError> {
     let budget = ctx.budget();
     let mut formated = Vec::new();
     let Some(cards) = &template.cards else {
@@ -415,10 +397,10 @@ pub(crate) async fn assemble(ctx: &mut Ctx, prompt: &mut Prompt, lore: &Placemen
     for card in cards {
         budget.work(1)?;
         let added = match card.kind {
-            Kind::Persona => block(ctx, lore, copies(prompt, &prompt.groups.persona_prompt, &budget)?, card, prompt_text.as_deref_mut())?,
-            Kind::Description => block(ctx, lore, description(prompt, base, card, &budget)?, card, prompt_text.as_deref_mut())?,
-            Kind::AuthorNote => block(ctx, lore, copies(prompt, &prompt.groups.author_note, &budget)?, card, prompt_text.as_deref_mut())?,
-            Kind::Memory => block(ctx, lore, copies(prompt, memories, &budget)?, card, prompt_text.as_deref_mut())?,
+            Kind::Persona => block(ctx, lore, copies(prompt, &prompt.groups.persona_prompt, &budget)?, card, true)?,
+            Kind::Description => block(ctx, lore, description(prompt, base, card, &budget)?, card, true)?,
+            Kind::AuthorNote => block(ctx, lore, copies(prompt, &prompt.groups.author_note, &budget)?, card, true)?,
+            Kind::Memory => block(ctx, lore, copies(prompt, memories, &budget)?, card, false)?,
             Kind::Lorebook => {
                 let entries = prompt.groups.lorebook.clone();
                 push_prompts(prompt, &mut formated, &entries, model, &budget)?;
@@ -429,7 +411,7 @@ pub(crate) async fn assemble(ctx: &mut Ctx, prompt: &mut Prompt, lore: &Placemen
                 push_prompts(prompt, &mut formated, &entries, model, &budget)?;
                 post_end(template.using, prompt_settings, &budget)?.into_iter().collect()
             }
-            Kind::Plain | Kind::Jailbreak | Kind::Cot => plain(ctx, lore, card, db, character, prompt_text.as_deref_mut())?.into_iter().collect(),
+            Kind::Plain | Kind::Jailbreak | Kind::Cot => plain(ctx, lore, card, db, character)?.into_iter().collect(),
             Kind::ChatMl => chat_ml(ctx, card)?,
             Kind::Chat => {
                 let Some((start, end)) = chat_range(card, prompt.groups.chats.len()) else { continue };
@@ -523,49 +505,15 @@ mod tests {
         use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
         use risunest_ir::stage::{InjectOperation, LoreInject};
         let (mut ctx, budget) = crate::machine::tests::text_context();
-        ctx.stages.text = Box::new(Processor::new(Snapshot::default(), risunest_ir::rng::Tape::new(vec![0.1, 0.75, 0.1, 0.1])));
+        ctx.stages.text = Box::new(Processor::new(Snapshot::default(), risunest_ir::rng::Tape::new(Vec::new())));
         let mut injection = fragment("", "must not appear", &budget);
         injection.inject = Some(LoreInject { operation: InjectOperation::Append, location: Text::from_str("memory", &budget).unwrap(),
             param: Text::from_str("", &budget).unwrap(), lore: false });
         let lore = Placement::new(vec![injection, fragment("pt_named", "must not resolve", &budget)]);
         let mut card = Card::new(Kind::Memory);
-        card.inner = Some(js::s("{{random::Memory::Stored}} {{slot}} {{position::named}}"));
-        card.role2 = Some(Role::Assistant);
-        let mut entries = OwnedVec::new(&budget).unwrap();
-        let input = ["summary.", "second."].map(|s| message(Role::System, &js::s(s), &budget).unwrap());
-        let messages = block(&mut ctx, &lore, Vec::from(input), &card, Some(&mut entries)).unwrap();
+        card.inner = Some(js::s("Memory {{slot}} {{position::named}}"));
+        let messages = block(&mut ctx, &lore, vec![message(Role::System, &js::s("summary."), &budget).unwrap()], &card, false).unwrap();
         assert_eq!(text(&js::units(&messages[0].content, &budget).unwrap()), "Memory summary. {{position::named}}");
-        let stored = risunest_ir::json::stringify(&Value::Array(entries), &budget).unwrap().unwrap();
-        assert_eq!(text(&js::units(&stored, &budget).unwrap()), concat!(
-            r#"[{"role":"assistant","content":"Stored {{slot}} {{position::named}}"},"#,
-            r#"{"role":"assistant","content":"Memory {{slot}} {{position::named}}"}]"#,
-        ), "memory prompt text");
-        assert_eq!(text(&js::units(&messages[1].content, &budget).unwrap()), "Memory second. {{position::named}}");
-    }
-
-    #[test]
-    fn plain_prompt_text_reparses_the_rendered_card() {
-        use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
-        use risunest_records::root::Root;
-        let (mut ctx, budget) = crate::machine::tests::text_context();
-        let snapshot = Snapshot { user: js::s("{{random::one::two}}"), ..Snapshot::default() };
-        ctx.stages.text = Box::new(Processor::new(snapshot, risunest_ir::rng::Tape::new(vec![0.75])));
-        let empty = Value::Object(OwnedVec::new(&budget).unwrap());
-        let db = Settings::derive(Root::new(&empty).unwrap(), None, &budget).unwrap();
-        let character = Character::new(&empty).unwrap();
-        let lore = Placement::new(Vec::new());
-        let mut entries = OwnedVec::new(&budget).unwrap();
-        let mut card = Card::plain("main");
-        card.text = Some(js::s("  Hello {{user}}  "));
-        let wire = plain(&mut ctx, &lore, &card, &db, character, Some(&mut entries)).unwrap().unwrap();
-        assert_eq!(text(&js::units(&wire.content, &budget).unwrap()), "  Hello {{random::one::two}}  ");
-        card.text = Some(js::s(" \t "));
-        plain(&mut ctx, &lore, &card, &db, character, Some(&mut entries)).unwrap();
-        card.type2 = Some(js::s("globalNote"));
-        card.text = Some(js::s("Global"));
-        plain(&mut ctx, &lore, &card, &db, character, Some(&mut entries)).unwrap();
-        let stored = risunest_ir::json::stringify(&Value::Array(entries), &budget).unwrap().unwrap();
-        assert_eq!(text(&js::units(&stored, &budget).unwrap()), r#"[{"role":"system","content":"Hello two"}]"#, "plain prompt text");
     }
 
     #[test]

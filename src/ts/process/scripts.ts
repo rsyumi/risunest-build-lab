@@ -69,8 +69,6 @@ export interface ProcessScriptOptions {
     invocationContext?: ProcessScriptInvocationContext
     projectedChatID?: number
     promptOperationScope?: PromptScriptOperationScope
-    /** Full history gives scripts a filtered ordinal, but inject writes the source row. */
-    promptInjectIndex?: number
     /** Collects the chat variables a display row's pipeline reads. */
     variableReads?: DisplayReadRecord
     /** When the view asked for this display, from `nextDisplayListenerOrder`. */
@@ -1116,7 +1114,7 @@ async function applyScriptRegex(
                                 const index = toWindowIndex(chat, chatID)
                                 if (chat.message[index]) chat.message[index].data = data
                             }
-                            else if (!historyWindow) chat.message[options.promptInjectIndex ?? chatID].data = data
+                            else if (!historyWindow) chat.message[chatID].data = data
                             else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
                                 throw new ConversationSessionInactiveError()
                             }

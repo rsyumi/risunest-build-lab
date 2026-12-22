@@ -3,7 +3,6 @@
 //! takes that answer and runs on to the next request or the HTML, and `render_display_cancel` drops a session the page
 //! no longer needs. Open sessions live in a capped map that a reload of the main page empties.
 //! After sanitizing the HTML the page sends surviving style payloads to `render_display_styles` in one batch.
-//! For a streaming row, `render_display_prepare` resolves the first CBS pass before the page checks for a translation.
 //!
 //! Strings travel as JSON strings, or as `{ "u": [...] }` UTF-16 units when they hold an isolated surrogate, which a
 //! JSON string cannot carry into Rust.
@@ -11,7 +10,7 @@
 use crate::persistent_store::{commands::with_store_mut, PersistentStoreState, StoreError};
 use crate::render_display_cbs::{DisplayHost, DisplayPrepared, DisplayReadError, DisplayRecords};
 use crate::render_display_context::{DisplayAssets, DisplayAssetSettings, DisplayContext, DisplayRow, StyleTarget};
-use crate::render_display_regex::{prepare_live_display, DisplayPass, DisplayScriptHost, WireScriptReply, WireScriptStep};
+use crate::render_display_regex::{DisplayPass, DisplayScriptHost, WireScriptReply, WireScriptStep};
 use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::stage::{StageError, Step};
 use risunest_ir::Text;
@@ -169,22 +168,13 @@ pub struct WireCharacter {
     sources_throw: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RenderDisplayPrepareRequest {
-    epoch: u32,
-    context: Box<DisplayContext>,
-    host: DisplayHost,
-}
-
 /// A `DisplayRequest`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenderDisplayRequest {
     epoch: Option<u32>,
     context: Option<Box<DisplayContext>>,
-    /// Omitted when the page wants the exact delivery already in the transient row.
-    text: Option<WireText>,
+    text: WireText,
     mode: WireMode,
     character: Option<WireCharacter>,
     hide_all_images: bool,
@@ -199,7 +189,7 @@ pub struct RenderDisplayRequest {
 }
 
 impl RenderDisplayRequest {
-    fn request(&self, row: Option<&DisplayRow>, budget: &Budget) -> Result<DisplayRequest, RenderError> {
+    fn request(&self, budget: &Budget) -> Result<DisplayRequest, RenderError> {
         let character = match &self.character {
             Some(character) => Some(DisplayCharacter {
                 asset_width: character.asset_width,
@@ -217,11 +207,7 @@ impl RenderDisplayRequest {
             None => None,
         };
         Ok(DisplayRequest {
-            text: match &self.text {
-                Some(text) => text.text(budget)?,
-                None => row.ok_or(RenderError::Unsupported("display-live"))?.delivery_text(budget)?
-                    .ok_or(RenderError::Unsupported("display-live"))?,
-            },
+            text: self.text.text(budget)?,
             mode: match self.mode {
                 WireMode::Normal => DisplayMode::Normal,
                 WireMode::Back => DisplayMode::Back,
@@ -282,17 +268,17 @@ pub enum RenderDisplayReply {
         scriptstate: Option<serde_json::Value>,
     },
     ScriptReply { value: WireScriptReply },
-    Scripts { text: Option<WireText> },
+    Scripts { text: WireText },
     Inlays { inlays: Vec<WireInlay> },
     Math { values: Vec<Option<WireText>> },
     Highlights { values: Vec<Option<WireText>> },
 }
 
 impl RenderDisplayReply {
-    fn reply(&self, scripts: &mut Scripts, budget: &Budget) -> Result<DisplayReply, StageError> {
+    fn reply(&self, budget: &Budget) -> Result<DisplayReply, RenderError> {
         Ok(match self {
             RenderDisplayReply::RunScripts { .. } | RenderDisplayReply::ScriptReply { .. } => {
-                return Err(wrong_reply());
+                return Err(RenderError::Unsupported("display-reply"));
             }
             RenderDisplayReply::AssetLookups { found } => DisplayReply::AssetLookups(
                 found.iter().map(|found| found.as_ref().map(|found| -> Result<AssetPath, RenderError> {
@@ -300,14 +286,7 @@ impl RenderDisplayReply {
                 }).transpose()).collect::<Result<_, _>>()?,
             ),
             RenderDisplayReply::AssetUrls { urls } => DisplayReply::AssetUrls(texts(urls, budget)?),
-            RenderDisplayReply::Scripts { text } => DisplayReply::Scripts(match text {
-                Some(text) => text.text(budget)?,
-                None => match scripts {
-                    Scripts::Stored { row, .. } => row.delivery_text(budget)?,
-                    Scripts::Native { pass, delivered: true, .. } => pass.transient_text(budget)?,
-                    _ => None,
-                }.ok_or_else(wrong_reply)?,
-            }),
+            RenderDisplayReply::Scripts { text } => DisplayReply::Scripts(text.text(budget)?),
             RenderDisplayReply::Inlays { inlays } => DisplayReply::Inlays(inlays.iter().map(|inlay| -> Result<InlayEntry, RenderError> {
                 let kind = match inlay.kind.as_str() {
                     "image" => InlayKind::Image,
@@ -418,7 +397,6 @@ fn wire_step(step: &DisplayStep) -> WireStep {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum RenderDisplayResponse {
-    Prepared { text: WireText, reads: Vec<WireText>, untracked: bool },
     Step { session: Option<u32>, step: WireStep },
     Declined { declined: &'static str },
     Failed { failed: &'static str },
@@ -448,7 +426,7 @@ const STALE: RenderDisplayResponse = RenderDisplayResponse::Declined { declined:
 enum Scripts {
     Page,
     Stored { records: Box<DisplayRecords>, row: DisplayRow, input: Option<Text> },
-    Native { pass: Box<DisplayPass>, awaiting_host: bool, delivered: bool },
+    Native { pass: Box<DisplayPass>, awaiting_host: bool },
 }
 
 struct Entry {
@@ -507,25 +485,22 @@ impl Entry {
                 if !matches!(self.scripts, Scripts::Stored { input: Some(_), .. }) { return Err(wrong_reply()); }
                 let Scripts::Stored { mut records, row, input: Some(text) } = std::mem::replace(&mut self.scripts, Scripts::Page)
                     else { return Err(wrong_reply()) };
-                let delivered = matches!(row, DisplayRow::Delivered(_));
-                // Stream previews run only detached display triggers, never live listeners.
-                if delivered && live { return Err(StageError::Unsupported("display-live".into())); }
                 // The page acquires the display lock after the asset pass. A previous row may just have committed.
                 if let Some(state) = scriptstate { records.override_scriptstate(&state, budget).map_err(read_error)?; }
                 if live { self.style_target = None; }
                 let previous = optional(&previous_id, budget)?;
                 let mut pass = Box::new(DisplayPass::new(*records, &host, &scripts, previous, live, budget)?);
                 let step = pass.start(row.row(), &text, budget)?;
-                self.scripts = Scripts::Native { pass, awaiting_host: false, delivered };
+                self.scripts = Scripts::Native { pass, awaiting_host: false };
                 step
             }
             RenderDisplayReply::ScriptReply { value } => {
-                let Scripts::Native { pass, awaiting_host: true, .. } = &mut self.scripts else { return Err(wrong_reply()) };
+                let Scripts::Native { pass, awaiting_host: true } = &mut self.scripts else { return Err(wrong_reply()) };
                 pass.resume(value, budget)?
             }
             other => {
                 if matches!(self.scripts, Scripts::Native { awaiting_host: true, .. }) { return Err(wrong_reply()); }
-                let step = session.resume(other.reply(&mut self.scripts, budget)?, budget)?;
+                let step = session.resume(other.reply(budget)?, budget)?;
                 if matches!(other, RenderDisplayReply::Scripts { .. }) && matches!(self.scripts, Scripts::Stored { .. }) {
                     // The page took over under its display lock. Resolve any new assets and styles on that same view.
                     self.scripts = Scripts::Page;
@@ -541,7 +516,7 @@ impl Entry {
 
     fn styles(self, payloads: &[WireText], return_css_error: bool) -> Option<WireStyleBatch> {
         if self.session.is_some() { return None; }
-        let Scripts::Native { mut pass, awaiting_host: false, .. } = self.scripts else { return None };
+        let Scripts::Native { mut pass, awaiting_host: false } = self.scripts else { return None };
         let payloads = texts(payloads, &self.budget).ok()?;
         let outcomes = pass.styles(&payloads, return_css_error, &self.budget).ok()?;
         let styles = outcomes.iter().map(wire_style).collect();
@@ -675,24 +650,6 @@ impl RenderDisplaySessions {
         self.start_with(request, |context, budget| context.read(store, budget))
     }
 
-    fn prepare_with(&self, request: RenderDisplayPrepareRequest,
-        read: impl FnOnce(&DisplayContext, &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError>) -> RenderDisplayResponse {
-        let (_run, budget) = match self.begin_at(Some(request.epoch)) {
-            Ok(start) => start,
-            Err(response) => return response,
-        };
-        let prepare = || -> Result<RenderDisplayResponse, StageError> {
-            let (records, row) = read(&request.context, &budget).map_err(read_error)?;
-            let (Some(text), DisplayRow::Delivered(message)) = (row.delivery_text(&budget)?, row)
-                else { return Err(StageError::Unsupported("display-live".into())) };
-            let (text, reads, untracked) = prepare_live_display(records, &request.host, message, &text, &budget)?;
-            let text = WireText::of(&text);
-            budget.check()?;
-            Ok(RenderDisplayResponse::Prepared { text, reads, untracked })
-        };
-        prepare().unwrap_or_else(stopped)
-    }
-
     fn start_with(&self, request: RenderDisplayRequest,
         read: impl FnOnce(&DisplayContext, &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError>) -> RenderDisplayResponse {
         let (run, budget) = match self.begin_at(request.epoch) {
@@ -727,7 +684,7 @@ impl RenderDisplaySessions {
         -> Option<WireStyleBatch> {
         let (_run, mut entry) = self.take(id).ok()?;
         if entry.session.is_some() { return None; }
-        let Scripts::Native { pass, awaiting_host: false, .. } = &mut entry.scripts else { return None };
+        let Scripts::Native { pass, awaiting_host: false } = &mut entry.scripts else { return None };
         match read(entry.style_target.as_ref()?, &entry.budget) {
             Ok((messages, prepared)) => pass.replace_history(messages, prepared),
             // Only a detached capture can request more rows. If the store has since advanced, use the page's
@@ -752,8 +709,7 @@ impl RenderDisplaySessions {
 
     fn render_start(&self, run: Run, budget: Budget, request: RenderDisplayRequest, stored: Option<(DisplayRecords, DisplayRow)>)
         -> RenderDisplayResponse {
-        let started = request.request(stored.as_ref().map(|(_, row)| row), &budget)
-            .and_then(|request| DisplaySession::start(request, &budget));
+        let started = request.request(&budget).and_then(|request| DisplaySession::start(request, &budget));
         let style_target = request.context.as_deref().and_then(DisplayContext::style_target);
         let asset_settings = request.context.as_deref().map(DisplayContext::asset_settings).unwrap_or_default();
         drop(request);
@@ -851,27 +807,15 @@ pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u
     state.epoch()
 }
 
-fn read_context(app: &tauri::AppHandle, context: &DisplayContext, budget: &Budget)
-    -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
-    with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(context.read(store, budget)))?
-}
-
-#[tauri::command]
-pub async fn render_display_prepare(app: tauri::AppHandle, state: tauri::State<'_, RenderDisplaySessions>, request: RenderDisplayPrepareRequest)
-    -> Result<RenderDisplayResponse, String> {
-    let sessions = state.inner().clone();
-    crate::native_log::logged_without_detail("render_display_prepare", on_render_thread(move || {
-        sessions.prepare_with(request, |context, budget| read_context(&app, context, budget))
-    }).await)
-}
-
 #[tauri::command]
 pub async fn render_display_start(app: tauri::AppHandle, state: tauri::State<'_, RenderDisplaySessions>, request: RenderDisplayRequest)
     -> Result<RenderDisplayResponse, String> {
     if request.epoch.is_none() { return Ok(STALE); }
     let sessions = state.inner().clone();
     crate::native_log::logged_without_detail("render_display_start", on_render_thread(move || {
-        sessions.start_with(request, |context, budget| read_context(&app, context, budget))
+        sessions.start_with(request, |context, budget| {
+            with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(context.read(store, budget)))?
+        })
     }).await)
 }
 
@@ -908,4 +852,4 @@ pub async fn render_display_cancel(state: tauri::State<'_, RenderDisplaySessions
 
 #[cfg(test)]
 #[path = "render_display_tests.rs"]
-pub(crate) mod tests;
+mod tests;

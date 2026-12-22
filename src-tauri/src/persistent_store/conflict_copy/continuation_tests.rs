@@ -44,13 +44,10 @@ fn receipt_count(store: &PersistentStore, id: &str) -> i64 {
 }
 fn outbox_count(store: &PersistentStore) -> i64 { store.connection.query_row("SELECT count(*) FROM lww_outbox", [], |row| row.get(0)).unwrap() }
 fn rejected(store: &mut PersistentStore, request: &CopyContinuationRequest, kind: ContinuationConflict) {
-    unchanged_after(store, request, Ok(CopyContinuationResult::Conflict { kind }));
-}
-fn unchanged_after(store: &mut PersistentStore, request: &CopyContinuationRequest, expected: StoreResult<CopyContinuationResult>) {
     let revision = store.revision().unwrap();
     let before = history(store);
     let outbox = outbox_count(store);
-    assert_eq!(store.continue_conflict_copy(request, &|| false), expected);
+    assert_eq!(store.continue_conflict_copy(request, &|| false).unwrap(), CopyContinuationResult::Conflict { kind });
     assert_eq!(store.revision().unwrap(), revision);
     assert_eq!(history(store), before);
     assert_eq!(outbox_count(store), outbox);
@@ -62,101 +59,6 @@ fn committed(store: &mut PersistentStore, request: &CopyContinuationRequest) {
         if revision == request.expected_revision + 1 && capture_id == request.capture_id
             && next_basis_version == request.basis_version + 1 && source_character_id == "source" && target_character_id == "copy"));
     assert_eq!(receipt_count(store, &request.header.request_id), 1);
-}
-
-fn another_copy(store: &PersistentStore, original: &ConflictCopyRequest) -> ConflictCopyRequest {
-    let mut fresh = original.clone();
-    fresh.header.request_id = "another-copy".into();
-    fresh.expected_revision = store.revision().unwrap();
-    fresh.target_character_id = "another".into();
-    fresh.target_conversation_id = "another-chat".into();
-    fresh
-}
-
-fn assert_copy_busy(store: &mut PersistentStore, fresh: &ConflictCopyRequest) {
-    let before = store.read_conversation("source", "selected", None).unwrap().unwrap().value;
-    assert!(matches!(store.copy_conflicted_conversation(fresh, &|| false), Err(StoreError::CommitBusy)));
-    assert_eq!(store.revision().unwrap(), fresh.expected_revision);
-    assert_eq!(receipt_count(store, &fresh.header.request_id), 0);
-    assert!(store.read_character(&fresh.target_character_id, None).unwrap().is_none());
-    assert_eq!(store.read_conversation("source", "selected", None).unwrap().unwrap().value, before);
-}
-
-fn suffix_pair(store: &mut PersistentStore, id: &str, origin: &CopyOrigin) -> (CopyContinuationRequest, CopyContinuationRequest) {
-    let mut first = request(store, "first", id, origin, 0);
-    first.ranges.push(range(0, 1, json!([{"data":"durable"}])));
-    committed(store, &first);
-    let mut suffix = request(store, "second", id, origin, 1);
-    suffix.ranges.push(range(1, 1, json!([{"data":"later"}])));
-    (first, suffix)
-}
-
-fn assert_replays(store: &mut PersistentStore, original: &ConflictCopyRequest, first: &CopyContinuationRequest) {
-    assert!(matches!(store.copy_conflicted_conversation(original, &|| false).unwrap(),
-        ConflictCopyResult::Replayed { committed_revision, .. } if committed_revision == original.expected_revision + 1));
-    assert!(matches!(store.continue_conflict_copy(first, &|| false).unwrap(),
-        CopyContinuationResult::Replayed { committed_revision, .. } if committed_revision == first.expected_revision + 1));
-}
-
-#[test]
-fn pending_generation_on_source_or_copy_protects_history_without_hiding_receipts() {
-    use crate::native_generation::operation::{Checkpoint, Start, Target};
-    for (character, chat) in [("source", "selected"), ("copy", "copied-chat")] {
-        let (directory, store) = fixture_start();
-        let locker = PersistentStore::open(directory.path()).unwrap();
-        let (_directory, mut store, original, id, origin) = fixture_finish(directory, store);
-        let (first, suffix) = suffix_pair(&mut store, &id, &origin);
-        let ticket = store.generation_reserve(Target { character_id:character.into(), conversation_id:chat.into(),
-            expected_revision:suffix.expected_revision, library_identity:store.library_identity().unwrap(),
-            binding_authority:store.lww_binding_authority().unwrap() }).unwrap();
-        let Start::Started { owner, .. } = store.generation_start(&ticket).unwrap() else { panic!("generation not started") };
-        let guard = locker.acquire_intent_admission().unwrap();
-        let checkpoint = Checkpoint { sequence:1, text:"pending reply".into() };
-        assert!(matches!(store.generation_checkpoint(&owner, &checkpoint), Err(StoreError::CommitBusy)));
-        drop(guard);
-        assert!(store.generation_status(&ticket).unwrap().pending_commit);
-
-        assert_replays(&mut store, &original, &first);
-        if character == "source" {
-            let fresh = another_copy(&store, &original);
-            assert_copy_busy(&mut store, &fresh);
-        }
-        unchanged_after(&mut store, &suffix, Err(StoreError::CommitBusy));
-        assert!(store.generation_status(&ticket).unwrap().pending_commit);
-        store.generation_finish(&owner, true).unwrap();
-        committed(&mut store, &suffix);
-        assert_eq!(history(&store)[1]["data"], "later");
-    }
-}
-
-#[test]
-fn active_receive_blocks_fresh_copy_and_suffix_until_processed_seal() {
-    use crate::persistent_store::receive_batches::{AdvanceRequest, BeginRequest, BeginResult, Outcome, Phase, Source};
-    let (_directory, mut store, original, id, origin) = fixture();
-    let (first, suffix) = suffix_pair(&mut store, &id, &origin);
-    let fresh = another_copy(&store, &original);
-    let source = Source::Drain { binding_authority:store.lww_binding_authority().unwrap() };
-    let begin = BeginRequest { candidate:store.prepare_native_receive(&source).unwrap(), source,
-        native_baseline:Some(store.read_native_receive_evidence(&suffix.current_lease).unwrap()) };
-    let BeginResult::Admitted { state } = store.begin_local_native_receive(&begin).unwrap() else { panic!("receive not admitted") };
-    assert_replays(&mut store, &original, &first);
-    assert_copy_busy(&mut store, &fresh);
-    unchanged_after(&mut store, &suffix, Err(StoreError::CommitBusy));
-
-    let cap = state.capability;
-    for _ in 0..32 {
-        let state = store.read_native_receive_state(&cap).unwrap();
-        if state.phase == Phase::Sealed { break; }
-        store.advance_local_native_receive(&AdvanceRequest { capability:cap.clone(),
-            expected_progress_token:state.progress_token, generating:vec![] }).unwrap();
-    }
-    let sealed = store.read_native_receive_state(&cap).unwrap();
-    assert_eq!(sealed.phase, Phase::Sealed);
-    assert_eq!(sealed.outcome, Some(Outcome::Processed));
-    committed(&mut store, &suffix);
-    let fresh = another_copy(&store, &original);
-    assert!(matches!(store.copy_conflicted_conversation(&fresh, &|| false).unwrap(), ConflictCopyResult::Committed { .. }));
-    assert_eq!(store.read_native_receive_state(&cap).unwrap().roots, sealed.roots);
 }
 
 #[test]

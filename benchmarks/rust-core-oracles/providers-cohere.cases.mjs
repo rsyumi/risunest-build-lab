@@ -100,7 +100,7 @@ function writeRequests() {
     add('preamble-without-history', { messages: [sys('You are brief.'), user('Hi')] })
     add('preamble-with-history', { messages: [sys('You are brief.'), user('Hi'), bot('Hey.'), user('Again')] })
     add('unicode-and-escapes', { messages: [sys('日本語 \u{1F600}'), user('"quoted" \\ back\nline  ')] })
-    add('system-content-replacement', { db: { systemContentReplacement: 'Sys: {{slot}}', systemRoleReplacement: 'user' }, messages: [sys('Be brief.'), user('Hi'), sys('Aside.'), bot('Hey.'), user('Again')] })
+    add('system-content-replacement', { db: { systemContentReplacement: 'Sys: {{slot}}', systemRoleReplacement: 'user' }, messages: chat })
     add('tool-call-marker-stays-text', { messages: [sys('Be brief.'), user('Hi'), bot('A<tool_call>k1</tool_call>B'), user('Again')] })
     for (const model of ['cohere-command-r-03-2024', 'cohere-command-r-plus-04-2024', 'cohere-command-r-08-2024', 'cohere-command-r-plus', 'cohere-command-r-plus-08-2024']) add(`model-${model}`, { model, messages: chat })
     add('max-tokens-is-not-sent', { maxTokens: 77, messages: chat })

@@ -196,7 +196,6 @@ pub enum AsyncText {
 pub enum Interaction {
     Done,
     Pending(u32),
-    Resolved(Vec<u16>),
     Rejected(Vec<u16>),
     Limit,
     Declined,
@@ -207,7 +206,6 @@ pub enum Interaction {
 pub enum InteractionReply {
     Text(u32, Vec<u16>),
     Boolean(u32, bool),
-    Integer(u32, i64),
     List(u32, Vec<Vec<u16>>),
     Rejected(u32, Vec<u16>),
     /// A rejected JS Error exposes its message to Lua, unlike a string rejection.
@@ -929,15 +927,13 @@ impl Runtime {
                 }
                 _ => None,
             };
-            let answer = callback(&args, items.as_deref());
-            let rejected = matches!(answer, Interaction::Rejected(_));
-            match answer {
+            match callback(&args, items.as_deref()) {
                 Interaction::Done => Ok(MultiValue::new()),
                 Interaction::Pending(id) => pending.call::<MultiValue>(id),
-                Interaction::Resolved(units) | Interaction::Rejected(units) => {
+                Interaction::Rejected(units) => {
                     let bytes = js_string_bytes(&units);
                     if bytes.len() > limits.utf8_bytes { return Err(limit()); }
-                    promise.call::<MultiValue>((lua.create_string(bytes)?, rejected))
+                    promise.call::<MultiValue>((lua.create_string(bytes)?, true))
                 }
                 Interaction::Limit => Err(limit()),
                 Interaction::Declined => Err(wasmoon::decline_error(lua, &slot, label.as_bytes())),

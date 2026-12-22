@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-cohere.oracle.test.ts",
-  "fixtureSha256": "2d9712ccc7372dc196fcec3e27fe8f4fe13c51dfa39ea146c694c5fa4f8f22e6",
+  "fixtureSha256": "66694093e604b443b36a605cb56a31641f713b19b4938a0bdf80d08b4f5d65e3",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "b5575467b5cb4e1f8bb1ac0ab330859ec758785fbee0e2e97dfaa9ff57711e1c",
-    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
+    "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
     "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -1008,7 +1008,7 @@
         },
         "preview": {
           "type": "success",
-          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":\"Again\",\"chat_history\":[{\"role\":\"USER\",\"message\":\"Hi\\nSys: Aside.\"},{\"role\":\"CHATBOT\",\"message\":\"Hey.\"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\",\"preamble\":\"Be brief.\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
+          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":\"system: Be brief.\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
         },
         "requests": [
           {
@@ -1024,7 +1024,7 @@
                 "Bearer sk-synthetic-cohere"
               ]
             ],
-            "body": "{\"message\":\"Again\",\"chat_history\":[{\"role\":\"USER\",\"message\":\"Hi\\nSys: Aside.\"},{\"role\":\"CHATBOT\",\"message\":\"Hey.\"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\",\"preamble\":\"Be brief.\"}"
+            "body": "{\"message\":\"system: Be brief.\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"}"
           }
         ],
         "outcome": {

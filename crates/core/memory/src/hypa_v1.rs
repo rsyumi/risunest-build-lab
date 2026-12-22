@@ -1,6 +1,4 @@
 //! Hypa-v1 preparation and retrieval over immediate cache IO and resumable native embedding services.
-mod experimental;
-mod grouped;
 mod key;
 use crate::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use risunest_ir::stage::{HostReply, StageError, Step};
@@ -27,8 +25,6 @@ pub struct EmbeddingTarget {
     custom_model: Text,
     identity_model: Text,
     identity_endpoint: Text,
-    summary_chunks: bool,
-    experimental: bool,
 }
 impl EmbeddingTarget {
     pub fn capture(model: &Text, configured: Option<&Text>, endpoint: &Text, custom_model: &Text, budget: &Budget) -> Result<Self, StageError> {
@@ -42,25 +38,13 @@ impl EmbeddingTarget {
             if custom_model.len_units() > 0 { name.append(&Text::from_str(":", budget)?)?; name.append(&custom_model)?; }
             (name, custom_endpoint.copy(budget)?)
         } else { (model.copy(budget)?, Text::from_str("", budget)?) };
-        Ok(Self { model, custom_endpoint, custom_model, identity_model, identity_endpoint, summary_chunks: false, experimental: false })
+        Ok(Self { model, custom_endpoint, custom_model, identity_model, identity_endpoint })
     }
     fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
         Ok(Self { model: self.model.copy(budget)?, custom_endpoint: self.custom_endpoint.copy(budget)?,
             custom_model: self.custom_model.copy(budget)?, identity_model: self.identity_model.copy(budget)?,
-            identity_endpoint: self.identity_endpoint.copy(budget)?, summary_chunks: self.summary_chunks, experimental: self.experimental })
+            identity_endpoint: self.identity_endpoint.copy(budget)? })
     }
-    fn voyage_limit(&self) -> Option<usize> {
-        if self.model.equals_ascii(b"voyageContext3") { Some(120_000) }
-        else if self.model.equals_ascii(b"voyageContext4") { Some(32_000) }
-        else { None }
-    }
-    pub fn for_summary_chunks(mut self) -> Self { self.summary_chunks = true; self }
-    pub fn for_experimental_summary(mut self) -> Self { self.experimental = true; self.for_summary_chunks() }
-    fn text_producer(&self) -> &'static str { if self.experimental { "hypa-v2" } else { "hypa-v1-text" } }
-    pub fn producer(&self) -> &'static str {
-        if self.is_contextual_summary() { "hypa-v3-group" } else { self.text_producer() }
-    }
-    pub fn is_contextual_summary(&self) -> bool { self.summary_chunks && self.voyage_limit().is_some() }
     pub fn cache_key(&self, document: &Text, budget: &Budget) -> Result<CacheKey, StageError> { Ok(key::key(document, self, budget)?.0) }
     pub fn model(&self) -> &Text { &self.model }
     pub fn custom_endpoint(&self) -> &Text { &self.custom_endpoint }
@@ -94,8 +78,6 @@ impl EmbeddingVector {
 pub type EmbeddingBatch = OwnedVec<Option<EmbeddingVector>>;
 pub trait EmbeddingService {
     fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError>;
-    fn embed_document_groups(&mut self, _target: EmbeddingTarget, _groups: OwnedVec<OwnedVec<Text>>, _budget: &Budget)
-        -> Result<Step<EmbeddingBatch>, StageError> { Err(invalid()) }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError>;
 }
 
@@ -136,15 +118,8 @@ fn owned_limit() -> StageError { StageError::Limit("owned-bytes".into()) }
 fn invalid() -> StageError { StageError::Invalid("hypa-v1-state".into()) }
 struct Entry { document: Option<Text>, vector: EmbeddingVector }
 struct ProducedVector { source: Option<usize>, vector: Option<EmbeddingVector> }
-struct CacheHits { rows: OwnedVec<CacheRow>, index: KeyIndex }
-impl CacheHits {
-    fn new(budget: &Budget) -> Result<Self, StageError> { Ok(Self { rows: OwnedVec::new(budget)?, index: KeyIndex::new() }) }
-    fn get(&self, key: &CacheKey, budget: &Budget) -> Result<Option<&CacheRow>, StageError> {
-        Ok(self.index.get(key, budget)?.map(|index| &self.rows.as_slice()[index]))
-    }
-}
 struct Preparation {
-    documents: OwnedVec<Text>, keys: OwnedVec<CacheKey>, hits: CacheHits,
+    documents: OwnedVec<Text>, keys: OwnedVec<CacheKey>, rows: OwnedVec<Option<CacheRow>>, index: KeyIndex,
     pending: OwnedVec<usize>, vectors: OwnedVec<ProducedVector>, next: usize, stale_checked: bool,
     fresh_width: usize, requested: usize, short_reply: bool,
     window_end: usize, voyage: Option<(usize, OwnedVec<usize>)>,
@@ -168,84 +143,65 @@ impl Preparation {
         Ok(end)
     }
 }
-enum State {
-    New, Preparing(Preparation), Grouping(grouped::Grouping), Ready(OwnedVec<Entry>), Querying(OwnedVec<Entry>),
-    Embedding(experimental::Round), Experimental(experimental::Prepared), Failed,
-}
+enum State { New, Preparing(Preparation), Ready(OwnedVec<Entry>), Querying(OwnedVec<Entry>), Failed }
 pub struct HypaV1Retrieval<C, E> {
-    target: EmbeddingTarget, cache: C, embeddings: E, cache_batch: usize, state: State,
+    target: EmbeddingTarget, cache: C, embeddings: E, cache_batch: usize, state: State, summary_chunks: bool,
 }
 impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
     pub fn new(target: EmbeddingTarget, cache: C, embeddings: E, cache_batch_limit: usize) -> Result<Self, StageError> {
         if cache_batch_limit == 0 { return Err(StageError::Invalid("hypa-cache-batch-limit".into())); }
-        Ok(Self { target, cache, embeddings, cache_batch: cache_batch_limit.min(1024), state: State::New })
+        Ok(Self { target, cache, embeddings, cache_batch: cache_batch_limit.min(1024), state: State::New, summary_chunks: false })
     }
 
-    /// HypaV3 ranks the chunks itself, by position for contextual models and by text otherwise.
-    pub fn for_summary_chunks(mut self) -> Self { self.target = self.target.for_summary_chunks(); self }
-    fn read_cache(&mut self, keys: &[CacheKey], budget: &Budget) -> Result<CacheHits, StageError> {
-        let mut hits = CacheHits::new(budget)?;
-        for keys in keys.chunks(self.cache_batch) {
+    /// HypaV3 associates chunks with the first vector for each text before ranking them itself.
+    pub fn for_summary_chunks(mut self) -> Self { self.summary_chunks = true; self }
+    fn initial(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Preparation, StageError> {
+        let _input = budget.reserve_owned(documents.capacity().checked_mul(size_of::<Text>()).ok_or_else(owned_limit)?)?;
+        let voyage = if self.target.model.equals_ascii(b"voyageContext3") { Some((120_000, OwnedVec::new(budget)?)) }
+            else if self.target.model.equals_ascii(b"voyageContext4") { Some((32_000, OwnedVec::new(budget)?)) }
+            else { None };
+        let mut state = Preparation { documents: OwnedVec::new(budget)?, keys: OwnedVec::new(budget)?,
+            rows: OwnedVec::new(budget)?, index: KeyIndex::new(), pending: OwnedVec::new(budget)?,
+            vectors: OwnedVec::new(budget)?, next: 0, stale_checked: false, fresh_width: 0, requested: 0, short_reply: false,
+            window_end: 0, voyage };
+        for document in documents {
+            let (key, nfc_bytes) = key::key(&document, &self.target, budget)?;
+            state.keys.push(key)?;
+            if let Some((_, sizes)) = &mut state.voyage { sizes.push(nfc_bytes)?; }
+            state.documents.push(document)?;
+        }
+        for keys in state.keys.as_slice().chunks(self.cache_batch) {
             budget.check()?;
             match self.cache.read_batch(keys, budget) {
                 Ok(mut rows) => for row in rows.as_mut_slice() {
                     budget.work(1)?;
                     if let Some(row) = row.take() {
-                        if let Some(index) = hits.index.get(&row.key, budget)? { hits.rows.as_mut_slice()[index] = row; }
+                        if let Some(index) = state.index.get(&row.key, budget)? { state.rows.as_mut_slice()[index] = Some(row); }
                         else {
-                            hits.index.insert(row.key, hits.rows.as_slice().len(), budget)?;
-                            hits.rows.push(row)?;
+                            state.index.insert(row.key, state.rows.as_slice().len(), budget)?;
+                            state.rows.push(Some(row))?;
                         }
                     }
                 },
-                Err(CacheError::Unavailable) => return CacheHits::new(budget),
+                Err(CacheError::Unavailable) => { state.rows = OwnedVec::new(budget)?; state.index = KeyIndex::new(); break; }
                 Err(CacheError::Terminal(error)) => return Err(error),
             }
             budget.check()?;
         }
         let mut dimensions = 0;
-        for row in hits.rows.as_slice() {
+        for row in state.rows.as_slice().iter().flatten() {
             budget.work(1)?;
             if dimensions == 0 { dimensions = row.dimensions; }
-            else if row.dimensions != dimensions { return CacheHits::new(budget); }
+            else if row.dimensions != dimensions { state.rows = OwnedVec::new(budget)?; state.index = KeyIndex::new(); break; }
         }
-        Ok(hits)
-    }
-    fn write_cache(&mut self, writes: &[CacheWrite], budget: &Budget) -> Result<(), StageError> {
-        for batch in writes.chunks(self.cache_batch) {
-            budget.check()?;
-            match self.cache.write_batch(&self.target, batch, budget) {
-                Ok(()) => {}, Err(CacheError::Unavailable) => break, Err(CacheError::Terminal(error)) => return Err(error),
-            }
-            budget.check()?;
-        }
-        Ok(())
-    }
-    fn initial(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Preparation, StageError> {
-        let _input = budget.reserve_owned(documents.capacity().checked_mul(size_of::<Text>()).ok_or_else(owned_limit)?)?;
-        let mut voyage = match self.target.voyage_limit() {
-            Some(limit) => Some((limit, OwnedVec::new(budget)?)), None => None,
-        };
-        let mut keys = OwnedVec::new(budget)?;
-        let mut texts = OwnedVec::new(budget)?;
-        for document in documents {
-            let (key, nfc_bytes) = key::key(&document, &self.target, budget)?;
-            keys.push(key)?;
-            if let Some((_, sizes)) = &mut voyage { sizes.push(nfc_bytes)?; }
-            texts.push(document)?;
-        }
-        let hits = self.read_cache(keys.as_slice(), budget)?;
-        let mut state = Preparation { documents: texts, keys, hits, pending: OwnedVec::new(budget)?,
-            vectors: OwnedVec::new(budget)?, next: 0, stale_checked: false, fresh_width: 0, requested: 0, short_reply: false,
-            window_end: 0, voyage };
         for (index, key) in state.keys.as_slice().iter().enumerate() {
-            if state.hits.get(key, budget)?.is_none() { state.pending.push(index)?; }
+            if state.index.get(key, budget)?.is_none() { state.pending.push(index)?; }
         }
         Ok(state)
     }
     fn append(&self, state: &mut Preparation, mut output: EmbeddingBatch, budget: &Budget) -> Result<(), StageError> {
         let slots = output.as_mut_slice();
-        let count = if self.target.summary_chunks {
+        let count = if self.summary_chunks {
             // HypaV3 cannot rank until there is a vector for each distinct chunk.
             state.short_reply = slots.len() < state.requested;
             slots.len().min(state.requested)
@@ -292,8 +248,8 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
                 state.fresh_width = state.vectors.as_slice().first().and_then(|row| row.vector.as_ref()).map_or(0, EmbeddingVector::len);
                 if state.fresh_width > 0 {
                     for (index, key) in state.keys.as_slice().iter().enumerate() {
-                        if let Some(row) = state.hits.get(key, budget)? {
-                            if row.dimensions != state.fresh_width { state.pending.push(index)?; }
+                        if let Some(row) = state.index.get(key, budget)? {
+                            if state.rows.as_slice()[row].as_ref().expect("indexed row").dimensions != state.fresh_width { state.pending.push(index)?; }
                         }
                     }
                     if !state.short_reply && state.next < state.pending.as_slice().len() { continue; }
@@ -314,12 +270,19 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
             writes.push(CacheWrite { key, bits: vector.cache_bits(budget)? })?;
             entries.push(Entry { document, vector })?;
         }
-        self.write_cache(writes.as_slice(), budget)?;
-        if self.target.summary_chunks && writes.as_slice().len() < state.pending.as_slice().len() {
+        for batch in writes.as_slice().chunks(self.cache_batch) {
+            budget.check()?;
+            match self.cache.write_batch(&self.target, batch, budget) {
+                Ok(()) => {}, Err(CacheError::Unavailable) => break, Err(CacheError::Terminal(error)) => return Err(error),
+            }
+            budget.check()?;
+        }
+        if self.summary_chunks && writes.as_slice().len() < state.pending.as_slice().len() {
             Self::require_summary_vectors(&state, writes.as_slice(), budget)?;
         }
         for (index, key) in state.keys.as_slice().iter().enumerate() {
-            if let Some(row) = state.hits.get(key, budget)? {
+            if let Some(row) = state.index.get(key, budget)? {
+                let row = state.rows.as_slice()[row].as_ref().expect("indexed row");
                 if state.fresh_width > 0 && row.dimensions != state.fresh_width { continue; }
                 let mut bits = OwnedVec::new(budget)?;
                 bits.extend(row.bits.as_slice())?;
@@ -332,9 +295,6 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
     fn scored(&mut self, entries: OwnedVec<Entry>, output: EmbeddingBatch, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         budget.check()?;
         let query = output.as_slice().first().and_then(Option::as_ref);
-        if self.target.is_contextual_summary() {
-            grouped::check_query(output.as_slice(), entries.as_slice(), budget)?;
-        }
         let mut scores = OwnedVec::new(budget)?;
         let mut order = OwnedVec::new(budget)?;
         for (index, entry) in entries.as_slice().iter().enumerate() {
@@ -348,7 +308,7 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
             scores.push(score)?;
             order.push(index)?;
         }
-        if !self.target.summary_chunks { rank(order.as_mut_slice(), &|index| scores.as_slice()[index], budget)?; }
+        if !self.summary_chunks { rank(order.as_mut_slice(), &|index| scores.as_slice()[index], budget)?; }
         let _result_charge = budget.reserve_owned(order.as_slice().len().checked_mul(size_of::<ScoredDocument>()).ok_or_else(owned_limit)?)?;
         let mut result = Vec::new();
         result.try_reserve_exact(order.as_slice().len()).map_err(|_| StageError::Limit("allocation".into()))?;
@@ -363,32 +323,12 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
 }
 
 impl<C: ImmediateCache, E: EmbeddingService> Retrieval for HypaV1Retrieval<C, E> {
-    fn is_contextual_summary(&self) -> bool { self.target.is_contextual_summary() }
-    fn queued_embeddings(&self) -> Option<usize> {
-        let State::Embedding(round) = &self.state else { return None };
-        Some(round.queued())
-    }
-    fn document_order(&self) -> Option<&[usize]> {
-        let State::Experimental(prepared) = &self.state else { return None };
-        Some(prepared.order.as_slice())
-    }
-    fn prepare_queries(&mut self, queries: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        let State::Experimental(prepared) = std::mem::replace(&mut self.state, State::Failed) else { return Err(invalid()); };
-        self.start_experimental(queries, Some(prepared), budget)
-    }
-    fn prepare_groups(&mut self, documents: Vec<Text>, group_lengths: &[usize], budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        if !matches!(std::mem::replace(&mut self.state, State::Failed), State::New)
-            || !self.is_contextual_summary() || self.target.experimental { return Err(invalid()); }
-        self.start_groups(documents, group_lengths, budget)
-    }
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        if !matches!(std::mem::replace(&mut self.state, State::Failed), State::New) || self.is_contextual_summary() { return Err(invalid()); }
-        if self.target.experimental { return self.start_experimental(documents, None, budget); }
+        if !matches!(std::mem::replace(&mut self.state, State::Failed), State::New) { return Err(invalid()); }
         let state = self.initial(documents, budget)?;
         self.drive(state, budget)
     }
     fn query(&mut self, query: Text, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        if let State::Experimental(prepared) = &self.state { return prepared.score(&query, budget); }
         let State::Ready(entries) = std::mem::replace(&mut self.state, State::Failed) else { return Err(invalid()); };
         budget.check()?;
         let request = EmbeddingRequest { target: self.target.copy(budget)?, purpose: EmbeddingPurpose::Query, input: EmbeddingInput::Scalar(query) };
@@ -401,7 +341,7 @@ impl<C: ImmediateCache, E: EmbeddingService> Retrieval for HypaV1Retrieval<C, E>
     }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         let state = std::mem::replace(&mut self.state, State::Failed);
-        if !matches!(state, State::Preparing(_) | State::Grouping(_) | State::Querying(_) | State::Embedding(_)) { return Err(invalid()); }
+        if !matches!(state, State::Preparing(_) | State::Querying(_)) { return Err(invalid()); }
         budget.check()?;
         let step = self.embeddings.resume(reply, budget)?;
         budget.check()?;
@@ -409,8 +349,6 @@ impl<C: ImmediateCache, E: EmbeddingService> Retrieval for HypaV1Retrieval<C, E>
             Step::NeedsHost(request) => { self.state = state; Ok(Step::NeedsHost(request)) }
             Step::Done(output) => match state {
                 State::Preparing(mut state) => { budget.check()?; self.append(&mut state, output, budget)?; self.drive(state, budget) }
-                State::Grouping(mut state) => { state.accept(output, budget)?; self.drive_groups(state, budget) }
-                State::Embedding(mut state) => { state.accept(output, budget)?; self.drive_experimental(state, budget) }
                 State::Querying(entries) => self.scored(entries, output, budget),
                 _ => unreachable!(),
             },

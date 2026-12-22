@@ -3,13 +3,12 @@ import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { get } from 'svelte/store'
 import '../../src/ts/stores.svelte'
-import { alertStore, CharEmotion, selectedCharID } from '../../src/ts/stores.svelte'
+import { alertStore, selectedCharID } from '../../src/ts/stores.svelte'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../../src/ts/plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../../src/ts/plugins/plugins.svelte'
 import { localforageInstance } from '../../src/ts/plugins/localforage.testSupport'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { sendChat } from '../../src/ts/process/index.svelte'
-import { resetScriptCache } from '../../src/ts/process/scripts'
 import { reserveGeneration } from '../../src/ts/process/generationState'
 import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
@@ -61,14 +60,7 @@ const canonical = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 async function prepare(row: Case, origin: string) {
     id.value = 0
     const character = row.markScript ? { ...base.character,
-        emotionImages: [['warm', 'warm.png'], ['seen', 'seen.png'], ['curious', 'curious.png']],
-        customscript: [
-            { type: 'editprocess', in: 'greeting', out: '@@emo warm', flag: 'g' },
-            { type: 'editprocess', in: '(greeting|answer).*MARK', out: '@@emo seen', flag: 'g' },
-            { type: 'editprocess', in: 'question.*MARK', out: '@@emo curious', flag: 'g' },
-            { type: 'editprocess', in: 'MARK', out: '@@emo missing', flag: 'g' },
-            { type: 'editprocess', in: 'MARK', out: '{{setvar::marked::1}}', flag: 'g' },
-        ],
+        customscript: [{ type: 'editprocess', in: 'MARK', out: '{{setvar::marked::1}}', flag: 'g' }],
     } : base.character
     const database = normalizeDatabaseDefaults(structuredClone({
         ...base.root, ollamaURL: origin, botPresets: [base.preset],
@@ -143,8 +135,6 @@ it('captures real Ollama sends through the editprocess script handler chains', a
             for (const handler of registered) await api.addRisuScriptHandler('editprocess', handler as never)
             const previousRequests = server.requests.length
             alertStore.set({ type: 'none', msg: '' })
-            resetScriptCache()
-            CharEmotion.set({})
             const reservation = reserveGeneration()
             expect(reservation, row.id).not.toBeNull()
             let error: string | null = null
@@ -161,8 +151,6 @@ it('captures real Ollama sends through the editprocess script handler chains', a
             const requests = server.requests.slice(previousRequests)
             const reply = saved.message.length > state.originalCount ? saved.message.at(-1)!.data : null
             const alert = get(alertStore)
-            const processEmotions = (get(CharEmotion).character ?? []).map(([name]) => name)
-            expect(processEmotions, row.id).toEqual(row.markScript ? ['warm', 'seen', 'curious', 'seen', 'curious'] : [])
             expect(invocations.map(({ handler }) => handler).slice(0, row.handlers.length), row.id).toEqual(row.handlers)
             if (row.id === 'throw') expect(error).toBe(thrown)
             if (['no-handler', 'observe', 'edit', 'chain', 'null', 'rule', 'decline'].includes(row.id)) {
@@ -174,7 +162,7 @@ it('captures real Ollama sends through the editprocess script handler chains', a
                 invocations, entries: row.handlers.length ? chains(invocations, row.handlers.length) : [],
                 requests: requests.map(({ text }) => text), reply, error, completed,
                 visibleError: alert.type === 'error' ? alert.msg : null,
-                ...(row.markScript ? { scriptstate: saved.scriptstate ?? null, processEmotions } : {}),
+                ...(row.markScript ? { scriptstate: saved.scriptstate ?? null } : {}),
             }))
         }
         expect(settleOracle(oracle, results, {

@@ -199,7 +199,7 @@ fn continuation_digest(request: &CopyContinuationRequest) -> StoreResult<String>
     exact_hash(&serde_json::to_value(("conflict-copy-continuation-v1", request))?)
 }
 fn check_cancelled(check: &dyn Fn() -> bool) -> StoreResult<()> { if check() { Err(fail(ContinuationConflict::Cancelled)) } else { Ok(()) } }
-pub(super) fn proof_leases(request: &ConflictCopyRequest) -> BTreeSet<String> {
+fn proof_leases(request: &ConflictCopyRequest) -> BTreeSet<String> {
     let mut leases = BTreeSet::from([request.source.lease.clone()]);
     leases.extend(request.introduced_asset_bindings.iter().map(|proof| proof.witness_lease.clone()));
     leases.extend(request.introduced_owner_head.iter().map(|proof| proof.witness_lease.clone()));
@@ -231,7 +231,7 @@ fn validate_continuation_fields(fields: &[CopyField], character: bool) -> StoreR
     }
     Ok(())
 }
-pub(super) fn compare_fields(current: &Value, expected: &Value, fields: &[CopyField]) -> StoreResult<()> {
+fn compare_fields(current: &Value, expected: &Value, fields: &[CopyField]) -> StoreResult<()> {
     for field in fields {
         // Option preserves the difference between a missing property and JSON null.
         if current.get(field_name(field)) != expected.get(field_name(field)) { return Err(fail(ContinuationConflict::Field)); }
@@ -514,8 +514,7 @@ impl PersistentStore {
         if !identity_matches { return Err(fail(ContinuationConflict::Identity)); }
         if encoded_len(request)? > self.copy_continuations.limits.request_bytes { return Err(fail(ContinuationConflict::Budget)); }
         check_cancelled(check)?;
-        let admission = self.acquire_intent_admission()?;
-        self.recover_intents_holding(false, &admission)?;
+        self.lww_recover_intents()?;
         let prepared = self.prepare_copy_continuation(request, digest, check)?;
         let PreparedContinuation { input, aliases, manifest, candidate } = prepared;
         self.copy_continuations.contexts.get_mut(&request.context_id).unwrap().candidate = Some(candidate);
@@ -535,8 +534,6 @@ impl PersistentStore {
             let matches = same_identity(&request.origin.source.identity, &current) && lww::authority(&device)? == request.header.binding_authority;
             if let Some(revision) = receipt_by_id(&tx, &request.header.request_id, digest)? { return Ok(replay_continuation(request, revision, matches)); }
             if !matches { return Err(fail(ContinuationConflict::Identity)); }
-            require_copy_admission(&admission, &device, &tx, &request.origin.source,
-                &request.origin.target_character_id, &request.origin.target_conversation_id)?;
             let target = ReadTarget { generation: current.generation.clone(), revision: current.revision };
             target_values(&tx, &target, &request.origin)?;
             for alias in &aliases {
@@ -561,7 +558,6 @@ impl PersistentStore {
                         params![request.header.request_id, digest, current_revision(tx)? + 1])?;
                     check_cancelled(check)
                 })?;
-            admission.require_identity()?;
             tx.commit()?;
             drop(device);
             check_cancelled(check)?;

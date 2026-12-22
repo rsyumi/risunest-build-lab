@@ -24,7 +24,6 @@ struct State {
     thoughts: Vec<u16>,
     last_thought: Option<usize>,
     saw_text: bool,
-    empty_text_parts: usize,
     meta: StreamMeta,
     /// `readed.__modelStatus` was assigned before `readed.__usageMetadata`.
     status_first: bool,
@@ -60,8 +59,6 @@ pub struct StreamSession {
     visible_content: usize,
     visible_thoughts: usize,
     visible_last_thought: Option<usize>,
-    visible_empty_text_parts: usize,
-    new_empty_text: bool,
     /// A complete line failed: every later chunk fails in the same place.
     poisoned: bool,
     stream_thoughts: bool,
@@ -82,7 +79,6 @@ impl StreamSession {
     pub fn new(stream_thoughts: bool, save_signatures: bool) -> Self {
         Self { decoder: Utf8Decoder::new(), line: Vec::new(), line_bytes: 0, state: State::default(),
             preview: State::default(), visible_content: 0, visible_thoughts: 0, visible_last_thought: None,
-            visible_empty_text_parts: 0, new_empty_text: false,
             poisoned: false, stream_thoughts, extract: None, save_signatures, last_meta: None,
             rounds: false, visible_calls: 0, visible_sign_text: None, visible_sign_function: None, visible_status_first: false }
     }
@@ -111,11 +107,7 @@ impl StreamSession {
 
     /// Blank chunks and SSE comments alone must not add a separator to a published tool prefix.
     pub(crate) fn has_value(&self) -> bool {
-        self.visible_empty_text_parts != 0 || self.has_update()
-    }
-
-    pub(crate) fn has_update(&self) -> bool {
-        self.new_empty_text || self.visible_content != 0 || self.visible_thoughts != 0 || self.visible_calls != 0
+        self.visible_content != 0 || self.visible_thoughts != 0 || self.visible_calls != 0
             || self.preview.saw_text || !self.preview.calls.is_empty() || self.last_meta.is_some()
     }
 
@@ -237,8 +229,6 @@ impl StreamSession {
                         return Err(BuildError::Unsupported("signature-response"));
                     }
                     if truthy(signature) { state.sign_text = signature.map(|value| js::clone_j(value, budget)).transpose()?; }
-                } else if matches!(text, Some(J::Str(_))) {
-                    state.empty_text_parts += 1;
                 }
                 let call = read(Some(part), "functionCall").unwrap_or(None);
                 if truthy(call) {
@@ -299,10 +289,6 @@ impl StreamSession {
         self.visible_content = self.state.content.len();
         self.visible_thoughts = self.state.thoughts.len();
         self.visible_last_thought = self.state.last_thought;
-        // A line first seen as a preview is parsed again when its newline arrives.
-        let empty_text_parts = self.state.empty_text_parts + preview.empty_text_parts;
-        self.new_empty_text = empty_text_parts > self.visible_empty_text_parts;
-        self.visible_empty_text_parts = empty_text_parts;
         // The earlier lines of the buffer created the keys first.
         let status_first = |state: &State| state.meta.usage_metadata.is_none() || state.status_first;
         let seen = self.state.meta.usage_metadata.is_some() || self.state.meta.model_status.is_some();

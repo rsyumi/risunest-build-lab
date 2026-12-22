@@ -9,9 +9,9 @@ use super::request::{check_tool_round, push_tool_round, BuiltRequest, ToolRespon
 use super::response::{Buffered, ParseContext, ToolUse};
 use super::BuildError;
 use crate::common::js::{self, J};
-use crate::common::tool_loop::{out_of_order, tool_call_code, Fetched, KeptParts, Outcome, Reply, ReplyFilter, Step, ToolCallRecord, ToolInvocation, ToolLoop};
+use crate::common::tool_loop::{out_of_order, tool_call_code, Fetched, KeptParts, Outcome, Reply, Step, ToolCallRecord, ToolInvocation, ToolLoop};
 use crate::common::wire;
-use risunest_ir::provider::{HttpRequestSpec, ToolSpec};
+use risunest_ir::provider::HttpRequestSpec;
 use risunest_ir::{Budget, Error, Text, Value};
 
 /// What the machine reads from the request arguments and the database.
@@ -37,7 +37,6 @@ enum State {
     Fetching,
     Calling(Active),
     Remembering(Active),
-    InvalidJson(u16),
     Done,
 }
 
@@ -45,8 +44,6 @@ enum State {
 pub struct ClaudeToolLoop {
     request: BuiltRequest,
     options: ClaudeLoopOptions,
-    listed_names: Option<Vec<Text>>,
-    reply_filter: ReplyFilter,
     /// `arg.additionalOutput`: the codes of every remembered call so far, put in front of a successful result.
     additional_output: Text,
     state: State,
@@ -63,54 +60,18 @@ fn call_id(round: &ToolUse, index: usize, budget: &Budget) -> Result<Value, Erro
 impl ClaudeToolLoop {
     /// Each [`Step::Send`] is answered with [`Reply::Response`].
     pub fn new(request: BuiltRequest, options: ClaudeLoopOptions, budget: &Budget) -> Result<Self, Error> {
-        Ok(Self { request, options, listed_names: None, reply_filter: ReplyFilter::default(),
-            additional_output: js::text("", budget)?, state: State::Idle })
+        Ok(Self { request, options, additional_output: js::text("", budget)?, state: State::Idle })
     }
 
     /// The request a [`Step::Send`] sends.
     pub fn request(&self) -> &BuiltRequest { &self.request }
 
-    pub fn set_reply_filter(&mut self, filter: ReplyFilter) { self.reply_filter = filter; }
-
-    /// The HTTP status of a malformed response, independent of how the parser renders its error.
-    pub fn invalid_json_status(&self) -> Option<u16> {
-        match self.state { State::InvalidJson(status) => Some(status), _ => None }
-    }
-
-    /// A native executor may only run tools listed for this send. The page also supports call-only entries.
-    pub fn restrict_to_listed(&mut self, tools: &[ToolSpec], budget: &Budget) -> Result<(), Error> {
-        let mut names = Vec::with_capacity(tools.len());
-        for tool in tools {
-            if let Value::Text(name) = &tool.name { names.push(name.copy(budget)?); }
-        }
-        self.listed_names = Some(names);
-        Ok(())
-    }
-
-    /// Only in-place edits to the original request object carry into the next tool round.
-    pub fn retain_body(&mut self, body: &Value, budget: &Budget) -> Result<(), BuildError> {
-        self.request.body = js::from_value(body, budget)?;
-        self.request.spec.body = wire::stringify(&self.request.body, budget)?.ok_or(BuildError::Unsupported("undefined-body"))?;
-        Ok(())
-    }
-
     fn fetched(&mut self, fetched: Fetched, budget: &Budget) -> Result<Step, BuildError> {
         let context = ParseContext { extract_json: self.options.extract_json.as_ref(), additional_output: &self.additional_output, bedrock: self.options.bedrock };
-        let outcome = read_buffered(&fetched.reply(), &context, budget);
-        if let (Fetched::NotJson { status, .. }, Ok(_) | Err(BuildError::Unsupported(_))) = (&fetched, &outcome) {
-            self.state = State::InvalidJson(*status);
-        }
-        let outcome = outcome?;
+        let outcome = read_buffered(&fetched.reply(), &context, budget)?;
         Ok(match outcome.result {
-            Buffered::ToolUse(mut round) => {
+            Buffered::ToolUse(round) => {
                 check_tool_round(&self.request)?;
-                // Follow-ups retain the original blocks, while dispatch and history use the extracted calls.
-                for block in &mut round.blocks { self.reply_filter.json(block, budget)?; }
-                for call in &mut round.calls {
-                    self.reply_filter.text(&mut call.name, budget)?;
-                    self.reply_filter.value(&mut call.input, budget)?;
-                    if let Some(id) = &mut call.id { self.reply_filter.text(id, budget)?; }
-                }
                 return self.answer(Active { round, results: Vec::new(), pending: None }, budget);
             }
             Buffered::Success(text) => Step::Done(Outcome::Success(text)),
@@ -120,10 +81,6 @@ impl ClaudeToolLoop {
 
     fn answer(&mut self, active: Active, budget: &Budget) -> Result<Step, BuildError> {
         if let Some(call) = active.round.calls.get(active.results.len()) {
-            if let Some(names) = &self.listed_names {
-                budget.work(names.len())?;
-                if !names.iter().any(|name| name.equals(&call.name)) { return Err(BuildError::Unsupported("tool-use-unrequested")); }
-            }
             let invocation = ToolInvocation { name: call.name.copy(budget)?, arguments: copy_value(&call.input, budget)? };
             self.state = State::Calling(active);
             return Ok(Step::CallTool(invocation));

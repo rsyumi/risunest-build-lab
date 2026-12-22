@@ -23,7 +23,7 @@ import { getInlayAssetMetadata } from '../process/files/inlays';
 import { DeferredInlayMarkerRegistry, getInlayRenderSources, renderDeferredInlaySourceMarkup, type InlayRenderSource } from '../process/files/inlayRenderSource';
 import { supportsImageReservation } from '../process/files/imageGeometryRender';
 import { routesDisplayNatively } from './nativeDisplayRouting';
-import { nativeDisplayContext, nativeDisplayStyles, prepareDisplayNatively, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode,
+import { nativeDisplayContext, nativeDisplayStyles, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode,
     type NativeDisplayRequest, type NativeDisplayResult, type NativeDisplayRunner, type NativeDisplayStyles, type NativeStyleTable } from './nativeDisplayRender';
 import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection';
 import { getModuleAssets, getModuleLorebooks, getModules, type RisuModule } from '../process/modules';
@@ -826,32 +826,6 @@ function tracked<T>(track:boolean, read:() => T): T {
     return track ? read() : untrack(read)
 }
 
-function displayContextFor(
-    char: character | simpleCharacterArgument, chatID: number, renderContext: ParseMarkdownRenderContext, conditions: CbsConditions,
-) {
-    return untrack(() => nativeDisplayContext(char, chatID, renderContext, conditions, getCurrentCharacter(),
-        () => getEffectivePresetId(), () => peekActiveConversationSession(),
-        (characterId, conversationId) => peekDisplayRecordRevision(characterId, conversationId)))
-}
-
-function displayPluginModel(context: ParseMarkdownRenderContext) {
-    return untrack(() => {
-        const db = context.scriptContext?.parserContext.database ?? DBState.db
-        return typeof db.aiModel === 'string' && db.aiModel.startsWith('pluginmodel:::') ? getModelInfo(db.aiModel, db) : undefined
-    })
-}
-
-export async function prepareNativeLiveDisplay(projection: BoundedLiveChatParserProjection, signal?: AbortSignal) {
-    signal?.throwIfAborted()
-    if (!projection.liveDelivery || !projection.context.transientReply) return null
-    const message = projection.messages[projection.projectedChatID]
-    if (!message || !routesDisplayNatively(message.data)) return null
-    const renderContext = { parserProjection: projection, scriptContext: projection.context }
-    const context = displayContextFor(projection.context.parserContext.character, projection.chatID, renderContext,
-        { chatRole: message.role, firstmsg: false })
-    return context ? prepareDisplayNatively(context, displayPluginModel(renderContext), signal) : null
-}
-
 /** What the native display render reads before the host answers anything, as the TS stages read it. */
 function nativeDisplayRequest(
     data:string,
@@ -866,7 +840,9 @@ function nativeDisplayRequest(
         text: data,
         mode,
         context: char && (!renderContext.scriptContext || renderContext.parserProjection)
-            ? displayContextFor(char, chatID, renderContext, cbsConditions)
+            ? untrack(() => nativeDisplayContext(char, chatID, renderContext, cbsConditions, getCurrentCharacter(),
+                () => getEffectivePresetId(), () => peekActiveConversationSession(),
+                (characterId, conversationId) => peekDisplayRecordRevision(characterId, conversationId)))
             : undefined,
         character: char ? {
             assetWidth: renderContext.assetWidth ?? DBState.db.assetWidth ?? null,
@@ -914,7 +890,10 @@ function nativeDisplayHost(
     })
     return {
         assetMaxDifference: maxDifference,
-        pluginModel: displayPluginModel(renderContext),
+        pluginModel: untrack(() => {
+            const db = renderContext.scriptContext?.parserContext.database ?? DBState.db
+            return typeof db.aiModel === 'string' && db.aiModel.startsWith('pluginmodel:::') ? getModelInfo(db.aiModel, db) : undefined
+        }),
         lookup: (tag, name) => {
             if (!char) return null
             // Page lookups can see edits to asset tuples before the selected index refreshes.
@@ -1024,11 +1003,8 @@ async function parseMarkdownForDisplay(
     let native: NativeDisplayResult | null = null
     if (routesDisplayNatively(data)) {
         const reads = firstAssetPassReads(data, char, renderContext)
-        const request = nativeDisplayRequest(data, char, mode, chatID, renderContext, reads, cbsConditions)
-        if (!renderContext.parserProjection?.liveDelivery || request.context?.live) {
-            native = await renderDisplayNatively(request,
-                nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, reads), recordStored)
-        }
+        native = await renderDisplayNatively(nativeDisplayRequest(data, char, mode, chatID, renderContext, reads, cbsConditions),
+            nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, reads), recordStored)
     }
     if(native?.kind === 'done'){
         let transferred = false

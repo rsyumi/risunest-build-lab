@@ -43,19 +43,17 @@ pub(crate) struct OllamaIntent {
 #[derive(Debug)]
 pub(crate) struct PreparedHypaV3Window {
     pub effective_memos: Vec<String>,
-    /// Present when the stored suffix starts strictly after a saved summary.
-    pub boundary_memo: Option<String>,
 }
 
 #[derive(Debug)]
 pub(crate) struct PreparationSnapshot {
     pub history: StoredHistory,
-    /// Whole-chat memo membership from the metadata view used to select a HypaV3 suffix.
+    /// Whole-chat memo membership from the metadata view used to select an explicit HypaV3 suffix.
     pub hypa_v3_window: Option<PreparedHypaV3Window>,
     pub root: Value,
     pub preset: Value,
     pub mode: SendMode,
-    /// The pinned streaming preference after escapeOutput. Response snapshots carry the claimed delivery mode.
+    /// The delivery choice pinned at reservation. An unreserved snapshot still reads the setting.
     pub streaming: Option<bool>,
     pub defer_streaming_display: Option<bool>,
     /// The revision-scoped GUI selection, separate from the send's captured preset override.
@@ -67,31 +65,33 @@ pub(crate) struct PreparationSnapshot {
 }
 
 impl PreparationSnapshot {
-    pub(crate) fn has_additional_text(&self) -> bool {
-        match &self.history.character["additionalText"] {
-            Value::String(value) => !value.is_empty(),
-            Value::Bool(_) | Value::Number(_) => true,
-            _ => false,
-        }
-    }
+    pub(super) fn request_model(&self) -> &Value { request_model(&self.preset, &self.root) }
 
     pub(super) fn is_bedrock_claude(&self) -> bool {
-        super::profile::send_targets(self).is_ok_and(|targets| targets.iter().all(|target| target.is_bedrock_claude()))
+        self.request_model().as_str().is_some_and(risunest_providers::catalog::is_bedrock_claude)
     }
 
     pub(crate) fn gemini_image_output(&self) -> bool {
-        super::profile::send_targets(self).is_ok_and(|targets| targets.iter().any(|target| target.gemini_image_output))
+        use super::profile::Profile;
+        (!truth(&self.preset["enableCustomFlags"])
+            && self.request_model().as_str().is_some_and(risunest_providers::catalog::is_gemini_image_model))
+            || (truth(&self.preset["outputImageModal"]) && Profile::select(&self.preset, &self.root) == Ok(Profile::Gemini))
     }
 
-    pub(crate) fn raw_streaming(&self) -> bool {
-        self.streaming.unwrap_or_else(|| truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"]))
+    pub(super) fn request_stream_flag(&self) -> bool {
+        truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"])
+            && !self.is_bedrock_claude() && !self.gemini_image_output()
     }
 
-    pub(crate) fn raw_batching(&self) -> bool { truth(&self.root["claudeBatching"]) }
+    pub(crate) fn anthropic_batch(&self) -> bool {
+        use super::profile::Profile;
+        truth(&self.root["claudeBatching"]) && !self.is_bedrock_claude()
+            && Profile::select(&self.preset, &self.root) == Ok(Profile::Anthropic)
+    }
 
-    /// Screen preparation for every possible stream, including a plugin or a successful batch creation.
+    /// A successful batch creation returns a stream even when the original Messages request was buffered.
     pub(crate) fn requested_streaming(&self) -> bool {
-        super::profile::send_targets(self).map_or(true, |targets| targets.iter().any(|target| target.can_stream()))
+        self.streaming.unwrap_or_else(|| self.request_stream_flag() || self.anthropic_batch())
     }
 
     pub(crate) fn streaming_display_deferred(&self) -> bool {
@@ -190,14 +190,6 @@ pub(super) fn request_model<'a>(preset: &'a Value, root: &'a Value) -> &'a Value
     separate_model("model", field("seperateModelsForAxModels"), field("seperateModels")).unwrap_or(&preset["aiModel"])
 }
 
-pub(super) fn fallback_models<'a>(preset: &'a Value, root: &'a Value) -> &'a [Value] {
-    array(&protected_value(root, "fallbackModels").unwrap_or(&preset["fallbackModels"])["model"])
-}
-
-pub(super) fn fallback_when_blank(preset: &Value, root: &Value) -> bool {
-    truth(protected_value(root, "fallbackWhenBlankResponse").unwrap_or(&preset["fallbackWhenBlankResponse"]))
-}
-
 pub(super) fn separate_model<'a>(mode: &str, enabled: &Value, models: &'a Value) -> Option<&'a Value> {
     (truth(enabled) && truth(&models[mode])).then(|| &models[mode])
 }
@@ -212,7 +204,7 @@ pub(super) fn effective_settings(snapshot: &PreparationSnapshot) -> Result<Value
         "aiModel": "gemini-3-flash-preview", "mainPrompt": null, "jailbreak": DEFAULT_JAILBREAK,
         "globalNote": "", "maxContext": 4000, "maxResponse": 500,
         "formatingOrder": ["main", "description", "personaPrompt", "chats", "lastChat", "jailbreak", "lorebook", "globalNote", "authorNote"],
-        "messageNameTemplate": null, "promptPreprocess": null, "promptTemplate": null, "promptSettings": {"maxThoughtTagDepth": -1},
+        "promptPreprocess": null, "promptTemplate": null, "promptSettings": {"maxThoughtTagDepth": -1},
         "bias": [], "moduleIntergration": "", "enableCustomFlags": false, "customFlags": [],
         "modelTools": [], "presetRegex": [], "extractJson": "",
         "seperateModelsForAxModels": false, "seperateModels": {"memory":"", "emotion":"", "translate":"", "otherAx":""},

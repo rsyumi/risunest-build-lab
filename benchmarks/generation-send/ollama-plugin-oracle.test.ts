@@ -13,7 +13,6 @@ import { characterFormatUpdate } from '../../src/ts/characters'
 import { risuEscape } from '../../src/ts/parser/parser.svelte'
 import { sendChat, type OpenAIChat } from '../../src/ts/process/index.svelte'
 import { reserveGeneration } from '../../src/ts/process/generationState'
-import type { triggerEffect } from '../../src/ts/process/triggers'
 import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../../src/ts/storage/nativePluginPermissions'
@@ -87,7 +86,7 @@ const afterHandlers = {
     throw: () => { throw new Error(afterThrown) },
 } satisfies Record<string, (input: unknown, attempt: number) => unknown>
 type Case = { id: string; hooks: (keyof typeof handlers)[]; escape?: boolean; banCharacterset?: string[];
-    afterHooks?: (keyof typeof afterHandlers)[]; streaming?: boolean; outputScript?: boolean; requestEffects?: triggerEffect[] }
+    afterHooks?: (keyof typeof afterHandlers)[]; streaming?: boolean; outputScript?: boolean }
 const oracle = readOracleCases<Case>('provider', 'ollama-plugin')
 const base = JSON.parse(readFileSync('tests/fixtures/native-generation/ollama-text.json', 'utf8')) as {
     root: Record<string, unknown>; preset: Record<string, unknown>; character: Record<string, unknown>
@@ -106,9 +105,7 @@ async function prepare(row: Case, origin: string) {
         ...base.root, ollamaURL: origin, ...(row.streaming ? { useStreaming: true } : {}),
         ...(row.banCharacterset ? { banCharacterset: row.banCharacterset } : {}),
         botPresets: [base.preset],
-        characters: [{ ...characterSeed,
-            ...(row.requestEffects ? { triggerscript: [{ type: 'request', comment: '', conditions: [], effect: row.requestEffects }] } : {}),
-            chats: [{ ...base.conversation, message: messages }] }],
+        characters: [{ ...characterSeed, chats: [{ ...base.conversation, message: messages }] }],
     }) as unknown as Database)
     characterFormatUpdate(database.characters[0])
     deriveEffectivePresetMirrors(database)
@@ -269,23 +266,10 @@ it('captures real Ollama sends through the v3 request replacer chains', async ()
                 expect(error).toBeNull()
             } else if (row.id === 'throw') expect(error).toBe(thrown)
             else expect(error).toEqual(expect.any(String))
-            if (row.requestEffects) {
-                const body = requests[0].json
-                expect(body.stream, row.id).toBe(row.streaming ?? false)
-                expect(saved.scriptstate, row.id).toEqual(base.conversation.scriptstate)
-                if (row.id === 'request-fields') {
-                    expect(body.messages[0]).toEqual({ role: 'user', content: 'Synthetic author note. [fields observed]' })
-                } else if (row.id === 'request-stream') {
-                    expect(body.messages[0]).toEqual({ role: 'system', content: 'Streamed system.' })
-                } else {
-                    expect(body.messages[0], row.id).toEqual({ role: 'system', content: 'Synthetic main.' })
-                    if (row.hooks.length) expect(body.messages.at(-1).content).toBe('Synthetic author note. [edited]')
-                }
-            }
             expect(events).toHaveLength(success && row.hooks.length > 0 ? 1 : 0)
             if (events.length) expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ data: reply, chatId: saved.message.at(-1)!.chatId })
             results.push(canonical({
-                ...(row.id === 'no-plugin' || row.escape || row.requestEffects ? { database: state.database } : {}),
+                ...(row.id === 'no-plugin' || row.escape ? { database: state.database } : {}),
                 prompt, mode, answer, seen, requests: requests.map(({ text }) => text), reply, error,
             }))
         }
@@ -293,7 +277,7 @@ it('captures real Ollama sends through the v3 request replacer chains', async ()
             generator: import.meta.url,
             tsSources: ['src/ts/process/index.svelte.ts', 'src/ts/process/request/request.ts', 'src/ts/plugins/apiV3/v3.svelte.ts',
                 'src/ts/plugins/plugins.svelte.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/plugins/pluginChatOutputListeners.ts',
-                'src/ts/process/generationResponseApplication.ts', 'src/ts/process/triggers.ts', 'src/ts/alert.ts'],
+                'src/ts/process/generationResponseApplication.ts', 'src/ts/alert.ts'],
         })).toMatch(/written|matched/)
     } finally {
         await loadV3Plugins([])

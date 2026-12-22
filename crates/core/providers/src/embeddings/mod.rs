@@ -68,14 +68,10 @@ impl fmt::Debug for CapturedConfig { fn fmt(&self, f: &mut fmt::Formatter<'_>) -
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose { Document, Query }
-pub enum Input { Scalar(Text), Batch(OwnedVec<Text>), DocumentGroups(OwnedVec<OwnedVec<Text>>) }
+pub enum Input { Scalar(Text), Batch(OwnedVec<Text>) }
 impl fmt::Debug for Input {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Scalar(_) => f.write_str("Scalar(<redacted>)"),
-            Self::Batch(values) => f.debug_struct("Batch").field("length", &values.as_slice().len()).finish(),
-            Self::DocumentGroups(groups) => f.debug_struct("DocumentGroups").field("length", &groups.as_slice().len()).finish(),
-        }
+        match self { Self::Scalar(_) => f.write_str("Scalar(<redacted>)"), Self::Batch(values) => f.debug_struct("Batch").field("length", &values.as_slice().len()).finish() }
     }
 }
 #[derive(Debug)]
@@ -113,7 +109,7 @@ impl From<Error> for Failure {
     }
 }
 
-enum State { Fresh, Pending(OwnedVec<Charge>, Option<OwnedVec<usize>>), Terminal }
+enum State { Fresh, Pending(OwnedVec<Charge>, Option<usize>), Terminal }
 /// One instance owns one HTTP operation. Route its reply back to this same instance.
 pub struct Service { state: State }
 impl Default for Service { fn default() -> Self { Self::new() } }
@@ -138,7 +134,7 @@ impl Service {
         let State::Pending(_leases, groups) = previous else { return Err(Failure::Invalid("embedding-resume-state")); };
         budget.check()?;
         let output = match reply {
-            HostReply::Http { status, body } => response::decode(status, body, groups.as_ref().map(OwnedVec::as_slice), budget)?,
+            HostReply::Http { status, body } => response::decode(status, body, groups, budget)?,
             HostReply::Failed { message } => return Err(Failure::Transport {
                 diagnostic: if groups.is_some() { Text::from_str("voyage-transport", budget)? } else { message },
             }),

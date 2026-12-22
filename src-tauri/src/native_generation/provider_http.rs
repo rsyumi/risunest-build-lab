@@ -7,8 +7,8 @@ use super::{
 use reqwest::{header::{self, HeaderMap, HeaderName, HeaderValue}, Method, Url};
 use risunest_ir::{json, Budget, Charge, Error, Text, TextBuilder, Value};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
-use risunest_providers::common::{built::{BuiltRequest, FetchError}, tool_loop::ReplyFilter};
-use std::{sync::Arc, time::Duration};
+use risunest_providers::common::built::{BuiltRequest, FetchError};
+use std::time::Duration;
 
 pub(super) const HTTP_ERROR_PREFIX: &str = "httpError";
 const MAX_DIAGNOSTIC_UNITS: usize = 4096;
@@ -374,7 +374,7 @@ pub(super) async fn observe(label: &str, body: Value, stage: Stage, context: &Tr
     match answer { HostAnswer::Cancelled => Err(Failure::Cancelled), _ => Ok(()) }
 }
 
-pub(super) fn quoted(value: &str) -> Vec<u16> {
+fn quoted(value: &str) -> Vec<u16> {
     serde_json::to_string(value).expect("a string serializes as JSON").encode_utf16().collect()
 }
 
@@ -389,12 +389,6 @@ fn header_timeout() -> Failure {
 pub(super) struct DiagnosticSecrets {
     needles: Vec<Vec<u16>>,
     _storage: Vec<Charge>,
-}
-
-pub(super) fn tool_reply_filter(secrets: &Arc<DiagnosticSecrets>) -> ReplyFilter {
-    if secrets.needles.is_empty() { return ReplyFilter::default(); }
-    let secrets = Arc::clone(secrets);
-    ReplyFilter::new(move |value, budget| secrets.filtered_output(value, budget))
 }
 
 impl DiagnosticSecrets {
@@ -451,7 +445,7 @@ impl DiagnosticSecrets {
         let mut index = 0;
         while index < input.len() && output.len() < maximum {
             let rest = &input[index..];
-            let (next, skip) = if let Some(length) = self.match_at(rest[0], rest[1..].iter().copied(), budget).map_err(at)? { (redacted.as_slice(), length) }
+            let (next, skip) = if let Some(length) = self.match_at(rest, budget).map_err(at)? { (redacted.as_slice(), length) }
                 else if rest.len() >= 2 && (0xd800..=0xdbff).contains(&rest[0]) && (0xdc00..=0xdfff).contains(&rest[1]) { (&rest[..2], 2) }
                 else { (&rest[..1], 1) };
             if output.len() + next.len() > maximum { break; }
@@ -463,40 +457,41 @@ impl DiagnosticSecrets {
         Ok(output)
     }
 
-    fn match_at(&self, first: u16, rest: impl ExactSizeIterator<Item = u16> + Clone, budget: &Budget) -> Result<Option<usize>, Error> {
+    fn match_at(&self, rest: &[u16], budget: &Budget) -> Result<Option<usize>, Error> {
         budget.work(1 + self.needles.len())?;
         for needle in &self.needles {
-            if first != needle[0] || rest.len() < needle.len() - 1 { continue; }
+            if rest.first() != needle.first() || rest.len() < needle.len() { continue; }
             budget.work(needle.len())?;
-            if rest.clone().take(needle.len() - 1).eq(needle[1..].iter().copied()) { return Ok(Some(needle.len())); }
+            if rest.starts_with(needle) { return Ok(Some(needle.len())); }
         }
         Ok(None)
     }
 
-    fn filtered_output(&self, value: &Text, budget: &Budget) -> Result<Option<Text>, Error> {
-        if self.needles.is_empty() { return Ok(None); }
-        let mut input = value.units();
-        let mut output: Option<TextBuilder> = None;
-        while let Some(unit) = input.next() {
-            if let Some(length) = self.match_at(unit, input.clone(), budget)? {
-                if output.is_none() {
-                    let mut builder = TextBuilder::new(budget)?;
-                    for prefix in value.units().take(value.len_units() - input.len() - 1) { builder.unit(prefix)?; }
-                    output = Some(builder);
-                }
+    pub(super) fn output(&self, value: Text, budget: &Budget) -> Result<Text, Failure> {
+        if self.needles.is_empty() { return Ok(value); }
+        let at = |error| transport::at(Stage::BufferedJson, error);
+        let _storage = budget.reserve_owned(value.len_units() * 2).map_err(at)?;
+        let input: Vec<u16> = value.units().collect();
+        let mut output = None;
+        let mut start = 0;
+        let mut index = 0;
+        while index < input.len() {
+            if let Some(length) = self.match_at(&input[index..], budget).map_err(at)? {
+                if output.is_none() { output = Some(TextBuilder::new(budget).map_err(at)?); }
                 let builder = output.as_mut().expect("redacted output started");
-                for unit in "[redacted]".encode_utf16() { builder.unit(unit)?; }
-                for _ in 1..length { let _ = input.next(); }
-            } else if let Some(builder) = &mut output {
-                builder.unit(unit)?;
+                for unit in input[start..index].iter().copied().chain("[redacted]".encode_utf16()) {
+                    builder.unit(unit).map_err(at)?;
+                }
+                index += length;
+                start = index;
+            } else {
+                index += 1;
             }
         }
-        output.map(TextBuilder::finish).transpose()
-    }
-
-    pub(super) fn output(&self, value: Text, budget: &Budget) -> Result<Text, Failure> {
-        let filtered = self.filtered_output(&value, budget).map_err(|error| transport::at(Stage::BufferedJson, error))?;
-        Ok(filtered.unwrap_or(value))
+        let Some(mut output) = output else { return Ok(value); };
+        drop(value);
+        for &unit in &input[start..] { output.unit(unit).map_err(at)?; }
+        output.finish().map_err(at)
     }
 
     pub(super) fn shown(&self, value: &Text, budget: &Budget) -> Result<Vec<u16>, Failure> {

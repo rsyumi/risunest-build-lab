@@ -1,14 +1,15 @@
 //! Replays the actual TS HypaV2 observations through the public stage. The policy replay feeds back the recorded
 //! tokenizer, summary and retrieval results; the composition replay runs the real `HypaV1Retrieval` over the
-//! recorded cache and local-embedding boundaries instead. Both use the product summary adapter, whose requests are
-//! checked against the ones TS sent and answered with what TS received.
+//! recorded cache and local-embedding boundaries instead. Neither replays retrieval math as a policy decision. An
+//! auxiliary-model or completions summary runs the product summary adapter, whose request is checked against the one
+//! TS sent and answered with what TS received.
 use risunest_ir::chat::PromptMessage;
 use risunest_ir::provider::{FailureCategory, HttpMethod, OutputShape, ProviderFailure, ProviderOutput};
-use risunest_ir::stage::{EmbedRequest, Effect, HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TextContext, TextOutput, TextProcessor, TokenCounter, TokenInput};
+use risunest_ir::stage::{EmbedRequest, Effect, HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, SubRequest, TextContext, TextOutput, TextProcessor, TokenCounter, TokenInput};
 use risunest_ir::{json, parse_json, Budget, Limits, OwnedVec, Text, Value as Ir};
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use risunest_memory::hypa_v1::*;
-use risunest_memory::hypa_v2::{HypaV2, HypaV2Config};
+use risunest_memory::hypa_v2::{HypaV2, HypaV2Config, SummaryOutput, SummaryService};
 use risunest_memory::summary::Summary;
 use serde_json::{json as j, Value as J};
 use sha2::{Digest, Sha256};
@@ -98,6 +99,7 @@ fn next(tape: &Tape, kind: &str) -> J {
 fn leaf_request(kind: &str, b: &Budget) -> HostRequest {
     match kind {
         "tokenizer" => HostRequest::PluginTokenizer { text: Text::from_str("replay-tokenizer-leaf", b).unwrap() },
+        "summary" => HostRequest::Llm(SubRequest { mode: Text::from_str("memory", b).unwrap(), messages: Vec::new(), options: Ir::Undefined }),
         _ => HostRequest::Embed(EmbedRequest { model: Text::from_str(kind, b).unwrap(), texts: Vec::new() }),
     }
 }
@@ -135,6 +137,25 @@ impl TokenCounter for Tokens {
     }
 }
 
+struct Summaries { tape: Tape, held: Yielding<SummaryOutput> }
+impl SummaryService for Summaries {
+    fn summarize(&mut self, input: Text, b: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        let event = next(&self.tape, "summarizer");
+        assert_eq!(pack_text(&input), event["input"], "summary batch text");
+        // The TS helper catches a summarizer rejection and returns it as a failed summary.
+        let output = match event.get("failure") {
+            Some(failure) => SummaryOutput::Failed(Text::from_str(&format!("SupaMemory: Summarizer: {}: {}",
+                failure["name"].as_str().unwrap(), failure["message"].as_str().unwrap()), b)?),
+            None => SummaryOutput::Success(Text::from_str(event["reply"].as_str().unwrap(), b)?),
+        };
+        self.held.deliver(Ok(output), b)
+    }
+    fn resume(&mut self, reply: HostReply, b: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        assert!(matches!(reply, HostReply::Value(_)), "summary received another dependency's reply");
+        self.held.resume(b)
+    }
+}
+
 /// `parseChatML`'s CBS pass over fixture text without CBS syntax (`hasCbsSyntax`), which `risuChatParser` returns as is.
 struct Plain;
 impl TextProcessor for Plain {
@@ -146,14 +167,28 @@ impl TextProcessor for Plain {
     fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
 }
 
-fn summary(input: &Ir, b: &Budget) -> Summary<Plain> {
-    let settings = field(input, "settings", b);
-    let setting = |key: &str, default: &str| match settings.and_then(|settings| field(settings, key, b)) {
-        Some(Ir::Text(text)) => text.copy(b).unwrap(),
-        _ => Text::from_str(default, b).unwrap(),
-    };
-    Summary::hypa_v2(&setting("supaModelType", "distilbart"), &setting("supaMemoryPrompt", ""),
-        Some(&setting("supaMemoryKey", "")), Plain, b).unwrap()
+/// HypaV2's `summary`: the recorded `runSummarizer` exchange for distilbart, which the product adapter declines, and
+/// the product adapter for the auxiliary model and the completions endpoint.
+enum Summarizer { Local(Summaries), Product(Summary<Plain>) }
+impl Summarizer {
+    fn new(input: &Ir, tape: &Tape, yields: u8, b: &Budget) -> Self {
+        let settings = field(input, "settings", b);
+        let setting = |key: &str, default: &str| match settings.and_then(|settings| field(settings, key, b)) {
+            Some(Ir::Text(text)) => text.copy(b).unwrap(),
+            _ => Text::from_str(default, b).unwrap(),
+        };
+        let model = setting("supaModelType", "distilbart");
+        if model.equals_ascii(b"distilbart") { return Summarizer::Local(Summaries { tape: tape.clone(), held: Yielding::new(yields, "summary") }); }
+        Summarizer::Product(Summary::hypa_v2(&model, &setting("supaMemoryPrompt", ""), Some(&setting("supaMemoryKey", "")), Plain, b).unwrap())
+    }
+}
+impl SummaryService for Summarizer {
+    fn summarize(&mut self, input: Text, b: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        match self { Summarizer::Local(local) => local.summarize(input, b), Summarizer::Product(product) => product.summarize(input, b) }
+    }
+    fn resume(&mut self, reply: HostReply, b: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        match self { Summarizer::Local(local) => local.resume(reply, b), Summarizer::Product(product) => product.resume(reply, b) }
+    }
 }
 
 // Objects compare by key, since the request carries the message fields in IR order.
@@ -164,18 +199,10 @@ fn same_members(left: &J, right: &J) -> bool {
         _ => same_js_value(left, right),
     }
 }
-/// Check the next recorded `runSummarizer`, `requestChatData` or `globalFetch` call and answer with what TS received.
+/// Checks the adapter's request against the next recorded `requestChatData` or `globalFetch` call and answers it with
+/// what TS received.
 fn summary_reply(request: &HostRequest, tape: &Tape, b: &Budget) -> HostReply {
     match request {
-        HostRequest::LocalSummary { text } => {
-            let event = next(tape, "summarizer");
-            assert_eq!(pack_text(text), event["input"], "summary batch text");
-            match event.get("failure") {
-                Some(failure) => HostReply::Failed { message: Text::from_str(&format!("{}: {}",
-                    failure["name"].as_str().unwrap(), failure["message"].as_str().unwrap()), b).unwrap() },
-                None => HostReply::Value(Ir::Text(Text::from_str(event["reply"].as_str().unwrap(), b).unwrap())),
-            }
-        }
         HostRequest::Llm(sub) => {
             let event = next(tape, "summary");
             assert_eq!(sub.mode.as_unicode(), event["model"].as_str(), "mode");
@@ -312,14 +339,16 @@ impl EmbeddingService for Embeddings {
     }
 }
 
-fn complete<M: MemoryStage>(stage: &mut M, mut step: Result<Step<MemoryOutput>, StageError>, tape: &Tape, b: &Budget) -> Result<MemoryOutput, StageError> {
+/// `product` answers summary requests from the recorded exchange; otherwise they are the local summarizer's leaves.
+fn complete<M: MemoryStage>(stage: &mut M, mut step: Result<Step<MemoryOutput>, StageError>, tape: &Tape, product: bool, b: &Budget) -> Result<MemoryOutput, StageError> {
     loop {
         step = match step? {
             Step::Done(output) => return Ok(output),
             Step::NeedsHost(request) => stage.resume(match request {
                 HostRequest::PluginTokenizer { .. } => HostReply::Tokens(Vec::new()),
                 HostRequest::Embed(_) => HostReply::Embeddings(Vec::new()),
-                HostRequest::LocalSummary { .. } | HostRequest::Llm(_) | HostRequest::Http(_) => summary_reply(&request, tape, b),
+                HostRequest::Llm(_) | HostRequest::Http(_) if product => summary_reply(&request, tape, b),
+                HostRequest::Llm(_) => HostReply::Value(Ir::Undefined),
                 _ => panic!("unexpected replay host kind"),
             }, b),
         };
@@ -411,12 +440,13 @@ fn replay(case: &Ir, expected: &J, id: &str, mode: Mode, yields: u8, mutated: &m
         let memory_input = MemoryInput { chats, current_tokens: number(&unpack(field(invocation, "currentTokens", &b).unwrap(), &b)),
             max_context_tokens: number(&unpack(field(invocation, "maxContextTokens", &b).unwrap(), &b)) };
         let tokens = Tokens { tape: tape.clone(), held: Yielding::new(yields, "tokenizer") };
-        let summaries = summary(input, &b);
+        let summaries = Summarizer::new(input, &tape, yields, &b);
+        let product = matches!(summaries, Summarizer::Product(_));
         let result = match mode {
             Mode::Policy => {
                 let mut stage = HypaV2::new(config(), stored, tokens, Search { tape: tape.clone(), held: Yielding::new(yields, "retrieval") }, summaries);
                 let step = stage.run(memory_input, &b);
-                let result = complete(&mut stage, step, &tape, &b);
+                let result = complete(&mut stage, step, &tape, product, &b);
                 assert!(matches!(stage.resume(HostReply::Cancelled, &b), Err(StageError::Invalid(_))), "{context}: finished stage resumed");
                 result
             }
@@ -427,7 +457,7 @@ fn replay(case: &Ir, expected: &J, id: &str, mode: Mode, yields: u8, mutated: &m
                     Embeddings { tape: tape.clone(), held: Yielding::new(yields, "embedding-service") }, 1024).unwrap();
                 let mut stage = HypaV2::new(config(), stored, tokens, retrieval, summaries);
                 let step = stage.run(memory_input, &b);
-                let result = complete(&mut stage, step, &tape, &b);
+                let result = complete(&mut stage, step, &tape, product, &b);
                 assert!(matches!(stage.resume(HostReply::Cancelled, &b), Err(StageError::Invalid(_))), "{context}: finished stage resumed");
                 result
             }

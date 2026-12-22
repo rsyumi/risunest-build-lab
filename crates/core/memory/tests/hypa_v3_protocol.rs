@@ -70,7 +70,6 @@ fn window_plan_falls_back_to_the_marker_for_empty_or_malformed_summaries() {
         stored(vec![], &budget),
         stored(vec![summary(vec![Value::Text(text("gone", &budget))], &budget)], &budget),
         stored(vec![known(), summary(vec![], &budget)], &budget),
-        stored(vec![summary(vec![Value::Null, Value::Text(text("known", &budget))], &budget)], &budget),
         stored(vec![summary(vec![Value::Number(1.0)], &budget), known()], &budget),
         stored(vec![known(), object(vec![], &budget)], &budget),
     ] {
@@ -81,38 +80,12 @@ fn window_plan_falls_back_to_the_marker_for_empty_or_malformed_summaries() {
     }
 }
 
-#[test]
-fn summary_boundary_rejects_ambiguous_prelude_memos_even_before_a_valid_summary() {
-    use risunest_memory::hypa_v3::HistoryWindowMemos;
-    let b = budget();
-    let mut metadata = HistoryWindowMemos::default();
-    for (index, id) in ["first", "NewChatExample", "last", "tail"].into_iter().enumerate() {
-        metadata.push(index, id.into());
-    }
-    let id = |name: &str| Value::Text(text(name, &b));
-    let first = || summary(vec![id("first")], &b);
-    let last = || summary(vec![id("last")], &b);
-    for summaries in [
-        vec![summary(vec![Value::Null], &b), last()],
-        vec![summary(vec![Value::Null, Value::Null, id("first")], &b), last()],
-        vec![summary(vec![id("first"), Value::Null], &b), last()],
-        vec![first(), summary(vec![Value::Null, id("last")], &b)],
-        vec![summary(vec![Value::Null, id(""), id("first")], &b), last()],
-        vec![summary(vec![Value::Null, id("first"), id("first")], &b), last()],
-        vec![summary(vec![Value::Null, id("NewChatExample")], &b)],
-    ] {
-        let saved = stored(summaries, &b);
-        assert_eq!(metadata.summary_boundary(&saved, false, 1.0, &b).unwrap(), None, "{saved:?}");
-    }
-}
-
 /// Every dependency call and every resume it receives, in order.
 type Log = Arc<Mutex<Vec<&'static str>>>;
 fn leaf(kind: &str, budget: &Budget) -> Result<HostRequest, StageError> {
     Ok(match kind {
         "token" => HostRequest::PluginTokenizer { text: Text::from_str("probe", budget)? },
-        "summary" => HostRequest::Llm(SubRequest { mode: Text::from_str("memory", budget)?, messages: Vec::new(),
-            options: Value::Undefined, collect_plugin_stream: false }),
+        "summary" => HostRequest::Llm(SubRequest { mode: Text::from_str("memory", budget)?, messages: Vec::new(), options: Value::Undefined }),
         _ => HostRequest::Embed(EmbedRequest { model: Text::from_str("probe", budget)?, texts: Vec::new() }),
     })
 }
@@ -163,9 +136,7 @@ impl Retrieval for Search {
         self.log.lock().unwrap().push("prepare");
         self.documents = documents;
         self.preparing = true;
-        if !self.suspend { return Ok(Step::Done(RetrievalOutput::Prepared)); }
-        let texts = self.documents.iter().map(|document| document.copy(budget).unwrap()).collect();
-        Ok(Step::NeedsHost(HostRequest::Embed(EmbedRequest { model: text("probe", budget), texts })))
+        if self.suspend { Ok(Step::NeedsHost(leaf("retrieval", budget)?)) } else { Ok(Step::Done(RetrievalOutput::Prepared)) }
     }
     fn query(&mut self, _: Text, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         self.log.lock().unwrap().push("query");
@@ -229,58 +200,6 @@ fn advance(stage: &mut Stage, position: usize, budget: &Budget) -> HostRequest {
     for _ in 0..position { let Step::NeedsHost(request) = step else { panic!() }; step = stage.resume(reply(&request), budget).unwrap(); }
     let Step::NeedsHost(request) = step else { panic!("no pending call at {position}") };
     request
-}
-
-#[test]
-fn contextual_similarity_keeps_duplicate_chunk_positions() {
-    use risunest_memory::hypa_v1::*;
-
-    struct EmptyCache;
-    impl ImmediateCache for EmptyCache {
-        fn read_batch(&mut self, _: &[CacheKey], b: &Budget) -> Result<OwnedVec<Option<CacheRow>>, CacheError> {
-            Ok(OwnedVec::new(b).unwrap())
-        }
-        fn write_batch(&mut self, _: &EmbeddingTarget, _: &[CacheWrite], _: &Budget) -> Result<(), CacheError> { Ok(()) }
-    }
-    fn vectors(values: &[f64], b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        let mut batch = OwnedVec::new(b)?;
-        for &value in values {
-            let mut vector = OwnedVec::new(b)?;
-            vector.push(value)?;
-            batch.push(Some(EmbeddingVector::F64(vector)))?;
-        }
-        Ok(Step::Done(batch))
-    }
-    struct Service;
-    impl EmbeddingService for Service {
-        fn embed_document_groups(&mut self, _: EmbeddingTarget, groups: OwnedVec<OwnedVec<Text>>, b: &Budget)
-            -> Result<Step<EmbeddingBatch>, StageError> {
-            let groups = groups.as_slice().iter().map(|group|
-                group.as_slice().iter().map(|chunk| chunk.as_unicode().unwrap()).collect::<Vec<_>>()).collect::<Vec<_>>();
-            assert_eq!(groups, [["x", "x"], ["y", "z"]]);
-            vectors(&[0.1, 1.0, 0.9, 0.8], b)
-        }
-        fn embed(&mut self, request: EmbeddingRequest, b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-            assert_eq!(request.purpose, EmbeddingPurpose::Query);
-            vectors(&[1.0], b)
-        }
-        fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<EmbeddingBatch>, StageError> { unreachable!() }
-    }
-
-    let b = budget();
-    let target = EmbeddingTarget::capture(&text("voyageContext3", &b), None, &text("", &b), &text("", &b), &b).unwrap();
-    let retrieval = HypaV1Retrieval::new(target, EmptyCache, Service, 8).unwrap().for_summary_chunks();
-    let entry = |content: &str, memo: &str| object(vec![("text", Value::Text(text(content, &b))),
-        ("chatMemos", array(vec![Value::Text(text(memo, &b))], &b))], &b);
-    let data = stored(vec![entry("x\n\nx", "b"), entry(" y\n\n \n\nz ", "d")], &b);
-    // Only one parent fits. Child ranks 1 and 4 beat 2 and 3, unless both x positions reuse the first score.
-    let settings = HypaV3Config { contextual_embedding: true, memory_tokens_ratio: 0.3, query_chat_count: 1.0,
-        recent_memory_ratio: 0.0, similar_memory_ratio: 1.0, ..config(&b) };
-    let mut stage = HypaV3::new(settings, Some(data), Tokens { log: Arc::default(), suspend: false, calls: 0, fail_on: None },
-        retrieval, Summaries { log: Arc::default(), suspend: false, fail: None }, Tape::new(Vec::new()));
-    let Step::Done(output) = stage.run(history(&b), &b).unwrap() else { panic!("inline retrieval") };
-    assert!(output.error.is_none());
-    assert_eq!(output.chats[0].content.as_unicode(), Some("<Past Events Summary>\nx\n\nx\n</Past Events Summary>"));
 }
 
 #[test]
@@ -390,35 +309,6 @@ fn caught_failures_return_memory_once_and_other_failures_end_the_run() {
     assert!(matches!(tokenizer.resume(HostReply::Cancelled, &b), Err(StageError::Cancelled)));
 }
 
-const REGEX_SEPARATORS: [(&str, &str); 8] = [
-    (r"\d", "I1II2III"), ("/x/i", "IXIIxIII"), ("/x/u", "IxIIxIII"), ("[a]", "IaIIaIII"),
-    ("a|b", "IaIIbIII"), ("x+", "IxIIxxxIII"), (r"\01", "I\x01II\x01III"), (r"\x41", "IAIIAIII"),
-];
-
-#[test]
-fn summary_separator_patterns_prepare_the_expected_chunks() {
-    let extra = [
-        (r"\n+", " Dawn \n Noon\n\n\nDusk ", ["Dawn", "Noon", "Dusk"]),
-        (r"(?=Scene)", "Scene 1Scene 2Scene 3", ["Scene 1", "Scene 2", "Scene 3"]),
-        ("[", "Dawn\nMist\n\nNoon\n\nDusk", ["Dawn\nMist", "Noon", "Dusk"]),
-    ];
-    for (separator, source, expected) in extra.into_iter().chain(REGEX_SEPARATORS.map(|(pattern, s)| (pattern, s, ["I", "II", "III"]))) {
-        let b = budget();
-        let mut settings = config(&b);
-        settings.summary_chunk_separator = text(separator, &b);
-        let mut record = summary(["a", "b", "c", "d"].map(|memo| Value::Text(text(memo, &b))).into(), &b);
-        record.define(text("text", &b), Value::Text(text(source, &b)), &b).unwrap();
-        let mut stage = build(settings, Some(stored(vec![record], &b)), true, &Log::default());
-        let mut step = stage.run(history(&b), &b).unwrap();
-        while let Step::NeedsHost(request @ HostRequest::PluginTokenizer { .. }) = step {
-            step = stage.resume(reply(&request), &b).unwrap();
-        }
-        let Step::NeedsHost(HostRequest::Embed(request)) = step else { panic!("missing retrieval for {separator:?}") };
-        let chunks: Vec<_> = request.texts.iter().map(|chunk| chunk.as_unicode().unwrap()).collect();
-        assert_eq!(chunks, expected, "retrieval chunks for {separator:?}");
-    }
-}
-
 #[test]
 fn declines_and_the_ratio_error_come_before_any_dependency_call() {
     let b = budget();
@@ -433,43 +323,21 @@ fn declines_and_the_ratio_error_come_before_any_dependency_call() {
         assert!(matches!(&result, Err(StageError::Unsupported(name)) if name == field), "{field}: {:?}", result.as_ref().err());
     };
     let with = |change: &dyn Fn(&mut HypaV3Config)| -> HypaV3Config { let mut config = config(&b); change(&mut config); config };
-    declined(run(with(&|c| {
-        c.use_experimental_impl = true;
-        c.similar_memory_ratio = 0.0;
-        c.prepared = Some(HypaV3PreparedHistory::Boundary {
-            effective_memos: vec![text("a", &b)], boundary_memo: text("a", &b), history_start_index: 1,
-        });
-    }), None), "hypa-v3-experimental");
-    declined(run(with(&|c| {
-        c.use_experimental_impl = true;
-        c.contextual_embedding = true;
-    }), None), "hypa-v3-experimental");
-    for experimental in [false, true] {
-        let Ok(Step::Done(output)) = run(with(&|c| {
-            c.use_experimental_impl = experimental;
-            c.recent_memory_ratio = 0.7;
-            c.similar_memory_ratio = 0.4;
-            c.max_chats_per_summary = 0.0;
-        }), Some(Value::Number(1.0))) else { panic!("ratio error") };
-        assert_eq!(output.error.as_ref().and_then(Text::as_unicode),
-            Some("[HypaV3] The sum of Recent Memory Ratio and Similar Memory Ratio is greater than 1."));
-        assert!(output.effects.is_empty());
-        assert_eq!((output.chats.len(), output.current_tokens), (6, 20.0));
-    }
+    // The experimental implementation is selected before the ratio check, which precedes every other check.
+    declined(run(with(&|c: &mut HypaV3Config| { c.use_experimental_impl = true; c.recent_memory_ratio = 0.9 }), None), "hypa-v3-experimental");
+    let Ok(Step::Done(output)) = run(with(&|c: &mut HypaV3Config| { c.recent_memory_ratio = 0.7; c.similar_memory_ratio = 0.4; c.max_chats_per_summary = 0.0 }),
+        Some(Value::Number(1.0))) else { panic!("ratio error") };
+    assert_eq!(output.error.as_ref().and_then(Text::as_unicode),
+        Some("[HypaV3] The sum of Recent Memory Ratio and Similar Memory Ratio is greater than 1."));
+    assert!(output.effects.is_empty());
+    assert_eq!((output.chats.len(), output.current_tokens), (6, 20.0));
     for value in [0.0, -1.0, 1.5, f64::NAN, f64::INFINITY] {
         declined(run(with(&|c: &mut HypaV3Config| c.max_chats_per_summary = value), None), "hypa-v3-max-chats-per-summary");
     }
     for value in [-1.0, 0.5, f64::NAN] { declined(run(with(&|c: &mut HypaV3Config| c.query_chat_count = value), None), "hypa-v3-query-chat-count"); }
     declined(run(with(&|c: &mut HypaV3Config| c.contextual_embedding = true), None), "hypa-v3-contextual-embedding");
-    // Supported expressions must still fail before the first dependency if the compiled pattern would exceed its limit.
-    let alternatives = "x|".repeat(risunest_regex::engine::DEFAULT_COMPILE_LIMITS.max_alternation_depth + 1);
-    for (separator, _) in REGEX_SEPARATORS {
-        let long = match separator.strip_prefix('/') {
-            Some(body) => format!("/{alternatives}{body}"),
-            None => format!("{alternatives}{separator}"),
-        };
-        let result = run(with(&|c: &mut HypaV3Config| c.summary_chunk_separator = text(&long, &b)), None);
-        assert!(matches!(result, Err(StageError::Limit(name)) if name == "regex-alternation-depth"), "{separator}");
+    for separator in ["\\d", "/x/i", "/x/u", "[a]", "a|b", "x+", "\\01", "\\x41"] {
+        declined(run(with(&|c: &mut HypaV3Config| c.summary_chunk_separator = text(separator, &b)), None), "hypa-v3-summary-chunk-separator");
     }
     // Both similarity checks apply only when similar memory is selected.
     let contextual = with(&|c: &mut HypaV3Config| { c.contextual_embedding = true; c.similar_memory_ratio = 0.0 });
@@ -499,63 +367,6 @@ fn declines_and_the_ratio_error_come_before_any_dependency_call() {
         let mut stage = build(config(&b), Some(value), false, &log);
         assert!(matches!(stage.run(history(&b), &b), Ok(Step::Done(output)) if output.error.is_none()));
     }
-}
-
-#[test]
-fn prepared_history_deducts_only_the_prompt_prelude_and_keeps_the_saved_summary() {
-    use risunest_memory::hypa_v3::HistoryWindowMemos;
-    let b = budget();
-    let mut metadata = HistoryWindowMemos::default();
-    for (index, id) in ["covered", "c", "d", "e", "f"].into_iter().enumerate() {
-        metadata.push(index, id.into());
-    }
-    let saved = stored(vec![summary(vec![Value::Null, Value::Text(text("covered", &b))], &b)], &b);
-    assert_eq!(metadata.summary_boundary(&saved, false, 4.0, &b).unwrap(), Some((1, "covered")));
-    let mut settings = config(&b);
-    settings.recent_memory_ratio = 1.0;
-    settings.similar_memory_ratio = 0.0;
-    settings.prepared = Some(HypaV3PreparedHistory::Boundary {
-        boundary_memo: text("covered", &b), effective_memos: vec![text("covered", &b)], history_start_index: 0,
-    });
-    let mut stage = build(settings, Some(saved), false, &Log::default());
-    let mut input = history(&b);
-    input.chats[1].role = Role::Assistant;
-    input.chats[1].memo = None;
-    input.max_context_tokens = 100.0;
-    let Step::Done(output) = stage.run_with_history(input, OwnedVec::new(&b).unwrap(), 2, &b).unwrap() else { panic!("inline memory") };
-    assert!(output.error.is_none());
-    assert_eq!(output.current_tokens, 17.0); // 20 minus two prelude rows, plus the summary.
-    assert_eq!(output.chats.iter().map(|row| String::from_utf16(&row.content.units().collect::<Vec<_>>()).unwrap()).collect::<Vec<_>>(),
-        ["<Past Events Summary>\nStored.\n</Past Events Summary>", "c", "d", "e", "f"]);
-}
-
-#[test]
-fn experimental_window_keeps_offscreen_memos_and_resumes_after_the_last_surviving_summary() {
-    let b = budget();
-    let saved = stored(vec![
-        summary(vec![Value::Text(text("earlier", &b)), Value::Text(text("b", &b))], &b),
-        summary(vec![Value::Text(text("deleted", &b)), Value::Text(text("d", &b))], &b),
-    ], &b);
-    let mut settings = config(&b);
-    settings.use_experimental_impl = true;
-    settings.recent_memory_ratio = 1.0;
-    settings.similar_memory_ratio = 0.0;
-    settings.prepared = Some(HypaV3PreparedHistory::Window {
-        effective_memos: ["earlier", "a", "b", "c", "d", "e", "f"].iter().map(|id| text(id, &b)).collect(),
-    });
-    let mut stage = build(settings, Some(saved), false, &Log::default());
-    let mut input = history(&b);
-    input.max_context_tokens = 100.0;
-    let Step::Done(output) = stage.run_with_history(input, OwnedVec::new(&b).unwrap(), 0, &b).unwrap() else { panic!("inline memory") };
-    assert!(output.error.is_none());
-    assert_eq!(output.current_tokens, 17.0);
-    assert_eq!(output.chats.iter().map(|row| row.content.as_unicode().unwrap()).collect::<Vec<_>>(),
-        ["<Past Events Summary>\nStored.\n</Past Events Summary>", "c", "d", "e", "f"]);
-    let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!("summary record") };
-    let rows = value.get(b"summaries", &b).unwrap().unwrap().array().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert!(matches!(rows[0].get(b"chatMemos", &b).unwrap().unwrap().array().unwrap(),
-        [Value::Text(first), Value::Text(last)] if first.equals_ascii(b"earlier") && last.equals_ascii(b"b")));
 }
 
 #[test]

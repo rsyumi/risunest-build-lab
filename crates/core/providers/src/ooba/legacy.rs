@@ -1,8 +1,9 @@
-//! `requestOobaLegacy`: the same template and sampling body for buffered HTTP and WebSocket streaming.
-//! Only the buffered reply is cut at the first speaker chunk.
+//! `requestOobaLegacy`: the text-generation-webui `/api/v1/generate` request built from `db.ooba`, and
+//! `results[0].text` cut at the first speaker chunk as its reply. The streaming variant talks over a WebSocket and is
+//! declined (`websocket-stream`).
 
 use super::{http_failure, stop_list, OobaBuffered, OobaInputs, OobaOutcome};
-use crate::common::built::{finish, url_text, BuiltRequest};
+use crate::common::built::{finish, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::jsprop::read;
 use crate::common::owner::{classify, BufferedReply};
@@ -11,47 +12,25 @@ use crate::common::BuildError;
 use crate::text_completion::{field, unstringlize_chat};
 use risunest_ir::chat::PromptMessage;
 use risunest_ir::provider::{LlmFormat, ProviderCall};
-use risunest_ir::{parse_json, Budget, Error, Text, Value};
+use risunest_ir::{Budget, Text};
 
-/// Replace from the first `/api` up to the next line terminator.
-fn api_url(source: &Text, path: &str, budget: &Budget) -> Result<Text, BuildError> {
+/// `url.replace(/\/api.*/, "/api/v1/generate")`: from the first `/api` up to the next line terminator.
+fn generate_url(source: &Text, budget: &Budget) -> Result<Text, BuildError> {
     let units = js::units(source);
     let Some(at) = js::find_units(&units, &js::utf16("/api"), 0) else { return Ok(source.copy(budget)?) };
     let end = units[at..].iter().position(|&unit| matches!(unit, 10 | 13 | 0x2028 | 0x2029)).map_or(units.len(), |offset| at + offset);
     let mut output = units[..at].to_vec();
-    output.extend(js::utf16(path));
+    output.extend(js::utf16("/api/v1/generate"));
     output.extend_from_slice(&units[end..]);
     Ok(js::from_units(&output, budget)?)
 }
 
-/// Buffered request and stock body preview, including when the actual send streams.
+/// Builds the request `requestOobaLegacy` sends. A streaming request opens a WebSocket in TS and is declined.
 pub fn build_request(call: &ProviderCall, inputs: &OobaInputs<'_>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     if call.model.format != LlmFormat::OobaLegacy { return Err(BuildError::Unsupported("format")); }
-    let url = api_url(&inputs.settings.blocking_url, "/api/v1/generate", budget)?;
-    let mut headers = js::new_object();
-    if !inputs.ai_model.equals_ascii(b"textgen_webui") {
-        js::set_str(&mut headers, "X-API-KEY", J::Str(inputs.settings.mancer_header.copy(budget)?), budget)?;
-    }
-    let body = request_body(inputs, &mut headers, budget)?;
-    finish(url_text(&url), body, &headers, false, budget)
-}
-
-/// The socket sends only the serialized body. HTTP credentials and additional headers stay out of the handshake.
-pub struct StreamRequest {
-    pub url: String,
-    pub body: String,
-}
-
-pub fn build_stream_request(inputs: &OobaInputs<'_>, budget: &Budget) -> Result<StreamRequest, BuildError> {
-    let url = api_url(&inputs.settings.stream_url, "/api/v1/stream", budget)?;
-    let body = request_body(inputs, &mut js::new_object(), budget)?;
-    let bytes = crate::common::wire::stringify(&body, budget)?.ok_or(Error::Invariant("stream-body"))?;
-    let body = String::from_utf8(bytes).map_err(|_| Error::Invariant("stream-utf8"))?;
-    Ok(StreamRequest { url: url_text(&url), body })
-}
-
-fn request_body(inputs: &OobaInputs<'_>, headers: &mut J, budget: &Budget) -> Result<J, BuildError> {
+    if call.stream { return Err(BuildError::Unsupported("websocket-stream")); }
     let settings = inputs.settings;
+    let url = generate_url(&settings.blocking_url, budget)?;
     let stop = stop_list(settings, budget)?;
     let mut body = js::new_object();
     let field = |body: &mut J, name: &str| -> Result<(), BuildError> {
@@ -74,26 +53,12 @@ fn request_body(inputs: &OobaInputs<'_>, headers: &mut J, budget: &Budget) -> Re
     js::set_str(&mut body, "topP", J::Num(settings.top_p), budget)?;
     js::set_str(&mut body, "prompt", J::Str(inputs.prompt.copy(budget)?), budget)?;
 
-    params::apply_additional_parameters(&mut body, headers, &settings.additional_params, budget)?;
-    Ok(body)
-}
-
-pub enum StreamEvent { Text(Text), End, Ignore }
-
-/// Decode a socket message. The caller appends each text delta to the current snapshot.
-pub fn read_stream_event(message: &str, budget: &Budget) -> Result<StreamEvent, BuildError> {
-    let mut value = parse_json(message, budget)?;
-    let Some(Value::Text(event)) = value.get(b"event", budget)? else {
-        return Err(BuildError::Thrown(js::text("Invalid stream event", budget)?));
-    };
-    if event.equals_ascii(b"stream_end") { return Ok(StreamEvent::End); }
-    if event.equals_ascii(b"text_stream") {
-        let Some(Value::Text(text)) = value.take(b"text", budget)? else {
-            return Err(BuildError::Thrown(js::text("Invalid stream text", budget)?));
-        };
-        return Ok(StreamEvent::Text(text));
+    let mut headers = js::new_object();
+    if !inputs.ai_model.equals_ascii(b"textgen_webui") {
+        js::set_str(&mut headers, "X-API-KEY", J::Str(settings.mancer_header.copy(budget)?), budget)?;
     }
-    Ok(StreamEvent::Ignore)
+    params::apply_additional_parameters(&mut body, &mut headers, &settings.additional_params, budget)?;
+    finish(crate::common::built::url_text(&url), body, &headers, false, budget)
 }
 
 /// What the reply cleanup reads: the messages after `reformater`, the character name and `getUserName()`.

@@ -4,7 +4,6 @@ import { languageKorean } from 'src/lang/ko'
 import { serverSyncProgressView, serverSyncRoutineView, type ServerSyncLane, type ServerSyncLaneName } from './serverSyncProgress'
 import { serverSyncLane } from './serverSyncProgress.testSupport'
 import { assetResidencyStatus } from './serverAssetResidency.testSupport'
-import { nativeReceiveCompletion } from '../nativeReceive.testSupport'
 import { PAGE_HIDDEN_EVENT } from '../../pageVisibility'
 
 const f = vi.hoisted(() => ({
@@ -88,7 +87,7 @@ beforeEach(async () => {
         : command === 'pds_lww_binding_state'
             ? { target: { kind: 'none' }, targetAuthority: '0', selectionEpoch: '0', libraryId: null, progress: null }
             : command === 'server_sync_lww_pull' ? emptyReceive() : null)
-    f.apply.mockReset(); f.apply.mockResolvedValue(nativeReceiveCompletion('stored'))
+    f.apply.mockReset(); f.apply.mockResolvedValue({ revision: 31, affectedKeys: [], heldKeys: [], deferredKeys: [] })
     f.install.mockImplementation(dependencies => { f.dependencies = dependencies; return { dispose: f.dispose } })
     f.register.mockImplementation((_target, transport) => { f.transport = transport; return () => {} })
     f.refresh.mockResolvedValue({ projection: 'applied' })
@@ -154,7 +153,7 @@ describe('production server LWW composition', () => {
         await expect(f.transport!.receiveAvailableChanges!(bindingContext())).rejects.toMatchObject({code: 'server-unreachable'})
         offline = false
         await f.transport!.receiveAvailableChanges!(bindingContext())
-        expect(f.apply).toHaveBeenCalledWith(expect.objectContaining({progress: {kind: 'server', cursor: '0'}}), undefined, expect.any(AbortSignal))
+        expect(f.apply).toHaveBeenCalledWith(expect.objectContaining({progress: {kind: 'server', cursor: '0'}}), expect.any(Function))
         expect(startup.starts()).toBe(1)
     })
     it.each([
@@ -224,7 +223,7 @@ describe('production server LWW composition', () => {
             return {...emptyReceive(), more: true, receiveFrontier: '2', progress: {kind: 'server', cursor: '1'}}
         })
         const startup = await pluginStartup()
-        expect(f.apply).toHaveBeenCalledWith(expect.objectContaining({progress: {kind: 'server', cursor: '1'}}), undefined, expect.any(AbortSignal))
+        expect(f.apply).toHaveBeenCalledWith(expect.objectContaining({progress: {kind: 'server', cursor: '1'}}), expect.any(Function))
         expect(startup.starts()).toBe(0)
         expect(startup.gate.refuse()).toBe(true)
     })
@@ -471,7 +470,7 @@ describe('production server LWW composition', () => {
         })
         f.apply.mockImplementation(async request => {
             if (request.progress.cursor === '2') await projected
-            return nativeReceiveCompletion('stored')
+            return { revision: 31, affectedKeys: [], heldKeys: [], deferredKeys: [] }
         })
         const { createPluginStartupGate } = await import('../../plugins/pluginStartupGate')
         let starts = 0
@@ -1085,8 +1084,7 @@ describe('production server LWW composition', () => {
         const context = { state, signal: new AbortController().signal }
         await f.transport!.resumeBinding(context)
         let complete!: () => void
-        const delivery = nativeReceiveCompletion('stored')
-        f.apply.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve(delivery) }))
+        f.apply.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve }))
         f.invoke.mockImplementation(async command => command === 'server_sync_lww_pull'
             ? { bindingAuthority: '0', requestId: 'received-page', incomingKeys: [], receivedUnits: 0, progress: { kind: 'server', cursor: '0' }, more: false, hasBodyReferences: false, hasRepresentativeReferences: false }
             : null)
@@ -1095,36 +1093,7 @@ describe('production server LWW composition', () => {
         expect(f.apply).toHaveBeenCalledTimes(1)
         expect(f.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
         complete(); await received
-        expect(f.invoke).toHaveBeenCalledWith('server_sync_lww_ack', { request: { bindingAuthority: '0', requestId: 'received-page' }, capability: delivery.capability })
-    })
-    it('leaves a superseded page unacknowledged and retries the offered page with its new capability', async () => {
-        production.initializeNativeSyncBindings(); await production.installServerSyncProduction()
-        await f.transport!.resumeBinding(bindingContext())
-        const delivered = nativeReceiveCompletion('stored')
-        f.apply.mockResolvedValueOnce(nativeReceiveCompletion('stored', 'superseded')).mockResolvedValueOnce(delivered)
-        await expect(production.receiveAvailableServerChanges()).rejects.toMatchObject({ name: 'AbortError' })
-        expect(f.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
-        await production.receiveAvailableServerChanges()
-        expect(f.invoke).toHaveBeenCalledWith('server_sync_lww_ack', { request: { bindingAuthority: '0', requestId: 'empty' }, capability: delivered.capability })
-    })
-    it('stops a receive between native steps when sync is fenced under the same binding', async () => {
-        production.initializeNativeSyncBindings(); await production.installServerSyncProduction()
-        const binding = bindingContext()
-        await f.transport!.resumeBinding(binding)
-        let complete!: () => void
-        let receiveSignal!: AbortSignal
-        f.apply.mockImplementationOnce((_page, _apply, signal) => new Promise(resolve => {
-            receiveSignal = signal
-            complete = () => resolve(nativeReceiveCompletion('stored'))
-        }))
-        const received = production.receiveAvailableServerChanges()
-        await vi.advanceTimersByTimeAsync(0)
-        production.getServerSyncController().holdAutomaticSync()
-        complete()
-        await expect(received).rejects.toMatchObject({ name: 'AbortError' })
-        expect(receiveSignal.aborted).toBe(true)
-        expect(binding.signal.aborted).toBe(false)
-        expect(f.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
+        expect(f.invoke).toHaveBeenCalledWith('server_sync_lww_ack', { request: { bindingAuthority: '0', requestId: 'received-page' } })
     })
     it('composes actual recovery registration with the exact pause token and a critical authority-bound continuation', async () => {
         const token = Object.freeze({ id: 'recovery-token' })
@@ -1386,9 +1355,7 @@ describe('production server LWW composition', () => {
         expiry.abort(new BackgroundExecutionExpiredError())
         await settle()
         expect(f.invoke).toHaveBeenCalledWith('server_sync_cancel')
-        f.apply.mockClear()
         finishPull(); await settle()
-        expect(f.apply).not.toHaveBeenCalled()
         f.invoke.mockClear()
         f.invoke.mockImplementation(async command => command === 'server_sync_lww_pull' ? emptyReceive() : null)
         visible(true); await settle()
@@ -1813,7 +1780,7 @@ describe('server sync progress', () => {
         expect(served).toBe(1)
         const seen: unknown[] = []
         let applying!: () => void
-        f.apply.mockImplementationOnce(() => new Promise(resolve => { applying = () => resolve(nativeReceiveCompletion('stored')) }))
+        f.apply.mockImplementationOnce(() => new Promise(resolve => { applying = () => resolve({ revision: 31, affectedKeys: [], heldKeys: [], deferredKeys: [] }) }))
         for (let index = 0; index < 3; index++) {
             await vi.advanceTimersByTimeAsync(500); await settle()
             const progress = controller.snapshot().progress!

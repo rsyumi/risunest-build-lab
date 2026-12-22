@@ -7,7 +7,7 @@ vi.mock(import('../process/files/inlays'), () => ({}))
 
 import { invoke } from '@tauri-apps/api/core'
 import { DeferredInlayMarkerRegistry, type InlayRenderSource } from '../process/files/inlayRenderSource'
-import { prepareDisplayNatively, renderDisplayNatively, type NativeDisplayContext, type NativeDisplayHost, type NativeDisplayRequest } from './nativeDisplayRender'
+import { renderDisplayNatively, type NativeDisplayHost, type NativeDisplayRequest } from './nativeDisplayRender'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -47,47 +47,6 @@ function host(overrides: Partial<NativeDisplayHost> = {}): NativeDisplayHost {
 }
 
 const step = (value: unknown) => ({ session: 7, step: value })
-
-const live = { ticket: { epoch: '48', sequence: '31' }, sequence: '9007199254740993' }
-const delivered: NativeDisplayContext = {
-    characterId: 'c', conversationId: 'chat', revision: 7, totalMessages: 3, index: 3, chatId: 'tail',
-    live, transient: { role: 'char', data: 'reply {{char}}', chatId: 'tail' },
-    prepared: [1], searches: ['char:3:1'], currentTime: 1_700_000_000_000, messageTimestamp: 123,
-}
-
-it.each([false, true])('keeps the delivered raw reply off the wire across preparation, rendering and translation (replaceTail %s)', async (replaceTail) => {
-    const delivery = replaceTail ? { ...delivered, totalMessages: 4, live: { ...live, replaceTail: true as const } } : delivered
-    const done = { session: null, step: { kind: 'done', html: 'ok', registrations: [], trim: true, styleHistory: false } }
-    const raw = delivered.transient!.data
-    const calls = serve([
-        { text: { u: [0x61, 0xd800] }, reads: ['counter'], untracked: false },
-        step({ kind: 'scripts', text: raw }), done,
-        step({ kind: 'scripts', text: 'translated' }), done,
-    ])
-    expect(await prepareDisplayNatively(delivery)).toEqual({ text: 'a\uD800', reads: ['counter'], untracked: false })
-    for (const text of [raw, 'translated']) {
-        await renderDisplayNatively({ ...request, context: delivery, text }, host({ scripts: async value => value }))
-    }
-    const context = { characterId: 'c', conversationId: 'chat', revision: 7, totalMessages: replaceTail ? 4 : 3, index: 3, chatId: 'tail',
-        live: replaceTail ? { ...live, replaceTail: true } : live, prepared: [1], searches: ['char:3:1'] }
-    expect(calls[0]).toMatchObject(['render_display_prepare', { request: {
-        epoch: 17, context, host: { currentTime: delivered.currentTime, messageTime: { timestamp: 123 } },
-    } }])
-    expect(calls[1][1].request).toMatchObject({ context })
-    expect(calls[1][1].request).not.toHaveProperty('text')
-    expect(calls[2][1].reply).toEqual({ kind: 'scripts' })
-    expect(calls[3][1].request).toMatchObject({ context, text: 'translated' })
-    expect(calls[4][1].reply).toEqual({ kind: 'scripts', text: 'translated' })
-    expect(JSON.stringify(calls)).not.toContain(raw)
-})
-
-it('cancels superseded deliveries before either parser fallback', async () => {
-    const stale = { declined: 'display-live' }
-    const calls = serve([stale, step({ kind: 'scripts', text: 'first' }), stale])
-    await expect(prepareDisplayNatively(delivered)).rejects.toMatchObject({ name: 'AbortError' })
-    await expect(renderDisplayNatively({ ...request, context: delivered }, host())).rejects.toMatchObject({ name: 'AbortError' })
-    expect(calls.at(-1)).toEqual(['render_display_cancel', { session: 7 }])
-})
 
 it('answers each request in the wire form and registers the inlays the HTML holds', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})

@@ -5,8 +5,7 @@ use super::{
     plugin_transport::{self, PluginConfig},
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
-    inputs::PreparationSnapshot,
-    live_output::{LiveOutput, StreamEmotions},
+    live_output::LiveOutput,
     mistral_transport::{self, MistralConfig},
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
@@ -19,14 +18,14 @@ use super::{
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::PreparedVariablePlan,
-    prepare::{unescape_messages, PreparedOllamaTurn, RequestSchema},
+    prepare::{unescape_text, PreparedOllamaTurn, RequestSchema},
     tool_driver::{FollowUps, ToolCallRecords, ToolSession},
     tools::{self, Tools},
 };
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
-    generation::{CancelReason, CheckpointRows, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
+    generation::{CancelReason, CheckpointRows, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
     PersistentStore, StoreError, StoreResult,
 };
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
@@ -100,16 +99,9 @@ impl OwnerLimits {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum HypaProgress { Summary(usize), Similarity(usize) }
-
-pub(super) type HypaProgressSink = Arc<dyn Fn(Option<HypaProgress>) + Send + Sync>;
-
 // Raw navigator metadata captured once at native host initialization.
 #[derive(Clone)]
 pub(crate) struct OwnerHost {
-    pub(super) lua_request: Option<super::lua_admission::LuaRequest>,
     pub(super) inlays: Option<super::inlay_read::Reader>,
     pub(super) inlay_encoder: Option<super::gemini_images::Encoder>,
     pub(super) ban_updates: Option<(super::aux_request::BanUpdates, Arc<AtomicBool>)>,
@@ -119,28 +111,16 @@ pub(crate) struct OwnerHost {
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     speech: Option<owner_response::SpeechSink>,
     regex_notice: Option<Arc<dyn Fn() + Send + Sync>>,
-    process_emotions: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
-    hypa_progress: Option<HypaProgressSink>,
 }
 
 impl OwnerHost {
     pub(super) fn user_agent(&self) -> &str { &self.user_agent }
-    pub(super) fn hypa_progress_sink(&self) -> Option<HypaProgressSink> { self.hypa_progress.clone() }
-    pub(super) fn with_hypa_progress(mut self, sink: HypaProgressSink) -> Self {
-        self.hypa_progress = Some(sink);
-        self
-    }
     pub(super) fn request_listener_notice(&self) -> Option<RequestListenerNoticeSink> { self.request_listener_notice.clone() }
     pub(super) fn with_listener_notices(mut self, request: RequestListenerNoticeSink, output: RequestListenerNoticeSink,
         output_trigger: RequestListenerNoticeSink) -> Self {
         self.request_listener_notice = Some(request);
         self.output_listener_notice = Some(output);
         self.output_trigger_notice = Some(output_trigger);
-        self
-    }
-
-    pub(super) fn with_lua_request<R: tauri::Runtime>(mut self, app: tauri::AppHandle<R>) -> Self {
-        self.lua_request = Some(Arc::new(move |url| Box::pin(crate::native_services::lua_request::request(&app, url))));
         self
     }
 
@@ -152,15 +132,6 @@ impl OwnerHost {
     pub(super) fn with_regex_notice(mut self, notice: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.regex_notice = Some(notice);
         self
-    }
-
-    pub(super) fn with_process_emotions(mut self, sink: Arc<dyn Fn(Vec<String>) + Send + Sync>) -> Self {
-        self.process_emotions = Some(sink);
-        self
-    }
-
-    pub(super) fn take_process_emotions_sink(&mut self) -> Option<Arc<dyn Fn(Vec<String>) + Send + Sync>> {
-        self.process_emotions.take()
     }
 
     pub(super) fn with_inlay_writer<R: tauri::Runtime>(mut self, app: tauri::AppHandle<R>) -> Self {
@@ -178,8 +149,7 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None, regex_notice: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
-            lua_request: None, ban_updates: None })
+            speech: None, regex_notice: None, inlays: None, inlay_encoder: None, ban_updates: None })
     }
 }
 
@@ -262,13 +232,11 @@ struct Entry {
     // A liveness witness, not a strong reference that would keep an abandoned capability alive.
     live: Weak<()>,
     cancel: Cancellation,
-    hard_cancel: Cancellation,
     reason: Option<CancelReason>,
     phase: LifecyclePhase,
     output_lua: bool,
-    watch_bans: bool,
     stream: Option<Arc<LiveOutput>>,
-    stream_pending: bool,
+    batch: bool,
     // Kept until the output is proved or a rowless settlement succeeds, including a deferred settlement.
     tool_calls: Option<Arc<ToolCallRecords>>,
     requested_hard: Option<CancelReason>,
@@ -301,28 +269,6 @@ pub(super) fn preparation_control(scope: &str, ticket: &Ticket) -> Option<(Weak<
 
 pub(super) fn registered(scope: &str, ticket: &Ticket) -> bool {
     registry().entries.iter().any(|entry| entry.scope == scope && &entry.owner.ticket == ticket)
-}
-
-pub(super) fn request_patch_owner(scope: &str, ticket: &Ticket, lifecycle_id: &str) -> StoreResult<Owner> {
-    registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket
-        && entry.lifecycle_id == lifecycle_id && matches!(entry.phase, LifecyclePhase::Ready)
-        && entry.live.strong_count() != 0 && entry.pending.is_none() && entry.reason.is_none() && !entry.cancel.is_cancelled())
-        .map(|entry| entry.owner.clone()).ok_or_else(|| invalid("stale-lifecycle"))
-}
-
-// Receipt resolution can race Stop or finish after the driver dropped its capability.
-fn request_tool_calls(scope: &str, ticket: &Ticket, lifecycle_id: &str) -> Option<Arc<ToolCallRecords>> {
-    registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket
-        && entry.lifecycle_id == lifecycle_id && matches!(entry.phase, LifecyclePhase::Ready))
-        .and_then(|entry| entry.tool_calls.clone())
-}
-
-pub(crate) fn retire_request_graph(scope: &str, ticket: &Ticket, lifecycle_id: &str) {
-    if let Some(records) = request_tool_calls(scope, ticket, lifecycle_id) { records.retire_graph(); }
-}
-
-pub(crate) fn retired_graph(scope: &str, ticket: &Ticket, lifecycle_id: &str, graph: &PreparedVariablePlan) -> bool {
-    request_tool_calls(scope, ticket, lifecycle_id).is_some_and(|records| records.retired_graph(graph))
 }
 
 // The command saw this dropped preparing lifecycle's driver join after a hard stop the lifecycle heard while live, so
@@ -367,10 +313,7 @@ pub(crate) fn scope(store: &PersistentStore) -> StoreResult<String> {
     Ok(store.device_store()?.connection().path().unwrap_or_default().to_owned())
 }
 
-pub(crate) struct Lifecycle {
-    scope: String, ticket: Ticket, id: String, live: Option<Arc<()>>,
-    cancel: Cancellation, hard_cancel: Cancellation,
-}
+pub(crate) struct Lifecycle { scope: String, ticket: Ticket, id: String, live: Option<Arc<()>>, cancel: Cancellation }
 
 impl Lifecycle {
     // Registered before ReadyOwned is persisted, so a lost acknowledgement still leaves a recovery entry.
@@ -387,12 +330,10 @@ impl Lifecycle {
         if let Some(index) = registry.slots.iter().position(|value| *value == scope) { registry.slots.remove(index); }
         if registry.entries.iter().any(|entry| entry.scope == scope && entry.owner.ticket == owner.ticket) { return Err(invalid("lifecycle-registered")); }
         let cancel = Cancellation::new();
-        let hard_cancel = Cancellation::new();
         let id = uuid::Uuid::new_v4().to_string();
         registry.entries.push(Entry { scope: scope.clone(), owner: owner.clone(), lifecycle_id: id.clone(), live: Arc::downgrade(&live),
-            cancel: cancel.clone(), hard_cancel: hard_cancel.clone(), reason: None, phase, output_lua: false, watch_bans: true,
-            stream: None, stream_pending: false, tool_calls: None, requested_hard: None, pending: None });
-        Ok(Self { scope, ticket: owner.ticket.clone(), id, live: Some(live), cancel, hard_cancel })
+            cancel: cancel.clone(), reason: None, phase, output_lua: false, stream: None, batch: false, tool_calls: None, requested_hard: None, pending: None });
+        Ok(Self { scope, ticket: owner.ticket.clone(), id, live: Some(live), cancel })
     }
     pub(super) fn observe_execution(&self, store: &PersistentStore) -> StoreResult<bool> {
         let owned = store.generation_execution(&self.ticket)?.is_some_and(|execution| execution.lifecycle_id == self.id);
@@ -418,25 +359,13 @@ impl Lifecycle {
     fn retain_tool_calls(&self, records: Option<Arc<ToolCallRecords>>) {
         if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.tool_calls = records; }
     }
-    fn retained_tool_calls(&self) -> Option<Arc<ToolCallRecords>> {
-        registry().entries.iter().find(|entry| self.owns(entry)).and_then(|entry| entry.tool_calls.clone())
-    }
-    fn stop_watching_bans(&self) {
-        if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.watch_bans = false; }
-    }
-    fn start_stream(&self, info: OutputInfo, pending: bool, prepared_inlays: Option<Arc<[String]>>) -> Arc<LiveOutput> {
+    fn start_stream(&self, info: OutputInfo, batch: bool) -> Arc<LiveOutput> {
         let mut registry = registry();
         let entry = registry.entries.iter_mut().find(|entry| self.owns(entry)).expect("live owner registered");
-        entry.stream_pending = pending;
-        let tool_calls = entry.tool_calls.clone();
-        let output = entry.stream.get_or_insert_with(|| Arc::new(LiveOutput::new(info, tool_calls, prepared_inlays)));
-        if entry.cancel.is_cancelled() { output.close(); }
+        entry.batch = batch;
+        let output = entry.stream.get_or_insert_with(|| Arc::new(LiveOutput::new(info)));
+        if entry.cancel.is_cancelled() { output.freeze(); }
         output.clone()
-    }
-    fn discard_stream(&self) {
-        if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
-            if let Some(stream) = entry.stream.take() { stream.close(); }
-        }
     }
     fn reason(&self) -> CancelReason {
         registry().entries.iter().find(|entry| self.owns(entry)).and_then(|entry| entry.reason)
@@ -484,7 +413,6 @@ impl Drop for Lifecycle {
                 if let Some(stream) = &entry.stream { stream.close(); }
                 if let LifecyclePhase::Preparing { hard, .. } = &entry.phase { hard.cancel_as(CancelOrigin::Owner); }
             }
-            self.hard_cancel.cancel_as(CancelOrigin::Owner);
             self.cancel.cancel_as(CancelOrigin::Owner);
         }
     }
@@ -499,48 +427,33 @@ pub(crate) fn signal(scope: &str, ticket: &Ticket, reason: CancelReason) -> Pres
 }
 
 pub(super) fn signal_with_output(scope: &str, ticket: &Ticket, reason: CancelReason) -> (Presence, Option<(Owner, StreamClosing)>) {
-    signal_from(registry().entry(scope, ticket), reason, SignalTarget::Any)
-}
-
-// An edit can arrive after a reply is accepted or the last eligible model is exhausted.
-// Decide under the same lock as acceptance so a late watcher also skips the durable Stop.
-pub(super) fn signal_before_reply(scope: &str, ticket: &Ticket) -> Option<(Presence, Option<(Owner, StreamClosing)>)> {
-    let mut registry = registry();
-    let entry = registry.entry(scope, ticket);
-    if entry.as_ref().is_some_and(|entry| !entry.watch_bans) { return None; }
-    Some(signal_from(entry, CancelReason::User, SignalTarget::Any))
+    signal_from(scope, ticket, reason, SignalTarget::Any)
 }
 
 // Signals only a lifecycle its driver still holds. A dropped one is left to its recovery, which a stop it never heard
 // does not decide.
 pub(crate) fn signal_live(scope: &str, ticket: &Ticket, reason: CancelReason) -> Presence {
-    signal_from(registry().entry(scope, ticket), reason, SignalTarget::Live).0
+    signal_from(scope, ticket, reason, SignalTarget::Live).0
 }
 
 // A delayed page release must never cancel a primary that has already taken ownership.
 pub(super) fn signal_preparing_page_loss(scope: &str, ticket: &Ticket) {
-    signal_from(registry().entry(scope, ticket), CancelReason::Authority, SignalTarget::Preparing);
-}
-
-impl Registry {
-    fn entry(&mut self, scope: &str, ticket: &Ticket) -> Option<&mut Entry> {
-        self.entries.iter_mut().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket)
-    }
+    signal_from(scope, ticket, CancelReason::Authority, SignalTarget::Preparing);
 }
 
 enum SignalTarget { Any, Live, Preparing }
 
-fn signal_from(entry: Option<&mut Entry>, reason: CancelReason, target: SignalTarget) -> (Presence, Option<(Owner, StreamClosing)>) {
-    let Some(entry) = entry else { return (Presence::Absent, None) };
+fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, target: SignalTarget) -> (Presence, Option<(Owner, StreamClosing)>) {
+    let mut registry = registry();
+    let Some(entry) = registry.entries.iter_mut().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket) else { return (Presence::Absent, None) };
     let live = entry.live.strong_count() != 0;
     if !matches!(target, SignalTarget::Any) && !live { return (Presence::Abandoned, None); }
     if matches!(target, SignalTarget::Preparing) && matches!(entry.phase, LifecyclePhase::Ready) { return (Presence::Absent, None); }
-    // Freeze publication and signal Stop before copying potentially large tool results.
-    if let Some(stream) = &entry.stream { stream.close(); }
+    let closing = entry.stream.as_ref().map(|stream| StreamClosing { output: stream.freeze() })
+        .or_else(|| entry.pending.as_ref().and_then(Pending::stream_closing).cloned())
+        .map(|stream| (entry.owner.clone(), stream));
     entry.reason.get_or_insert(reason);
     let origin = if reason == CancelReason::Lifecycle { CancelOrigin::Owner } else { CancelOrigin::Caller };
-    // A page tool can still be running after User won the durable cancellation decision.
-    if reason != CancelReason::User { entry.hard_cancel.cancel_as(origin); }
     match &mut entry.phase {
         LifecyclePhase::Preparing { hard, .. } if reason != CancelReason::User => {
             entry.requested_hard.get_or_insert(reason);
@@ -551,57 +464,35 @@ fn signal_from(entry: Option<&mut Entry>, reason: CancelReason, target: SignalTa
         LifecyclePhase::Ready if reason == CancelReason::User && entry.output_lua => {}
         LifecyclePhase::Ready => entry.cancel.cancel_as(origin),
     }
-    let closing = entry.stream.as_ref().map(|stream| stream.freeze())
-        .or_else(|| entry.pending.as_ref().and_then(Pending::stream_closing).cloned())
-        .map(|stream| (entry.owner.clone(), stream));
     (if live { Presence::Live } else { Presence::Abandoned }, closing)
 }
 
-// Delivery races every output offer against cancellation. Let a running output Lua handler
+// Delivery races every output offer against cancellation. Let a running buffered Lua handler
 // finish on a user Stop, including its open questions. A hard stop still wins immediately.
 pub(super) struct OutputLua<'a>(&'a Cancellation);
 
 impl<'a> OutputLua<'a> {
     pub(super) fn begin(cancel: &'a Cancellation) -> Self {
-        let active = Self(cancel);
-        active.set_deferred(true);
-        active
-    }
-
-    fn set_deferred(&self, deferred: bool) {
-        if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag())) {
-            entry.output_lua = deferred;
-            if !deferred && entry.reason == Some(CancelReason::User) { entry.cancel.cancel(); }
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &cancel.flag())) {
+            entry.output_lua = true;
         }
+        Self(cancel)
     }
 
-    // Apply a pending Stop before dispatch and keep the image interruptible until the page replies.
-    pub(super) fn image<T>(&self, run: impl FnOnce() -> T) -> Option<T> {
-        self.set_deferred(false);
-        let reply = (!self.0.is_cancelled()).then(run);
-        self.set_deferred(true);
-        reply.filter(|_| !self.0.is_cancelled())
-    }
-
-    // An outstanding question may finish on Stop, but its answer must not start another paid request.
-    pub(super) fn stop_requested(&self) -> bool {
-        registry().entries.iter().any(|entry| entry.reason.is_some() && Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag()))
-    }
-
-    pub(super) fn lost(&self) { output_authority_lost(self.0); }
-}
-
-pub(super) fn output_authority_lost(cancel: &Cancellation) {
-    if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &cancel.flag())) {
-        entry.reason.get_or_insert(CancelReason::Authority);
-        entry.hard_cancel.cancel();
-        entry.cancel.cancel();
+    pub(super) fn lost(&self) {
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag())) {
+            entry.reason.get_or_insert(CancelReason::Authority);
+            entry.cancel.cancel();
+        }
     }
 }
 
 impl Drop for OutputLua<'_> {
     fn drop(&mut self) {
-        self.set_deferred(false);
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag())) {
+            entry.output_lua = false;
+            if entry.reason == Some(CancelReason::User) { entry.cancel.cancel(); }
+        }
     }
 }
 
@@ -642,7 +533,6 @@ fn flush_preparing(store: &mut PersistentStore, scope: &str, ticket: &Ticket, id
                 entry.reason = current.cancel;
                 if current.hard_cancel {
                     if let LifecyclePhase::Preparing { hard, .. } = &entry.phase { hard.cancel_as(CancelOrigin::Caller); }
-                    entry.hard_cancel.cancel_as(CancelOrigin::Caller);
                     entry.cancel.cancel_as(CancelOrigin::Caller);
                 }
             }
@@ -656,7 +546,7 @@ pub(super) enum ReadyConfig {
     Compatible { provider: CompatibleProvider, messages: Vec<PromptMessage>, before_request: bool, base_label: Option<String>, first_system: bool },
 }
 
-pub(super) fn schema_failure(error: ir::stage::StageError) -> Failure {
+fn schema_failure(error: ir::stage::StageError) -> Failure {
     use ir::stage::StageError;
     let message = match error {
         StageError::Cancelled => return Failure::Cancelled,
@@ -679,42 +569,22 @@ pub(super) enum CompatibleProvider {
     Echo(Box<EchoConfig>),
     Cohere(Box<CohereConfig>),
     Plugin(Box<PluginConfig>),
-    BlockedPlugin(u32),
 }
 
 impl CompatibleProvider {
-    pub(super) fn take_bias_error(&self, prepared: &mut PreparedOllamaTurn) -> Option<Box<Diagnostic>> {
-        match self {
-            Self::OpenAiCompatible(config) if !config.is_responses() => prepared.deferred_chat_bias_error.take(),
-            Self::NovelAi(_) => prepared.deferred_novelai_bias_error.take(),
-            _ => None,
-        }
-    }
-
-    pub(super) fn uses_schema_variables(&self, schema: &RequestSchema, preview: bool) -> bool {
-        match self {
-            Self::OpenAiCompatible(config) => schema.uses_variables(config.sends_schema(), preview),
-            Self::Gemini(config) if !config.has_retry_request() => schema.uses_variables(true, preview),
-            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_anthropic_variables(),
-            _ => false,
-        }
-    }
-
     pub(super) fn apply_schema(&mut self, schema: Option<&mut RequestSchema>, preview: bool, budget: &Budget) -> Result<(), Failure> {
         let Some(schema) = schema else { return Ok(()) };
         let send_schema = match self {
             Self::OpenAiCompatible(config) => config.sends_schema(),
             Self::Gemini(config) if !config.has_retry_request() => true,
-            Self::Anthropic(config) if !preview && !config.is_streaming() => {
-                config.set_extract_json(schema.resolve_anthropic(budget).map_err(schema_failure)?);
-                return Ok(());
-            }
+            Self::Anthropic(config) if !preview && !config.is_streaming() => false,
             _ => return Ok(()),
         };
         let (schema, extract) = schema.resolve(send_schema, preview, budget).map_err(schema_failure)?;
         match self {
             Self::OpenAiCompatible(config) => config.set_schema(schema, extract),
             Self::Gemini(config) => config.set_schema(schema, extract),
+            Self::Anthropic(config) => { config.set_extract_json(extract); }
             _ => unreachable!(),
         }
         Ok(())
@@ -734,14 +604,13 @@ impl CompatibleProvider {
             Self::Gemini(config) if config.is_vertex() => BufferedAttempts::Vertex { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
             Self::Plugin(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
-            Self::BlockedPlugin(retries) => BufferedAttempts::OpenAi { remaining: *retries },
             Self::Cohere(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
         }
     }
 
-    pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, schema: Option<&mut RequestSchema>, limits: TransportLimits,
-        context: &TransportContext, sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
-        self.generate_with_tools(prompt, None, schema, limits, context, sink).await
+    pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
+        sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
+        self.generate_with_tools(prompt, None, None, limits, context, sink).await
     }
 
     async fn generate_with_tools(&mut self, prompt: Vec<PromptMessage>, tools: Option<&mut ToolSession>, schema: Option<&mut RequestSchema>,
@@ -758,17 +627,17 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => {
                 if config.is_streaming() {
-                    let (outcome, allow_retry) = Box::pin(openai_transport::generate_streamed_with_tools(prompt, config, tools, limits, context, sink)).await;
+                    let (outcome, allow_retry) = Box::pin(openai_transport::generate_streamed(prompt, config, limits, context, sink)).await;
                     (outcome, false, allow_retry)
                 } else {
                     (Box::pin(openai_transport::generate_with_tools(prompt, config, tools, limits, context, sink)).await, false, true)
                 }
             }
-            Self::Gemini(config) => Box::pin(gemini_transport::generate_with_tools(prompt, config, tools, limits, context, sink)).await,
+            Self::Gemini(config) => Box::pin(gemini_transport::generate(prompt, config, limits, context, sink)).await,
             Self::Anthropic(config) if config.is_streaming() =>
                 Box::pin(anthropic_transport::generate_streamed(prompt, config, limits, context, sink)).await,
             Self::Anthropic(config) => {
-                let (outcome, overloaded) = Box::pin(anthropic_transport::generate_with_tools(prompt, config, tools, limits, context, sink)).await;
+                let (outcome, overloaded) = Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await;
                 (outcome, overloaded, true)
             }
             Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
@@ -779,56 +648,12 @@ impl CompatibleProvider {
                 (Box::pin(legacy_instruct_transport::generate(prompt, config, limits, context, sink)).await, false, true),
             Self::Echo(config) => (Box::pin(echo_transport::generate(config, limits, context, sink)).await, false, false),
             Self::Plugin(_) => unreachable!("plugin providers dispatch through the host port"),
-            Self::BlockedPlugin(_) => {
-                // Unlike a plugin rejection, this failure names no model and can advance to another target.
-                let failure = super::provider_http::diagnostic("decode", Stage::Request, Some("plugin-blocked"), None,
-                    Some(super::aux_request::BLOCKED_PLUGIN_MESSAGE.encode_utf16().collect()));
-                (transport::Delivery::new(context, sink).settle(Err(failure)), false, true)
-            }
             Self::Cohere(config) => (Box::pin(cohere_transport::generate(prompt, config, limits, context, sink)).await, false, true),
         }
     }
 }
 
 impl ReadyConfig {
-    fn has_wire_retry(&self) -> bool {
-        matches!(self, Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } if config.has_retry_request())
-    }
-
-    // Lend the single listing to the active model for all retries and follow-ups.
-    fn offer_tools(&mut self, session: &mut ToolSession) {
-        let Self::Compatible { provider, .. } = self else { return };
-        match provider {
-            CompatibleProvider::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
-            CompatibleProvider::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
-            CompatibleProvider::Anthropic(config) if config.serves_tool_loop() => config.offer(std::mem::take(&mut session.offered)),
-            _ => {}
-        }
-    }
-
-    fn return_tools(&mut self, session: &mut ToolSession) {
-        let Self::Compatible { provider, .. } = self else { return };
-        session.offered = match provider {
-            CompatibleProvider::OpenAiCompatible(config) => config.take_offered(),
-            CompatibleProvider::Gemini(config) => config.take_offered(),
-            CompatibleProvider::Anthropic(config) if config.serves_tool_loop() => config.take_offered(),
-            _ => return,
-        };
-    }
-
-    fn is_batch(&self) -> bool {
-        matches!(self, Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } if config.is_batch())
-    }
-
-    // The caller also checks transport eligibility and that no tool or reply was accepted.
-    fn allows_fallback(&self, failure: &Failure) -> bool {
-        match self {
-            Self::Ollama(_) | Self::Compatible { provider: CompatibleProvider::Plugin(_), .. } => false,
-            Self::Compatible { provider: CompatibleProvider::Anthropic(_), .. } => anthropic_transport::retryable(failure),
-            Self::Compatible { .. } => openai_transport::retryable(failure),
-        }
-    }
-
     fn is_streaming(&self) -> bool {
         match self {
             Self::Ollama(config) => config.streaming,
@@ -836,27 +661,12 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
-            Self::Compatible { provider: CompatibleProvider::TextTemplate(config), .. } => config.is_streaming(),
+            Self::Compatible { provider: CompatibleProvider::TextTemplate(_), .. } => false,
             Self::Compatible { provider: CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_)
                 | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Echo(_), .. } =>
                 false,
-            Self::Compatible { provider: CompatibleProvider::Cohere(_) | CompatibleProvider::Plugin(_)
-                | CompatibleProvider::BlockedPlugin(_), .. } => false,
+            Self::Compatible { provider: CompatibleProvider::Cohere(_) | CompatibleProvider::Plugin(_), .. } => false,
         }
-    }
-
-    // Plugin providers choose between a single reply and a stream when they answer.
-    fn checks_bans(&self) -> bool {
-        if self.is_streaming() { return false; }
-        match self {
-            Self::Compatible { provider: CompatibleProvider::NovelList(_) | CompatibleProvider::BlockedPlugin(_), .. } => false,
-            Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => !config.multi_gen(),
-            _ => true,
-        }
-    }
-
-    fn active_bans(&self, prepared: &PreparedOllamaTurn) -> Arc<BannedScripts> {
-        if prepared.banned.is_empty() || self.checks_bans() { prepared.banned.clone() } else { Default::default() }
     }
 
     fn label(&self) -> String {
@@ -878,117 +688,8 @@ impl ReadyConfig {
                 CompatibleProvider::Echo(config) => config.model_label(),
                 CompatibleProvider::Cohere(config) => config.model_label(),
                 CompatibleProvider::Plugin(config) => config.model_label(),
-                CompatibleProvider::BlockedPlugin(_) => String::new(),
             },
         }
-    }
-}
-
-pub(super) struct FallbackTarget {
-    pub(super) config: ReadyConfig,
-    pub(super) format: Option<risunest_providers::common::reformat::MessageFormat>,
-}
-
-pub(super) struct Fallbacks {
-    remaining: std::collections::VecDeque<FallbackTarget>,
-    prompt: FallbackPrompt,
-    after_request: bool,
-    when_blank: bool,
-    base_label: String,
-}
-
-impl Fallbacks {
-    pub(super) fn new(remaining: std::collections::VecDeque<FallbackTarget>, base_label: String, prepared: &mut PreparedOllamaTurn,
-        snapshot: &super::inputs::PreparationSnapshot) -> Self {
-        let prompt = if remaining.is_empty() { FallbackPrompt::default() } else { FallbackPrompt::new(prepared, snapshot) };
-        let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(false));
-        let when_blank = !super::inputs::fallback_models(&snapshot.preset, &snapshot.root).is_empty()
-            && super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root);
-        Self { remaining, prompt, after_request, when_blank, base_label }
-    }
-
-    fn next(&self) -> Option<&ReadyConfig> { self.remaining.front().map(|target| &target.config) }
-    fn has_next(&self) -> bool { !self.remaining.is_empty() }
-    fn checks_bans(&self) -> bool { self.remaining.iter().any(|target| target.config.checks_bans()) }
-
-    fn needs_host(&self) -> bool {
-        self.remaining.iter().any(|target| self.prompt.before_request || (self.after_request && !target.config.is_streaming())
-            || matches!(target.config, ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. }))
-    }
-
-    fn advance(&mut self, prepared: &mut PreparedOllamaTurn, config: &mut ReadyConfig, after_request: &mut bool,
-        context: &TransportContext) -> Result<(), Failure> {
-        let next = self.remaining.pop_front().expect("next send target");
-        *after_request = self.after_request && !next.config.is_streaming();
-        self.prompt.advance_target(prepared, config, &context.budget, next, !self.remaining.is_empty())
-    }
-}
-
-#[derive(Default)]
-pub(super) struct FallbackPrompt {
-    original: Vec<PromptMessage>,
-    before_request: bool,
-}
-
-impl FallbackPrompt {
-    pub(super) fn new(prepared: &mut PreparedOllamaTurn, snapshot: &super::inputs::PreparationSnapshot) -> Self {
-        let original = prepared.before_request.take().or_else(|| prepared.buffered_messages.take()).expect("original send prompt");
-        let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
-        Self { original, before_request }
-    }
-
-    // Only the active request owns a mutable copy. The last target can consume the original.
-    pub(super) fn bind(&mut self, prepared: &mut PreparedOllamaTurn, config: &mut ReadyConfig, budget: &Budget,
-        has_next: bool) -> Result<(), Failure> {
-        let request_error = |error| transport::at(Stage::Request, error);
-        let prompt = if has_next { copy_attempt_messages(&self.original, budget).map_err(request_error)? }
-            else { std::mem::take(&mut self.original) };
-        match config {
-            ReadyConfig::Ollama(_) if self.before_request || prepared.request_triggers => prepared.before_request = Some(prompt),
-            ReadyConfig::Ollama(_) => prepared.buffered_messages = Some(prompt),
-            ReadyConfig::Compatible { provider, messages, .. } => {
-                *messages = prompt;
-                match provider {
-                    CompatibleProvider::TextTemplate(config) => {
-                        let stops = if has_next {
-                            prepared.stop_strings.as_ref().map(|list| list.iter().map(|entry| entry.copy(budget))
-                                .collect::<Result<Vec<_>, _>>()).transpose().map_err(request_error)?
-                        } else { prepared.stop_strings.take() };
-                        config.set_stop_strings(stops);
-                    }
-                    CompatibleProvider::OpenAiCompatible(config) if !config.is_responses() => {
-                        config.set_chat_bias(std::mem::take(&mut prepared.chat_bias));
-                    }
-                    CompatibleProvider::NovelList(config) => config.set_bias(std::mem::take(&mut prepared.bias)),
-                    CompatibleProvider::NovelAi(config) => {
-                        config.set_bias(std::mem::take(&mut prepared.bias), std::mem::take(&mut prepared.bias_tokens));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn advance_target(&mut self, prepared: &mut PreparedOllamaTurn, config: &mut ReadyConfig, budget: &Budget,
-        next: FallbackTarget, has_next: bool) -> Result<(), Failure> {
-        // Return the charged prompt biases to the turn before replacing the active target.
-        match config {
-            ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } if !config.is_responses() => {
-                prepared.chat_bias = config.take_chat_bias();
-            }
-            ReadyConfig::Compatible { provider: CompatibleProvider::NovelList(config), .. } => prepared.bias = config.take_bias(),
-            ReadyConfig::Compatible { provider: CompatibleProvider::NovelAi(config), .. } => {
-                (prepared.bias, prepared.bias_tokens) = config.take_bias();
-            }
-            _ => {}
-        }
-        *config = next.config;
-        prepared.messages.clear();
-        prepared.before_request = None;
-        prepared.buffered_messages = None;
-        prepared.ollama_format = next.format;
-        self.bind(prepared, config, budget, has_next)
     }
 }
 
@@ -998,10 +699,10 @@ pub(crate) struct ReadyOllama {
     lifecycle: Lifecycle,
     prepared: PreparedOllamaTurn,
     config: ReadyConfig,
-    fallbacks: Fallbacks,
     status: Status,
     response: owner_response::Response,
     after_request: bool,
+    preparation_only_bans: bool,
     preparation_retention: Option<super::preparation_owner::PreparationRetention>,
     host_port: Option<Arc<HostPort>>,
     edit_output: bool,
@@ -1027,32 +728,29 @@ impl ReadyOllama {
         self.response.set_output_notices(host.output_listener_notice.clone(), host.output_trigger_notice.clone());
         if let Some(notice) = &host.regex_notice { self.response.set_regex_notice(notice.clone()); }
         self.response.set_speech(host.speech.clone());
-        self.response.lua_request = host.lua_request.clone();
         self.response.user_agent = host.user_agent.clone();
+        self.apply_ban_updates(host.ban_updates.as_ref().map(|(updates, _)| updates));
     }
 
     pub(super) fn apply_ban_updates(&mut self, updates: Option<&super::aux_request::BanUpdates>) {
-        if let Some(banned) = updates.and_then(|updates| updates.borrow().clone()) {
+        if self.preparation_only_bans {
+            if !self.prepared.banned.is_empty() { self.prepared.banned = Default::default(); }
+        } else if let Some(banned) = updates.and_then(|updates| updates.borrow().clone()) {
             self.prepared.banned = banned;
         }
     }
 
-    pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, (config, fallbacks): (ReadyConfig, Fallbacks), status: Status,
-        mut snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
+    pub(super) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, config: ReadyConfig, status: Status,
+        snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
         let streaming = config.is_streaming();
-        if !config.checks_bans() && !fallbacks.checks_bans() { lifecycle.stop_watching_bans(); }
+        let preparation_only_bans = streaming || matches!(&config, ReadyConfig::Compatible { provider: CompatibleProvider::NovelList(_), .. })
+            || super::profile::multi_gen(&snapshot);
         let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
         let body_intercepters = snapshot.host.as_ref().is_some_and(|host| host.has_body_intercepters());
-        // Pin the image request to the name this send expects after its own preparation writes.
-        if super::emotion::image_enabled(&snapshot.history.character) {
-            if let Some(name) = variables.character_name_write() {
-                snapshot.history.character["name"] = serde_json::Value::String(name.to_owned());
-            }
-        }
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
         let edit_output = response.has_edit_output();
-        Self { variables, owner, lifecycle, prepared, config, fallbacks, status, response, after_request, preparation_retention: None, host_port: None,
-            edit_output, body_intercepters, tools: None }
+        Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None,
+            edit_output, body_intercepters, preparation_only_bans, tools: None }
     }
     /// Lists the send's tools through `registry` once its request is claimed.
     pub(super) fn attach_tools(&mut self, registry: McpOwner) {
@@ -1070,8 +768,7 @@ impl ReadyOllama {
     #[cfg(test)]
     pub(super) fn set_prepared_variables(&mut self, variables: super::preparation_effects::PreparedVariablePlan) { self.variables = variables; }
     pub(super) fn attach_host_port(&mut self, port: impl FnOnce() -> Option<Arc<HostPort>>) {
-        if self.prepared.tools.has_page() || self.response.answers_page_calls() || self.after_request || self.response.has_before_request()
-            || self.fallbacks.needs_host()
+        if self.response.answers_page_calls() || self.after_request || self.prepared.before_request.is_some()
             || matches!(self.config, ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. })
             || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) || self.edit_output || self.body_intercepters {
             self.host_port = port();
@@ -1226,21 +923,6 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
-    pub(super) fn set_fallback_test_origin(&mut self, origin: &str) {
-        for target in std::iter::once(&mut self.config).chain(self.fallbacks.remaining.iter_mut().map(|t| &mut t.config)) {
-            match target {
-                ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } =>
-                    config.set_direct_test_url(format!("{origin}/v1/chat/completions")),
-                ReadyConfig::Compatible { provider: CompatibleProvider::Cohere(config), .. } => config.set_test_origin(origin),
-                ReadyConfig::Compatible { provider: CompatibleProvider::NovelAi(config), .. } => config.set_test_origin(origin),
-                ReadyConfig::Compatible { provider: CompatibleProvider::NovelList(config), .. } => config.set_test_origin(origin),
-                ReadyConfig::Compatible { provider: CompatibleProvider::Echo(_), .. } => {}
-                _ => panic!("unexpected fallback test provider"),
-            }
-        }
-    }
-
-    #[cfg(test)]
     pub(super) fn set_cohere_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Cohere(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Cohere");
@@ -1273,8 +955,7 @@ impl ReadyOllama {
 
     #[cfg(test)]
     pub(super) fn set_buffered_config(&mut self, provider: CompatibleProvider, messages: Vec<PromptMessage>) {
-        self.prepared.before_request = None;
-        let before_request = self.response.has_before_request();
+        let before_request = self.prepared.before_request.take().is_some();
         self.config = ReadyConfig::Compatible { provider, messages, before_request, base_label: None, first_system: false };
     }
 }
@@ -1287,41 +968,6 @@ pub(crate) struct Diagnostic {
     pub(crate) prefix: Option<&'static str>,
 }
 
-// Live only. A failed request can append an error row, but never carries the prompt or tool records to the page.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ErrorInfo {
-    pub(crate) generation_id: String,
-    pub(crate) model: String,
-    pub(crate) input_tokens: serde_json::Number,
-    pub(crate) output_tokens: serde_json::Number,
-    pub(crate) max_context: serde_json::Number,
-    pub(crate) stage1: u64,
-    pub(crate) returned_failure: bool,
-}
-
-impl ErrorInfo {
-    fn new(info: &OutputInfo, model: String, generation_id: String) -> Self {
-        Self { generation_id, model, input_tokens: info.input_tokens.clone(), output_tokens: info.output_tokens.clone(),
-            max_context: info.max_context.clone(), stage1: 0, returned_failure: false }
-    }
-
-    fn terminal(&mut self, config: &ReadyConfig, sink: &CheckpointSink, outcome: &transport::Outcome, allow_retry: bool) {
-        let Settlement::Failed(failure) = &outcome.settlement else { return; };
-        if sink.accepted { return; }
-        // Plugin rejections name their provider. A noRetry response names an explicit attempt. Exhaustion
-        // without a response model keeps the original generation label.
-        let named = match config {
-            ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. } => plugin_transport::retryable(failure),
-            ReadyConfig::Compatible { provider: CompatibleProvider::TextTemplate(template), .. } if !allow_retry =>
-                config.allows_fallback(failure) && !(template.is_horde() && matches!(failure, Failure::Provider { category: "network", .. })),
-            _ => false,
-        };
-        self.returned_failure = named || (allow_retry && config.allows_fallback(failure));
-        if named { self.model.clone_from(&sink.info.model); }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct OwnerExecution {
     // An error leaves the recovery obligation in the lifecycle registry for `resolve_owner`.
@@ -1329,12 +975,8 @@ pub(crate) struct OwnerExecution {
     pub(crate) dispatch_id: Option<String>,
     pub(crate) output: Option<OutputReceipt>,
     pub(crate) diagnostic: Option<Diagnostic>,
-    pub(crate) error_info: Option<ErrorInfo>,
-    // Buffered commits and accepted stream passes update the WebView's `CharEmotion`; never journaled.
+    // The `@@emo` names of the committed reply, for the WebView's `CharEmotion`; never journaled.
     pub(crate) emotions: Vec<String>,
-    pub(crate) stream_emotions: Option<StreamEmotions>,
-    pub(crate) unresolved_stream_emotions: Option<StreamEmotions>,
-    pub(super) emotion_view: Option<Box<super::emotion::Pending>>,
     // The `alertError` texts of the tool rounds, for the WebView to show; never journaled.
     pub(crate) tool_alerts: Vec<String>,
 }
@@ -1427,7 +1069,7 @@ enum OfferState {
 fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
     effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String]) -> StoreResult<Offered> {
     let (resolution, closed) = if streaming {
-        let Some(resolution) = store.generation_offer_stream_output(owner, checkpoint, output_hash, effects, info, rows, inlays)? else {
+        let Some(resolution) = store.generation_offer_stream_output(owner, checkpoint, output_hash, effects, info)? else {
             return Ok(Offered::Uncommitted { closed: true });
         };
         (resolution, false)
@@ -1445,142 +1087,66 @@ fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkp
 
 // The first choice must be durable before the next host call. Resolve a lost acknowledgement by
 // its exact receipt without replaying the write. Neither outcome decides terminal delivery.
-fn offer_first_choice(access: &dyn OwnerStore, owner: &Owner, cancel: &Cancellation, text: &str, effects: &PreparedVariablePlan,
-    info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String]) -> Result<OutputReceipt, Refusal> {
+fn offer_first_choice(access: &dyn OwnerStore, owner: &Owner, info: &OutputInfo, role: ir::chat::MessageRole, text: &str)
+    -> Result<OutputReceipt, Refusal> {
     let checkpoint = Checkpoint { sequence: 1, text: text.to_owned() };
+    let rows = CheckpointRows::FirstChoice { role };
     let hash = rows.hash(text);
-    let offered = run_segment(access, |store| {
-        if cancel.is_cancelled() { return Ok(Offered::Uncommitted { closed: true }); }
-        offer_segment(store, owner, &checkpoint, &hash, effects, info, streaming, rows, inlays)
-    });
+    let offered = run_segment(access, |store| offer_segment(store, owner, &checkpoint, &hash,
+        &PreparedVariablePlan::default(), info, false, rows, &[]));
     match offered {
         Ok(Offered::Committed(receipt)) => Ok(receipt),
         Ok(Offered::Uncommitted { closed: true }) => Err(Refusal::Cancelled),
         Ok(Offered::Uncommitted { closed: false }) => Err(Refusal::Failed(descriptor("consumer", None, Some("offer")))),
-        Ok(Offered::Unresolved) | Err(_) => match run_segment(access, |store| {
-            if streaming { store.generation_resolve_stream_output(owner, checkpoint.sequence, &hash, true) }
-            else { store.generation_resolve_output(owner, checkpoint.sequence, &hash).map(Some) }
-        }) {
-            Ok(Some(OutputResolution::Committed(receipt))) => Ok(receipt),
-            Ok(None) => Err(Refusal::Cancelled),
+        Ok(Offered::Unresolved) | Err(_) => match run_segment(access, |store| store.generation_resolve_output(owner, checkpoint.sequence, &hash)) {
+            Ok(OutputResolution::Committed(receipt)) => Ok(receipt),
             _ => Err(Refusal::Failed(descriptor("consumer", Some("delivery-unknown"), Some("offer")))),
         },
     }
 }
 
-// The response worker is the only writer. A dropped offer still needs its latest durable choice.
-type FirstChoice = Mutex<Option<OutputReceipt>>;
-
-fn first_receipt(first: &FirstChoice) -> Option<OutputReceipt> {
-    first.lock().unwrap_or_else(PoisonError::into_inner).clone()
-}
-
-// A refresh can commit effects or variants without changing the text or the sequence.
-// The previous receipt cannot prove this write, even after a lost acknowledgement.
-fn record_first(first: &FirstChoice, receipt: OutputReceipt) -> Result<(), Refusal> {
-    let mut saved = first.lock().unwrap_or_else(PoisonError::into_inner);
-    if receipt.source_sequence != 1 || saved.as_ref().is_some_and(|prior| prior.request_id == receipt.request_id) {
-        return Err(Refusal::Failed(descriptor("store", Some("output-evidence-unavailable"), Some("output"))));
-    }
-    *saved = Some(receipt);
-    Ok(())
-}
-
-fn commit_listener(access: &dyn OwnerStore, owner: &Owner, cancel: &Cancellation, first: &FirstChoice,
-    effects: &PreparedVariablePlan, text: Option<&str>, records: &[(String, serde_json::Value)], inlays: &[String]) -> Result<(), Refusal> {
-    let previous = first_receipt(first);
-    let evidence = || Refusal::Failed(descriptor("store", Some("output-evidence-unavailable"), Some("output")));
-    if previous.is_some() != text.is_some() { return Err(evidence()); }
-    let choice = previous.as_ref().zip(text);
-    let result = run_segment(access, |store| {
-        if cancel.is_cancelled() { return Ok(ListenerCommit::Closed); }
-        store.generation_commit_listener(owner, effects, choice, records, inlays)
-    });
-    match (result, choice) {
-        (Ok(ListenerCommit::Closed), _) => Err(Refusal::Cancelled),
-        (Ok(ListenerCommit::Applied(None)), None) => Ok(()),
-        (Ok(ListenerCommit::Applied(Some(receipt))), Some((_, text)))
-            if receipt.output_hash == risunest_sync_wire::hash(text.as_bytes()) => record_first(first, receipt),
-        (Ok(_), _) => Err(evidence()),
-        (Err(_), _) => {
-            // A variable-only refresh can advance the receipt without changing the text.
-            // Recover it for terminal reporting only. Never replay the batch or run another hook.
-            if let Some((_, text)) = choice {
-                let hash = risunest_sync_wire::hash(text.as_bytes());
-                if let Ok(OutputResolution::Committed(receipt)) = run_segment(access, |store| store.generation_resolve_output(owner, 1, &hash)) {
-                    let _ = record_first(first, receipt);
-                }
-            }
-            Err(Refusal::Failed(descriptor("store", Some("listener-commit"), Some("output"))))
-        }
-    }
-}
-
-enum RejectedReply { Banned, Blank }
-
 // The store segment handle lives here, not in the offer future, so a dropped offer is still joined.
 struct CheckpointSink {
     access: Arc<dyn OwnerStore>,
     owner: Owner,
-    lifecycle_id: String,
     budget: Budget,
     cancel: Cancellation,
     response: Option<Arc<owner_response::Response>>,
-    igp: Option<(Arc<owner_response::Response>, Vec<String>)>,
+    igp: Option<Arc<owner_response::Response>>,
     stream: Option<StreamingOutput>,
-    continued_message_id: Option<String>,
     max_output_bytes: usize,
     state: OfferState,
     // The first choice can survive cancellation of the response worker. It cannot complete the send.
-    first_choice: Arc<FirstChoice>,
+    first_choice: Option<Arc<OnceLock<OutputReceipt>>>,
     live: Arc<()>,
     worker_done: Option<tokio::sync::oneshot::Receiver<()>>,
-    pending_count: Option<Box<super::output_count::OutputCount>>,
     follow_up: Option<FollowUp>,
     resend_chat: bool,
     refusal: Option<Diagnostic>,
     after_request: bool,
     banned: Arc<BannedScripts>,
-    rejected: Option<RejectedReply>,
-    fallback_blank: bool,
-    base_label: Option<String>,
-    accepted: bool,
+    retry_banned: bool,
     host_port: Option<Arc<HostPort>>,
     transport: TransportLimits,
     // The row's generation metadata; stage 3 runs from the dispatch claim to each offer.
     info: OutputInfo,
     dispatched: Instant,
     emotions: Vec<String>,
-    emotion_view: Option<Box<super::emotion::Pending>>,
     // The plugin message of a committed fallback row's failure.
     failure_message: Option<Vec<u16>>,
-    // Tool records travel with the first durable listener edits or the output row.
+    // The send's tool-call records, which the output row writes.
     tool_calls: Option<Arc<ToolCallRecords>>,
     images: Option<Arc<super::gemini_images::Writer>>,
-    prepared_inlays: Option<Arc<[String]>>,
 }
 
 struct StreamingOutput {
+    lifecycle_id: String,
     latest: Arc<LiveOutput>,
     preview: Option<StreamPreview>,
-    preview_graph: Weak<PreparedVariablePlan>,
-    terminal_repeat: bool,
-    lua_edit_output: bool,
     // When the next snapshot is processed while a display read waits for it.
     ready_at: tokio::time::Instant,
     // When it is processed without one. A send with `editoutput` handlers processes partial text only on demand.
     idle_at: Option<tokio::time::Instant>,
-}
-
-impl StreamingOutput {
-    // Each published write has its own plan. Reapplying it on every delta would undo later plugin edits.
-    fn graph_update(&mut self, records: Option<&ToolCallRecords>) -> Option<Arc<PreparedVariablePlan>> {
-        let graph = records?.graph()?;
-        let current = Arc::downgrade(&graph);
-        if self.preview.is_some() && self.preview_graph.ptr_eq(&current) { return None; }
-        self.preview_graph = current;
-        Some(graph)
-    }
 }
 
 async fn checkpoint_stream(access: Arc<dyn OwnerStore>, owner: Owner, lifecycle_id: String,
@@ -1596,8 +1162,8 @@ async fn checkpoint_stream(access: Arc<dyn OwnerStore>, owner: Owner, lifecycle_
         let (owner, lifecycle_id, latest) = (owner.clone(), lifecycle_id.clone(), latest.clone());
         let result = joined(segment(&access, move |store| {
             // Coalesce through store admission, which may lag behind the checkpoint deadline.
-            let Some((sequence, output, variables)) = latest.checkpoint_snapshot() else { return Ok(None); };
-            store.generation_save_stream_partial(&owner, &lifecycle_id, sequence, &output, variables.as_deref())?;
+            let Some((sequence, output)) = latest.checkpoint_snapshot() else { return Ok(None); };
+            store.generation_save_stream_partial(&owner, &lifecycle_id, sequence, &output)?;
             Ok(Some(sequence))
         })).await;
         due = Some(tokio::time::Instant::now() + interval);
@@ -1610,21 +1176,11 @@ async fn checkpoint_stream(access: Arc<dyn OwnerStore>, owner: Owner, lifecycle_
     }
 }
 
-pub(super) fn delivered_text(scope: &str, ticket: &Ticket, stream: &Arc<LiveOutput>, sequence: u64) -> Option<Arc<str>> {
-    let registry = registry();
-    let entry = registry.entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket)?;
-    if !Arc::ptr_eq(entry.stream.as_ref()?, stream) { return None; }
-    let text = stream.delivered(sequence)?;
-    // A user Stop keeps the final frame visible, but can remain the first reason after authority is lost.
-    if entry.live.strong_count() == 0 || entry.hard_cancel.is_cancelled() || entry.reason.is_some_and(|reason| reason != CancelReason::User) { return None; }
-    Some(text)
-}
-
 pub(super) fn stream_output(scope: &str, ticket: &Ticket) -> Option<Arc<LiveOutput>> {
     let registry = registry();
     let entry = registry.entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket)?;
-    // Keep rejected targets off the page. An accepted batch also needs its initial row and timestamp.
-    if entry.stream_pending { None } else { entry.stream.clone() }
+    // A rejected create has no stream. Expose a batch only after its initial row and timestamp are ready.
+    entry.stream.clone().filter(|stream| !entry.batch || stream.newest().is_some())
 }
 
 fn response_context(result: StoreResult<Option<(super::inputs::PreparationSnapshot, u64)>>)
@@ -1638,76 +1194,17 @@ fn response_context(result: StoreResult<Option<(super::inputs::PreparationSnapsh
 }
 
 impl CheckpointSink {
-    fn accept_reply(&self, publish_stream: bool) {
-        let mut registry = registry();
-        let Some(entry) = registry.entries.iter_mut().find(|entry| entry.lifecycle_id == self.lifecycle_id
-            && entry.owner.ticket == self.owner.ticket) else { return };
-        entry.watch_bans = false;
-        if publish_stream && entry.stream_pending && self.stream.as_ref().is_some_and(|stream|
-            entry.stream.as_ref().is_some_and(|output| Arc::ptr_eq(output, &stream.latest))) {
-            entry.stream_pending = false;
-            drop(registry);
-            super::commands::changed();
-        }
-    }
-
-    fn offered(&self, outcome: &transport::Outcome) -> bool {
-        self.accepted || self.response.is_none() || self.refusal.is_some() || !matches!(self.state, OfferState::Idle)
-            || outcome.last_accepted.is_some() || outcome.in_flight.is_some()
-            || matches!(outcome.settlement, Settlement::Failed(Failure::DeliveryUnknown))
-    }
-
-    fn reject_reply(&mut self, value: &ir::Value, replacement: &AfterRequest) -> Result<Option<RejectedReply>, Refusal> {
-        let coerced;
-        // The ban regexp coerces non-string values. Only a successful text reply can be blank.
-        let (text, valid) = match replacement {
-            AfterRequest::Replace(text) => (text, true),
-            AfterRequest::Fallback(text) => (text, false),
-            AfterRequest::Unchanged => match value {
-                ir::Value::Text(text) => (text, true),
-                _ if self.banned.is_empty() => return Ok(None),
-                _ => {
-                    coerced = value.to_text(&self.budget).map_err(|error| owner_response::stage_error(error.into()))?;
-                    (&coerced, false)
-                }
-            },
-        };
-        if self.banned.matches(text, &self.budget).map_err(owner_response::stage_error)? {
-            // A published image remains in the Gallery even when this reply is rejected.
-            if self.published_image() {
-                return Err(Refusal::Failed(descriptor("inlay", Some("banned-after-image"), Some("offer"))));
-            }
-            return Ok(Some(RejectedReply::Banned));
-        }
-        if valid && (self.fallback_blank || self.base_label.is_some()) {
-            self.budget.work(text.len_units()).map_err(|error| owner_response::stage_error(error.into()))?;
-            if text.units().all(ir::text::is_whitespace) {
-                if self.fallback_blank {
-                    if !self.published_image() && !self.tool_calls.as_ref().is_some_and(|calls| calls.tools_ran()) {
-                        return Ok(Some(RejectedReply::Blank));
-                    }
-                } else if let Some(label) = self.base_label.take() {
-                    // A trailing blank returns the original response without the explicit target's label.
-                    self.info.model = label;
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    fn published_image(&self) -> bool {
-        self.images.as_ref().is_some_and(|writer| !writer.ids.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
-    }
-
     // The regex and CBS passes can recurse independently of the async transport stack.
     async fn response_worker<T: Send + 'static>(&mut self, work: impl FnOnce() -> Result<T, Refusal> + Send + 'static)
         -> Result<T, Refusal> {
         let fault = || Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output")));
         let (sender, result) = tokio::sync::oneshot::channel();
-        // Even a single buffered reply can checkpoint Lua edits before another listener.
-        let (done, wait) = tokio::sync::oneshot::channel::<()>();
-        self.worker_done = Some(wait);
-        let worker_guard = (self.live.clone(), done);
+        let worker_guard = (self.stream.is_some() || self.first_choice.is_some()).then(|| {
+            let (done, wait) = tokio::sync::oneshot::channel::<()>();
+            self.worker_done = Some(wait);
+            // A dropped driver keeps its slot until the worker can no longer publish or checkpoint.
+            (self.live.clone(), done)
+        });
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new().name("risunest-response".into()).stack_size(8 * 1024 * 1024)
             .spawn(move || {
@@ -1732,47 +1229,34 @@ impl CheckpointSink {
     async fn observe(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> {
         let start = tokio::time::Instant::now();
         let stream = self.stream.as_mut().expect("stream pacing requires live output");
-        let mut graph = stream.graph_update(self.tool_calls.as_deref());
         let preview = stream.preview.take();
-        let lua_edit_output = stream.lua_edit_output;
-        let previous = if lua_edit_output || self.response.as_ref().is_some_and(|response| response.has_edit_output()) {
-            stream.latest.newest()
-        } else { None };
         let (cancel, limits, maximum) = (self.cancel.clone(), *self.budget.limits(), self.max_output_bytes);
         let setup = preview.is_none().then(|| {
             let response = self.response.as_ref().expect("stream owner retains its response context").clone();
-            (response, self.access.clone(), self.owner.clone(), self.host_port.clone(), self.tool_calls.clone())
+            (response, self.access.clone(), self.owner.clone(), self.host_port.clone())
         });
-        let processed = self.response_worker(move || {
-            let preview = match setup {
-                Some((response, access, owner, port, records)) => {
-                    let (mut current, time) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
-                    if let Some((graph, records)) = graph.take().zip(records) {
-                        if !records.retired_graph(&graph) { tools::GraphMem::overlay(&graph, &mut current); }
-                    }
-                    response.preview(current, time, limits, &cancel, port, lua_edit_output)?
+        let (mut preview, text) = self.response_worker(move || {
+            let mut preview = match setup {
+                Some((response, access, owner, port)) => {
+                    let (current, _) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
+                    response.preview(current, limits, &cancel, port)?
                 }
-                None => preview,
+                None => preview.expect("initialized preview"),
             };
-            let Some(mut preview) = preview else { return Ok(None); };
-            let result = preview.process(&snapshot.value, maximum, previous.as_deref(), graph.as_deref());
-            Ok(Some((preview, result)))
+            let text = preview.process(&snapshot.value, maximum);
+            Ok((preview, text))
         }).await?;
-        let pass = match processed {
-            Some((preview, Ok((text, names)))) => Some((preview, text, names)),
-            Some((mut preview, Err(error))) => {
+        let text = match text {
+            Ok(text) => text,
+            Err(error) => {
                 self.failure_message = preview.take_message();
                 return Err(error);
             }
-            None => None,
         };
         if self.cancel.is_cancelled() { return Err(Refusal::Cancelled); }
         let stream = self.stream.as_mut().expect("stream remained live during its preview");
-        if let Some((preview, text, names)) = pass {
-            let inlays = self.host_port.as_deref().map(HostPort::take_prepared_inlays).unwrap_or_default();
-            if !stream.latest.publish_pass(text, names, &inlays) { return Err(Refusal::Cancelled); }
-            stream.preview = Some(preview);
-        }
+        if !stream.latest.publish(text) { return Err(Refusal::Cancelled); }
+        stream.preview = Some(preview);
         let cost = start.elapsed().saturating_mul(2);
         stream.ready_at = start + STREAM_DISPLAY_INTERVAL.max(cost);
         stream.idle_at = stream.idle_at.map(|_| start + STREAM_IDLE_INTERVAL.max(cost));
@@ -1801,34 +1285,17 @@ impl CheckpointSink {
         }
     }
 
-    // Stop can drop a transport offer. Count the reply only after the store has proved its commit.
-    async fn run_output_count(&mut self) {
-        let OfferState::Committed { failure, .. } = &mut self.state else { return };
-        if failure.is_some() { return; }
-        let Some(count) = self.pending_count.take() else { return };
-        let result = tokio::select! { biased;
-            _ = self.cancel.cancelled() => return,
-            result = super::output_count::send(*count, self.transport, &self.cancel) => result,
-        };
-        if self.cancel.is_cancelled() { return; }
-        match result {
-            Ok(follow_up) => self.follow_up = follow_up,
-            Err(error) => *failure = Some(error),
-        }
-    }
-
     // Run outside the transport offer: the primary must have its durable receipt and no pending retry.
     async fn run_igp(&mut self) -> Result<(), Refusal> {
         if self.follow_up.is_some() || self.cancel.is_cancelled() { return Ok(()); }
-        let Some((response, inlays)) = self.igp.take() else { return Ok(()) };
+        let Some(response) = self.igp.take() else { return Ok(()) };
         let OfferState::Committed { receipt, output_hash, failure: None, .. } = &self.state else { return Ok(()) };
         let receipt = receipt.clone();
         let sequence = receipt.source_sequence.checked_add(1)
             .ok_or_else(|| Refusal::Failed(descriptor("limit", Some("checkpoint-sequence"), Some("igp"))))?;
         // The initiating page speaks and runs chatOutput before IGP, outside any storage segment.
         if let Some(port) = self.host_port.as_ref().filter(|_| response.answers_page_calls()) {
-            let continued = self.stream.as_ref().and(self.continued_message_id.as_deref());
-            let call = response.igp_primary_call(continued, output_hash, &self.budget)?;
+            let call = response.igp_primary_call(output_hash, &self.budget)?;
             match port.call(call, &self.cancel, &self.budget).await {
                 HostAnswer::Unchanged => {}
                 HostAnswer::Cancelled => return Ok(()),
@@ -1865,7 +1332,7 @@ impl CheckpointSink {
         let handle = segment(&self.access, move |store| {
             if cancel.is_cancelled() { return Ok(Offered::Uncommitted { closed: true }); }
             // Update the same message, retaining its metadata, without repeating output effects or tool records.
-            let written = store.generation_append_igp(&owner, &checkpoint, &inlays);
+            let written = store.generation_append_igp(&owner, &checkpoint);
             let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
             Ok(match store.generation_resolve_output(&owner, checkpoint.sequence, &hash)? {
                 OutputResolution::Committed(receipt) => Offered::Committed(receipt),
@@ -1909,25 +1376,16 @@ async fn joined_ref<T>(handle: &mut JoinHandle<StoreResult<T>>) -> StoreResult<T
 
 #[async_trait]
 impl OutputSink for CheckpointSink {
-    fn stream_opened(&mut self) {
-        self.accepted = true;
-        self.accept_reply(true);
-    }
-
     async fn batch_created(&mut self) -> Result<(), ConsumerStop> {
-        self.accepted = true;
-        self.accept_reply(false);
         let stream = self.stream.as_ref().ok_or(ConsumerStop::Failed)?;
-        // Continue already has a row. A Stop before the batch result must leave it untouched.
-        if self.continued_message_id.is_some() { return Ok(()); }
-        let (latest, id) = (stream.latest.clone(), self.lifecycle_id.clone());
+        let (latest, id) = (stream.latest.clone(), stream.lifecycle_id.clone());
         let (owner, info) = (self.owner.clone(), self.info.clone());
         // The empty row exists before the first poll. Do not run output scripts until the stream supplies a snapshot.
         match joined(segment(&self.access, move |store| {
             let saved = store.generation_begin_batch_stream(&owner, &id, &info)?;
             Ok(saved && latest.publish(String::new()))
         })).await {
-            Ok(true) => { self.stream_opened(); Ok(()) }
+            Ok(true) => Ok(()),
             Ok(false) => Err(ConsumerStop::Cancelled),
             Err(_) => Err(ConsumerStop::Failed),
         }
@@ -1948,7 +1406,6 @@ impl OutputSink for CheckpointSink {
 
     async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
         if matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return OfferResult::Unknown; }
-        if !snapshot.buffered && !self.accepted { self.stream_opened(); }
         if !snapshot.terminal {
             return match self.observe(snapshot).await {
                 Ok(()) => OfferResult::Observed,
@@ -1964,8 +1421,7 @@ impl OutputSink for CheckpointSink {
             }
         } else { None };
         let replacement = if snapshot.buffered && multiline_role.is_none() && self.after_request {
-            let port = self.host_port.as_deref().map(HostPort::main_request);
-            match replace_after_request(escaped.as_ref().unwrap_or(&snapshot.value), port.as_ref(), &self.cancel, &self.budget).await {
+            match replace_after_request(escaped.as_ref().unwrap_or(&snapshot.value), self.host_port.as_deref(), &self.cancel, &self.budget).await {
                 Ok(replacement) => replacement,
                 Err(ReplacerFailure::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
                 Err(ReplacerFailure::Failed { detail, message }) => {
@@ -1974,105 +1430,96 @@ impl OutputSink for CheckpointSink {
                 }
             }
         } else { AfterRequest::Unchanged };
-        if snapshot.buffered && multiline_role.is_none() {
-            match self.reject_reply(escaped.as_ref().unwrap_or(&snapshot.value), &replacement) {
-                Ok(Some(reason)) => {
+        if snapshot.buffered && multiline_role.is_none() && !self.banned.is_empty() {
+            let coerced;
+            let text = match &replacement {
+                AfterRequest::Replace(text) | AfterRequest::Fallback(text) => text,
+                AfterRequest::Unchanged => match escaped.as_ref().unwrap_or(&snapshot.value) {
+                    ir::Value::Text(text) => text,
+                    value => {
+                        coerced = match value.to_text(&self.budget) {
+                            Ok(text) => text,
+                            Err(error) => return self.refuse(owner_response::stage_error(error.into())),
+                        };
+                        &coerced
+                    }
+                },
+            };
+            match self.banned.matches(text, &self.budget) {
+                Ok(true) => {
+                    // A published image remains in the Gallery even when this reply is rejected.
+                    if self.images.as_ref().is_some_and(|writer| !writer.ids.lock().unwrap_or_else(PoisonError::into_inner).is_empty()) {
+                        return self.refuse(Refusal::Failed(descriptor("inlay", Some("banned-after-image"), Some("offer"))));
+                    }
                     // Reject before output scripts, page calls or a durable offer consume this response.
                     self.response = Some(response);
-                    self.rejected = Some(reason);
+                    self.retry_banned = true;
                     return OfferResult::Rejected(ConsumerStop::Failed);
                 }
-                Ok(None) => {}
-                Err(error) => return self.refuse(error),
+                Ok(false) => {}
+                Err(error) => return self.refuse(owner_response::stage_error(error)),
             }
         }
-        if snapshot.buffered { self.accept_reply(false); }
         let igp = response.clone();
         let sequence = snapshot.sequence;
         let (budget, cancel, maximum) = (self.budget.clone(), self.cancel.clone(), self.max_output_bytes);
-        let stream_context = self.stream.as_mut().map(|stream| {
-            // The transport also observes snapshots withheld for an unavailable listener tokenizer.
-            stream.terminal_repeat = snapshot.terminal_repeat && stream.preview.is_some();
-            let graph = stream.graph_update(self.tool_calls.as_deref());
-            let replay = stream.preview.take().filter(|_| stream.terminal_repeat).and_then(|preview| preview.into_replay(graph.as_deref()));
-            (stream.latest.clone(), stream.latest.newest(), replay, stream.terminal_repeat)
+        let stream_previous = self.stream.as_mut().map(|stream| {
+            // Final processing starts from the current fenced store snapshot and its own CBS state.
+            stream.preview = None;
+            stream.latest.newest()
         });
         let (access, owner, port) = (self.access.clone(), self.owner.clone(), self.host_port.clone());
-        let streaming = stream_context.is_some();
-        let role = multiline_role.unwrap_or(ir::chat::MessageRole::Char);
-        let (first, mut info) = (self.first_choice.clone(), self.info.clone());
-        let tool_calls = self.tool_calls.clone();
-        // Gallery deletion can race listener edits, the first visible choice or the final write after a wait.
-        let mut inlays = self.images.take().map(|writer| writer.take_ids()).unwrap_or_default();
-        let prepared = self.stream.as_ref().and_then(|stream| stream.latest.prepared_inlays()).or(self.prepared_inlays.take());
-        if let Some(ids) = prepared { inlays.extend_from_slice(&ids); }
+        let later_hooks = multiline_role.is_some() && response.has_edit_output()
+            && snapshot.value.array().is_some_and(|choices| choices.len() > 1);
+        self.first_choice = later_hooks.then(|| Arc::new(OnceLock::new()));
+        let choice = self.first_choice.as_ref().map(|first| (first.clone(), self.info.clone()));
         let storage = self.response_worker(move || {
-            // Inline image replies add IDs between checkpoints on this worker.
-            let inlays = std::cell::RefCell::new(inlays);
-            let (mut current, time) = response_context(run_segment(&*access, |store| store.generation_owned_response_snapshot(&owner)))?;
-            let (records, graph) = tool_calls.as_ref().map(|records| records.effects()).unwrap_or_default();
-            info.tool_calls = records;
-            if let Some(graph) = &graph { tools::GraphMem::overlay(graph, &mut current); }
-            // A held listener may replace the graph between the snapshot and the first write.
-            let pending = std::cell::Cell::new(graph);
-            let take_graph = || pending.take().filter(|graph| tool_calls.as_ref().is_some_and(|calls| !calls.retired_graph(graph)));
-            let with_graph = |effects: &PreparedVariablePlan| take_graph().map(|graph| {
-                let mut plan = effects.clone();
-                tools::GraphMem::prepend(&graph, &mut plan);
-                plan
-            });
-            let listener = |effects: &PreparedVariablePlan, text: Option<&str>| {
-                let plan = with_graph(effects);
-                commit_listener(&*access, &owner, &cancel, &first, plan.as_ref().unwrap_or(effects), text, &info.tool_calls, &inlays.borrow())
-            };
-            let checkpoint = |text: &str, effects: &PreparedVariablePlan, variants: Vec<String>| {
-                let rows = CheckpointRows::FirstChoice { first: first_receipt(&first), role, variants };
-                let plan = with_graph(effects);
-                let receipt = offer_first_choice(&*access, &owner, &cancel, text, plan.as_ref().unwrap_or(effects), &info, streaming, rows, &inlays.borrow())?;
-                record_first(&first, receipt)
-            };
-            let mut shown = None;
-            let mut storage = if let Some((latest, previous, replay, terminal_repeat)) = stream_context {
-                response.apply_stream(current, time, &snapshot.value, previous.as_deref(), &budget, maximum,
-                    &cancel, port.as_deref(), &inlays, &mut shown, replay, listener, checkpoint, &latest, terminal_repeat)
-            } else if let Some(role) = multiline_role {
-                response.apply_multiline(current, time, role, &snapshot.value, &budget, &cancel, maximum,
-                    port.as_deref(), &inlays, listener, checkpoint)
-            } else {
-                match replacement {
-                    AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel,
-                        maximum, port.as_deref(), &inlays, listener, checkpoint),
-                    AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel,
-                        maximum, port.as_deref(), &inlays, listener, checkpoint),
-                    AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
-                }
-            };
-            if let (Ok(storage), Some(graph)) = (&mut storage, take_graph()) {
-                tools::GraphMem::prepend(&graph, &mut storage.effects);
+            let (current, time) = response_context(run_segment(&*access, |store| store.generation_owned_response_snapshot(&owner)))?;
+            if let Some(previous) = stream_previous {
+                let mut shown = None;
+                let storage = response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum,
+                    &cancel, port.as_deref(), &mut shown);
+                return Ok((storage, shown));
             }
-            Ok((storage, shown, info, inlays.into_inner()))
+            if let Some(role) = multiline_role {
+                let checkpoint = |text: &str| {
+                    let (first, info) = choice.as_ref().expect("only a later editoutput hook checkpoints");
+                    let receipt = offer_first_choice(&*access, &owner, info, role, text)?;
+                    first.set(receipt).expect("first choice offered once");
+                    Ok(())
+                };
+                return Ok((response.apply_multiline(current, time, role, &snapshot.value, &budget, &cancel, maximum, port.as_deref(), checkpoint), None));
+            }
+            Ok((match replacement {
+                AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel, maximum, port.as_deref()),
+                AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel, maximum, port.as_deref()),
+                AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
+            }, None))
         }).await;
-        let (storage, info, inlays) = match storage {
-            Ok((Ok(storage), _, info, inlays)) => (storage, info, inlays),
-            Ok((Err(error), shown, _, _)) => {
+        let mut storage = match storage {
+            Ok((Ok(storage), _)) => storage,
+            Ok((Err(error), shown)) => {
                 self.failure_message = shown;
                 return self.refuse(error);
             }
             Err(error) => return self.refuse(error),
         };
-        if storage.igp { self.igp = Some((igp, inlays.clone())); }
+        if storage.igp { self.igp = Some(igp); }
+        self.follow_up = storage.follow_up;
         self.resend_chat = storage.resend_chat;
         self.emotions = storage.emotions;
-        self.emotion_view = storage.emotion_view;
         self.failure_message = storage.message;
-        if streaming && self.cancel.is_cancelled() {
+        if self.stream.is_some() && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
         }
-        self.pending_count = storage.count.map(Box::new);
+        if let Some(count) = storage.count.take() {
+            storage.failure = super::output_count::send(count, self.transport, &self.cancel).await.err();
+        }
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
-        let (sequence, rows) = if let Some(first) = first_receipt(&self.first_choice) {
-            (2, CheckpointRows::FinalChoices { first, role, variants: storage.variants })
+        let role = multiline_role.unwrap_or(ir::chat::MessageRole::Char);
+        let (sequence, rows) = if let Some(first) = self.first_choice.as_ref().and_then(|choice| choice.get()) {
+            (2, CheckpointRows::FinalChoices { first: first.clone(), role, variants: storage.variants })
         } else if storage.text.is_some() {
             (sequence, CheckpointRows::Reply { role, variants: storage.variants })
         } else {
@@ -2084,8 +1531,11 @@ impl OutputSink for CheckpointSink {
         let (owner, hash) = (self.owner.clone(), output_hash.clone());
         // A fallback-error row never reaches TS completion timing updates.
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
-            stage4_started: storage.failure.is_none().then(Instant::now), ..info };
+            stage4_started: storage.failure.is_none().then(Instant::now),
+            tool_calls: self.tool_calls.as_ref().map(|records| records.snapshot()).unwrap_or_default(), ..self.info.clone() };
         let sequence = checkpoint.sequence;
+        let streaming = self.stream.is_some();
+        let inlays = self.images.take().map(|writer| writer.take_ids()).unwrap_or_default();
         #[cfg(not(all(test, target_os = "windows")))]
         let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows, &inlays));
         #[cfg(all(test, target_os = "windows"))]
@@ -2114,7 +1564,7 @@ impl OutputSink for CheckpointSink {
 // The persisted caller reason names a cancellation over the provisional one.
 fn resolve_offer(store: &mut PersistentStore, owner: &Owner, sequence: u64, output_hash: &str, streaming: bool)
     -> StoreResult<Option<OutputResolution>> {
-    if streaming { store.generation_resolve_stream_output(owner, sequence, output_hash, false) }
+    if streaming { store.generation_resolve_stream_output(owner, sequence, output_hash) }
     else { store.generation_resolve_output(owner, sequence, output_hash).map(Some) }
 }
 
@@ -2125,17 +1575,14 @@ fn settle(store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision
         decision => decision,
     };
     match records {
-        Some(records) => {
-            let (calls, graph) = records.effects();
-            store.generation_settle_tool_effects(owner, decision, &calls, graph.as_deref())
-        }
+        Some(records) => store.generation_settle_owned_with_tools(owner, decision, &records.snapshot()),
         None => store.generation_settle_owned(owner, decision),
     }
 }
 
 async fn settle_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Lifecycle, decision: TerminalDecision) -> StoreResult<Status> {
     let (owner, retained) = (owner.clone(), decision.clone());
-    let records = lifecycle.retained_tool_calls();
+    let records = registry().entries.iter().find(|entry| lifecycle.owns(entry)).and_then(|entry| entry.tool_calls.clone());
     let result = joined(segment(access, move |store| settle(store, &owner, decision, records.as_deref()))).await;
     match &result {
         Ok(_) => lifecycle.release(),
@@ -2145,25 +1592,16 @@ async fn settle_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Life
 }
 
 impl StreamClosing {
-    fn settle(&self, store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision, records: Option<&ToolCallRecords>)
-        -> StoreResult<Status> {
-        // A proved output already includes the graph and any later script edits.
-        if let Some(graph) = records.and(self.variables.as_deref()) {
-            store.generation_settle_stream_tool_effects(owner, decision, self.output.as_ref(), self.records(), Some(graph))
-        } else if self.records().is_empty() {
-            store.generation_settle_stream_owned(owner, decision, self.output.as_ref())
-        } else {
-            store.generation_settle_stream_owned_with_tools(owner, decision, self.output.as_ref(), self.records())
-        }
+    fn settle(&self, store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision) -> StoreResult<Status> {
+        store.generation_settle_stream_owned(owner, decision, self.output.as_ref())
     }
 }
 
 async fn settle_stream_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Lifecycle, decision: TerminalDecision,
     closing: StreamClosing) -> StoreResult<(Status, Option<OutputReceipt>)> {
     let (owner, proposed, candidate) = (owner.clone(), decision.clone(), closing.clone());
-    let records = lifecycle.retained_tool_calls();
     let result = joined(segment(access, move |store| {
-        let status = candidate.settle(store, &owner, proposed, records.as_deref())?;
+        let status = candidate.settle(store, &owner, proposed)?;
         let output = if status.pending_commit { None }
             else { store.generation_execution(&owner.ticket)?.and_then(|execution| execution.output_receipt) };
         Ok((status, output))
@@ -2213,23 +1651,8 @@ struct PreparedData {
     variables: super::preparation_effects::PreparedVariablePlan,
     prepared: PreparedOllamaTurn,
     config: ReadyConfig,
-    fallbacks: Fallbacks,
     response: owner_response::Response,
     retention: Option<super::preparation_owner::PreparationRetention>,
-}
-
-impl PreparedData {
-    fn preflight(&mut self, limits: &OwnerLimits, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
-        let checked = preflight(limits, &self.config, cancel)?;
-        for target in &self.fallbacks.remaining {
-            preflight(limits, &target.config, cancel)?;
-        }
-        if self.fallbacks.has_next() {
-            self.fallbacks.prompt.bind(&mut self.prepared, &mut self.config, &checked.0.budget, true)
-                .map_err(|error| transport_failure(&error).failure)?;
-        }
-        Ok(checked)
-    }
 }
 
 // Every access outcome returns the same owned data. A detached task/output destroys data before its lease.
@@ -2274,46 +1697,17 @@ impl ReplacerFailure {
             Self::Failed { detail, message } => replacer_diagnostic(stage, detail, message),
         }
     }
-}
 
-enum BeforeFailure {
-    Replacer(ReplacerFailure),
-    Trigger(Refusal),
-}
-
-pub(super) enum EditFailure {
-    Replacer(ReplacerFailure),
-    Trigger(ir::stage::StageError),
-}
-
-impl EditFailure {
-    pub(super) fn diagnostic(self) -> Diagnostic {
-        match self {
-            Self::Replacer(error) => error.diagnostic("replacer-before"),
-            Self::Trigger(error) => match owner_response::stage_error(error) {
-                Refusal::Cancelled => transport_failure(&Failure::Cancelled),
-                Refusal::Failed(failure) => request_trigger_diagnostic(failure),
-            },
-        }
-    }
-}
-
-fn request_trigger_diagnostic(mut failure: FailureDescriptor) -> Diagnostic {
-    failure.stage = Some("request".into());
-    Diagnostic { failure, message: None, prefix: None }
-}
-
-impl BeforeFailure {
     fn decision(self, lifecycle: &Lifecycle, diagnostic: &mut Option<Diagnostic>) -> TerminalDecision {
-        let value = match self {
-            Self::Replacer(ReplacerFailure::Cancelled) | Self::Trigger(Refusal::Cancelled) =>
-                return TerminalDecision::Cancelled { reason: lifecycle.reason() },
-            Self::Replacer(error) => error.diagnostic("replacer-before"),
-            Self::Trigger(Refusal::Failed(failure)) => request_trigger_diagnostic(failure),
-        };
-        let failure = value.failure.clone();
-        *diagnostic = Some(value);
-        TerminalDecision::Failed { failure }
+        match self {
+            Self::Cancelled => TerminalDecision::Cancelled { reason: lifecycle.reason() },
+            failure => {
+                let value = failure.diagnostic("replacer-before");
+                let failure = value.failure.clone();
+                *diagnostic = Some(value);
+                TerminalDecision::Failed { failure }
+            }
+        }
     }
 }
 
@@ -2322,23 +1716,23 @@ fn replacer_diagnostic(stage: &str, detail: &str, message: Option<Vec<u16>>) -> 
     Diagnostic { failure, message, prefix: None }
 }
 
-fn hook_messages(messages: &[PromptMessage], previous: Option<&Text>, budget: &Budget) -> Result<ir::Value, CompatError> {
-    if let Some(previous) = previous { return ir::json::parse_json_text(previous, budget); }
+fn hook_messages(messages: &mut [PromptMessage], budget: &Budget, first: bool) -> Result<ir::Value, CompatError> {
     let mut payload = ir::OwnedVec::new(budget)?;
     for message in messages {
+        if first { message.content = unescape_text(&message.content, budget)?; }
         payload.push(message.to_value(budget)?)?;
     }
     Ok(ir::Value::Array(payload))
 }
 
-pub(super) async fn ask_replacer(call: HostCall, port: Option<&HostPort>, cancel: &Cancellation, budget: &Budget)
+async fn ask_replacer(call: HostCall, port: Option<&HostPort>, cancel: &Cancellation, budget: &Budget)
     -> Result<HostAnswer, ReplacerFailure> {
     let reply = match port { Some(port) => port.call(call, cancel, budget).await, None => HostAnswer::Lost };
     budget.check()?;
     Ok(reply)
 }
 
-pub(super) fn replacer_result(reply: HostAnswer) -> Result<Option<ir::Value>, ReplacerFailure> {
+fn replacer_result(reply: HostAnswer) -> Result<Option<ir::Value>, ReplacerFailure> {
     match reply {
         HostAnswer::Unchanged => Ok(None),
         HostAnswer::Value(value) => Ok(Some(value)),
@@ -2401,139 +1795,40 @@ pub(super) fn check_first_system(first_system: bool, messages: &[PromptMessage])
     Ok(())
 }
 
+pub(super) async fn replace_before_request(mut messages: Vec<PromptMessage>, port: Option<&HostPort>, context: &TransportContext)
+    -> Result<Vec<PromptMessage>, ReplacerFailure> {
+    let budget = &context.budget;
+    let payload = hook_messages(&mut messages, budget, true)?;
+    if let Some(replaced) = ask_before_request(payload, port, context, "model").await? {
+        drop(messages);
+        return Ok(read_replacer_messages(replaced, budget)?);
+    }
+    Ok(messages)
+}
+
 pub(super) fn copy_attempt_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
     // Formatting owns and can mutate its input.
     messages.iter().map(|message| PromptMessage::from_value(message.to_value(budget)?, budget)).collect()
 }
 
-// A model owns its original prompt and the exact JSON of the preceding attempt. The caller
-// refreshes the selected conversation after the plugin returns and before running the rules.
-pub(super) struct RequestEdit<'a> {
-    messages: &'a mut Vec<PromptMessage>,
-    previous: &'a mut Option<Text>,
-    context: &'a TransportContext,
-    raw: Option<ir::Value>,
-}
-
-pub(super) async fn begin_request_edit<'a>(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<Text>,
-    port: Option<&HostPort>, context: &'a TransportContext, first: bool, mode: &str, before_request: bool)
-    -> Result<RequestEdit<'a>, ReplacerFailure> {
-    RequestEdit::new(messages, previous, context, first, before_request)?.replace(port, mode).await
-}
-
-impl<'a> RequestEdit<'a> {
-    fn new(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<Text>, context: &'a TransportContext,
-        first: bool, before_request: bool) -> Result<Self, CompatError> {
-        let budget = &context.budget;
-        if first { unescape_messages(messages, budget)?; }
-        let raw = if before_request { Some(hook_messages(messages, previous.as_ref(), budget)?) } else { None };
-        Ok(Self { messages, previous, context, raw })
+pub(super) async fn buffered_hook_attempt(messages: &mut Vec<PromptMessage>, previous: &mut Option<Text>, port: Option<&HostPort>,
+    context: &TransportContext, first: bool, retry_available: bool, mode: &str) -> Result<Vec<PromptMessage>, ReplacerFailure> {
+    let budget = &context.budget;
+    let payload = match previous {
+        Some(previous) => ir::json::parse_json_text(previous, budget)?,
+        None => hook_messages(messages, budget, first)?,
+    };
+    let replaced = ask_before_request(payload, port, context, mode).await?;
+    if let Some(replaced) = replaced {
+        messages.clear();
+        // Keep the returned JSON shape for the next callback. The provider reader can normalize optional fields.
+        if retry_available { *previous = ir::json::stringify(&replaced, budget)?; }
+        return Ok(read_replacer_messages(replaced, budget)?);
     }
-
-    async fn replace(mut self, port: Option<&HostPort>, mode: &str) -> Result<Self, ReplacerFailure> {
-        if let Some(payload) = self.raw.take() {
-            self.raw = ask_before_request(payload, port, self.context, mode).await?;
-        }
-        Ok(self)
+    if let Some(previous) = previous {
+        return Ok(read_replacer_messages(ir::json::parse_json_text(previous, budget)?, budget)?);
     }
-
-    fn take_raw(&mut self) -> Result<ir::Value, CompatError> {
-        let raw = match self.raw.take() {
-            Some(raw) => raw,
-            // An unchanged hook consumed its input. Recover the same array without unescaping it again.
-            None => hook_messages(self.messages, self.previous.as_ref(), &self.context.budget)?,
-        };
-        self.messages.clear();
-        *self.previous = None;
-        Ok(raw)
-    }
-
-    fn without_trigger(self, retry_available: bool) -> Result<Vec<PromptMessage>, ReplacerFailure> {
-        let Self { messages, previous, context, raw } = self;
-        let budget = &context.budget;
-        if let Some(replaced) = raw {
-            messages.clear();
-            return Ok(finish_hook_attempt(replaced, previous, budget, retry_available)?);
-        }
-        if let Some(previous) = previous {
-            return Ok(read_replacer_messages(ir::json::parse_json_text(previous, budget)?, budget)?);
-        }
-        Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
-    }
-
-    pub(super) async fn finish(mut self, snapshot: Option<Box<PreparationSnapshot>>, retry_available: bool)
-        -> Result<(Vec<PromptMessage>, Option<Box<PreparationSnapshot>>), EditFailure> {
-        let Some(snapshot) = snapshot else {
-            return self.without_trigger(retry_available).map(|prompt| (prompt, None)).map_err(EditFailure::Replacer);
-        };
-        let input_error = |error: CompatError| EditFailure::Trigger(error.into());
-        let raw = self.take_raw().map_err(input_error)?;
-        let (snapshot, raw) = super::request_triggers::apply_owned(snapshot, raw, self.context.cancel.clone())
-            .await.map_err(EditFailure::Trigger)?;
-        let budget = &self.context.budget;
-        budget.check().map_err(input_error)?;
-        let prompt = finish_hook_attempt(raw, self.previous, budget, retry_available).map_err(input_error)?;
-        Ok((prompt, Some(snapshot)))
-    }
-}
-
-fn finish_hook_attempt(raw: ir::Value, previous: &mut Option<Text>, budget: &Budget, retry_available: bool)
-    -> Result<Vec<PromptMessage>, CompatError> {
-    // Keep the returned JSON shape for the next callback. The provider reader can normalize optional fields.
-    if retry_available { *previous = ir::json::stringify(&raw, budget)?; }
-    read_replacer_messages(raw, budget)
-}
-
-impl CheckpointSink {
-    async fn main_hook_attempt(&mut self, messages: &mut Vec<PromptMessage>, previous: &mut Option<Text>,
-        context: &TransportContext, first: bool, retry_available: bool, request_triggers: bool,
-        schema: Option<(&mut RequestSchema, &mut serde_json::Value)>)
-        -> Result<Vec<PromptMessage>, BeforeFailure> {
-        let port = self.host_port.as_deref().map(HostPort::main_request);
-        let response = self.response.clone().ok_or(BeforeFailure::Trigger(Refusal::Cancelled))?;
-        let budget = &context.budget;
-        let input_error = |error: CompatError| BeforeFailure::Trigger(owner_response::stage_error(error.into()));
-        let mut edit = RequestEdit::new(messages, previous, context, first, response.has_before_request()).map_err(input_error)?
-            .replace(port.as_ref(), "model").await.map_err(BeforeFailure::Replacer)?;
-
-        // Card rules can change during tool listing, a replacer or HTTP. Module selection stays pinned.
-        let owner = self.owner.clone();
-        let snapshot = joined(segment(&self.access, move |store| {
-            let filter: Option<fn(&serde_json::Value) -> bool> = if request_triggers { None } else { Some(super::triggers::has_card_request) };
-            store.generation_owned_response_snapshot_with_history(&owner, filter)
-        })).await;
-        let (mut current, _) = response_context(snapshot).map_err(BeforeFailure::Trigger)?;
-        budget.check().map_err(input_error)?;
-        response.refresh_host(&mut current).map_err(BeforeFailure::Trigger)?;
-        let refresh = |mut conversation: serde_json::Value| -> Result<(), BeforeFailure> {
-            if let Some((schema, previous)) = schema {
-                let current = &conversation["scriptstate"];
-                schema.refresh_variables(previous, current, budget)
-                    .map_err(|error| BeforeFailure::Trigger(owner_response::stage_error(error)))?;
-                *previous = conversation.get_mut("scriptstate").map(serde_json::Value::take).unwrap_or_default();
-            }
-            Ok(())
-        };
-        if !request_triggers && !super::triggers::has_card_request(&current.history.character) {
-            refresh(current.history.conversation)?;
-            return edit.without_trigger(retry_available).map_err(BeforeFailure::Replacer);
-        }
-
-        let mut raw = edit.take_raw().map_err(input_error)?;
-        let cancel = self.cancel.clone();
-        let current = Box::new(current);
-        let (transformed, conversation) = self.response_worker(move || {
-            if cancel.is_cancelled() { return Err(Refusal::Cancelled); }
-            let budget = Budget::new(super::prepare::PREPARATION_LIMITS, cancel.flag())
-                .map_err(|error| owner_response::stage_error(error.into()))?;
-            let runtime = super::rng::RunEntropy::new(&response.draws());
-            super::request_triggers::apply(&current, &mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
-            Ok((raw, current.history.conversation))
-        }).await.map_err(BeforeFailure::Trigger)?;
-        budget.check().map_err(input_error)?;
-        refresh(conversation)?;
-        finish_hook_attempt(transformed, edit.previous, budget, retry_available).map_err(input_error)
-    }
+    Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
 }
 
 async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failure> {
@@ -2544,13 +1839,13 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 }
 
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
-    let ReadyOllama { variables, owner, lifecycle, prepared, config, fallbacks, response, after_request, preparation_retention, host_port, edit_output,
+    let ReadyOllama { variables, owner, lifecycle, prepared, config, response, after_request, preparation_retention, host_port, edit_output,
         body_intercepters, tools, .. } = ready;
-    let mut data = PreparedData { variables, prepared, config, fallbacks, response, retention: preparation_retention };
+    let data = PreparedData { variables, prepared, config, response, retention: preparation_retention };
     let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new(),
-        stream_emotions: None, unresolved_stream_emotions: None, emotion_view: None, tool_alerts: Vec::new(), error_info: None };
+        tool_alerts: Vec::new() };
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
-    let checked = data.preflight(&limits, &lifecycle.cancel);
+    let checked = preflight(&limits, &data.config, &lifecycle.cancel);
     let can_dispatch = checked.is_ok();
     let (data, variables_result) = {
         let (owner, id) = (owner.clone(), lifecycle.id.clone());
@@ -2571,27 +1866,23 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             return execution;
         }
     }
-    let mut data = data.expect("successful variables task returned its actual data");
+    let data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
         output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
-        prompt_info: data.prepared.prompt_info.take(), tool_calls: Vec::new() };
-    let records = Arc::new(ToolCallRecords::default());
-    let selected = !data.prepared.tools.entries.is_empty();
-    if selected { lifecycle.retain_tool_calls(Some(records.clone())); }
-    // A preview can already contain a Start image through a Lua editOutput listener.
-    let prepared_inlays = host_port.as_deref().map(HostPort::take_prepared_inlays)
-        .filter(|ids| !ids.is_empty()).map(Arc::<[String]>::from);
-    execution.error_info = Some(ErrorInfo::new(&info, data.fallbacks.base_label.clone(), ready.status.message_id));
+        prompt_info: data.prepared.prompt_info.clone(), tool_calls: Vec::new() };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
-    let (streaming, batch) = (data.config.is_streaming(), data.config.is_batch());
-    let live_output = streaming.then(|| lifecycle.start_stream(info.clone(), batch || data.fallbacks.has_next(), prepared_inlays.clone()));
+    let live_output = data.config.is_streaming().then(|| {
+        let batch = matches!(&data.config, ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. }
+            if config.is_batch());
+        lifecycle.start_stream(info.clone(), batch)
+    });
     let (data, claim) = {
         let (owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
         // A renderer command may hold device admission for a moment; one try would end the send as interrupted.
         retained_segment(&access, data, move |store, data| store.waiting_for_admission(|store| {
             let status = store.generation_send_memory(&owner, &id, data.prepared.last_memory.as_ref().map(Option::as_ref))?;
-            if !can_dispatch || cancel.is_cancelled() { return Ok((DispatchClaim::Refused(status), false)); }
-            store.generation_claim_target_with_card(&owner, &id, None, streaming, batch, super::triggers::has_card_request)
+            if !can_dispatch || cancel.is_cancelled() { return Ok(DispatchClaim::Refused(status)); }
+            store.generation_claim_dispatch(&owner, &id)
         })).await
     };
     let (mut context, budget) = match checked {
@@ -2604,18 +1895,15 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     };
     if body_intercepters { context.interceptors = host_port.clone(); }
     let dispatched = Instant::now();
-    let (card_request, continued_message_id) = match claim {
-        Ok((DispatchClaim::Issued { dispatch_id, status }, active)) => {
-            execution.dispatch_id = Some(dispatch_id);
-            (active, status.continued_message_id)
-        }
-        Ok((DispatchClaim::Refused(status), _)) if status.phase.terminal() => {
+    match claim {
+        Ok(DispatchClaim::Issued { dispatch_id, .. }) => execution.dispatch_id = Some(dispatch_id),
+        Ok(DispatchClaim::Refused(status)) if status.phase.terminal() => {
             lifecycle.release();
             execution.result = Ok(status);
             return execution;
         }
         // A refused live claim means a cancel or terminal decision was admitted first.
-        Ok((DispatchClaim::Refused(_), _)) => {
+        Ok(DispatchClaim::Refused(_)) => {
             let decision = TerminalDecision::Cancelled { reason: lifecycle.reason() };
             execution.result = settle_now(&access, &owner, lifecycle, decision).await;
             return execution;
@@ -2627,34 +1915,26 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
         }
-    };
+    }
     let mut data = data.expect("issued dispatch task returned its actual data");
     // Created before the prompt and response bindings, so it survives every later consumer destruction.
     let _preparation_retention = data.retention.take();
-    let PreparedData { variables, mut prepared, mut config, mut fallbacks, mut response, .. } = data;
+    let PreparedData { variables, mut prepared, mut config, mut response, .. } = data;
     response.lua_transport = limits.transport;
-    let mut schema_variables = if prepared.schema.is_some() && (response.has_before_request() || fallbacks.after_request) {
-        Some(response.take_schema_variables(variables))
-    } else {
-        drop(variables);
-        None
-    };
+    drop(variables);
     // `getTools()`: listed once the request is claimed, before it is built.
     let dispatch = Arc::new(Mutex::new(execution.dispatch_id.clone()));
+    let records = Arc::new(ToolCallRecords::default());
+    let selected = !prepared.tools.entries.is_empty();
     let mut tool_session = match tools {
         Some(mut send_tools) => {
             let alerts = send_tools.alerts.take();
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
                 cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone() };
-            let graph = prepared.tools.has_graphmem().then(|| tools::GraphMem {
-                access: access.clone(), owner: owner.clone(), port: host_port.clone(), transport: limits.transport,
-                records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(),
-            });
-            match list_tools(send_tools, std::mem::take(&mut prepared.tools), host_port.clone(), graph, &context).await {
-                Ok((mut tools, offered)) => {
-                    tools.begin_calls(&lifecycle.hard_cancel);
-                    let mut session = ToolSession::new(tools, Box::new(follow_ups), records.clone());
-                    session.offered = offered;
+            match offer_tools(send_tools, std::mem::take(&mut prepared.tools), &mut config, &context).await {
+                Ok(tools) => {
+                    if selected { lifecycle.retain_tool_calls(Some(records.clone())); }
+                    let session = ToolSession::new(tools, Box::new(follow_ups), records.clone());
                     Some(match alerts { Some(sink) => session.with_alerts(sink), None => session })
                 }
                 Err(failure) => {
@@ -2677,13 +1957,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
         None => None,
     };
-    // The claim sees edits since preparation. Listing selected tools can yield after that claim.
-    let mut refresh_first = card_request || selected;
-    let lua_edit_output = prepared.lua_edit_output;
     let begin_stream = |latest: Arc<LiveOutput>, checkpoint: bool| {
         let stream = StreamingOutput {
-            latest, preview: None, preview_graph: Weak::new(), terminal_repeat: false, lua_edit_output,
-            ready_at: tokio::time::Instant::now(), idle_at: (!edit_output && !lua_edit_output).then(tokio::time::Instant::now),
+            lifecycle_id: lifecycle.id.clone(), latest, preview: None, ready_at: tokio::time::Instant::now(), idle_at: (!edit_output).then(tokio::time::Instant::now),
         };
         // Closing the live output also ends the checkpoint task when the driver is dropped.
         if checkpoint {
@@ -2693,58 +1969,37 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         stream
     };
     let stream = live_output.map(|output| begin_stream(output, true));
-    let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(), budget,
+    let images = match &mut config {
+        ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(gemini), .. } =>
+            gemini.bind_images(&access, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
+        _ => None,
+    };
+    let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), igp: None, stream, max_output_bytes: limits.transport.max_output_bytes,
-        state: OfferState::Idle, first_choice: Arc::new(FirstChoice::default()), live: lifecycle.live.as_ref().expect("live owner").clone(), worker_done: None,
-        continued_message_id, pending_count: None, follow_up: None, resend_chat: false, refusal: None, after_request,
-        banned: config.active_bans(&prepared), rejected: None, fallback_blank: false, base_label: None, accepted: false,
+        state: OfferState::Idle, first_choice: None, live: lifecycle.live.as_ref().expect("live owner").clone(), worker_done: None,
+        follow_up: None, resend_chat: false, refusal: None, after_request,
+        banned: prepared.banned.clone(), retry_banned: false,
         host_port: host_port.clone(), transport: limits.transport, info, dispatched,
-        emotions: Vec::new(), emotion_view: None, failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()), images: None, prepared_inlays };
-    let attempts_for = |config: &ReadyConfig| match config {
+        emotions: Vec::new(), failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()), images };
+    let mut attempts = match &config {
         ReadyConfig::Ollama(_) => None,
         ReadyConfig::Compatible { provider, .. } => Some(provider.attempts()),
     };
-    let mut attempts = attempts_for(&config);
     let mut first = true;
+    let deterministic_echo = !after_request && matches!(&config, ReadyConfig::Compatible {
+        provider: CompatibleProvider::Echo(_), before_request: false, ..
+    });
     let mut previous_hook_result = None;
-    let mut after_hook_ran = false;
-    let mut terminal_retry = false;
     let outcome = loop {
         if context.cancel.is_cancelled() {
             break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
         }
-        if first {
-            if let Some(session) = &mut tool_session { config.offer_tools(session); }
-            sink.images = match &mut config {
-                ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(gemini), .. } =>
-                    gemini.bind_images(&access, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
-                _ => None,
-            };
-            sink.fallback_blank = fallbacks.when_blank && fallbacks.has_next();
-            // Native Ollama and plugins name their model even on a final blank reply.
-            sink.base_label = match &config {
-                ReadyConfig::Ollama(_) | ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. } => None,
-                _ => fallbacks.when_blank.then(|| fallbacks.base_label.clone()),
-            };
-        }
-        let deterministic_echo = !sink.after_request && matches!(&config, ReadyConfig::Compatible {
-            provider: CompatibleProvider::Echo(_), before_request: false, ..
-        });
-        let may_retry = (!deterministic_echo && !sink.banned.is_empty())
+        let may_retry = (!deterministic_echo && sink.stream.is_none() && !sink.banned.is_empty())
             || attempts.as_ref().is_some_and(BufferedAttempts::may_retry);
-        let wire_retry = config.has_wire_retry();
         let (outcome, overloaded, allow_retry) = match &mut config {
             ReadyConfig::Ollama(config) => {
-                // Keep the original messages when a charset retry may activate a new card rule.
-                if first && prepared.before_request.is_none() {
-                    if refresh_first || may_retry {
-                        prepared.before_request = prepared.buffered_messages.take();
-                    } else if prepared.ollama_format.is_none() && !prepared.messages.is_empty() {
-                        prepared.buffered_messages = None;
-                    }
-                }
                 let replaced = if let Some(messages) = &mut prepared.before_request {
-                    match sink.main_hook_attempt(messages, &mut previous_hook_result, &context, first, may_retry, prepared.request_triggers, None).await {
+                    match buffered_hook_attempt(messages, &mut previous_hook_result, host_port.as_deref(), &context, first, may_retry, "model").await {
                         Ok(messages) => Some(messages),
                         Err(refusal) => {
                             let decision = refusal.decision(&lifecycle, &mut execution.diagnostic);
@@ -2766,10 +2021,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 (outcome, false, false)
             }
             ReadyConfig::Compatible { provider, messages, before_request, first_system, .. } => {
-                let schema = prepared.schema.as_mut().filter(|schema| provider.uses_schema_variables(schema, false))
-                    .zip(schema_variables.as_mut());
-                let hook_first = *before_request || prepared.request_triggers || refresh_first || (after_hook_ran && schema.is_some());
-                if first && !hook_first {
+                if first && !*before_request {
                     if let Err(error) = super::prepare::unescape_messages(messages, &context.budget) {
                         let failure = transport::at(Stage::Request, error);
                         let decision = if matches!(failure, Failure::Cancelled) {
@@ -2784,11 +2036,12 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                         return execution;
                     }
                 }
+                let wire_retry = matches!(provider, CompatibleProvider::Gemini(config) if config.has_retry_request());
                 let attempt = if wire_retry {
                     // The Google handler repeats the wire request before returning to the outer hook/retry loop.
                     Ok(Vec::new())
-                } else if hook_first || !first {
-                    match sink.main_hook_attempt(messages, &mut previous_hook_result, &context, first, may_retry, prepared.request_triggers, schema).await {
+                } else if *before_request {
+                    match buffered_hook_attempt(messages, &mut previous_hook_result, host_port.as_deref(), &context, first, may_retry, "model").await {
                         Ok(prompt) => Ok(prompt),
                         Err(refusal) => {
                             let decision = refusal.decision(&lifecycle, &mut execution.diagnostic);
@@ -2800,43 +2053,20 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 else { copy_attempt_messages(messages, &context.budget).map_err(|error| transport::at(Stage::Request, error)) };
                 let attempt = attempt.and_then(|prompt| {
                     if !wire_retry { check_first_system(*first_system, &prompt)?; }
-                    if let Some(diagnostic) = provider.take_bias_error(&mut prepared) {
-                        if context.cancel.is_cancelled() { return Err(Failure::Cancelled); }
-                        sink.refusal = Some(*diagnostic);
-                        return Err(Failure::Consumer { stage: Stage::Request });
-                    }
                     Ok(prompt)
                 });
                 match attempt {
                     Ok(prompt) => if let CompatibleProvider::Plugin(config) = provider {
-                        match Box::pin(plugin_transport::start(prompt, config, host_port.as_deref(), &context, &mut sink)).await {
-                            Ok(plugin_transport::Reply::Stream { mut reply }) => {
-                                let current = execution.dispatch_id.clone().expect("plugin followed a dispatch claim");
-                                let (claim_owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
-                                let marked = joined(segment(&access, move |store| store.waiting_for_admission(|store| {
-                                    if cancel.is_cancelled() { return Ok(false); }
-                                    store.generation_mark_stream(&claim_owner, &id, &current)
-                                }))).await;
-                                match marked {
-                                    Ok(true) => {}
-                                    Ok(false) => break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled)),
-                                    Err(_) => break transport::Delivery::new(&context, &mut sink).settle(Err(
-                                        super::provider_http::diagnostic("interrupted", Stage::Request, Some("stream-claim"), None, None))),
-                                }
-                                // Make Stop durable before granting the plugin its first read credit.
-                                let first = Box::pin(plugin_transport::first_delta(&mut reply, &context)).await;
-                                // With no delta, settle as a stream without publishing a live row.
-                                sink.stream = Some(if matches!(&first, Ok(Some(_))) {
-                                    let stream = begin_stream(lifecycle.start_stream(sink.info.clone(), false, sink.prepared_inlays.clone()), true);
+                        match Box::pin(plugin_transport::start(prompt, config, host_port.as_deref(), &context)).await {
+                            Ok(plugin_transport::Reply::Stream { reply, first }) => {
+                                sink.stream = Some(if first.is_some() {
+                                    let stream = begin_stream(lifecycle.start_stream(sink.info.clone(), false), true);
                                     super::commands::changed();
                                     stream
                                 } else {
-                                    begin_stream(Arc::new(LiveOutput::new(sink.info.clone(), None, sink.prepared_inlays.clone())), false)
+                                    begin_stream(Arc::new(LiveOutput::new(sink.info.clone())), false)
                                 });
-                                let outcome = match first {
-                                    Ok(first) => Box::pin(plugin_transport::generate_streamed(reply, first, limits.transport, &context, &mut sink)).await,
-                                    Err(error) => transport::Delivery::new(&context, &mut sink).settle(Err(error)),
-                                };
+                                let outcome = Box::pin(plugin_transport::generate_streamed(reply, first, limits.transport, &context, &mut sink)).await;
                                 (outcome, false, false)
                             }
                             result => {
@@ -2849,13 +2079,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                             }
                         }
                     } else {
-                        // Buffered Chat, Responses and Claude validate the original tool offer on a charset
-                        // retry, then skip execution when the session has already run tools.
-                        let tools = tool_session.as_mut().filter(|session| !session.tools_ran() || match &*provider {
-                            CompatibleProvider::OpenAiCompatible(config) => !config.is_streaming(),
-                            CompatibleProvider::Anthropic(config) => !config.is_streaming(),
-                            _ => false,
-                        });
+                        // A rejected follow-up may restart the prompt, but never execute its tools twice.
+                        let tools = tool_session.as_mut().filter(|session| !session.tools_ran());
                         provider.generate_with_tools(prompt, tools, prepared.schema.as_mut(),
                             limits.transport, &context, &mut sink).await
                     },
@@ -2864,94 +2089,55 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             }
         };
         first = false;
-        terminal_retry = allow_retry;
         // Follow-up requests replaced the attempt's dispatch.
         execution.dispatch_id = dispatch.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(session) = tool_session.as_mut() {
             execution.tool_alerts.extend(session.take_alerts());
         }
-        if sink.offered(&outcome) { break outcome; }
-        let rejected = sink.rejected.take();
-        after_hook_ran |= sink.after_request && rejected.is_some();
-        let tools_ran = tool_session.as_ref().is_some_and(ToolSession::tools_ran);
-        let advance = match rejected {
-            Some(RejectedReply::Banned) => {
-                if deterministic_echo {
-                    // Echo and the ban list are fixed after dispatch. A settings edit stops the send.
-                    context.cancel.cancelled().await;
-                    break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
-                }
-                // The ban loop retains the last hook result and the send's tool records.
-                if let Some(attempts) = &mut attempts { attempts.count_attempt(); }
-                false
+        if std::mem::take(&mut sink.retry_banned) {
+            if deterministic_echo {
+                // Echo and the ban list are fixed after dispatch. A settings edit stops the send.
+                context.cancel.cancelled().await;
+                break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
             }
-            // After a charset retry, only Gemini's saved overload request can repeat without running tools.
-            _ if tools_ran && !config.has_wire_retry() => break outcome,
-            Some(RejectedReply::Blank) => true,
-            None => {
-                if !allow_retry { break outcome; }
-                let Some(attempts) = &mut attempts else { break outcome; };
-                let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
-                // requestChatData waits even when a server error exhausts the current model.
-                let overload_wait = attempts.overload_wait_ms(overloaded);
-                let (advance, wait_ms) = match attempts.after_failure(failure, overloaded, false) {
-                    Next::Retry { wait_ms } => (false, wait_ms),
-                    Next::Stop if !tools_ran && config.allows_fallback(failure) => (true, attempts.fallback_wait_ms(overloaded)),
-                    Next::Stop => break outcome,
-                };
-                let delay = overload_wait.saturating_add(wait_ms);
-                if delay != 0 {
-                    if let Err(error) = wait_for_retry(&context.cancel, delay).await {
-                        break transport::Delivery::new(&context, &mut sink).settle(Err(error));
-                    }
-                }
-                advance
-            }
-        };
-        let target = if advance {
-            let Some(next) = fallbacks.next() else { break outcome; };
-            if config.checks_bans() && !fallbacks.checks_bans() { lifecycle.stop_watching_bans(); }
-            Some((next.is_streaming(), next.is_batch()))
-        } else { None };
-        if advance || rejected.is_some() {
+            // A completed, rejected answer starts a fresh call. Keep the send's tool records and failure guard.
+            if let Some(attempts) = &mut attempts { attempts.count_attempt(); }
             if let Err(error) = context.budget.restart_interval().and_then(|_| sink.budget.restart_interval()) {
                 break transport::Delivery::new(&context, &mut sink).settle(Err(transport::at(Stage::Request, error)));
+            }
+        } else {
+            // An ambiguous failure after a tool ran must never repeat the initial prompt.
+            if !allow_retry || tool_session.as_ref().is_some_and(ToolSession::tools_ran) { break outcome; }
+            let Some(attempts) = &mut attempts else { break outcome; };
+            let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
+            let offered = sink.response.is_none() || outcome.last_accepted.is_some() || outcome.in_flight.is_some();
+            let overload_wait = attempts.overload_wait_ms(overloaded);
+            if overload_wait != 0 {
+                // requestChatData waits even if this overload exhausts the outer retry count.
+                if let Err(error) = wait_for_retry(&context.cancel, overload_wait).await {
+                    break transport::Delivery::new(&context, &mut sink).settle(Err(error));
+                }
+            }
+            let Next::Retry { wait_ms } = attempts.after_failure(failure, overloaded, offered) else { break outcome; };
+            if wait_ms != 0 {
+                if let Err(failure) = wait_for_retry(&context.cancel, wait_ms).await {
+                    break transport::Delivery::new(&context, &mut sink).settle(Err(failure));
+                }
             }
         }
         let failed_dispatch = execution.dispatch_id.clone().expect("request followed a dispatch claim");
         let (claim_owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
         let claim = joined(segment(&access, move |store| store.waiting_for_admission(|store| {
             if cancel.is_cancelled() { return Ok(None); }
-            match target {
-                Some((streaming, batch)) => store.generation_claim_target_with_card(&claim_owner, &id, Some(&failed_dispatch),
-                    streaming, batch, super::triggers::has_card_request),
-                None => store.generation_claim_retry(&claim_owner, &id, &failed_dispatch).map(|claim| (claim, false)),
-            }.map(Some)
+            store.generation_claim_retry(&claim_owner, &id, &failed_dispatch).map(Some)
         }))).await;
         let decision = match claim {
-            Ok(Some((DispatchClaim::Issued { dispatch_id, .. }, active))) => {
+            Ok(Some(DispatchClaim::Issued { dispatch_id, .. })) => {
                 *dispatch.lock().unwrap_or_else(PoisonError::into_inner) = Some(dispatch_id.clone());
                 execution.dispatch_id = Some(dispatch_id);
-                if advance {
-                    refresh_first = active;
-                    lifecycle.discard_stream();
-                    sink.stream = None;
-                    previous_hook_result = None;
-                    first = true;
-                    if let Some(session) = &mut tool_session { config.return_tools(session); }
-                    if let Err(error) = fallbacks.advance(&mut prepared, &mut config, &mut sink.after_request, &context) {
-                        break transport::Delivery::new(&context, &mut sink).settle(Err(error));
-                    }
-                    attempts = attempts_for(&config);
-                    sink.banned = config.active_bans(&prepared);
-                    sink.info.model = config.label();
-                    if config.is_streaming() {
-                        sink.stream = Some(begin_stream(lifecycle.start_stream(sink.info.clone(), true, sink.prepared_inlays.clone()), true));
-                    }
-                }
                 continue;
             }
-            Ok(Some((DispatchClaim::Refused(status), _))) if status.phase.terminal() => {
+            Ok(Some(DispatchClaim::Refused(status))) if status.phase.terminal() => {
                 lifecycle.release();
                 execution.result = Ok(status);
                 return execution;
@@ -2967,35 +2153,19 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         execution.result = settle_now(&access, &owner, lifecycle, decision).await;
         return execution;
     };
-    execution.error_info.as_mut().expect("dispatched send has metadata").terminal(&config, &sink, &outcome, terminal_retry);
     drop(previous_hook_result);
-    drop(fallbacks);
     drop(config);
     drop(context);
     drop(prepared);
     sink.join().await;
-    if let Some(stream) = &sink.stream {
-        // A pre-trigger checkpoint may already have published the terminal pass.
-        let names = std::mem::take(&mut sink.emotions);
-        if matches!(sink.state, OfferState::Committed { .. }) && !names.is_empty() {
-            stream.latest.finish_emotions(names, stream.terminal_repeat);
-        } else if matches!(sink.state, OfferState::Unresolved { .. }) && !names.is_empty() {
-            execution.unresolved_stream_emotions = stream.latest.provisional_emotions(names, stream.terminal_repeat);
-        }
-        execution.stream_emotions = stream.latest.emotions();
-    }
-    let mut interrupted = matches!(outcome.settlement, Settlement::Cancelled(_) | Settlement::ConsumerCancelled);
     if matches!(outcome.settlement, Settlement::Normal | Settlement::Failed(Failure::DeliveryUnknown)) {
-        if sink.pending_count.is_some() {
-            Box::pin(sink.run_output_count()).await;
-            interrupted |= lifecycle.cancel.is_cancelled();
-        }
         if let Err(Refusal::Failed(error)) = Box::pin(sink.run_igp()).await {
             if let OfferState::Committed { failure, .. } = &mut sink.state { *failure = Some(error); }
         }
     }
-    let stream = sink.stream.as_ref().map(|stream| stream.latest.freeze());
-    interrupted |= stream.is_some() && lifecycle.cancel.is_cancelled();
+    let stream = sink.stream.as_ref().map(|stream| StreamClosing { output: stream.latest.freeze() });
+    let interrupted = matches!(outcome.settlement, Settlement::Cancelled(_) | Settlement::ConsumerCancelled)
+        || (stream.is_some() && lifecycle.cancel.is_cancelled());
     let cancelled = TerminalDecision::Cancelled { reason: lifecycle.reason() };
     let mut diagnostic = None;
     let mut fail = |value: Diagnostic| {
@@ -3026,23 +2196,19 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
         OfferState::Unresolved { .. } if stream.is_some() && interrupted => cancelled,
         OfferState::Unresolved { sequence, output_hash, failure } => {
-            let uncommitted = if interrupted { cancelled } else { fail(transport_failure(&Failure::DeliveryUnknown)) };
             let committed = match failure {
                 Some(failure) => TerminalDecision::Failed { failure },
-                // Recovery cannot run a pending count or authorize a child without its result.
-                None if interrupted || sink.pending_count.is_some() => uncommitted.clone(),
+                None if interrupted => cancelled.clone(),
                 None => TerminalDecision::Normal { sequence, output_hash: output_hash.clone(), follow_up: sink.follow_up, resend_chat: sink.resend_chat },
             };
-            if matches!(&committed, TerminalDecision::Normal { .. }) && !lifecycle.cancel.is_cancelled() {
-                execution.emotion_view = sink.emotion_view.take();
-            }
+            let uncommitted = if interrupted { cancelled } else { fail(transport_failure(&Failure::DeliveryUnknown)) };
             lifecycle.defer(Pending::Offer { sequence, output_hash, committed, uncommitted, stream });
             execution.diagnostic = diagnostic;
             execution.result = Err(invalid("output-unresolved"));
             return execution;
         }
         OfferState::Idle | OfferState::Uncommitted | OfferState::Pending(_) => {
-            execution.output = first_receipt(&sink.first_choice);
+            execution.output = sink.first_choice.as_ref().and_then(|choice| choice.get()).cloned();
             match sink.refusal.take() {
                 _ if interrupted => cancelled,
                 Some(diagnostic) => fail(diagnostic),
@@ -3050,9 +2216,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             }
         }
     };
-    if matches!(&decision, TerminalDecision::Normal { .. }) && !lifecycle.cancel.is_cancelled() {
-        execution.emotion_view = sink.emotion_view.take();
-    }
     execution.diagnostic = diagnostic;
     drop(sink);
     execution.result = if let Some(closing) = stream {
@@ -3064,24 +2227,29 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     execution
 }
 
-/// `getTools()` runs once before the model loop, even when only a later target offers tools.
-async fn list_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, port: Option<Arc<HostPort>>,
-    graph: Option<tools::GraphMem>, context: &TransportContext) -> Result<(Tools, Vec<ir::provider::ToolSpec>), Failure> {
+/// `getTools()` for a claimed send: lists its tools and offers them in its request. Static admission refuses a send
+/// with tool entries on a family whose tool rounds the owner does not run, so such a send lists none.
+async fn offer_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, config: &mut ReadyConfig,
+    context: &TransportContext) -> Result<Tools, Failure> {
     let SendTools { registry, rng, .. } = send_tools;
-    // Stop during discovery prevents starting another client, even after a shared handshake returns.
-    let host = tools::ToolHost { port, cancel: context.cancel.clone() };
-    let budget = Budget::new(*context.budget.limits(), host.cancel.flag()).map_err(|error| transport::at(Stage::Request, error))?;
-    let mut tools = Tools::new(registry, selection.selected, selection.call_only, selection.entries, rng, Some(host), graph)
-        .map_err(super::tool_driver::tools_failure)?;
+    // The main send gives `getTools` no signal, so the listing does not observe Stop.
+    let budget = Budget::new(*context.budget.limits(), Arc::new(AtomicBool::new(false))).map_err(|error| transport::at(Stage::Request, error))?;
+    let mut tools = Tools::new(registry, selection.selected, selection.call_only, selection.entries, rng).map_err(super::tool_driver::tools_failure)?;
     let listed = match tools.list(&budget).await.map_err(super::tool_driver::tools_failure)? {
         Ok(listed) => listed,
         // A client that throws fails the TypeScript send with what it threw.
         Err(thrown) => return Err(Failure::Sdk { stage: Stage::Request, message: thrown }),
     };
-    let offered = listed.into_iter().map(|tool| ir::provider::ToolSpec {
-        name: tool.name, description: tool.description, input_schema: tool.input_schema,
-    }).collect();
-    Ok((tools, offered))
+    if listed.is_empty() { return Ok(tools); }
+    match config {
+        ReadyConfig::Compatible { provider: CompatibleProvider::OpenAiCompatible(openai), .. } if openai.serves_tool_loop() => {
+            openai.offer(listed.into_iter().map(|tool| ir::provider::ToolSpec { name: tool.name, description: tool.description,
+                input_schema: tool.input_schema }).collect());
+        }
+        ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. } => {}
+        _ => return Err(super::provider_http::diagnostic("unsupported", Stage::Request, Some("tools.loop"), None, None)),
+    }
+    Ok(tools)
 }
 
 /// The journal claims of a send's follow-up requests.
@@ -3123,13 +2291,13 @@ fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<C
     // A closing receipt could have the same text as an unacknowledged terminal offer. Once Stop
     // was heard, settle that request with the durable record instead of guessing from its text hash.
     if let (Some(reason), Some(closing)) = (reason, pending.as_ref().and_then(Pending::stream_closing)) {
-        return closing.settle(store, owner, TerminalDecision::Cancelled { reason }, records.as_deref());
+        return closing.settle(store, owner, TerminalDecision::Cancelled { reason });
     }
     let decision = match pending {
         // A hard stop the preparing lifecycle heard before its promotion was observed settles as that cancellation.
         Some(Pending::PreparingHard) => TerminalDecision::Cancelled { reason: reason.unwrap_or(CancelReason::Lifecycle) },
         Some(Pending::Decision(decision)) => decision,
-        Some(Pending::StreamDecision { decision, closing }) => return closing.settle(store, owner, decision, records.as_deref()),
+        Some(Pending::StreamDecision { decision, closing }) => return closing.settle(store, owner, decision),
         Some(Pending::Offer { sequence, output_hash, committed, uncommitted, stream }) => {
             let decision = match resolve_offer(store, owner, sequence, &output_hash, stream.is_some())? {
                 Some(OutputResolution::Committed(_)) => { records = None; committed }
@@ -3140,28 +2308,19 @@ fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<C
                     return Err(StoreError::CommitBusy);
                 },
             };
-            if let Some(closing) = stream { return closing.settle(store, owner, decision, records.as_deref()); }
+            if let Some(closing) = stream { return closing.settle(store, owner, decision); }
             decision
         },
         None => match (reason, store.generation_execution(&owner.ticket)?) {
             (Some(reason), _) => {
                 let decision = TerminalDecision::Cancelled { reason };
                 if let Some(output) = live_output {
-                    return output.freeze().settle(store, owner, decision, records.as_deref());
+                    return StreamClosing { output: output.freeze() }.settle(store, owner, decision);
                 }
                 decision
             },
             // Without a caller's signal an issued request is uncertain, as it is for a foreign owner.
-            (None, Some(execution)) if execution.dispatch_id.is_some() && execution.cancel.is_none() => return match records {
-                Some(records) => {
-                    let (calls, graph) = records.effects();
-                    match graph {
-                        Some(graph) => store.generation_settle_lost_tool_effects(owner, &calls, Some(&graph)),
-                        None => store.generation_settle_lost_with_tools(owner, &calls),
-                    }
-                }
-                None => store.generation_settle_lost(owner),
-            },
+            (None, Some(execution)) if execution.dispatch_id.is_some() && execution.cancel.is_none() => return store.generation_settle_lost(owner),
             (None, _) => TerminalDecision::Cancelled { reason: CancelReason::Lifecycle },
         },
     };

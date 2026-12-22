@@ -58,12 +58,6 @@ export function readMirroredLuaTriggerCases() {
             rows,
             scriptstate: structuredClone(conversation.scriptstate),
             note: conversation.note,
-            ...(row.observeRecords ? {
-                records: {
-                    character: { name: character.name, desc: character.desc, firstMessage: character.firstMessage, backgroundHTML: character.backgroundHTML },
-                    localLore: conversation.localLore,
-                },
-            } : {}),
             ...(requests[row.id] ? { request: requests[row.id] } : {}),
         }
         beforeTrigger[row.id]?.(entry)

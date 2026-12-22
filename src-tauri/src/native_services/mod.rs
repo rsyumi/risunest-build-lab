@@ -20,7 +20,6 @@
 pub(crate) mod assets;
 pub(crate) mod http;
 pub(crate) mod image;
-pub(crate) mod lua_request;
 pub(crate) mod speech;
 pub(crate) mod translation;
 

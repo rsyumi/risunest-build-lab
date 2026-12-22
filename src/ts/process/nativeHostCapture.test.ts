@@ -212,7 +212,7 @@ describe('native plugin participation capture', () => {
     it('captures the selected provider and uses the registered model only for a plugin model', async () => {
         const { api } = await startSyntheticPlugin()
         const db = getDatabase()
-        const { aiModel, currentPluginProvider, subModel, seperateModelsForAxModels, seperateModels, fallbackModels } = db
+        const { aiModel, currentPluginProvider, subModel, seperateModelsForAxModels, seperateModels } = db
         const model = {
             id: 'pluginmodel:::alpha', name: 'Synthetic', shortName: 'A', fullName: 'Synthetic A', internalID: 'a',
             provider: LLMProvider.AsIs, format: LLMFormat.Plugin, flags: [LLMFlags.hasImageInput],
@@ -252,26 +252,6 @@ describe('native plugin participation capture', () => {
             expect(summary()).toEqual(summaryProviders)
             expect(split?.auxProviders).toEqual(summaryProviders)
             expect(captureNativeHost(undefined, 'submodel').plugins?.auxProviders).toEqual([{ name: 'beta', registered: true }])
-            db.seperateModelsForAxModels = false
-            db.fallbackModels = { ...fallbackModels, model: ['custom', '', model.id, model.id] }
-            expect(send()?.fallbackProviders).toEqual([
-                { name: 'beta', registered: true }, ...summaryProviders,
-            ])
-            expect(captureNativeHost(undefined, 'memory').plugins?.fallbackProviders).toBeUndefined()
-            db.seperateModelsForAxModels = true
-            db.fallbackModels = fallbackModels
-            Object.assign(db.seperateModels, { model: model.id })
-            expect(captureNativeHost(undefined, 'memory').plugins?.scriptProviders).toBeUndefined()
-            db.aiModel = model.id
-            const scripts = () => captureNativeHost(undefined, 'memory', true).plugins
-            const [alpha] = summaryProviders
-            const beta = { name: 'beta', registered: true }
-            expect(scripts()?.scriptProviders, 'script providers').toEqual([alpha, beta])
-            db.fallbackModels = { ...fallbackModels, model: ['custom', 'pluginmodel:::missing'] }
-            const selected = scripts()
-            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }])
-            expect(selected?.auxProviders).toEqual([alpha])
-            expect(selected?.provider).toEqual(capture())
             await loadV3Plugins([])
             expect(summary()).toEqual([{ name: 'alpha', registered: false }])
             db.aiModel = model.id
@@ -282,7 +262,6 @@ describe('native plugin participation capture', () => {
             db.subModel = subModel
             db.seperateModelsForAxModels = seperateModelsForAxModels
             db.seperateModels = seperateModels
-            db.fallbackModels = fallbackModels
         }
     })
 

@@ -104,19 +104,6 @@ pub(crate) struct OperationState {
     pub device_plugins: Option<DevicePluginFence>,
     pub device_revision: Option<DecimalU64>,
 }
-#[derive(Debug, Serialize)]
-pub(crate) struct Recovery {
-    pub state: OperationState,
-    pub source: Option<Source>,
-    pub finished: bool,
-}
-/// The transport checks these keys outside the store transactions. The committing
-/// step must still select exactly the rows that were offered for that check.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct StoredCustody {
-    pub page: Option<(lww::Header, Vec<UnitKey>)>,
-    witness: String,
-}
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub(crate) enum BeginResult {
@@ -214,7 +201,7 @@ pub(super) struct Coordinator {
     closed: Vec<ClosedRange>,
     server_history: Option<Capability>,
     local_history: Option<Capability>,
-    pub(super) active_producer: Option<Capability>,
+    active_producer: Option<Capability>,
     cleanup: Vec<CleanupProof>,
 }
 impl Coordinator {
@@ -274,7 +261,6 @@ impl Coordinator {
         for (index, proof) in self.cleanup.iter().enumerate() {
             proof.roots.validate()?;
             if self.slot(proof.capability.mode).as_ref() != Some(&proof.capability) ||
-                proof.drain_cursor.is_some_and(|(_, row)| proof.capability.mode != Mode::Drain || row < 0 || proof.library_done || proof.device_done) ||
                 self.active_producer.as_ref() == Some(&proof.capability) ||
                 self.cleanup[..index].iter().any(|other| other.capability == proof.capability) {
                 return Err(invalid("native-receive-cleanup-integrity"));
@@ -458,6 +444,15 @@ pub(super) struct RowWitness {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct LegacyIntentWitness {
+    pub rowid: i64,
+    pub body_digest: String,
+    pub request_digest: String,
+    pub request_bytes: u64,
+    pub receipt_digest: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TransitionTicket {
     pub capability: Capability,
     pub source: RowWitness,
@@ -469,6 +464,7 @@ pub(super) struct TransitionTicket {
     pub expected_unit_digest: Option<String>,
     pub observed_stamp_digest: String,
     pub cas_job: Option<String>,
+    pub legacy: Option<LegacyIntentWitness>,
 }
 impl TransitionTicket {
     fn validate(&self) -> StoreResult<()> {
@@ -481,6 +477,10 @@ impl TransitionTicket {
             self.expected_unit_digest.as_ref().is_some_and(|value| !hash_valid(value)) ||
             self.cas_job.as_ref().is_some_and(|value| uuid::Uuid::parse_str(value).is_err()) {
             return Err(invalid("native-receive-ticket-integrity"));
+        }
+        if let Some(legacy) = &self.legacy {
+            if legacy.rowid <= 0 || !hash_valid(&legacy.body_digest) || !hash_valid(&legacy.request_digest) ||
+                !hash_valid(&legacy.receipt_digest) { return Err(invalid("native-receive-ticket-integrity")); }
         }
         Ok(())
     }
@@ -562,14 +562,7 @@ impl Roots {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CleanupProof {
-    capability: Capability,
-    roots: Roots,
-    library_done: bool,
-    device_done: bool,
-    #[serde(default)]
-    drain_cursor: Option<(Partition, i64)>,
-}
+struct CleanupProof { capability: Capability, roots: Roots, library_done: bool, device_done: bool }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1067,10 +1060,8 @@ pub(super) fn begin_cleanup(device: &Connection, library: &Connection, coordinat
         if proof.roots != *roots { return Err(invalid("native-receive-delivery-changed")); }
         return Ok(());
     }
-    let mut prune = cap.mode == Mode::Drain;
     for (db, partition, expected) in [(library, Partition::Library, &roots.library), (device, Partition::Device, &roots.device)] {
         let manifest = read_manifest(db, partition, cap)?.ok_or_else(|| invalid("native-receive-manifest-missing"))?;
-        prune &= manifest.outcome == Some(Outcome::Processed);
         if manifest.phase != Phase::Settled || manifest.root() != *expected || manifest.delivered.as_ref() != Some(roots) {
             return Err(invalid("native-receive-settlement-required"));
         }
@@ -1078,35 +1069,8 @@ pub(super) fn begin_cleanup(device: &Connection, library: &Connection, coordinat
             return Err(invalid("native-receive-validation-incomplete"));
         }
     }
-    coordinator.cleanup.push(CleanupProof { capability: cap.clone(), roots: roots.clone(), library_done: false, device_done: false,
-        drain_cursor: prune.then_some((Partition::Library, 0)) });
+    coordinator.cleanup.push(CleanupProof { capability: cap.clone(), roots: roots.clone(), library_done: false, device_done: false });
     write_coordinator(device, coordinator)
-}
-
-/// A drain has no source finish to release its completed holds. Unfinished
-/// receives retain every row, including the ones already projected here.
-fn prune_drain_rows(device: &Connection, library: &Connection, partition: Partition, after: i64,
-    limit: usize) -> StoreResult<Option<(Partition, i64)>> {
-    let db = match partition { Partition::Library => library, Partition::Device => device };
-    let mut statement = db.prepare("SELECT rowid FROM lww_receive_rows WHERE status='done' AND rowid>?1 ORDER BY rowid LIMIT ?2")?;
-    let rows = statement.query_map(params![after, limit as i64], |row| row.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
-    drop(statement);
-    for rowid in &rows {
-        let id: String = db.query_row("SELECT request_id FROM lww_receive_rows WHERE rowid=?1", [rowid], |r| r.get(0))?;
-        if device.query_row("SELECT EXISTS(SELECT 1 FROM lww_receive WHERE request_id=?1 AND finished=0)", [&id], |r| r.get::<_, bool>(0))? {
-            continue;
-        }
-        db.execute("DELETE FROM lww_receive_rows WHERE rowid=?1 AND status='done'", [rowid])?;
-        let retained = |db: &Connection| db.query_row("SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE request_id=?1)",
-            [&id], |r| r.get::<_, bool>(0));
-        if !retained(library)? && !retained(device)? {
-            device.execute("DELETE FROM lww_receive WHERE request_id=?1 AND finished=1 AND EXISTS(
-                SELECT 1 FROM lww_receive later WHERE later.kind=lww_receive.kind AND later.writer_id=lww_receive.writer_id
-                AND later.finished=1 AND later.rowid>lww_receive.rowid AND (later.kind='server' OR later.cursor<>lww_receive.cursor))", [&id])?;
-        }
-    }
-    Ok(if rows.len() == limit { Some((partition, rows[limit - 1])) }
-        else if partition == Partition::Library { Some((Partition::Device, 0)) } else { None })
 }
 
 fn delete_history_rows(db: &Connection, partition: Partition, cap: &Capability, limit: usize) -> StoreResult<bool> {
@@ -1144,17 +1108,6 @@ fn cleanup_step_inner(device: &Connection, library: &Connection, cap: &Capabilit
     let index = coordinator.cleanup.iter().position(|proof| proof.capability == *cap)
         .ok_or_else(|| invalid("native-receive-cleanup-proof-required"))?;
     check_admission()?;
-    if let Some((partition, after)) = coordinator.cleanup[index].drain_cursor {
-        let next = if coordinator.active_producer.is_none() && identity_digest(&device, &library)? == cap.identity_digest {
-            prune_drain_rows(&device, &library, partition, after, limit)?
-        } else { None };
-        library.commit()?;
-        check_admission()?;
-        coordinator.cleanup[index].drain_cursor = next;
-        write_coordinator(&device, &coordinator)?;
-        device.commit()?;
-        return Ok(false);
-    }
     let library_done = if coordinator.cleanup[index].library_done { true }
         else { delete_history_rows(&library, Partition::Library, cap, limit)? };
     // The cleanup proof was committed before this call. Library deletion must become
@@ -1352,34 +1305,6 @@ fn operation_state(device: &Connection, library: &Connection, coordinator: &Coor
             .map_err(|_| invalid("native-receive-device-revision"))?)) })
 }
 
-fn recovery_state(device: &Connection, library: &Connection, coordinator: &Coordinator, cap: &Capability) -> StoreResult<OperationState> {
-    if let Some(proof) = coordinator.cleanup.iter().find(|proof| &proof.capability == cap) {
-        // Either manifest may already have been deleted. Only the durable cleanup
-        // proof authorizes continuing, and the history cannot be delivered again.
-        coordinator.require(cap)?;
-        return Ok(OperationState { capability: cap.clone(), progress_token: digest(proof)?, phase: Phase::Cleanup,
-            revision: super::current_revision(library)?, outcome: None, foreign: Foreign::unknown(),
-            roots: Some(proof.roots.clone()), device_plugins: None, device_revision: None });
-    }
-    operation_state(device, library, coordinator, cap)
-}
-
-fn require_retry_source(device: &Connection, request: &BeginRequest) -> StoreResult<()> {
-    let cap = &request.candidate;
-    let manifest = read_manifest(device, Partition::Device, cap)?.ok_or_else(|| invalid("native-receive-device-manifest-missing"))?;
-    let origin = &manifest.origin;
-    let matches = match &request.source {
-        Source::Drain { .. } => origin.source_rowid.is_none(),
-        Source::Stored { header } | Source::Staged { header } => origin.source_rowid.is_some() &&
-            origin.request_bytes == header.request_id.len() as u64 &&
-            origin.request_digest == risunest_sync_wire::hash(header.request_id.as_bytes()),
-    };
-    if !matches || request.source.authority() != origin.authority || digest(&(cap.mode, origin))? != cap.source_digest {
-        return Err(invalid("native-receive-candidate-source-changed"));
-    }
-    Ok(())
-}
-
 pub(super) fn require_unowned_intent_admission(device: &Connection, library: &Connection) -> StoreResult<()> {
     for db in [device, library] {
         if db.transaction_state(Some(rusqlite::MAIN_DB))? != rusqlite::TransactionState::Write {
@@ -1567,42 +1492,6 @@ fn no_pending_intents(device: &Connection) -> StoreResult<()> {
     if pending { return Err(StoreError::CommitBusy); }
     Ok(())
 }
-/// Check the original owner even on replay between the library and device switch commits.
-pub(super) fn verify_stored_switch(device: &Transaction<'_>, library: &Transaction<'_>, log: &Connection,
-    expected_epoch: &str, carried_authority: Option<DecimalU64>) -> StoreResult<()> {
-    let coordinator = read_coordinator(device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
-    let cap = coordinator.active_producer.as_ref().filter(|cap| cap.mode == Mode::Stored).ok_or(StoreError::CommitBusy)?;
-    operation_state(device, library, &coordinator, cap)?;
-    if let Some(local) = &coordinator.local_history {
-        recovery_state(device, library, &coordinator, local)?;
-    }
-    let identity = sync_selection::identity(library)?;
-    if digest(&(identity.store_id, identity.library_epoch, identity.generation, expected_epoch, lww::authority(device)?))? != cap.identity_digest {
-        return Err(invalid("native-receive-identity-changed"));
-    }
-    let manifest = read_manifest(device, Partition::Device, cap)?.ok_or_else(|| invalid("native-receive-device-manifest-missing"))?;
-    validate_admitted_origin(device, &manifest)?;
-    let origin = &manifest.origin;
-    let rowid = origin.source_rowid.ok_or_else(|| invalid("native-receive-source-missing"))?;
-    if origin.progress.as_ref().is_none_or(|progress| progress.external || progress.writer_bytes != 0) ||
-        hash_cell(device, "lww_receive", "body", rowid)?.0 != origin.body_digest {
-        return Err(invalid("native-receive-source-integrity"));
-    }
-    let log = kernel_guard(log)?;
-    // The transport log moves after the library commit and before the device commit.
-    let next = origin.authority.0.checked_add(1).ok_or_else(|| invalid("binding-authority-exhausted"))?;
-    let (original, occupied): (bool, bool) = log.query_row(
-        "SELECT EXISTS(SELECT 1 FROM receive_pages WHERE authority=?1),
-                EXISTS(SELECT 1 FROM receive_pages WHERE authority=?2) OR EXISTS(SELECT 1 FROM bootstrap WHERE authority=?2)",
-        params![origin.authority.0.to_string(), next.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    let authority = match (original, occupied, carried_authority) {
-        (true, false, _) => origin.authority,
-        (false, true, Some(carried)) if carried.0 == next => carried,
-        _ => return Err(invalid("native-receive-stored-page-changed")),
-    };
-    if !stored_page_matches_at(&log, origin, authority)? { return Err(invalid("native-receive-stored-page-changed")); }
-    Ok(())
-}
 fn source_span_digest(device: &Connection, origin: &Origin, start: u64, end: u64) -> StoreResult<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -1775,41 +1664,11 @@ impl PersistentStore {
         device.commit()?;
         Ok(())
     }
-    pub(crate) fn read_native_receive_state(&self, cap: &Capability) -> StoreResult<OperationState> {
+    pub(super) fn read_native_receive_state(&self, cap: &Capability) -> StoreResult<OperationState> {
         let device = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Immediate)?;
         let library = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
-        recovery_state(&device, &library, &coordinator, cap)
-    }
-    /// The producer goes first. A detached or pruned source never authorizes finishing a new page.
-    pub(crate) fn recover_native_receive(&self) -> StoreResult<Vec<Recovery>> {
-        let device = kernel_guard(self.device_store()?.connection())?;
-        let library = kernel_guard(&self.connection)?;
-        let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
-        let mut slots = Vec::new();
-        for cap in [coordinator.server_history.as_ref(), coordinator.local_history.as_ref()].into_iter().flatten() {
-            let state = recovery_state(&device, &library, &coordinator, cap)?;
-            let mut source = None;
-            let mut finished = false;
-            if state.phase != Phase::Cleanup && state.outcome != Some(Outcome::Superseded) &&
-                identity_digest(&device, &library)? == cap.identity_digest {
-                let dm = read_manifest(&device, Partition::Device, cap)?.ok_or_else(|| invalid("native-receive-device-manifest-missing"))?;
-                let origin = &dm.origin;
-                finished = dm.local_finish_witness;
-                if cap.mode == Mode::Drain {
-                    source = Some(Source::Drain { binding_authority: origin.authority });
-                } else if let Some(status) = retained_source(&device, origin)? {
-                    finished |= status.finished;
-                    let request_id = device.query_row("SELECT request_id FROM lww_receive WHERE rowid=?1",
-                        [origin.source_rowid], |row| row.get(0))?;
-                    let header = lww::Header { binding_authority: origin.authority, request_id };
-                    source = Some(if cap.mode == Mode::Stored { Source::Stored { header } } else { Source::Staged { header } });
-                }
-            }
-            slots.push(Recovery { state, source, finished });
-        }
-        slots.sort_by_key(|slot| coordinator.active_producer.as_ref() != Some(&slot.state.capability));
-        Ok(slots)
+        operation_state(&device, &library, &coordinator, cap)
     }
     #[cfg(test)]
     fn resume_native_receive_admission(&self, cap: &Capability) -> StoreResult<OperationState> {
@@ -1938,7 +1797,7 @@ impl PersistentStore {
         else { self.resume_native_receive_admission_holding(admission, cap, log) }
     }
 
-    pub(crate) fn begin_local_native_receive(&mut self, request: &BeginRequest) -> StoreResult<BeginResult> {
+    pub(super) fn begin_local_native_receive(&mut self, request: &BeginRequest) -> StoreResult<BeginResult> {
         if request.source.mode() == Mode::Stored { return Err(invalid("native-receive-source-mode")); }
         self.begin_native_receive(request, None)
     }
@@ -1954,14 +1813,7 @@ impl PersistentStore {
         let previous = {
             let device = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Deferred)?;
             let mut coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
-            let prior = coordinator.admit(&request.candidate)?;
-            if matches!(&prior, Admission::Existing(_)) {
-                if coordinator.cleanup.iter().any(|proof| proof.capability == request.candidate) {
-                    return Err(invalid("native-receive-candidate-consumed"));
-                }
-                require_retry_source(&device, request)?;
-            }
-            prior
+            coordinator.admit(&request.candidate)?
         };
         match previous {
             Admission::Existing(cap) => return Ok(BeginResult::Existing { state: self.resume_native_receive_admission_holding(&admission, &cap, log)? }),
@@ -1985,18 +1837,12 @@ impl PersistentStore {
             let log_guard = reserve_log(log, request.candidate.mode)?;
             let mut coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
             let admission = coordinator.admit(&request.candidate)?;
-            if matches!(&admission, Admission::Existing(_)) { require_retry_source(&device, request)?; }
             if let Admission::Admitted(cap) = &admission {
                 no_pending_intents(&device)?;
                 require_current_identity(&device, &library, cap)?;
                 let origin = source_origin(&device, &request.source, false)?;
                 if cap.source_digest != digest(&(cap.mode, &origin))? { return Err(invalid("native-receive-candidate-source-changed")); }
                 require_stored_page(log_guard.as_ref(), &origin)?;
-                if cap.mode == Mode::Staged && origin.progress.as_ref().is_some_and(|progress| !progress.external) &&
-                    !source_status(&device, &origin)?.applied &&
-                    !self.server_source_is_local(&device, origin.source_rowid.ok_or_else(|| invalid("native-receive-source-missing"))?)? {
-                    return Err(invalid("native-receive-stored-guard-required"));
-                }
                 if operation_namespace_exists(&device, Partition::Device, cap)? || operation_namespace_exists(&library, Partition::Library, cap)? {
                     return Err(invalid("native-receive-admission-integrity"));
                 }
@@ -2023,14 +1869,6 @@ impl PersistentStore {
         let library = Transaction::new_unchecked(&self.connection, TransactionBehavior::Deferred)?;
         let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
         let origin = source_origin(&device, source, true)?;
-        // Let startup surface a quarantined restore for repair before a fresh drain.
-        // The existing guard still refuses every mutation while an intent is pending.
-        if source.mode() == Mode::Drain && coordinator.active_producer.is_none() && coordinator.local_history.is_none() &&
-            device.query_row("SELECT count(*)>0 AND count(*)=count(f.request_id) FROM lww_intents i
-                LEFT JOIN lww_intent_failures f ON f.request_id=i.request_id AND f.quarantined=1 WHERE i.complete=0",
-                [], |row| row.get::<_, bool>(0))? {
-            return Err(invalid("native-receive-drain-quarantined"));
-        }
         coordinator.candidate(source.mode(), digest(&(source.mode(), origin))?, identity_digest(&device, &library)?)
     }
 }
@@ -2042,44 +1880,6 @@ struct PreparedRow {
     stamp: risunest_sync_wire::stamp::Stamp,
 }
 struct PreparedRows { rows: Vec<PreparedRow>, exhausted: bool }
-fn owns_row(origin: &Origin, row: &RowWitness) -> bool {
-    origin.source_rowid.is_some() && origin.request_digest == row.request_digest && origin.request_bytes == row.request_bytes
-}
-
-fn stored_step_custody(device: &Connection, library: &Connection, state: &OperationState) -> StoreResult<StoredCustody> {
-    let cap = &state.capability;
-    let mut keys = Vec::new();
-    let mut rows = Vec::new();
-    let mut page = None;
-    if state.phase == Phase::Producing && identity_digest(device, library)? == cap.identity_digest {
-        let lm = read_manifest(library, Partition::Library, cap)?.ok_or_else(|| invalid("native-receive-library-manifest-missing"))?;
-        if lm.phase == Phase::Producing && !scan_done(&lm) {
-            let source = retained_source(device, &lm.origin)?.ok_or_else(|| invalid("native-receive-source-missing"))?;
-            if !source.applied {
-                if let Some(ticket) = &lm.ticket {
-                    if owns_row(&lm.origin, &ticket.source) {
-                        keys.push(ticket.archive_key.clone().try_into().map_err(lww::error)?);
-                        rows.push(ticket.source.digest.clone());
-                    }
-                } else {
-                    for row in prepare_rows(library, &lm)?.rows {
-                        if owns_row(&lm.origin, &row.witness) {
-                            keys.push(row.key);
-                            rows.push(row.witness.digest);
-                        }
-                    }
-                }
-                if !keys.is_empty() {
-                    let request_id = device.query_row("SELECT request_id FROM lww_receive WHERE rowid=?1",
-                        [lm.origin.source_rowid], |row| row.get(0))?;
-                    page = Some((lww::Header { binding_authority: lm.origin.authority, request_id }, keys));
-                }
-            }
-        }
-    }
-    Ok(StoredCustody { page, witness: digest(&(cap, &state.progress_token, rows))? })
-}
-
 fn row_witness(db: &Connection, rowid: i64) -> StoreResult<Option<RowWitness>> {
     let status: Option<String> = db.query_row("SELECT status FROM lww_receive_rows WHERE rowid=?1", [rowid], |row| row.get(0)).optional()?;
     let Some(status) = status else { return Ok(None) };
@@ -2201,29 +2001,20 @@ fn reserve_log(log: Option<&Connection>, mode: Mode) -> StoreResult<Option<Trans
     if mode != Mode::Stored { return Ok(None); }
     kernel_guard(log.ok_or_else(|| invalid("native-receive-stored-guard-required"))?).map(Some)
 }
-pub(super) fn reserve_staging_log<'a>(device: &Connection, header: &lww::Header, log: &'a Connection) -> StoreResult<Transaction<'a>> {
-    let origin = source_origin(device, &Source::Stored { header: header.clone() }, false)?;
-    let guard = kernel_guard(log)?;
-    require_stored_page(Some(&guard), &origin)?;
-    Ok(guard)
-}
 fn stored_page_matches(log: &Connection, origin: &Origin) -> StoreResult<bool> {
-    stored_page_matches_at(log, origin, origin.authority)
-}
-fn stored_page_matches_at(log: &Connection, origin: &Origin, authority: DecimalU64) -> StoreResult<bool> {
     use sha2::Digest;
     let rowid: Option<i64> = log.query_row("SELECT rowid FROM receive_pages WHERE authority=?1",
-        [authority.0.to_string()], |row| row.get(0)).optional()?;
+        [origin.authority.0.to_string()], |row| row.get(0)).optional()?;
     let Some(rowid) = rowid else { return Ok(false) };
     let length = cell_length(log, "receive_pages", "body", rowid)?;
     let mut reader = SourceReader::new(log, rowid, length, 0)?;
     reader.table = "receive_pages";
     let source: LoggedSource = serde_json::from_reader(&mut reader).map_err(|_| invalid("native-receive-stored-page-integrity"))?;
-    if source.binding_authority != authority || source.request_id.len() as u64 != origin.request_bytes ||
+    if source.binding_authority != origin.authority || source.request_id.len() as u64 != origin.request_bytes ||
         risunest_sync_wire::hash(source.request_id.as_bytes()) != origin.request_digest { return Ok(false); }
     reader.seek(0)?;
     // Recreate the staged source without collecting changes or including transport-only fields.
-    let page = LoggedPage { binding_authority: origin.authority, request_id: &source.request_id,
+    let page = LoggedPage { binding_authority: source.binding_authority, request_id: &source.request_id,
         changes: LoggedChanges(std::cell::RefCell::new(reader)), progress: &source.progress,
         admitted_time_upper_ms: source.admitted_time_upper_ms };
     let mut body = PageDigest { hash: sha2::Sha256::new(), bytes: 0 };
@@ -2437,11 +2228,7 @@ fn settle_production(admission: &lww::IntentAdmissionGuard, device: Transaction<
         _ => {}
     }
     let mut lm = lm.ok_or_else(|| invalid("native-receive-library-manifest-missing"))?;
-    // A switch can move the page after the library seal committed. Complete
-    // the matching device history without marking the detached source applied.
-    if kind != Settlement::CompleteSeal || identity_digest(&device, &library)? == cap.identity_digest {
-        require_stored_page(log, &dm.origin)?;
-    }
+    require_stored_page(log, &dm.origin)?;
     let observation = current_observation(&device, &library)?;
     match kind {
         Settlement::Enter => {
@@ -2546,9 +2333,11 @@ fn supersede_production(admission: &lww::IntentAdmissionGuard, device: Transacti
         None => return Err(invalid("native-receive-library-manifest-missing")),
     };
     for manifest in [&mut lm, &mut dm] {
-        // Parked native transitions have not installed. Released Archive intents are
-        // recovered separately and must be complete before this seal.
-        manifest.ticket = None;
+        if let Some(ticket) = &manifest.ticket {
+            // A parked native flip never installed; a legacy one still owns its intent.
+            if ticket.legacy.is_some() { return Err(invalid("native-receive-legacy-ticket-unresolved")); }
+            manifest.ticket = None;
+        }
         manifest.foreign.scope = true;
     }
     for partition in [Partition::Library, Partition::Device] {
@@ -2590,14 +2379,15 @@ fn settle_manifests(library: &Connection, device: &Connection, lm: &mut Manifest
     }
     Ok(())
 }
-/// A matching header alone never proves that the caller still owns this transport page.
+/// The open server-slot history that processed exactly this transport page. Superseded history did
+/// not process it, so its transport cleanup is not held back.
 fn transport_history(device: &Connection, header: &lww::Header) -> StoreResult<Option<(Coordinator, Capability, Origin)>> {
     let Some(coordinator) = read_coordinator(device)? else { return Ok(None) };
     let Some(cap) = coordinator.server_history.clone() else { return Ok(None) };
     if coordinator.cleanup.iter().any(|proof| proof.capability == cap) { return Ok(None); }
     let manifest = read_manifest(device, Partition::Device, &cap)?.ok_or_else(|| invalid("native-receive-device-manifest-missing"))?;
     let origin = manifest.origin;
-    if origin.authority != header.binding_authority ||
+    if manifest.outcome == Some(Outcome::Superseded) || origin.authority != header.binding_authority ||
         origin.request_bytes != header.request_id.len() as u64 || origin.request_digest != risunest_sync_wire::hash(header.request_id.as_bytes()) {
         return Ok(None);
     }
@@ -2646,24 +2436,13 @@ fn retirement_proven(device: &Connection, library: &Connection, cap: &Capability
     Ok(false)
 }
 /// Runs inside the device transaction that finishes a receive, before the source is marked finished.
-pub(super) fn witness_native_finish(device: &Connection, library: &Connection, rowid: i64, expected: Option<&Capability>) -> StoreResult<()> {
+pub(super) fn witness_native_finish(device: &Connection, rowid: i64) -> StoreResult<()> {
     require_transaction(device)?;
-    let Some(coordinator) = read_coordinator(device)? else {
-        return if expected.is_some() { Err(invalid("native-receive-coordinator-missing")) } else { Ok(()) };
-    };
-    if let Some(cap) = expected { coordinator.require(cap)?; }
+    let Some(coordinator) = read_coordinator(device)? else { return Ok(()) };
     for cap in [coordinator.server_history.as_ref(), coordinator.local_history.as_ref()].into_iter().flatten() {
-        if expected.is_some_and(|value| value != cap) || coordinator.cleanup.iter().any(|proof| &proof.capability == cap) { continue; }
         let Some(mut manifest) = read_manifest(device, Partition::Device, cap)? else { continue };
-        if manifest.origin.source_rowid != Some(rowid) || manifest.outcome == Some(Outcome::Superseded) { continue; }
+        if manifest.origin.source_rowid != Some(rowid) { continue; }
         let Some(status) = retained_source(device, &manifest.origin)? else { continue };
-        require_current_identity(device, library, cap)?;
-        if expected.is_some() {
-            let state = operation_state(device, library, &coordinator, cap)?;
-            if state.outcome != Some(Outcome::Processed) || !matches!(state.phase, Phase::Delivered | Phase::Settled) {
-                return Err(invalid("native-receive-delivery-required"));
-            }
-        }
         // Native production applied this source; its finish waits for the exact delivery.
         if manifest.phase == Phase::Sealed && manifest.outcome == Some(Outcome::Processed) && !status.finished {
             return Err(invalid("native-receive-delivery-required"));
@@ -2672,105 +2451,21 @@ pub(super) fn witness_native_finish(device: &Connection, library: &Connection, r
             manifest.local_finish_witness = true;
             write_manifest(device, Partition::Device, &manifest)?;
         }
-        if expected.is_some() { return Ok(()); }
     }
-    if expected.is_some() { Err(invalid("native-receive-finish-source-changed")) } else { Ok(()) }
+    Ok(())
 }
 
 impl PersistentStore {
-    /// A released writer may have staged rows before the receive owner was
-    /// admitted. Read that page one change at a time, without fetching bodies.
-    fn server_source_is_local(&self, device: &Connection, rowid: i64) -> StoreResult<bool> {
-        let length = cell_length(device, "lww_receive", "body", rowid)?;
-        let mut reader = SourceReader::new(device, rowid, length, 0)?;
-        reader.changes_start()?;
-        match reader.nonspace()? {
-            Some(b']') => return Ok(true),
-            Some(_) => reader.seek(reader.position - 1)?,
-            None => return Err(invalid("native-receive-input-json")),
-        }
-        let cas = crate::asset_repository::PayloadCas::new(&self.repository_root)?;
-        loop {
-            let change: lww::Change = reader.value()?;
-            if !self.server_change_media_is_local(&cas, &change)? { return Ok(false); }
-            match reader.nonspace()? {
-                Some(b',') => {}
-                Some(b']') => return Ok(true),
-                _ => return Err(invalid("native-receive-input-json")),
-            }
-        }
-    }
-
-    /// A drain or a competing page cannot borrow the server owner's remote
-    /// custody. Cache only decisions made under this step's paired guards.
-    fn waiting_for_server(&self, device: &Connection, db: &Connection, manifest: &Manifest, row: &RowWitness,
-        request_id: &str, checked: &mut BTreeMap<i64, bool>) -> StoreResult<bool> {
-        let own = owns_row(&manifest.origin, row);
-        if own && manifest.capability.mode == Mode::Stored { return Ok(false); }
-        let source = device.query_row("SELECT rowid,authority,kind='server' AND applied=0 FROM lww_receive WHERE request_id=?1",
-            [request_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))).optional()?;
-        let Some((rowid, authority, pending)) = source else {
-            // Binding activation and replacement seed local holds without a receive receipt.
-            let status: String = db.query_row("SELECT status FROM lww_receive_rows WHERE rowid=?1", [row.rowid], |r| r.get(0))?;
-            return Ok(!matches!(status.as_str(), "held" | "deferred"));
-        };
-        if authority != manifest.origin.authority.0.to_string() { return Ok(true); }
-        if !pending { return Ok(false); }
-        if let Some(waiting) = checked.get(&rowid) { return Ok(*waiting); }
-        let waiting = !self.server_source_is_local(device, rowid)?;
-        if own && waiting { return Err(invalid("native-receive-stored-guard-required")); }
-        checked.insert(rowid, waiting);
-        Ok(waiting)
-    }
-
-    pub(crate) fn native_receive_row_done(&self, header: &lww::Header, key: &UnitKey) -> StoreResult<bool> {
-        if lww::authority(self.device_store()?.connection())? != header.binding_authority {
-            return Err(lww::error("binding-authority-changed"));
-        }
-        let db = if lww::is_device_unit(key) { self.device_store()?.connection() } else { &self.connection };
-        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE request_id=?1 AND key=?2 AND status='done')",
-            params![header.request_id, key.as_str()], |row| row.get(0))?)
-    }
-    /// Device value projection updates the renderer connection's temporary sequences.
-    /// A racing partition change also changes the token checked by Advance.
-    pub(crate) fn native_receive_device_step(&self, request: &AdvanceRequest) -> StoreResult<bool> {
-        let cap = &request.capability;
-        let device = kernel_guard(self.device_store()?.connection())?;
-        let library = kernel_guard(&self.connection)?;
-        let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
-        let state = operation_state(&device, &library, &coordinator, cap)?;
-        if state.phase != Phase::Producing || state.progress_token != request.expected_progress_token { return Ok(false); }
-        let (lm, dm) = settlement_manifests(&library, &device, cap)?;
-        Ok(lm.phase == Phase::Producing && scan_done(&lm) && !scan_done(&dm))
-    }
-    pub(crate) fn native_receive_custody(&self, request: &AdvanceRequest) -> StoreResult<StoredCustody> {
-        let cap = &request.capability;
-        if cap.mode != Mode::Stored { return Err(invalid("native-receive-source-mode")); }
-        let device = kernel_guard(self.device_store()?.connection())?;
-        let library = kernel_guard(&self.connection)?;
-        let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
-        let state = operation_state(&device, &library, &coordinator, cap)?;
-        if state.progress_token != request.expected_progress_token {
-            return Ok(StoredCustody { page: None, witness: String::new() });
-        }
-        stored_step_custody(&device, &library, &state)
-    }
-    pub(crate) fn advance_local_native_receive(&self, request: &AdvanceRequest) -> StoreResult<AdvanceResult> {
+    pub(super) fn advance_local_native_receive(&self, request: &AdvanceRequest) -> StoreResult<AdvanceResult> {
         if request.capability.mode == Mode::Stored { return Err(invalid("native-receive-stored-guard-required")); }
-        self.advance_native_receive(request, None, None)
-    }
-    #[cfg(test)]
-    pub(crate) fn advance_stored_native_receive(&self, log: &Connection, request: &AdvanceRequest) -> StoreResult<AdvanceResult> {
-        let custody = self.native_receive_custody(request)?;
-        self.advance_verified_stored_native_receive(log, request, &custody)
+        self.advance_native_receive(request, None)
     }
     /// Every mutating block reserves `log` last and rechecks the exact originating page.
-    pub(crate) fn advance_verified_stored_native_receive(&self, log: &Connection, request: &AdvanceRequest,
-        custody: &StoredCustody) -> StoreResult<AdvanceResult> {
+    pub(crate) fn advance_stored_native_receive(&self, log: &Connection, request: &AdvanceRequest) -> StoreResult<AdvanceResult> {
         if request.capability.mode != Mode::Stored { return Err(invalid("native-receive-source-mode")); }
-        self.advance_native_receive(request, Some(log), Some(custody))
+        self.advance_native_receive(request, Some(log))
     }
-    fn advance_native_receive(&self, request: &AdvanceRequest, log: Option<&Connection>, custody: Option<&StoredCustody>) -> StoreResult<AdvanceResult> {
+    fn advance_native_receive(&self, request: &AdvanceRequest, log: Option<&Connection>) -> StoreResult<AdvanceResult> {
         let admission = self.acquire_intent_admission()?;
         let cap = &request.capability;
         let (partition, prepared) = {
@@ -2785,21 +2480,11 @@ impl PersistentStore {
             if let Some(kind) = settlement_kind(&device, &library, cap)? {
                 return settle_production(&admission, device, library, log_guard.as_ref(), coordinator, cap, kind);
             }
-            if state.phase == Phase::Admitting {
-                drop(log_guard);
-                library.rollback()?;
-                device.rollback()?;
-                let state = self.resume_native_receive_admission_holding(&admission, cap, log)?;
-                return Ok(AdvanceResult::Advanced { fence: known_step(&state), state });
-            }
             let (_, mut dm, mut lm) = kernel_pair(&device, &library, cap)?;
             require_stored_page(log_guard.as_ref(), &dm.origin)?;
-            if let Some(checked) = custody {
-                if &stored_step_custody(&device, &library, &state)? != checked {
-                    return Ok(AdvanceResult::Stale { state, fence: unknown_step() });
-                }
-            }
-            let partition = if scan_done(&lm) { Partition::Device } else { Partition::Library };
+            let partition = if lm.ticket.is_some() || !matches!(lm.cursor.phase, ScanPhase::Dispositions | ScanPhase::Complete) {
+                Partition::Library
+            } else { Partition::Device };
             let (db, manifest) = match partition { Partition::Library => (&library, &mut lm), Partition::Device => (&device, &mut dm) };
             if manifest.ticket.is_none() && matches!(manifest.cursor.phase, ScanPhase::Dispositions | ScanPhase::Complete) {
                 return Ok(AdvanceResult::Advanced { fence: known_step(&state), state });
@@ -2830,8 +2515,8 @@ impl PersistentStore {
                 match partition { Partition::Library => manifest.foreign.library = true, Partition::Device => manifest.foreign.device = true }
             }
             if let Some((ticket, change, request_id)) = ready {
-                let own = owns_row(&manifest.origin, &ticket.source);
-                let waiting = self.waiting_for_server(&device, &library, manifest, &ticket.source, &request_id, &mut BTreeMap::new())?;
+                let own = manifest.origin.source_rowid.is_some() &&
+                    ticket.source.request_digest == manifest.origin.request_digest && ticket.source.request_bytes == manifest.origin.request_bytes;
                 if !own {
                     let cas = crate::asset_repository::PayloadCas::new(&self.repository_root)?;
                     let generation = super::active_generation(&library)?;
@@ -2840,7 +2525,7 @@ impl PersistentStore {
                         super::archive::read_archived_object(&library, &generation, character)?.map(|archived| archived.object_hash)
                     } else { super::archive::owner_manifest_hash(&library, character)? };
                     let missing = match hash { Some(hash) => cas.stat_object(&hash)?.is_none(), None => ticket.restore };
-                    if missing || waiting {
+                    if missing {
                         // Another receive brings its own missing bodies. Keep its row pending while this scan advances.
                         manifest.ticket = None;
                         manifest.cursor.after_key = Some(ticket.archive_key);
@@ -2926,15 +2611,9 @@ impl PersistentStore {
         let mut fence = StepFence { keys: Vec::new(), unknown_library: state.foreign.library,
             unknown_device: state.foreign.device || state.foreign.plugins };
         let mut revision = None;
-        let mut checked = BTreeMap::new();
         for row in &prepared.rows {
             let (id, value, previous): (String, String, String) = tx.query_row("SELECT request_id,value,status FROM lww_receive_rows WHERE rowid=?1",
                 [row.witness.rowid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            if self.waiting_for_server(&device, tx, manifest, &row.witness, &id, &mut checked)? {
-                manifest.cursor.after_key = Some(row.key.as_str().into());
-                manifest.cursor.after_rowid = row.witness.rowid;
-                continue;
-            }
             let change = lww::Change { key: row.key.clone(), stamp: row.stamp.clone(), value: serde_json::from_str(&value)? };
             let parent = lww::parent_status(tx, &change.key)?;
             let retired = parent == "retired";
@@ -2952,7 +2631,7 @@ impl PersistentStore {
                             restore, decision: if plan.update_unit { TransitionDecision::ApplyRemote } else { TransitionDecision::Identical },
                             expected_residency: residency, expected_revision: revision.unwrap_or(super::current_revision(&library)?),
                             expected_unit_digest: lww::read_unit(&library, &change.key)?.as_ref().map(digest).transpose()?,
-                            observed_stamp_digest: digest(&change.stamp)?, cas_job: None });
+                            observed_stamp_digest: digest(&change.stamp)?, cas_job: None, legacy: None });
                         break;
                     }
                 }
@@ -2965,13 +2644,7 @@ impl PersistentStore {
                 if plan.project {
                     effects.push(Effect { key: change.key.as_str().into(), affected: true, plugin_storage_changed: changed });
                     affected.push(change.key.clone());
-                    let parts = change.key.components();
-                    if changed || (parts[0] == "order" && parts[1] == "plugin-storage") {
-                        fence.keys.push(change.key.clone());
-                    } else if parts[0] == "plugin" {
-                        // Refresh can reorder keys by stamp even when the stored value is identical.
-                        fence.keys.push(lww::unit_key(&["order", "plugin-storage", &parts[1]])?);
-                    }
+                    if changed { fence.keys.push(change.key.clone()); }
                 }
             }
             if status != previous { tx.execute("UPDATE lww_receive_rows SET status=?2 WHERE rowid=?1", params![row.witness.rowid, status])?; }
@@ -3065,9 +2738,6 @@ impl PersistentStore {
         }
         let (_, _, mut lm) = kernel_pair(&device, &library, cap)?;
         require_stored_page(log_guard.as_ref(), &lm.origin)?;
-        if self.waiting_for_server(&device, &library, &lm, &ticket.source, request_id, &mut BTreeMap::new())? {
-            return Ok(AdvanceResult::Advanced { state, fence: unknown_step() });
-        }
         if partition_gap(Partition::Library, &lm, &current_observation(&device, &library)?).library || !frontier_matches(&library, &lm.cursor)? {
             return Ok(AdvanceResult::Advanced { state, fence: unknown_step() });
         }
@@ -3183,39 +2853,21 @@ impl PersistentStore {
         Ok(state)
     }
 
-    pub(crate) fn require_native_receive_transport(&self, log: &Connection, header: &lww::Header, expected: Option<&Capability>) -> StoreResult<()> {
-        self.check_native_receive_transport(log, header, expected, false)
-    }
-    #[cfg(test)]
+    /// Runs after the remote acknowledgment and before the transport page is deleted, so a failure
+    /// keeps the page and a retry acknowledges again. Any other receive takes no guard.
     pub(crate) fn settle_native_receive_transport(&self, log: &Connection, header: &lww::Header) -> StoreResult<()> {
-        self.settle_verified_native_receive_transport(log, header, None)
-    }
-    /// Called after the remote acknowledgment and before deleting its transport page.
-    pub(crate) fn settle_verified_native_receive_transport(&self, log: &Connection, header: &lww::Header,
-        expected: Option<&Capability>) -> StoreResult<()> {
-        self.check_native_receive_transport(log, header, expected, true)
-    }
-    fn check_native_receive_transport(&self, log: &Connection, header: &lww::Header, expected: Option<&Capability>, settle: bool) -> StoreResult<()> {
+        {
+            let device = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Deferred)?;
+            if transport_history(&device, header)?.is_none() { return Ok(()); }
+        }
         let admission = self.acquire_intent_admission()?;
         admission.require(self.device_store()?.connection())?;
         let device = kernel_guard(self.device_store()?.connection())?;
         let library = kernel_guard(&self.connection)?;
         let log = kernel_guard(log)?;
-        let Some((coordinator, cap, origin)) = transport_history(&device, header)? else {
-            return if expected.is_some() { Err(invalid("native-receive-capability-unavailable")) } else { Ok(()) };
-        };
-        if expected.is_some_and(|value| value != &cap) { return Err(invalid("native-receive-capability-unavailable")); }
-        let state = operation_state(&device, &library, &coordinator, &cap)?;
-        if state.outcome == Some(Outcome::Superseded) {
-            // A legacy caller may have independently applied and finished that page.
-            // It never settles this capability, even when the request id matches.
-            if expected.is_some() || (!settle && !retained_source(&device, &origin)?.is_some_and(|status| status.finished)) {
-                return Err(invalid("native-receive-superseded"));
-            }
-            return Ok(());
-        }
-        require_current_identity(&device, &library, &cap)?;
+        let Some((coordinator, cap, origin)) = transport_history(&device, header)? else { return Ok(()) };
         if !stored_page_matches(&log, &origin)? { return Err(invalid("native-receive-stored-page-changed")); }
+        let state = operation_state(&device, &library, &coordinator, &cap)?;
         let roots = state.roots.ok_or_else(|| invalid("native-receive-delivery-required"))?;
         let (mut lm, mut dm) = settlement_manifests(&library, &device, &cap)?;
         if state.outcome != Some(Outcome::Processed) || [&lm, &dm].iter().any(|manifest| manifest.delivered.as_ref() != Some(&roots)) {
@@ -3224,7 +2876,6 @@ impl PersistentStore {
         if !dm.local_finish_witness && !retained_source(&device, &dm.origin)?.is_some_and(|status| status.applied && status.finished) {
             return Err(invalid("native-receive-finish-required"));
         }
-        if !settle { return Ok(()); }
         settle_manifests(&library, &device, &mut lm, &mut dm, &roots, Phase::Settled)?;
         commit_pair(&admission, library, device, true)?;
         drop(log);
@@ -3360,8 +3011,7 @@ mod tests {
     }
     fn close_clean(c: &mut Coordinator, cap: &Capability) {
         let root = PartitionRoot { pages: 0.into(), root: EMPTY_ROOT.into(), disposition_pages: 0.into(), disposition_root: EMPTY_ROOT.into() };
-        c.cleanup.push(CleanupProof { capability: cap.clone(), roots: Roots { library: root.clone(), device: root },
-            library_done: true, device_done: true, drain_cursor: None });
+        c.cleanup.push(CleanupProof { capability: cap.clone(), roots: Roots { library: root.clone(), device: root }, library_done: true, device_done: true });
         c.close(cap).unwrap();
     }
     #[test]
@@ -3784,21 +3434,6 @@ mod tests {
             store.connection.execute("UPDATE lww_receive_rows SET status='held' WHERE key=?1", [changes[0].key.as_str()]).unwrap();
             drop(store);
             let mut store = PersistentStore::open(directory.path()).unwrap();
-            let recovered = store.recover_native_receive().unwrap();
-            let [slot] = recovered.as_slice() else { panic!("one retained admission") };
-            assert_eq!(slot.state.phase, Phase::Admitting);
-            assert!(!slot.finished);
-            let Some(Source::Staged { header }) = &slot.source else { panic!("staged input retained") };
-            assert_eq!(header, &staged_header(&request));
-            let changed = BeginRequest { candidate: request.candidate.clone(), native_baseline: None,
-                source: Source::Staged { header: lww::Header { request_id: "synthetic-other-request".into(), ..header.clone() } } };
-            refused(store.begin_local_native_receive(&changed), "native-receive-candidate-source-changed");
-            let resume = AdvanceRequest { capability: request.candidate.clone(),
-                expected_progress_token: slot.state.progress_token.clone(), generating: vec![] };
-            let AdvanceResult::Advanced { state, .. } = store.advance_local_native_receive(&resume).unwrap()
-                else { panic!("retained admission should advance") };
-            assert_ne!(state.progress_token, slot.state.progress_token);
-            assert!(matches!(store.advance_local_native_receive(&resume).unwrap(), AdvanceResult::Stale { .. }));
             for _ in 0..4 {
                 if input_state(store.begin_local_native_receive(&request).unwrap()).phase == Phase::Producing { break; }
             }
@@ -4301,12 +3936,7 @@ mod tests {
             assert_eq!(Some(library.effect_root), effects.or(Some(EMPTY_ROOT.into())));
             assert_eq!(active_producer(&store), None);
             assert_eq!(source_flags(&store, &header.request_id), (false, false));
-            if start == "stored" {
-                refused(store.require_native_receive_transport(&log, &header, Some(&cap)), "native-receive-superseded");
-                refused(store.require_native_receive_transport(&log, &header, None), "native-receive-superseded");
-                assert!(store.recover_native_receive().unwrap()[0].source.is_none());
-            }
-            // A legacy settlement must leave the superseded history untouched.
+            // Superseded history did not process the transport page, so its acknowledgment is not held back.
             store.settle_native_receive_transport(&log, &header).unwrap();
             assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Sealed));
         }
@@ -4440,11 +4070,6 @@ mod tests {
             let library_left = namespace_rows(&store.connection, Partition::Library, &cap);
             let device_left = namespace_rows(store.device_store().unwrap().connection(), Partition::Device, &cap);
             if let Some((library_done, _)) = proof {
-                let recovered = store.recover_native_receive().unwrap();
-                let [slot] = recovered.as_slice() else { panic!("one retained cleanup") };
-                assert_eq!(slot.state.phase, Phase::Cleanup);
-                assert_eq!(slot.state.roots.as_ref(), Some(&roots));
-                assert!(slot.source.is_none());
                 refused(store.read_native_receive_page(&first_page), "native-receive-cleanup-started");
                 assert!(matches!(store.retire_native_receive(None, &retire).unwrap(), RetireResult::Retired));
                 library_partial |= library_left > 0 && library_left < library_rows;
@@ -4596,41 +4221,6 @@ mod tests {
         stored_receive_settlement(true);
     }
 
-    #[test]
-    fn stored_half_seal_finishes_history_after_the_retained_page_moves() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut store = PersistentStore::open(directory.path()).unwrap();
-        let log = stored_log(&directory.path().join("synthetic-operation-log.sqlite"));
-        let header = lww::Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "synthetic-moving-page".into() };
-        let page = lww::StageReceive { header: header.clone(), changes: vec![input_change(0)],
-            progress: lww::Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: 7.into() };
-        put_stored_page(&log, &page);
-        store.lww_stage_stored_receive_source(&page, &log).unwrap();
-        let source = Source::Stored { header: header.clone() };
-        let request = BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source, native_baseline: None };
-        let cap = input_state(store.begin_stored_native_receive(&log, &request).unwrap()).capability;
-        for _ in 0..1000 {
-            if phases(&store, &cap) == (Phase::Finalizing, Phase::Finalizing) { break; }
-            stored_step(&store, &log, &cap).unwrap();
-        }
-        assert_eq!(phases(&store, &cap), (Phase::Finalizing, Phase::Finalizing));
-        kernel_test::hook(7, || {});
-        let failure = (0..1000).find_map(|_| stored_step(&store, &log, &cap).err()).unwrap();
-        assert!(matches!(failure, StoreError::Validation { message } if message == "synthetic-kernel-interruption"));
-        assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Finalizing));
-        let effects = manifests(&store, &cap).0.effect_root;
-        change_identity(&store);
-        log.execute("DELETE FROM receive_pages", []).unwrap();
-        drop(store);
-        let store = PersistentStore::open(directory.path()).unwrap();
-        stored_step(&store, &log, &cap).unwrap();
-        let state = store.read_native_receive_state(&cap).unwrap();
-        assert_eq!((state.phase, state.outcome, state.foreign.scope), (Phase::Sealed, Some(Outcome::Processed), true));
-        assert_eq!(manifests(&store, &cap).0.effect_root, effects);
-        assert_eq!(source_flags(&store, &header.request_id), (false, false));
-        assert!(store.require_native_receive_transport(&log, &header, Some(&cap)).is_err());
-    }
-
     fn stored_receive_settlement(obsolete: bool) {
         let directory = tempfile::tempdir().unwrap();
         let logs = tempfile::tempdir().unwrap();
@@ -4716,9 +4306,6 @@ mod tests {
             return;
         }
         store.lww_finish_receive(&header).unwrap();
-        let recovered = store.recover_native_receive().unwrap();
-        assert!(recovered[0].finished);
-        store.require_native_receive_transport(&log, &header, Some(&cap)).unwrap();
         // Local retirement leaves history whose transport page is still pending to the acknowledgment.
         assert!(matches!(store.retire_native_receive(Some(&log), &retire).unwrap(), RetireResult::Pending));
         store.settle_native_receive_transport(&log, &lww::Header { request_id: "synthetic-unrelated".into(), ..header.clone() }).unwrap();

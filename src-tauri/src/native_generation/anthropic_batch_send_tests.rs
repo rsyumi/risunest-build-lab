@@ -40,12 +40,10 @@ async fn batch_closed_without_snapshot_skips_editoutput_only_for_server_cancella
     let first = &oracle["cases"][0]["result"];
     let ok = |body: Value| Reply::Respond { status: "200 OK", body: body.to_string().into_bytes() };
     let success = |text: &str| json!({"type":"succeeded","message":{"content":[{"type":"text","text":text}]}});
-    for (continued, result, expected) in [
-        (false, json!({"type":"canceled"}), ""),
-        (false, success(""), "Empty reply."),
-        (false, success("seed{setvar::batch::yes}}Reply."), "Reply."),
-        (true, json!({"type":"canceled"}), "Second question."),
-        (true, success(""), "Edited prefix."),
+    for (result, expected) in [
+        (json!({"type":"canceled"}), ""),
+        (success(""), "Empty reply."),
+        (success("seed{setvar::batch::yes}}Reply."), "Reply."),
     ] {
         let server = serve(vec![
             ok(json!({"id":"msgbatch_end"})), ok(json!({"processing_status":"ended"})), ok(json!({"result":result})),
@@ -53,10 +51,8 @@ async fn batch_closed_without_snapshot_skips_editoutput_only_for_server_cancella
         let mut database = buffered_oracle_database(first, first, &server.origin);
         database["claudeAPIKey"] = json!(KEY);
         database["claudeBatching"] = json!(true);
-        database["characters"][0]["customscript"] = json!([output_rule("^$", "Empty reply."), output_rule("^seed", "{"),
-            output_rule("^Second question[.]$", "Edited prefix.")]);
+        database["characters"][0]["customscript"] = json!([output_rule("^$", "Empty reply."), output_rule("^seed", "{")]);
         let mut harness = setup_database(database);
-        if continued { harness.intent.mode = crate::native_generation::inputs::SendMode::Continue { used_continue_tokens: 0 }; }
         harness.intent.host = Some(output_host(false));
         let mut ready = harness.ready().await;
         ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin));
@@ -64,49 +60,13 @@ async fn batch_closed_without_snapshot_skips_editoutput_only_for_server_cancella
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
         let rows = harness.messages();
-        assert_eq!(rows.len(), harness.message_count + usize::from(!continued));
+        assert_eq!(rows.len(), harness.message_count + 1);
         assert_eq!(rows.last().unwrap()["data"], expected, "batch stream snapshot processing");
         assert_eq!(execution.output.unwrap().output_hash, risunest_sync_wire::hash(expected.as_bytes()));
         if expected == "Reply." {
             assert_eq!(harness.conversation()["scriptstate"]["$batch"], "yes");
         }
     }
-}
-
-#[tokio::test]
-async fn batch_continue_stop_before_the_first_snapshot_keeps_the_original_tail() {
-    let (_, oracle) = buffered_oracle(ANTHROPIC_CASES, ANTHROPIC_CAPTURE);
-    let first = &oracle["cases"][0]["result"];
-    let create = Arc::new(Notify::new());
-    let server = serve(vec![
-        gated(&create, Reply::Respond { status: "200 OK", body: br#"{"id":"msgbatch_pending"}"#.to_vec() }),
-        Reply::HoldHeaders,
-        Reply::Respond { status: "200 OK", body: br#"{"processing_status":"canceling"}"#.to_vec() },
-    ]).await;
-    let mut database = buffered_oracle_database(first, first, &server.origin);
-    database["claudeAPIKey"] = json!(KEY);
-    database["claudeBatching"] = json!(true);
-    let mut harness = setup_database(database);
-    harness.intent.mode = crate::native_generation::inputs::SendMode::Continue { used_continue_tokens: 0 };
-    let original = harness.messages();
-    let mut ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin));
-    ready.set_anthropic_batch_test_timing(0, 0, 250);
-    let task = harness.execute(ready);
-    server.seen().await;
-    create.notify_one();
-    server.seen().await;
-    assert!(harness.store.generation_stream_partial(&ticket).unwrap().is_none());
-    assert!(owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).is_none());
-    service::cancel_generation(&mut harness.store, &ticket).unwrap();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
-    assert!(execution.output.is_none());
-    assert_eq!(harness.messages(), original);
-    let requests = server.requests();
-    assert_eq!(requests.len(), 3);
-    assert_eq!(requests[2].path, "/v1/messages/batches/msgbatch_pending/cancel");
 }
 
 #[tokio::test]

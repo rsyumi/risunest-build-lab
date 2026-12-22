@@ -7,7 +7,7 @@ use response_support::*;
 use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
 use risunest_ir::rng::Tape;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LuaMode, LuaReply, LuaTrigger, MessageEdit, PageCall, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TriggerOutput,
+    Effect, HostReply, HostRequest, LuaMode, LuaReply, LuaTrigger, MessageEdit, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TriggerOutput,
     TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, Value};
@@ -169,86 +169,40 @@ fn streamed_output_cbs_reads_previous_text_at_the_transient_reply_slot() {
 
     let budget = budget();
     let fixture = entry(CHARACTER, ONE, PLAIN, 0, &budget);
-    let suffix = "{{lastmessage}} / {{lastmessageid}} / {{chatindex}}";
-    let run = |continuing, conversation: &str| {
-        let mut inputs = inputs(&fixture, &budget);
-        inputs.input.history_start = 1007;
-        inputs.input.continue_generation = continuing;
-        inputs.input.conversation = parse(conversation, &budget);
-        inputs.input.reply = Reply::Streamed {
-            cumulative: text(suffix, &budget),
-            previous: text("Previous preview", &budget),
-        };
-        let final_text = stream_processor(&inputs.input, &budget);
-        let final_scripts = stream_processor(&inputs.input, &budget);
-        let mut stages = stages(&mut inputs, None, &budget);
-        stages.text = Box::new(final_text);
-        stages.scripts = Box::new(Scripts(Runner::new(ScriptRunnerConfig::new(Vec::new()), final_scripts, ResultLimits::NORMAL)));
-        let mut stage = ResponseStage::new(inputs.input, stages);
-        let Step::Done(ResponseOutcome::Applied(applied)) = stage.start(&budget).unwrap() else { panic!("stream did not complete") };
-        assert_eq!(applied.output, 1);
-        assert_eq!(string(&applied.result), suffix);
-        stage
+    let mut inputs = inputs(&fixture, &budget);
+    inputs.input.history_start = 1007;
+    inputs.input.conversation = parse(r#"{"message":[{"role":"user","data":"{{lastmessage}} / {{lastmessageid}}","chatId":"message-a"}]}"#, &budget);
+    inputs.input.reply = Reply::Streamed {
+        cumulative: text("{{lastmessage}} / {{lastmessageid}} / {{chatindex}}", &budget),
+        previous: text("Previous preview", &budget),
     };
-    let stage = run(false, r#"{"message":[{"role":"user","data":"{{lastmessage}} / {{lastmessageid}}","chatId":"message-a"}]}"#);
+    let final_text = stream_processor(&inputs.input, &budget);
+    let final_scripts = stream_processor(&inputs.input, &budget);
+    let mut stages = stages(&mut inputs, None, &budget);
+    stages.text = Box::new(final_text);
+    stages.scripts = Box::new(Scripts(Runner::new(ScriptRunnerConfig::new(Vec::new()), final_scripts, ResultLimits::NORMAL)));
+    let mut stage = ResponseStage::new(inputs.input, stages);
+    let Step::Done(ResponseOutcome::Applied(applied)) = stage.start(&budget).unwrap() else { panic!("stream did not complete") };
+    assert_eq!(applied.output, 1);
     let rows = values(field(stage.conversation(), "message", &budget).unwrap());
     assert_eq!(rows.len(), 2);
     let data = |index: usize| field(&rows[index], "data", &budget).unwrap().to_text(&budget).unwrap();
     assert_eq!(data(1).as_unicode(), Some("Previous preview / 1008 / 1008"));
     assert_eq!(data(0).as_unicode(), Some("Previous preview / 1008 / 1008 / 1008"));
-
-    let stage = run(true, r#"{"message":[{"role":"char","data":"{{lastmessage}} / {{lastmessageid}}","chatId":"message-a"},
-        {"role":"user","data":"  Base ","chatId":"message-b","time":17}]}"#);
-    let rows = values(field(stage.conversation(), "message", &budget).unwrap());
-    assert_eq!(rows.len(), 2);
-    let read = |index: usize, key: &str| string(&field(&rows[index], key, &budget).unwrap().to_text(&budget).unwrap());
-    assert_eq!(read(1, "data"), "Base Previous preview / 1008 / 1008");
-    assert_eq!(read(1, "role"), "user");
-    assert_eq!(read(1, "chatId"), "message-b");
-    assert_eq!(read(1, "time"), "17");
-    assert_eq!(read(0, "data"), "Base Previous preview / 1008 / 1008 / 1008");
-
-    let stage = run(true, r#"{"message":[{"role":"char","data":"Earlier","chatId":"shared"},
-        {"role":"user","data":"Base ","chatId":"shared","time":17}]}"#);
-    let rows = values(field(stage.conversation(), "message", &budget).unwrap());
-    assert_eq!(rows.len(), 2);
-    assert_eq!(json(&rows[0], &budget), r#"{"role":"char","data":"Earlier","chatId":"shared"}"#);
-    assert_eq!(json(&rows[1], &budget), r#"{"role":"user","data":"Base Previous preview / 1008 / 1008","chatId":"shared","time":17}"#);
-}
-
-#[test]
-fn streamed_repeat_back_reads_the_previous_message_with_the_output_role() {
-    let budget = budget();
-    let character = CHARACTER.replace(r#""customscript":[]"#,
-        r#""customscript":[{"in":"q[0-9]","out":"@@repeat_back end","type":"editoutput"}]"#);
-    let fixture = entry(&character, ONE, PLAIN, 0, &budget);
-    for (continuing, expected) in [(false, "moreq2"), (true, "Base moreq1")] {
-        let mut stage = stage(&fixture, |input| {
-            input.history_start = 1007;
-            input.continue_generation = continuing;
-            input.conversation = parse(r#"{"message":[{"role":"user","data":"q1","chatId":"first"},
-                {"role":"char","data":"q2","chatId":"second"},{"role":"user","data":"Base ","chatId":"tail"}]}"#, &budget);
-            input.reply = Reply::Streamed { cumulative: text("more", &budget), previous: text("Preview", &budget) };
-        }, None, &budget);
-        let Step::Done(ResponseOutcome::Applied(applied)) = stage.start(&budget).unwrap() else { panic!("stream did not complete") };
-        let rows = values(field(stage.conversation(), "message", &budget).unwrap());
-        assert_eq!(string(&field(&rows[applied.output], "data", &budget).unwrap().to_text(&budget).unwrap()), expected);
-    }
 }
 
 #[test]
 fn streamed_output_script_failure_leaves_the_durable_prefix_available_for_closing() {
     let budget = budget();
-    let fixture = entry(OUTPUT_TRIGGER, ONE, PLAIN, 1, &budget);
+    let fixture = entry(CHARACTER, ONE, PLAIN, 1, &budget);
     let mut stage = stage(&fixture, |input| input.reply = Reply::Streamed {
         cumulative: text("Raw failed snapshot.", &budget),
         previous: text("Previous preview.", &budget),
-    }, Some(Box::new(Triggers::default())), &budget);
+    }, None, &budget);
     assert!(matches!(stage.start(&budget), Ok(Step::NeedsHost(HostRequest::PluginHook { .. }))));
     let failure = text("Output script failed.", &budget);
     let result = stage.resume(HostReply::Failed { message: failure.copy(&budget).unwrap() }, &budget);
     assert!(matches!(result, Err(StageError::Host(message)) if message.iter().copied().eq(failure.units())));
-    assert!(!stage.output_trigger_started());
     assert!(stage.take_effects().is_empty(), "failed candidate must not replace the previous publication");
     let rows = values(field(stage.conversation(), "message", &budget).unwrap());
     assert_eq!(rows.len(), 1);
@@ -298,188 +252,15 @@ fn buffered_output_keeps_lua_edits_when_later_processing_fails() {
 }
 
 #[test]
-fn buffered_continue_keeps_both_lua_passes_but_falls_back_to_the_original_tail_on_hook_failure() {
-    let budget = budget();
-    let mut inputs = inputs(&entry(CHARACTER, ONE, PLAIN, 1, &budget), &budget);
-    inputs.input.continue_generation = true;
-    inputs.input.reply = Reply::Success(text(" more.  ", &budget));
-    inputs.input.history_start = 1007;
-    inputs.input.conversation = parse(r#"{"message":[{"role":"user","data":"Question?","chatId":"q"},
-        {"role":"char","data":"Say","chatId":"tail"}]}"#, &budget);
-    inputs.lua_listeners = true;
-    let stages = stages(&mut inputs, None, &budget);
-    let mut stage = ResponseStage::new(inputs.input, stages);
-    let listener = |index, data: &str| HostReply::Lua(LuaReply {
-        value: Value::Text(text("Processed.", &budget)),
-        effects: vec![Effect::Message(MessageEdit::SetData { index, data: Value::Text(text(data, &budget)) })],
-        stop_sending: false,
-    });
-
-    assert!(matches!(stage.start(&budget), Ok(Step::NeedsHost(HostRequest::Lua {
-        trigger: LuaTrigger::Edit { index: Some(1009) }, payload: Value::Text(input), ..
-    })) if input.as_unicode() == Some("more.")));
-    assert!(matches!(stage.resume_buffered_edit(listener(-1.0, "Edited tail."), &budget), Ok(Step::NeedsHost(HostRequest::PluginHook { .. }))));
-    assert!(matches!(stage.resume(HostReply::Value(Value::Text(text("Hooked.", &budget))), &budget), Ok(Step::NeedsHost(HostRequest::Lua {
-        trigger: LuaTrigger::Edit { index: Some(1008) }, payload: Value::Text(input), ..
-    })) if input.as_unicode() == Some("Say more.")));
-    assert!(matches!(stage.pending_effects(), [
-        ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index: 1008.0, data: Value::Text(data) })),
-    ] if data.as_unicode() == Some("Edited tail.")));
-    assert!(matches!(stage.resume_buffered_edit(listener(1007.0, "Edited question."), &budget), Ok(Step::NeedsHost(HostRequest::PluginHook { .. }))));
-    let error = HostReply::Failed { message: text("Output hook failed.", &budget) };
-    assert!(matches!(stage.resume(error, &budget), Err(StageError::Host(_))));
-    let rows = values(field(stage.conversation(), "message", &budget).unwrap());
-    assert_eq!(rows.len(), 2);
-    assert_eq!(json(field(&rows[0], "data", &budget).unwrap(), &budget), r#""Edited question.""#);
-    assert_eq!(json(field(&rows[1], "data", &budget).unwrap(), &budget), r#""Say more.""#);
-    assert_eq!(json(field(&rows[1], "chatId", &budget).unwrap(), &budget), r#""generation""#);
-    assert!(matches!(stage.take_effects().as_slice(), [
-        ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index: 1008.0, .. })),
-        ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index: 1007.0, .. })),
-        ResponseEffect::SetMessage { index: 1, .. },
-    ]));
-}
-
-fn image_character(base: &str) -> String {
-    base.replace(r#""customscript":[]"#, r#""customscript":[],"inlayViewScreen":true,"viewScreen":"imggen",
-        "newGenData":{"prompt":"paint {{slot}} and {{slot}}","negative":"blur {{slot}}"}"#)
-}
-
-fn image_reply(request: &HostRequest, keyword: &str, result: &str, budget: &Budget) -> HostReply {
-    let HostRequest::Page(PageCall::Image { prompt, negative, orientation: None, v2: true }) = request
-        else { panic!("expected image for {keyword}, got {request:?}") };
-    assert_eq!(string(prompt), format!("paint {keyword} and {keyword}"));
-    assert_eq!(string(negative), "blur {{slot}}");
-    HostReply::Value(Value::Text(text(result, budget)))
-}
-
-#[test]
-fn buffered_images_resolve_edited_choices_before_output_and_survive_a_later_hook_error() {
-    use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}};
-
-    let budget = budget();
-    let three = r#"{"type":"multiline","result":[["char","First."],["char","Second."],["char","Last."]]}"#;
-    for (reply, fail) in [(TWO, false), (three, true)] {
-        let fixture = entry(&image_character(OUTPUT_TRIGGER), reply, PLAIN, 1, &budget);
-        let mut inputs = inputs(&fixture, &budget);
-        inputs.input.settings.remove_incomplete_response = true;
-        let mut stages = stages(&mut inputs, Some(Box::new(Triggers::default())), &budget);
-        let mut config = ScriptRunnerConfig::new(vec![]);
-        config.plugin_hooks.edit_output = 1;
-        stages.scripts = Box::new(Scripts(Runner::new(config, stream_processor(&inputs.input, &budget), ResultLimits::NORMAL)));
-        stages.text = Box::new(stream_processor(&inputs.input, &budget));
-        let mut stage = ResponseStage::new(inputs.input, stages);
-        let mut step = stage.start(&budget).unwrap();
-        for (edited, images) in [
-            (r#"A {{ImGgEn="밤 $&"}} <imggen="skip">/<ImgGen="sky">.unfinished"#,
-                &[("skip", "null"), ("sky", "{{inlay::sky}}"), ("밤 $&", "{{inlay::night}}")][..]),
-            ("B <ImgGen=\"sea\">.\n<ImgGen=\"\">\n<ImgGen=\"line\nbreak\">.", &[("sea", "{{inlay::sea}}")][..]),
-        ] {
-            assert!(matches!(step, Step::NeedsHost(HostRequest::PluginHook { .. })), "{step:?}");
-            step = stage.resume(HostReply::Value(Value::Text(text(edited, &budget))), &budget).unwrap();
-            for (keyword, answer) in images {
-                let Step::NeedsHost(request) = &step else { panic!("missing image for {keyword}") };
-                step = stage.resume(image_reply(request, keyword, answer, &budget), &budget).unwrap();
-            }
-        }
-        if fail {
-            assert!(matches!(step, Step::NeedsHost(HostRequest::PluginHook { .. })), "{step:?}");
-            let error = stage.resume(HostReply::Failed { message: text("late hook", &budget) }, &budget);
-            assert!(matches!(error, Err(StageError::Host(_))), "{error:?}");
-        } else {
-            assert!(matches!(step, Step::NeedsHost(HostRequest::PluginTokenizer { .. })), "{step:?}");
-        }
-        let first = "A {{inlay::night}} /{{inlay::sky}}.";
-        let second = "B {{inlay::sea}}.\n<ImgGen=\"\">\n<ImgGen=\"line\nbreak\">.";
-        let row = &values(field(stage.conversation(), "message", &budget).unwrap())[1];
-        let data = |row: &Value| string(&field(row, "data", &budget).unwrap().to_text(&budget).unwrap());
-        assert_eq!(data(row), first);
-        let variants = field(row, "responseVariants", &budget).unwrap();
-        let candidates = values(field(variants, "candidates", &budget).unwrap());
-        let snapshots: Vec<_> = candidates.iter().map(|item| data(&values(field(item, "messages", &budget).unwrap())[0])).collect();
-        assert_eq!(snapshots, [first, second]);
-        let second_utterance = "B [Generating...].\n<ImgGen=\"\">\n<ImgGen=\"line\nbreak\">.";
-        assert_eq!(string(stage.buffered_utterance(0)), "A [Generating...] [Generating...]/[Generating...].");
-        assert_eq!(string(stage.buffered_utterance(1)), second_utterance);
-        if !fail {
-            let done = stage.resume(HostReply::Value(Value::Number(1.0)), &budget).unwrap();
-            let Step::Done(ResponseOutcome::Applied(applied)) = done else { panic!("{done:?}") };
-            assert_eq!(string(&applied.result), second_utterance);
-        }
-    }
-}
-
-#[test]
-fn buffered_continue_generates_only_newly_completed_images() {
-    let budget = budget();
-    let fixture = entry(&image_character(CHARACTER), ONE, PLAIN, 0, &budget);
-    let base = r#"  🌙 <ImgGen="old"> <ImgGen="ra"#;
-    let suffix = r#"in"> and <ImgGen="sky">."#;
-    for (reply, result) in [
-        (Reply::Success(text(suffix, &budget)), r#"🌙 <ImgGen="old"> [Generating...] and [Generating...]."#),
-        (Reply::Streamed { cumulative: text(suffix, &budget), previous: text(base, &budget) }, suffix),
-        (Reply::EmptyStream, ""),
-    ] {
-        let mut inputs = inputs(&fixture, &budget);
-        inputs.input.continue_generation = true;
-        inputs.input.conversation = parse(r#"{"message":[{"role":"char","chatId":"tail","data":"  🌙 <ImgGen=\"old\"> <ImgGen=\"ra"}]}"#, &budget);
-        inputs.input.reply = reply;
-        let conversation = copy(&inputs.input.conversation, &budget);
-        let mut stages = stages(&mut inputs, None, &budget);
-        stages.text = Box::new(stream_processor(&inputs.input, &budget));
-        let mut stage = ResponseStage::new(inputs.input, stages);
-        let (owner, outcome) = drive(&mut stage, conversation, true, &budget, |index, request, budget| match index {
-            0 => image_reply(request, "rain", "{{inlay::rain}}", budget),
-            1 => image_reply(request, "sky", "null", budget),
-            _ => panic!("unexpected image request {request:?}"),
-        });
-        let Ok(ResponseOutcome::Applied(applied)) = outcome else { panic!("{outcome:?}") };
-        assert_eq!(string(&applied.result), result);
-        let rows = values(field(&owner.conversation, "message", &budget).unwrap());
-        assert_eq!(rows.len(), 1);
-        let stored = json(field(&rows[0], "data", &budget).unwrap(), &budget);
-        if result.is_empty() {
-            assert_eq!(stored, r#""  🌙 <ImgGen=\"old\"> <ImgGen=\"ra""#);
-        } else {
-            assert_eq!(stored, r#""🌙 <ImgGen=\"old\"> {{inlay::rain}} and .""#);
-        }
-    }
-}
-
-#[test]
-fn streamed_images_use_the_output_trigger_edit_only_at_finish() {
-    let budget = budget();
-    let fixture = entry(&image_character(OUTPUT_TRIGGER), ONE, PLAIN, 0, &budget);
-    let raw = r#"<ImgGen="preview">"#;
-    let mut inputs = inputs(&fixture, &budget);
-    let mut preview = stages(&mut inputs, None, &budget).scripts;
-    let previous = stream_snapshot(preview.as_mut(), &text(raw, &budget), 1, false, &budget).unwrap();
-    assert_eq!(string(&previous), raw);
-    let trigger = Triggers { suffix: Some(r#"After {{ImgGen="final"}}."#.into()), ..Triggers::default() };
-    let mut stage = stage(&fixture, |input| input.reply = Reply::Streamed { cumulative: text(raw, &budget), previous },
-        Some(Box::new(trigger)), &budget);
-    let (owner, outcome) = drive(&mut stage, stage_conversation(&fixture, &budget), true, &budget, |index, request, budget| {
-        match (index, request) {
-            (0, HostRequest::PluginTokenizer { .. }) => HostReply::Value(Value::Number(1.0)),
-            (1, _) => image_reply(request, "final", "{{inlay::stream}}", budget),
-            _ => panic!("unexpected streamed request {request:?}"),
-        }
-    });
-    let Ok(ResponseOutcome::Applied(applied)) = outcome else { panic!("{outcome:?}") };
-    assert_eq!(string(&applied.result), raw);
-    let rows = values(field(&owner.conversation, "message", &budget).unwrap());
-    assert_eq!(json(field(&rows[applied.output], "data", &budget).unwrap(), &budget), r#""After {{inlay::stream}}.""#);
-}
-
-#[test]
 fn declines_come_before_any_host_request_or_effect() {
     let budget = budget();
     let with = |settings: ResponseSettings| move |input: &mut ResponseInput| input.settings = settings;
-    let imggen = image_character(CHARACTER);
+    let imggen = CHARACTER.replace(r#""customscript":[]"#, r#""customscript":[],"inlayViewScreen":true,"viewScreen":"imggen""#);
     let lua = CHARACTER.replace(r#""triggerscript":[]"#, r#""triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":""}]}]"#);
     let cases: Vec<(&str, ResponseStage)> = vec![
         ("groupChat", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), with(ResponseSettings { group_chat: true, ..Default::default() }), None, &budget)),
         ("chatOutput", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), with(ResponseSettings { output_listeners: 1, ..Default::default() }), None, &budget)),
+        ("inlayImageGeneration", stage(&entry(&imggen, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),
         ("outputTrigger", stage(&entry(OUTPUT_TRIGGER, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),
         // A `triggerlua` first effect runs in every mode, output included.
         ("outputTrigger", stage(&entry(&lua, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),
@@ -492,7 +273,7 @@ fn declines_come_before_any_host_request_or_effect() {
         assert!(stage.take_effects().is_empty(), "{name}: effects before the decline");
         assert!(matches!(stage.resume(HostReply::Value(Value::Null), &budget), Err(StageError::Invalid(name)) if name == "response-resume"));
     }
-    // A multiline reply with no results runs neither the listeners nor the inlay.
+    // A multiline reply with no results runs neither the listeners nor the inlay, so neither declines.
     const NONE: &str = r#"{"type":"multiline","result":[]}"#;
     for mut stage in [
         stage(&entry(CHARACTER, NONE, PLAIN, 1, &budget), with(ResponseSettings { output_listeners: 1, ..Default::default() }), None, &budget),
@@ -859,7 +640,7 @@ impl TriggerRunner for FakeRunner {
     fn resume(&mut self, _: HostReply, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
         let suffix = match self.suffix.as_deref() {
             Some("cut") => vec![Effect::Message(MessageEdit::Cut { start: 0.0, end: Some(1.0) })],
-            data => vec![Effect::Message(MessageEdit::SetData { index: 1.0, data: Value::Text(text(data.unwrap_or("Triggered."), budget)) })],
+            _ => vec![Effect::Message(MessageEdit::SetData { index: 1.0, data: Value::Text(text("Triggered.", budget)) })],
         };
         Ok(Step::Done(output(suffix, budget)))
     }
@@ -904,7 +685,6 @@ fn a_trigger_that_removes_the_output_leaves_the_response_stale() {
     let mut stage = stage_with_run_error(&entry, &budget);
     let result = stage.start(&budget);
     assert!(matches!(&result, Err(StageError::Invalid(name)) if name == "triggerEffect-after-host"), "{result:?}");
-    assert!(stage.output_trigger_started());
     assert!(stage.take_effects().iter().any(|effect| matches!(effect, ResponseEffect::AppendMessage(_))));
 }
 

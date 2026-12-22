@@ -1,11 +1,9 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, auth_header, header_secrets, raw_and_trimmed, BufferedResponse, DiagnosticSecrets},
-    tool_driver::{self, FollowUpSend, ToolLoopSettings, ToolSession},
     tool_records::ToolRecords,
-    tools::Pending,
 };
-use risunest_ir::{chat::PromptMessage, clock::{Clock, System}, provider::{FailureCategory, LlmFormat, ProviderCall, ToolSpec}, Budget, Text, Value};
+use risunest_ir::{chat::PromptMessage, clock::{Clock, System}, provider::{FailureCategory, LlmFormat, ProviderCall}, Budget, Text, Value};
 use risunest_providers::{
     anthropic::{
         owner::{read_buffered, BufferedReply},
@@ -13,12 +11,10 @@ use risunest_providers::{
         request::{build_request, requests_streaming, requests_tools, BuiltRequest},
         response::{Buffered, ParseContext},
         stream::StreamSession,
-        tool_loop::{ClaudeLoopOptions, ClaudeToolLoop},
         BuildError,
     },
-    common::{attempts::AttemptRule, reformat::reformat, tool_loop::Outcome as LoopOutcome},
+    common::{attempts::AttemptRule, reformat::reformat},
 };
-use std::sync::Arc;
 
 pub(super) struct AnthropicConfig {
     projected: Projected,
@@ -27,8 +23,6 @@ pub(super) struct AnthropicConfig {
     mode: &'static str,
     retrieval_caching: bool,
     tool_records: ToolRecords,
-    remember_tool_usage: bool,
-    offered: Vec<ToolSpec>,
     #[cfg(test)]
     direct_url: Option<String>,
     #[cfg(test)]
@@ -49,7 +43,6 @@ impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
         Self { projected, extract_json, streaming: false, mode: "model", retrieval_caching: false, tool_records: ToolRecords::default(),
-            remember_tool_usage: false, offered: Vec::new(),
             #[cfg(test)] direct_url: None, #[cfg(test)] bedrock_target: None,
             #[cfg(test)] batch_timing: None, #[cfg(test)] batch_cancel_timeout_ms: None }
     }
@@ -73,19 +66,6 @@ impl AnthropicConfig {
     pub(super) fn is_streaming(&self) -> bool { self.streaming || self.is_batch() }
 
     pub(super) fn set_extract_json(&mut self, key: Option<Text>) { self.extract_json = key; }
-
-    pub(super) fn with_tool_loop(mut self, settings: ToolLoopSettings) -> Self {
-        self.remember_tool_usage = settings.remember_tool_usage;
-        self
-    }
-
-    pub(super) fn serves_tool_loop(&self) -> bool {
-        !self.is_streaming() && !self.bedrock()
-    }
-
-    pub(super) fn offer(&mut self, tools: Vec<ToolSpec>) { self.offered = tools; }
-
-    pub(super) fn take_offered(&mut self) -> Vec<ToolSpec> { std::mem::take(&mut self.offered) }
 
     pub(super) fn with_retrieval_caching(mut self, enabled: bool) -> Self { self.retrieval_caching = enabled; self }
 
@@ -175,10 +155,9 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
 fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget, preview: bool) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
-    if !config.offered.is_empty() && !config.serves_tool_loop() { return Err(BuildError::Unsupported("tools")); }
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
-        bias: Vec::new(), tools: tool_driver::copy_tools(&config.offered, budget)?, schema: None, stream: config.streaming, mode: Text::from_str(config.mode, budget)?,
+        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.streaming, mode: Text::from_str(config.mode, budget)?,
     };
     let records = &config.tool_records;
     let mut inputs = projected.http_inputs();
@@ -186,7 +165,7 @@ fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &
     let request = build_request(&call, &inputs, &mut |marker| records.anthropic(marker, budget), budget)?;
     if !config.bedrock() {
         if !preview && !config.is_batch() && requests_streaming(&request) != config.streaming { return Err(BuildError::Unsupported("useStreaming")); }
-        if config.offered.is_empty() && requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
+        if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     }
     #[cfg(test)]
     let request = if let Some(url) = &config.direct_url {
@@ -231,36 +210,8 @@ pub(super) fn preview(messages: Vec<PromptMessage>, config: &AnthropicConfig, bu
         .map_err(|error| build_failure(error, config, budget))
 }
 
-fn invalid_json(status: u16) -> Failure {
-    let message = format!("HTTP {status} returned invalid JSON").encode_utf16().collect();
-    http::diagnostic("decode", Stage::BufferedJson, Some("invalid-json"), Some(status), Some(message))
-}
-
-struct ClaudeSender<'c> {
-    config: &'c AnthropicConfig,
-    limits: TransportLimits,
-}
-
-impl FollowUpSend<ClaudeToolLoop> for ClaudeSender<'_> {
-    fn send<'a>(&'a mut self, machine: &'a mut ClaudeToolLoop, context: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>> {
-        Box::pin(async move {
-            let mut wire = machine.request().spec.clone();
-            if let Some(body) = http::intercept_tool_round(&mut wire, "anthropic_http", context).await? {
-                machine.retain_body(&body, &context.budget).map_err(|error| build_failure(error, self.config, &context.budget))?;
-            }
-            http::fetch_refusal(machine.request().fetch_error)?;
-            let opened = http::exchange(wire, self.limits, context, "native-generation-anthropic").await?;
-            Ok((opened.status, http::read_body_text(opened, self.limits, context).await?))
-        })
-    }
-
-    fn observe<'a>(&'a mut self, machine: &'a mut ClaudeToolLoop, _: &'a TransportContext) -> Pending<'a, Result<(), Failure>> {
-        Box::pin(async move { machine.invalid_json_status().map_or(Ok(()), |status| Err(invalid_json(status))) })
-    }
-}
-
-async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
-    context: &TransportContext, overloaded: &mut bool) -> Result<Text, Failure> {
+async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits, context: &TransportContext,
+    overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
     let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     #[cfg(test)]
@@ -271,45 +222,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
     config.keep_alive(&built, limits);
     http::global_fetch_url_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    if !config.offered.is_empty() && tools.is_none() {
-        return Err(http::diagnostic("unsupported", Stage::Request, Some("tools"), None, None));
-    }
-    // A charset retry keeps the original offers, but cannot run a tool again.
-    let mut tools = tools.filter(|session| config.serves_tool_loop() && !session.tools_ran());
-    let risu_access = tools.as_mut().is_some_and(|session| session.tools_mut().has_risu_access());
-    if let Some(session) = tools.filter(|_| risu_access || !config.offered.is_empty()) {
-        let stage = Stage::BufferedJson;
-        let at = |error| transport::at(Stage::Request, error);
-        let options = ClaudeLoopOptions {
-            remember_tool_usage: config.remember_tool_usage,
-            extract_json: config.extract_json.as_ref().map(|key| key.copy(budget)).transpose().map_err(at)?,
-            bedrock: false,
-        };
-        let mut machine = ClaudeToolLoop::new(built, options, budget).map_err(at)?;
-        // With RisuAccess, resolve even unlisted calls against the registry, whether or not the module was selected.
-        if !risu_access { machine.restrict_to_listed(&config.offered, budget).map_err(at)?; }
-        let reply_keys = Arc::new(reply_keys);
-        machine.set_reply_filter(http::tool_reply_filter(&reply_keys));
-        let mut sender = ClaudeSender { config, limits };
-        let (status, body) = sender.send(&mut machine, context).await?;
-        return match tool_driver::run_buffered(&mut machine, status, &body, session, &mut sender, context).await? {
-            LoopOutcome::Success(text) => reply_keys.output(text, budget),
-            LoopOutcome::Fail { text, failure, server_error } => {
-                *overloaded = server_error.unwrap_or(false);
-                let status = failure.as_ref().and_then(|failure| failure.http_status);
-                let category = match failure.map(|failure| failure.category) {
-                    Some(FailureCategory::Http) => "http",
-                    Some(FailureCategory::Network) => "network",
-                    _ => "decode",
-                };
-                Err(http::diagnostic(category, stage, None, status, Some(config.secrets(budget)?.shown(&text, budget)?)))
-            }
-            LoopOutcome::Raised(error) => {
-                Err(http::diagnostic("type", stage, Some("tool-loop"), None, Some(config.secrets(budget)?.shown(&error, budget)?)))
-            }
-            _ => Err(Failure::Type { stage, operation: "tool-loop" }),
-        };
-    }
     let (label, source) = if config.bedrock() { ("anthropic_bedrock", http::BEDROCK_SOURCE) }
         else { ("anthropic_http", "native-generation-anthropic") };
     http::intercept(&mut built.spec, label, http::BodyForm::Object, context).await?;
@@ -319,7 +231,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
     let at = |error| transport::at(stage, error);
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),
-        BufferedResponse::NotJson { status, .. } => return Err(invalid_json(status)),
+        BufferedResponse::NotJson { status, .. } => {
+            let message = format!("HTTP {status} returned invalid JSON").encode_utf16().collect();
+            return Err(http::diagnostic("decode", stage, Some("invalid-json"), Some(status), Some(message)));
+        }
     };
     let empty = Text::from_str("", budget).map_err(at)?;
     let parse = ParseContext { extract_json: config.extract_json.as_ref(), additional_output: &empty, bedrock: config.bedrock() };
@@ -348,13 +263,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
 
 pub(super) async fn generate(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool) {
-    generate_with_tools(messages, config, None, limits, context, sink).await
-}
-
-pub(super) async fn generate_with_tools(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: Option<&mut ToolSession>,
-    limits: TransportLimits, context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool) {
     let mut overloaded = false;
-    let result = execute(messages, config, tools, limits, context, &mut overloaded).await;
+    let result = execute(messages, config, limits, context, &mut overloaded).await;
     (http::deliver(result, limits, context, sink).await, overloaded)
 }
 
@@ -386,7 +296,6 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
         return Err(http::diagnostic("http", Stage::Body, Some("stream-rejected"), Some(status), Some(message)));
     }
 
-    delivery.stream_opened();
     let mut body = opened.into_body(limits, context)?;
     let mut session = StreamSession::new();
     let at = |error| transport::at(Stage::StreamJson, error);
@@ -417,7 +326,6 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
                 _ => http::diagnostic("decode", Stage::StreamJson, Some("unsupported-reply"), Some(status), None),
             });
         }
-        delivery.stream_updated();
         if delivery.stream_ready_at().is_some() { pending = true; }
         else { publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?; }
     };
@@ -429,11 +337,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
         return result;
     }
     let terminal = match session.finish(budget).map_err(at)? {
-        Some(text) => {
-            delivery.stream_updated();
-            text
-        }
-        None if !delivery.has_stream_update() => return delivery.publish_snapshot(Value::Undefined, limits, false, true).await,
+        Some(text) => text,
         None => session.snapshot(budget).map_err(at)?,
     };
     publish_streamed(terminal, &reply_keys, delivery, limits, budget, true).await

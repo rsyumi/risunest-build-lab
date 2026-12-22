@@ -1,7 +1,7 @@
 import { tick } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import type { StreamingDisplayOptimizationMode } from '../storage/database.svelte'
-import type { NativeGenerationDecimal, NativeStreamEmotionHandler } from '../storage/nativeGeneration'
+import type { NativeGenerationDecimal } from '../storage/nativeGeneration'
 import {
     NATIVE_GENERATION_STATUS_WAIT_MS, NativeGenerationUnknownTicketError,
     type NativeGenerationLiveReplyStatus, type NativeGenerationPort,
@@ -21,8 +21,6 @@ interface ReplyReader {
     readonly key: string
     readonly read: NativeGenerationPort['stream']
     readonly release: () => void
-    readonly onEmotions?: NativeStreamEmotionHandler
-    seenEmotions: number
     reply: NativeLiveReply
     have?: NativeGenerationDecimal
     closed: boolean
@@ -80,14 +78,13 @@ export function startNativeLiveReply(
     status: NativeGenerationLiveReplyStatus,
     mode: StreamingDisplayOptimizationMode,
     read: NativeGenerationPort['stream'],
-    onEmotions?: NativeStreamEmotionHandler,
 ): () => void {
     const { characterId, conversationId } = status
     const key = targetKey(characterId, conversationId)
     readers.get(key)?.release()
     const releaseResidency = registerNativeStreamingConversation(conversationId)
     const reader: ReplyReader = {
-        key, read, onEmotions, seenEmotions: 0, closed: false, readBackoff: false,
+        key, read, closed: false, readBackoff: false,
         reply: { ...status, text: '', mode, sequence: '0' },
         release() {
             if (readers.get(key) !== reader) return
@@ -130,15 +127,8 @@ async function readLatest(reader: ReplyReader, scope: { mounts: number }, visibi
     const isCurrent = () => readers.get(reader.key) === reader
         && watchedTargets.get(reader.key) === scope && visibilityGeneration === visibility && visible()
     try {
-        const update = reader.onEmotions
-            ? await reader.read(reader.reply.ticket, reader.have, NATIVE_GENERATION_STATUS_WAIT_MS, reader.seenEmotions)
-            : await reader.read(reader.reply.ticket, reader.have, NATIVE_GENERATION_STATUS_WAIT_MS)
+        const update = await reader.read(reader.reply.ticket, reader.have, NATIVE_GENERATION_STATUS_WAIT_MS)
         if (!isCurrent()) return
-        if (reader.onEmotions && update.streamEmotions && update.streamEmotions.count > reader.seenEmotions) {
-            await reader.onEmotions(update.streamEmotions, isCurrent)
-            if (!isCurrent()) return
-            reader.seenEmotions = update.streamEmotions.count
-        }
         reader.closed = update.closed
         // Sequence zero also represents a closed stream whose last frame is no longer available.
         if (update.sequence === '0' && update.closed) return

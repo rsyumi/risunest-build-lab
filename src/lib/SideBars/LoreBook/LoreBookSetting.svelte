@@ -6,10 +6,7 @@
     import { addLorebook, addLorebookFolder, exportLoreBook, importLoreBook } from "../../../ts/process/lorebook.svelte";
     import Check from "../../UI/GUI/CheckInput.svelte";
     import NumberInput from "../../UI/GUI/NumberInput.svelte";
-    import LoreBookList, { provideLoreTokenHistory } from "./LoreBookList.svelte";
-    import SelectedConversationEditor from "../SelectedConversationEditor.svelte";
-    import { windowedEditorNeedsHistory } from "../characterEditor";
-    import { getPersonaPrompt } from "src/ts/util";
+    import LoreBookList from "./LoreBookList.svelte";
     import Help from "src/lib/Others/Help.svelte";
     import { selectedCharID } from "src/ts/stores.svelte";
     import { openedImportResult } from "src/ts/importIntake/sheetStore";
@@ -21,10 +18,6 @@
     }
 
     let { globalMode = $bindable(false) }: Props = $props();
-    const character = $derived(DBState.db.characters[$selectedCharID])
-    provideLoreTokenHistory(source =>
-        !globalMode && windowedEditorNeedsHistory(DBState.db, $selectedCharID, source, getPersonaPrompt, 'editor-count')
-            ? SelectedConversationEditor : null)
 
     function isAllCharacterLoreAlwaysActive() {
         const globalLore = DBState.db.characters[$selectedCharID].globalLore;
@@ -84,9 +77,7 @@
     {#if !globalMode}
         <span class="text-textcolor2 mt-2 mb-6 text-sm">{submenu === 0 ? language.globalLoreInfo : language.localLoreInfo}</span>
     {/if}
-    {#key submenu === 1 ? character?.chats[character.chatPage]?.id : null}
-        <LoreBookList globalMode={globalMode} submenu={submenu} lorePlus={!globalMode && character?.lorePlus} />
-    {/key}
+    <LoreBookList globalMode={globalMode} submenu={submenu} lorePlus={(!globalMode) && DBState.db.characters[$selectedCharID]?.lorePlus} />
 {:else}
     {#if DBState.db.characters[$selectedCharID].loreSettings}
         <div class="flex items-center mt-4">

@@ -1,22 +1,13 @@
 use super::{
-    finish, journal, live_text, loopback, owner, phase, service, setup_database, text_fixture, Harness, Mutex, OwnerExecution, OwnerStore, Phase,
-    ReadyPreparation, Reply, Ticket,
+    finish, journal, loopback, phase, service, setup_database, text_fixture, GenerationError, Harness, OwnerExecution, Phase,
+    PreparationError, ReadyPreparation, Reply,
 };
-use super::super::preview::{self, Outcome, PreviewKind};
-use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::time::Duration;
-use tokio::{net::{TcpListener, TcpStream}, task::JoinHandle};
-use tokio_tungstenite::{tungstenite::{handshake::server::Request, Message}, WebSocketStream};
 
 const MANCER_KEY: &str = "synthetic-mancer-header-4b7e";
 const OVERLOAD: &str = r#"{"detail":"Synthetic overload."}"#;
 
 fn text_harness(preset: Value, root: Value) -> Harness {
-    setup_database(text_database(preset, root))
-}
-
-fn text_database(preset: Value, root: Value) -> Value {
     let fixture = text_fixture();
     let mut database = fixture["root"].clone();
     for (key, value) in root.as_object().unwrap() { database[key] = value.clone(); }
@@ -28,7 +19,7 @@ fn text_database(preset: Value, root: Value) -> Value {
     let mut record = fixture["preset"].clone();
     for (key, value) in preset.as_object().unwrap() { record[key] = value.clone(); }
     database["botPresets"] = json!([record]);
-    database
+    setup_database(database)
 }
 
 fn ok(body: Value) -> Reply { Reply::Respond { status: "200 OK", body: body.to_string().into_bytes() } }
@@ -111,47 +102,11 @@ async fn ooba_sends_a_jinja_template_with_the_names_and_stores_the_cleaned_reply
     assert_eq!(stored_reply(&harness, &before), (json!("Synthetic Ooba reply."), json!("ooba")));
 }
 
-#[tokio::test]
-async fn ooba_jinja_uses_the_start_trigger_name_in_preview_and_on_the_wire() {
-    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let sub = || ok(json!({"choices":[{"text":"Trigger reply."}]}));
-    let server = loopback::serve(vec![sub(), sub(), ok(json!({"choices":[{"text":"Synthetic reply."}]}))]).await;
-    let mut database = text_database(json!({"aiModel":"ooba","textgenWebUIBlockingURL":format!("{}/api", server.origin),
-        "instructChatTemplate":"jinja","JinjaTemplate":"Character: {{ risu_char }}"}), json!({}));
-    database["characters"][0]["nickname"] = json!("Display nickname");
-    database["characters"][0]["lowLevelAccess"] = json!(true);
-    database["characters"][0]["triggerscript"] = json!([
-        {"type":"start","comment":"","conditions":[],
-            "effect":[{"type":"triggerlua","code":"function onStart(id) setName(id, 'Renamed character') end"}]},
-        {"type":"start","comment":"","conditions":[],"effect":[
-            {"type":"v2RunLLM","model":"model","value":"Question","valueType":"value","outputVar":"answer","indent":0}]}
-    ]);
-    let mut harness = setup_database(database);
-    let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
-    let emotions = Mutex::new(Vec::new());
-    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
-        harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
-        async |_| unreachable!("Ooba does not read schema variables")).await else {
-        panic!("missing Ooba body preview");
-    };
-    let preview: Value = serde_json::from_str(&preview).unwrap();
-    assert_eq!(body(&server.requests()[0])["prompt"], "Character: Renamed character", "preview trigger request");
-    assert_eq!(preview["body"]["prompt"], "Character: Renamed character");
-    assert_eq!(harness.store.read_character("character", None).unwrap().unwrap().value["name"], "Synthetic character");
-    let execution = send(&mut harness).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-    let requests = server.requests();
-    assert_eq!(body(&requests[1])["prompt"], "Character: Renamed character", "send trigger request");
-    assert_eq!(body(&requests[2])["prompt"], "Character: Renamed character", "main request");
-    assert_eq!(harness.store.read_character("character", None).unwrap().unwrap().value["name"], "Renamed character");
-}
-
 // The stored stop strings go through the send's CBS after their `\n` escapes are read.
 #[tokio::test]
 async fn mancer_sends_its_header_and_the_evaluated_stop_strings() {
     let server = loopback::serve(vec![ok(json!({"results":[{"text":"Synthetic Mancer reply."}]}))]).await;
     let mut harness = text_harness(json!({"aiModel":"mancer","textgenWebUIBlockingURL":format!("{}/api", server.origin),
-        "textgenWebUIStreamURL":server.origin.replace("http://", "ws://"),
         "instructChatTemplate":"chatml","localStopStrings":["{{user}}:\\n","END"]}), json!({"mancerHeader":MANCER_KEY}));
     let before = harness.messages();
     let execution = send(&mut harness).await;
@@ -167,192 +122,15 @@ async fn mancer_sends_its_header_and_the_evaluated_stop_strings() {
     assert!(!journal(&harness.store).contains(MANCER_KEY));
 }
 
+// A streamed Mancer reply arrives over a WebSocket, which the native route does not open.
 #[tokio::test]
-async fn mancer_stream_with_escaped_output_uses_the_buffered_request() {
-    let server = loopback::serve(vec![ok(json!({"results":[{"text":"Buffered. system: hidden."}]}))]).await;
-    let mut database = text_database(json!({"aiModel":"mancer","textgenWebUIBlockingURL":format!("{}/api", server.origin),
-        "textgenWebUIStreamURL":server.origin.replace("http://", "ws://")}), json!({"mancerHeader":MANCER_KEY,"useStreaming":true}));
-    database["characters"][0]["escapeOutput"] = json!(true);
-    let mut harness = setup_database(database);
-    let before = harness.messages();
-    let execution = send(&mut harness).await;
-    assert_eq!(phase(&execution), Phase::Completed);
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].path, "/api/v1/generate");
-    assert_eq!(requests[0].header("x-api-key"), Some(MANCER_KEY));
-    assert_eq!(stored_reply(&harness, &before), (json!("Buffered."), json!("mancer")));
-}
-
-async fn streaming_mancer_database() -> (TcpListener, Value) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let database = text_database(json!({"aiModel":"mancer","textgenWebUIBlockingURL":format!("http://{address}/blocking/api"),
-        "textgenWebUIStreamURL":format!("ws://{address}/synthetic-private/api/old"),
-        "instructChatTemplate":"chatml","localStopStrings":["{{user}}:\\n","END"]}),
-        json!({"mancerHeader":MANCER_KEY,"useStreaming":true,"requestRetrys":1,"applyAdditionalParamsToAll":true,
-            "additionalParams":[["seed","42"],["header::X-Synthetic","header-only"]]}));
-    (listener, database)
-}
-
-async fn streaming_mancer() -> (TcpListener, Harness) {
-    let (listener, database) = streaming_mancer_database().await;
-    (listener, setup_database(database))
-}
-
-async fn open_mancer(listener: &TcpListener, harness: &mut Harness, reject_first: bool)
-    -> (Ticket, JoinHandle<OwnerExecution>, WebSocketStream<TcpStream>, String) {
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let mut task = harness.execute(ready);
-    let opening = async {
-        if reject_first { drop(listener.accept().await.unwrap()); }
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response| {
-            assert_eq!(request.uri().path(), "/synthetic-private/api/v1/stream");
-            assert!(request.uri().query().is_none());
-            for name in ["authorization", "x-api-key", "x-synthetic", "x-risu-library", "x-risunest-library-format", "cookie"] {
-                assert!(!request.headers().contains_key(name), "{name}");
-            }
-            Ok(response)
-        }).await.unwrap();
-        let Message::Text(frame) = socket.next().await.unwrap().unwrap() else { panic!("expected a text frame") };
-        (socket, frame.to_string())
-    };
-    let (socket, frame) = tokio::select! {
-        result = &mut task => panic!("Mancer ended before the socket opened: {result:?}"),
-        result = tokio::time::timeout(Duration::from_secs(30), opening) => result.unwrap(),
-    };
-    (ticket, task, socket, frame)
-}
-
-#[tokio::test]
-async fn mancer_stream_retries_before_open_and_saves_complete_snapshots() {
-    let (listener, mut harness) = streaming_mancer().await;
-    let before = harness.messages();
-    let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
-    let emotions = Mutex::new(Vec::new());
-    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
-        harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
-        async |_| unreachable!("Mancer does not read schema variables")).await else {
-        panic!("missing Mancer body preview");
-    };
-    let parts: std::collections::BTreeMap<String, &serde_json::value::RawValue> = serde_json::from_str(&preview).unwrap();
-    let preview: Value = serde_json::from_str(&preview).unwrap();
-    assert_eq!(preview["url"], format!("http://{}/blocking/api/v1/generate", listener.local_addr().unwrap()));
-    assert_eq!(preview["headers"]["X-API-KEY"], MANCER_KEY);
-    assert_eq!(preview["headers"]["X-Synthetic"], "header-only");
-    let (ticket, task, mut socket, frame) = open_mancer(&listener, &mut harness, true).await;
-    assert_eq!(frame, parts["body"].get());
-    assert_eq!(preview["body"]["seed"], 42);
-    assert_eq!(preview["body"]["stopping_strings"], json!(["Synthetic user:\n", "END"]));
-    assert!(preview["body"]["prompt"].as_str().unwrap().ends_with("<|im_start|>assistant\n"));
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    socket.send(Message::text(r#"{"event":"status","text":"ignored"}"#)).await.unwrap();
-    socket.send(Message::text(r#"{"event":"text_stream","text":"First 🙂"}"#)).await.unwrap();
-    let wait = Duration::from_secs(10);
-    assert_eq!(serde_json::to_value(live.read(Some(0), wait, None).await).unwrap(),
-        json!({"sequence":"1","keep":0,"append":"First 🙂","closed":false}));
-    socket.send(Message::text(r#"{"event":"text_stream","text":" system: second."}"#)).await.unwrap();
-    assert_eq!(serde_json::to_value(live.read(Some(1), wait, None).await).unwrap(),
-        json!({"sequence":"2","keep":8,"append":" system: second.","closed":false}));
-    socket.send(Message::text(r#"{"event":"stream_end"}"#)).await.unwrap();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed);
-    let next = tokio::time::timeout(wait, socket.next()).await.expect("Mancer socket remained open after stream_end");
-    assert!(matches!(next, None | Some(Err(_)) | Some(Ok(Message::Close(_)))), "Mancer sent an extra frame");
-    assert_eq!(stored_reply(&harness, &before), (json!("First 🙂 system: second."), json!("mancer")));
-    assert!(!journal(&harness.store).contains(MANCER_KEY));
-}
-
-#[tokio::test]
-async fn mancer_stream_stop_keeps_published_text() {
-    let (listener, mut harness) = streaming_mancer().await;
-    let before = harness.messages();
-    let (ticket, task, mut socket, _) = open_mancer(&listener, &mut harness, false).await;
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    socket.send(Message::text(r#"{"event":"text_stream","text":"Partial answer."}"#)).await.unwrap();
-    assert_eq!(&*live_text(&live).await, "Partial answer.");
-    service::cancel_generation(&mut harness.store, &ticket).unwrap();
-    assert_eq!(phase(&finish(task).await), Phase::Cancelled);
-    assert_eq!(stored_reply(&harness, &before), (json!("Partial answer."), json!("mancer")));
-}
-
-#[tokio::test]
-async fn mancer_stream_continue_keeps_the_original_tail_on_completion_and_stop() {
-    for stop in [false, true] {
-        let (listener, mut database) = streaming_mancer_database().await;
-        let rows = database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap();
-        let mut tail = json!({"role":"user","chatId":rows[0]["chatId"],"data":"Earlier","time":42,
-            "generationInfo":{"generationId":"original","model":"previous"},"futureMessage":{"keep":true}});
-        if stop { tail["generationInfo"]["stageTiming"] = json!({"stage1":1,"stage2":2,"stage3":3,"stage4":4}); }
-        *rows.last_mut().unwrap() = tail;
-        let mut harness = setup_database(database);
-        harness.intent.mode = super::super::inputs::SendMode::Continue { used_continue_tokens: 0 };
-        let mut expected = harness.messages();
-        let (ticket, task, mut socket, frame) = open_mancer(&listener, &mut harness, false).await;
-        let body: Value = serde_json::from_str(&frame).unwrap();
-        assert!(body["prompt"].as_str().unwrap().contains("Earlier"));
-        let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-        socket.send(Message::text(r#"{"event":"text_stream","text":" more 🙂"}"#)).await.unwrap();
-        assert_eq!(&*live_text(&live).await, "Earlier more 🙂");
-        let (phase_expected, text) = if stop {
-            service::cancel_generation(&mut harness.store, &ticket).unwrap();
-            (Phase::Cancelled, "Earlier more 🙂")
-        } else {
-            socket.send(Message::text(r#"{"event":"text_stream","text":" system: complete."}"#)).await.unwrap();
-            socket.send(Message::text(r#"{"event":"stream_end"}"#)).await.unwrap();
-            (Phase::Completed, "Earlier more 🙂 system: complete.")
-        };
-        let execution = finish(task).await;
-        assert_eq!(phase(&execution), phase_expected, "{execution:?}");
-        let mut reopened = harness.store.open_native_job_store().unwrap();
-        let status = service::resolve_owner(&mut reopened, &ticket).unwrap();
-        let target = expected.last_mut().unwrap();
-        assert_eq!(status.continued_message_id.as_deref(), target["chatId"].as_str());
-        assert_ne!(status.message_id, target["chatId"].as_str().unwrap());
-        target["data"] = json!(text);
-        let stored = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-        assert_eq!(stored["message"], json!(expected), "stop={stop}");
-    }
-}
-
-#[tokio::test]
-async fn mancer_stream_does_not_retry_a_failed_socket() {
-    for malformed in [false, true] {
-        let (listener, mut harness) = streaming_mancer().await;
-        let before = harness.messages();
-        let (_, task, mut socket, _) = open_mancer(&listener, &mut harness, false).await;
-        if malformed {
-            socket.send(Message::text("synthetic-private invalid frame")).await.unwrap();
-        } else {
-            socket.close(None).await.unwrap();
-        }
-        let execution = tokio::select! {
-            result = finish(task) => result,
-            _ = listener.accept() => panic!("Mancer retried an opened socket"),
-        };
-        assert_eq!(phase(&execution), Phase::Failed);
-        let diagnostic = execution.diagnostic.unwrap();
-        assert_eq!(diagnostic.failure.category, if malformed { "decode" } else { "network" });
-        let message = String::from_utf16_lossy(diagnostic.message.as_deref().unwrap_or_default());
-        let saved = journal(&harness.store);
-        for private in ["synthetic-private", MANCER_KEY, "header-only", "Second question."] {
-            assert!(!message.contains(private));
-            assert!(!saved.contains(private));
-        }
-        assert_eq!(harness.messages(), before);
-    }
-}
-
-#[tokio::test]
-async fn mancer_stream_end_without_text_finishes() {
-    let (listener, mut harness) = streaming_mancer().await;
-    let before = harness.messages();
-    let (_, task, mut socket, _) = open_mancer(&listener, &mut harness, false).await;
-    socket.send(Message::text(r#"{"event":"stream_end"}"#)).await.unwrap();
-    assert_eq!(phase(&finish(task).await), Phase::Completed);
-    assert_eq!(stored_reply(&harness, &before), (json!(""), json!("mancer")));
+async fn a_streamed_mancer_send_is_refused_before_reservation() {
+    let server = loopback::serve(Vec::new()).await;
+    let mut harness = text_harness(json!({"aiModel":"mancer","textgenWebUIBlockingURL":format!("{}/api", server.origin)}),
+        json!({"mancerHeader":MANCER_KEY,"useStreaming":true}));
+    let error = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap_err();
+    assert!(matches!(&error, GenerationError::Preparation(PreparationError::Unsupported(name)) if name == "useStreaming"), "{error:?}");
+    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]
@@ -412,26 +190,6 @@ async fn a_chat_template_error_fails_the_send_with_the_typescript_message() {
         assert_eq!(shown(&execution), ("type".into(), None, None, message.into()), "{model}");
         assert_eq!(harness.messages(), before, "{model}");
     }
-}
-
-#[tokio::test]
-async fn openrouter_instruct_template_failure_sends_nothing() {
-    let server = loopback::serve(Vec::new()).await;
-    let mut harness = text_harness(json!({"aiModel":"openrouter","openrouterRequestModel":"openai/gpt-4o-mini",
-        "useInstructPrompt":true,"instructChatTemplate":"jinja","JinjaTemplate":"{{ raise_exception('Synthetic invalid conversation') }}"}),
-        json!({"openrouterKey":"synthetic-router-key","requestRetrys":2}));
-    let before = harness.messages();
-    let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap();
-    let mut ready = match harness.prepare(&ticket).await {
-        Ok(ReadyPreparation::Ready(ready)) => ready,
-        other => panic!("preparation did not become ready: {other:?}"),
-    };
-    ready.set_openrouter_test_origin(&server.origin);
-    let execution = finish(harness.execute(ready)).await;
-    assert!(server.requests().is_empty(), "OpenRouter template error dispatched a request");
-    assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-    assert_eq!(shown(&execution), ("type".into(), None, None, "Synthetic invalid conversation".into()), "OpenRouter template error");
-    assert_eq!(harness.messages(), before);
 }
 
 const HORDE_KEY: &str = "synthetic-horde-header-e8f4";

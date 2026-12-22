@@ -1,7 +1,7 @@
 //! The summary requests of SupaMemory (`summarize`, `src/ts/process/memory/supaMemory.ts:185-283`), HypaV2 (`summary`,
 //! `hypav2.ts:38-143`) and HypaV3 (`summarize`, `hypav3.ts:1730-1790`), and the mapping of the host's replies to what
-//! each function returns or throws. DistilBART sends the batch directly to [`HostRequest::LocalSummary`].
-//! HypaV3's local models are declined when the service is built, before any request.
+//! each function returns or throws. The `distilbart` summarizer and HypaV3's local models are declined when the
+//! service is built, before any request.
 //!
 //! The OpenAI completions request is [`HostRequest::Http`] as `globalFetch` sends it through the Tauri HTTP plugin
 //! (`src/ts/globalApi.svelte.ts:786-800`): an [`HostReply::Http`] reply is read as `response.json()` reads it, and
@@ -41,7 +41,6 @@ fn prefixed(prefix: &str, value: &Text, budget: &Budget) -> Result<Text, StageEr
 enum Mode { Supa, HypaV2, HypaV3 }
 
 enum Route {
-    DistilBart,
     /// `requestChatData(..., 'memory')`.
     SubModel,
     /// `POST https://api.openai.com/v1/completions` with the `Authorization` value the plugin sends.
@@ -49,7 +48,7 @@ enum Route {
 }
 
 #[derive(Clone, Copy)]
-enum Pending { LocalSummary, Llm, Http }
+enum Pending { Llm, Http }
 
 /// One mode's summary function over the settings captured when the policy starts. `P` is the `risuChatParser` pass
 /// `parseChatML` runs over each part of a ChatML prompt (`src/ts/parser/chatML.ts:55`), with no options.
@@ -65,7 +64,7 @@ pub struct Summary<P> {
 /// `db.supaModelType` as both summary functions branch on it: `distilbart` runs the local summarizer, `subModel` the
 /// auxiliary model, and any other value an OpenAI completions model, whose key must make a sendable header.
 fn route(model_type: &Text, key: Option<&Text>, budget: &Budget) -> Result<Route, StageError> {
-    if model_type.equals_ascii(b"distilbart") { return Ok(Route::DistilBart); }
+    if model_type.equals_ascii(b"distilbart") { return Err(decline("supa-model-distilbart")); }
     if model_type.equals_ascii(b"subModel") { return Ok(Route::SubModel); }
     let model = if model_type.equals_ascii(b"curie") { "text-curie-001" }
         else if model_type.equals_ascii(b"instruct35") { "gpt-3.5-turbo-instruct" }
@@ -91,26 +90,19 @@ fn authorization(key: Option<&Text>, budget: &Budget) -> Result<String, StageErr
     Ok(sent.iter().map(|&unit| char::from(unit as u8)).collect())
 }
 
-fn supa_prompt(route: &Route, prompt: &Text, default: &str, budget: &Budget) -> Result<Text, StageError> {
-    if matches!(route, Route::DistilBart) { return text("", budget); }
-    if prompt.len_units() == 0 { text(default, budget) } else { Ok(prompt.copy(budget)?) }
-}
-
 impl<P: TextProcessor> Summary<P> {
     /// SupaMemory's summary: `model_type` is `db.supaModelType`, `prompt` is `db.supaMemoryPrompt` and `key` is
     /// `db.supaMemoryKey`. An empty prompt selects the default.
     pub fn supa(model_type: &Text, prompt: &Text, key: Option<&Text>, processor: P, budget: &Budget) -> Result<Self, StageError> {
-        let route = route(model_type, key, budget)?;
-        let prompt = supa_prompt(&route, prompt, SUPA_PROMPT, budget)?;
-        Ok(Self { mode: Mode::Supa, route, prompt, processor, pending: None })
+        let prompt = if prompt.len_units() == 0 { text(SUPA_PROMPT, budget)? } else { prompt.copy(budget)? };
+        Ok(Self { mode: Mode::Supa, route: route(model_type, key, budget)?, prompt, processor, pending: None })
     }
 
     /// HypaV2's summary over the same settings as [`Summary::supa`], with its own default prompt and the `supaPrompt`
     /// memo on every auxiliary-model message.
     pub fn hypa_v2(model_type: &Text, prompt: &Text, key: Option<&Text>, processor: P, budget: &Budget) -> Result<Self, StageError> {
-        let route = route(model_type, key, budget)?;
-        let prompt = supa_prompt(&route, prompt, HYPA_V2_PROMPT, budget)?;
-        Ok(Self { mode: Mode::HypaV2, route, prompt, processor, pending: None })
+        let prompt = if prompt.len_units() == 0 { text(HYPA_V2_PROMPT, budget)? } else { prompt.copy(budget)? };
+        Ok(Self { mode: Mode::HypaV2, route: route(model_type, key, budget)?, prompt, processor, pending: None })
     }
 
     /// HypaV3's `summarize(messages, false, signal)` with the preset's `summarizationModel` and `summarizationPrompt`;
@@ -245,14 +237,13 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
     fn summarize(&mut self, input: Text, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
         if self.pending.is_some() { return Err(invalid("summary-pending")); }
         let (request, pending) = match &self.route {
-            Route::DistilBart => (HostRequest::LocalSummary { text: input }, Pending::LocalSummary),
             Route::SubModel => {
                 let messages = self.messages(&input, budget)?;
                 let mut options = Value::Object(OwnedVec::new(budget)?);
                 options.define(text("bias", budget)?, Value::Object(OwnedVec::new(budget)?), budget)?;
                 options.define(text("useStreaming", budget)?, Value::Bool(false), budget)?;
                 options.define(text("noMultiGen", budget)?, Value::Bool(true), budget)?;
-                (HostRequest::Llm(SubRequest { mode: text("memory", budget)?, messages, options, collect_plugin_stream: false }), Pending::Llm)
+                (HostRequest::Llm(SubRequest { mode: text("memory", budget)?, messages, options }), Pending::Llm)
             }
             Route::Completions { model, authorization } => (HostRequest::Http(self.completions(model, authorization, &input, budget)?), Pending::Http),
         };
@@ -264,11 +255,6 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
         let pending = self.pending.take().ok_or_else(|| invalid("summary-not-pending"))?;
         let output = match pending {
-            Pending::LocalSummary => match reply {
-                HostReply::Value(Value::Text(result)) => SummaryOutput::Success(result),
-                HostReply::Failed { message } => SummaryOutput::Failed(prefixed("SupaMemory: Summarizer: ", &message, budget)?),
-                reply => return thrown(reply),
-            },
             Pending::Llm => self.chat_reply(reply, budget)?,
             Pending::Http => self.http_reply(reply, budget)?,
         };
@@ -583,28 +569,10 @@ mod tests {
     }
 
     #[test]
-    fn distilbart_uses_raw_batch_and_result_for_supa_and_hypa_v2() {
-        let b = budget();
-        let prompt = "<|im_start|>user\n{{slot}}<|im_end|>";
-        let batch = "  user: first\n\nassistant: second\n\n";
-        for mut service in [supa("distilbart", prompt, Some("invalid\nheader"), &b), hypa_v2("distilbart", prompt, &b)] {
-            assert!(!service.may_process_chat_ml(&b).unwrap());
-            let sent = request(&mut service, batch, &b);
-            assert!(sent.kind().commits());
-            let HostRequest::LocalSummary { text } = sent else { panic!("expected local summary") };
-            assert_eq!(text.as_unicode(), Some(batch));
-            let result = "  summary\n\n";
-            let reply = HostReply::Value(Value::Text(t(result, &b)));
-            assert_eq!(output(&mut service, reply, &b).unwrap(), (true, result.to_owned()));
-            request(&mut service, batch, &b);
-            let failed = HostReply::Failed { message: t("Error: inference failed", &b) };
-            assert_eq!(output(&mut service, failed, &b).unwrap(), (false, "SupaMemory: Summarizer: Error: inference failed".to_owned()));
-        }
-    }
-
-    #[test]
     fn declines_come_at_construction_and_one_request_is_pending_at_a_time() {
         let b = budget();
+        assert!(matches!(Summary::supa(&t("distilbart", &b), &t("", &b), None, Echo::default(), &b), Err(StageError::Unsupported(name)) if name == "supa-model-distilbart"));
+        assert!(matches!(Summary::hypa_v2(&t("distilbart", &b), &t("", &b), None, Echo::default(), &b), Err(StageError::Unsupported(_))));
         assert!(matches!(Summary::hypa_v3(&t("Qwen3-1.7B", &b), &t("", &b), Echo::default(), &b), Err(StageError::Unsupported(name)) if name == "hypa-v3-summarization-model"));
         let mut service = supa("subModel", "", None, &b);
         assert!(matches!(service.resume(llm(&["a"], OutputShape::Text, &b), &b), Err(StageError::Invalid(name)) if name == "summary-not-pending"));

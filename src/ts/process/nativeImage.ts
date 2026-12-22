@@ -29,16 +29,6 @@ export function nativeImageRoute(): boolean {
     return isTauri && getNativeOllamaGeneration()
 }
 
-function imageSettings(db: Database) {
-    return JSON.stringify(Object.fromEntries(databaseKeys.map(key => [key, db[key]])))
-}
-
-/** An edit to a provider endpoint can still be waiting for its persistent write. */
-export function captureNativeImageSettings(db: Database) {
-    const snapshot = imageSettings(db)
-    return (current: Database) => imageSettings(current) === snapshot
-}
-
 function thrown(text: string): Error | string {
     const match = /^([A-Za-z]*Error)(?:: ([\s\S]*))?$/.exec(text)
     if (!match) return text
@@ -59,28 +49,25 @@ function failed(): false {
 export async function nativeGenerateImage(
     db: Database, prompt: string, currentChar: Pick<character, 'chaId' | 'image'>, negative: string, returnSdData: string,
     orientation: ImageOrientation | undefined, fallbackToken: string | null, signal?: AbortSignal,
-    ownsReply?: () => Promise<boolean>,
 ): Promise<string | false | undefined> {
     signal?.throwIfAborted()
     let active: number | undefined
     let cancelled = false
-    let cancelRequested = false
     const cancel = () => {
-        cancelRequested = true
         if (active === undefined || cancelled) return
         cancelled = true
         void invoke('native_image_cancel', { session: active }).catch(() => {})
     }
     const started = (id: number) => {
         active = id
-        if (cancelRequested || signal?.aborted) cancel()
+        if (signal?.aborted) cancel()
     }
     signal?.addEventListener('abort', cancel, { once: true })
     let response: ServiceResponse<Generated>
     try {
         try {
             const request = {
-                settings: imageSettings(db),
+                settings: JSON.stringify(Object.fromEntries(databaseKeys.map(key => [key, db[key]]))),
                 prompt: wire(prompt), negative: wire(negative), returnSdData: wire(returnSdData), orientation,
                 characterImage: currentChar.image == null ? null : wire(currentChar.image),
                 hubUrl: wire(hubURL), fallbackToken: fallbackToken === null ? null : wire(fallbackToken),
@@ -88,10 +75,9 @@ export async function nativeGenerateImage(
             response = await invoke<ServiceResponse<Generated>>('native_image_start', { request, onStarted: new Channel<number>(started) })
         } catch {
             signal?.throwIfAborted()
-            // Inlays and one-shot views can lose both the session ID and the reply after native dispatch.
-            if (active === undefined && !ownsReply && (!signal || returnSdData !== 'inlay')) return undefined
+            // A lost response after the session started must never replay a provider request.
+            if (active === undefined) return undefined
             cancel()
-            if (ownsReply && !await ownsReply()) return false
             return failed()
         }
         while ('need' in response) {
@@ -99,21 +85,15 @@ export async function nativeGenerateImage(
             started(session)
             signal?.throwIfAborted()
             try {
-                if (ownsReply && !await ownsReply()) {
-                    cancel()
-                    return false
-                }
                 response = await resumeWithAnswer<Generated>(commands, session, need, signal)
             } catch {
                 cancel()
                 signal?.throwIfAborted()
-                if (ownsReply && !await ownsReply()) return false
                 return failed()
             }
         }
         signal?.throwIfAborted()
-        if (ownsReply && !await ownsReply()) return false
-        if ('declined' in response) return ownsReply ? failed() : undefined
+        if ('declined' in response) return undefined
         if (!('done' in response)) return failed()
     } finally {
         signal?.removeEventListener('abort', cancel)

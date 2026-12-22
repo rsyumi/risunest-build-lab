@@ -1,4 +1,4 @@
-//! Prompt and trigger similarity searches through the reserved route: the TypeScript oracle replayed through the page's MiniLM
+//! Start trigger similarity searches through the reserved route: the TypeScript oracle replayed through the page's MiniLM
 //! calls, a remote model over loopback, the refusals before reservation, and what a user Stop and a hard stop do to a
 //! search that waits for the page.
 use super::*;
@@ -38,7 +38,7 @@ fn rows(value: &Value) -> Vec<Vec<f32>> {
 }
 
 // The page's reply to one MiniLM call: the vectors as little-endian Float32 rows.
-pub(super) fn answer(rows: &[Vec<f32>]) -> Value {
+fn answer(rows: &[Vec<f32>]) -> Value {
     let bytes = rows.iter().flatten().flat_map(|value| value.to_le_bytes()).collect::<Vec<_>>();
     json!({"ok":true,"value":{"dimensions":rows[0].len(),"data":STANDARD.encode(bytes)}})
 }
@@ -121,83 +121,6 @@ async fn start_trigger_similarity_replays_the_typescript_oracle_through_the_page
             .map(|pair| (pair[0].as_str().unwrap().to_owned(), pair[1].clone())).collect::<serde_json::Map<_, _>>();
         assert_eq!(harness.conversation()["scriptstate"], Value::Object(scriptstate), "{id}");
         assert_eq!(cache_rows(&harness), result["durable"], "{id}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn editoutput_dynamic_assets_resolve_plugin_aliases_and_honor_stop() {
-    for stop in [false, true] {
-        let server = serve("200 OK", &reply(json!(" sky")), false).await;
-        let mut messages = fixture()["messages"].clone();
-        if !stop {
-            messages.as_array_mut().unwrap().push(json!({"role":"char","data":"Night","chatId":"continue-base","saying":"character","time":100}));
-        }
-        let harness = setup_character(&server.origin, json!({"dynamicAssets":true,"enabledModules":["selected"],"modules":[
-            {"id":"unused","assets":[["Hidden","assets/hidden.png","png"]]},
-            {"id":"selected","assets":[["Stars","assets/stars.png","png"]]}
-        ]}), Some(messages), json!({"additionalAssets":[["Sun","assets/sun.png","png"]],
-            "customscript":[{"type":"editinput","in":"absent","out":"unused"}]}));
-        let before = harness.messages();
-        let mut request = harness.reserve_request();
-        if !stop { request["intent"] = json!({"kind":"continue"}); }
-        request["host"] = mini_lm_host();
-        request["host"]["regexExcluded"] = json!(true);
-        request["host"]["plugins"] = json!({"settled":true,"editProcess":0,"editOutput":1,
-            "replacerBeforeRequest":0,"replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0});
-        let reserved = bounded(harness.reserve_request_value(request)).await.unwrap();
-        let Reservation::Ticket { ticket, local_embedding: true, .. } = reserved
-            else { panic!("dynamic assets did not reserve MiniLM: {reserved:?}") };
-        let consumer = uuid::Uuid::new_v4().to_string();
-        let plugin = |holding, part, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, part, wait);
-        let embed = |holding, part, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, part, wait);
-        let part = |id, value: Value| serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":value.to_string()})).unwrap();
-        let execution = spawn_execute(&harness, &ticket);
-        // Continue calls the plugin first on the suffix and then on the original text plus that suffix.
-        for (pass, text) in ["sky", "Night sky"].into_iter().enumerate() {
-            let call = plugin(None, None, Some(25_000)).await.unwrap();
-            let HostExchange::Call { id, .. } = call else { panic!("editoutput pass {pass}: {call:?}") };
-            assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({"kind":"script","mode":"editoutput","text":text}));
-            let tags = if pass == 0 { "{{img::night\nsky}} {{image::day}}" } else {
-                concat!("{{img::night\nsky}} {{img::night\nsky}} {{bg::night\nsky}} {{image::day}} {{img::Sun}} ",
-                    "{{emotion::joy}} {{source::moon}} {{other::abc}} {{img::}}private{{img::nested}}")
-            };
-            plugin(Some(id), Some(part(id, json!({"ok":true,"value":format!("{text} {tags}")}))), None).await.unwrap();
-            if pass == 1 { break; }
-            let docs = embed(None, None, Some(25_000)).await.unwrap();
-            let HostExchange::Call { id, .. } = docs else { panic!("asset names: {docs:?}") };
-            assert_eq!(serde_json::to_value(&docs).unwrap()["call"],
-                json!({"kind":"embed","model":"MiniLM","texts":["Sun","Stars"],"finishOnStop":true}));
-            if stop {
-                commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
-                let released = embed(Some(id), None, Some(25_000)).await.unwrap();
-                assert!(matches!(released, HostExchange::Cancelled { .. } | HostExchange::Closed), "{released:?}");
-                break;
-            }
-            embed(Some(id), Some(part(id, answer(&[vec![1.0, 0.0], vec![0.0, 1.0]]))), None).await.unwrap();
-            for (alias, vector) in [("night\nsky", vec![0.0, 1.0]), ("day", vec![1.0, 0.0])] {
-                let query = embed(None, None, Some(25_000)).await.unwrap();
-                let HostExchange::Call { id, .. } = query else { panic!("unknown name {alias}: {query:?}") };
-                assert_eq!(serde_json::to_value(&query).unwrap()["call"],
-                    json!({"kind":"embed","model":"MiniLM","texts":[alias],"finishOnStop":true}));
-                embed(Some(id), Some(part(id, answer(&[vector]))), None).await.unwrap();
-            }
-        }
-        let next = embed(None, None, Some(25_000)).await.unwrap();
-        assert!(matches!(next, HostExchange::Closed), "unexpected additional embedding: {next:?}");
-        bounded(execution).await.unwrap().unwrap();
-        let status = harness.settled(&ticket).await;
-        assert_eq!(server.requests(), 1);
-        if stop {
-            assert_eq!((status.phase, status.cancel_decision, harness.messages()), (Phase::Cancelled, Some(CancelReason::User), before));
-        } else {
-            assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
-            let rows = harness.messages();
-            assert_eq!(rows.len(), before.len());
-            assert_eq!(rows.last().unwrap()["data"],
-                concat!("Night sky {{img::Stars}} {{img::Stars}} {{bg::Stars}} {{image::Sun}} {{img::Sun}} ",
-                    "{{emotion::joy}} {{source::moon}} {{other::abc}} {{img::}}private{{img::nested}}"));
-            assert_eq!(cache_rows(&harness).as_array().unwrap().len(), 2);
-        }
     }
 }
 
@@ -381,7 +304,6 @@ async fn start_trigger_similarity_refuses_a_model_the_route_does_not_run_before_
     without_low_level["lowLevelAccess"] = json!(false);
     for (label, root, character, host, refused) in [
         ("unknown model", json!({"hypaModel":"nomicGPU2"}), search_trigger("a§b"), Some(mini_lm_host()), true),
-        ("unknown Additional Text model", json!({"hypaModel":"nomicGPU2"}), json!({"additionalText":"only"}), Some(mini_lm_host()), true),
         ("local model without a host", json!({"hypaModel":"nomic"}), search_trigger("a§b"), None, true),
         ("MiniLM without the page's MiniLM", json!({}), search_trigger("a§b"), None, true),
         ("no low-level access", json!({}), without_low_level, None, false),
@@ -407,18 +329,9 @@ async fn start_trigger_similarity_refuses_a_model_the_route_does_not_run_before_
 // stored; a hard stop releases the page's call and stores nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_trigger_similarity_finishes_after_a_user_stop_and_ends_at_a_hard_stop() {
-    assert_search_stops(search_trigger("only"), "q", json!({"$keep":"1","$sim":"only"})).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn additional_text_finishes_minilm_after_a_user_stop_and_ends_at_a_hard_stop() {
-    assert_search_stops(json!({"additionalText":"only"}), "First question.", json!({"$keep":"1"})).await;
-}
-
-async fn assert_search_stops(character: Value, query_fragment: &str, after_stop: Value) {
     for hard in [false, true] {
         let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
-        let harness = search_harness(&server.origin, json!({}), character.clone(), json!({"$keep":"1"}));
+        let harness = search_harness(&server.origin, json!({}), search_trigger("only"), json!({"$keep":"1"}));
         let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
         let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true, .. } = reserved
             else { panic!("a MiniLM search reserves the page's MiniLM: {reserved:?}") };
@@ -446,16 +359,12 @@ async fn assert_search_stops(character: Value, query_fragment: &str, after_stop:
             exchange(Some(id), Some(part), None).await.unwrap();
             let offered = exchange(None, None, Some(25_000)).await.unwrap();
             let HostExchange::Call { id, .. } = offered else { panic!("expected the query call: {offered:?}") };
-            let query = &serde_json::to_value(&offered).unwrap()["call"];
-            assert_eq!(query["finishOnStop"], true);
-            assert!(query["texts"][0].as_str().unwrap().contains(query_fragment), "MiniLM query after Stop");
             let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer(&[vec![1.0]]).to_string()})).unwrap();
             exchange(Some(id), Some(part), None).await.unwrap();
             bounded(execution).await.unwrap().unwrap();
             let status = harness.settled(&ticket).await;
             assert_eq!((status.phase, status.dispatch), (Phase::Cancelled, RouteDispatch::None));
-            assert_eq!(harness.conversation()["scriptstate"], after_stop);
-            assert_eq!(cache_rows(&harness).as_array().unwrap().len(), 1);
+            assert_eq!(harness.conversation()["scriptstate"], json!({"$keep":"1","$sim":"only"}));
         }
         assert_eq!(server.requests(), 0);
     }

@@ -260,7 +260,7 @@ function planRuns(targets: PatchTarget[], source: ConversationPatchSource): Conv
         replacement.forEach((message, offset) => working.set(target.index + offset, message))
     }
     const changed = [...working]
-        .filter(([index, message]) => !jsonEqual(message, source.message(index)))
+        .filter(([index, message]) => JSON.stringify(message) !== JSON.stringify(source.message(index)))
         .sort(([left], [right]) => left - right)
     const runs: ConversationPatchRun[] = []
     for (const [index, message] of changed) {

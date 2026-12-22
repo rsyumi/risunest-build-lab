@@ -34,18 +34,6 @@ pub enum RetrievalOutput {
 /// A policy test may replay observations here; such a replay is not an implementation of retrieval.
 pub trait Retrieval {
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError>;
-    fn is_contextual_summary(&self) -> bool { false }
-    /// Contextual scores follow the flattened input positions, even for repeated text in one summary.
-    fn prepare_groups(&mut self, _documents: Vec<Text>, _group_lengths: &[usize], _budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        Err(StageError::Invalid(Cow::Borrowed("hypa-v3-contextual-embedding")))
-    }
-    /// Experimental V3 embeds distinct paragraphs together, then scores them in chat order.
-    fn prepare_queries(&mut self, _queries: Vec<Text>, _budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        Err(StageError::Invalid(Cow::Borrowed("hypa-v3-query-batch")))
-    }
-    /// Position order prior to stable similarity sorting, if different from the input order.
-    fn document_order(&self) -> Option<&[usize]> { None }
-    fn queued_embeddings(&self) -> Option<usize> { None }
     fn query(&mut self, query: Text, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError>;
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError>;
 }

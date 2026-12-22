@@ -40,8 +40,8 @@ mod token;
 mod url;
 mod utils;
 
-pub use assets::{asset_name_ranges, parse_additional_assets, AssetAnswers, AssetCharacter, AssetInputs, AssetLookup, AssetMode, AssetPath,
-    AssetStep, AssetTag, AssetUrlRequest};
+pub use assets::{parse_additional_assets, AssetAnswers, AssetCharacter, AssetInputs, AssetLookup, AssetMode, AssetPath, AssetStep, AssetTag,
+    AssetUrlRequest};
 pub use display::{find_math, post_translation_lines, render_display_markdown, QuoteMode, QuoteSettings};
 pub use error::RenderError;
 pub use highlight::{locate_highlights, splice_highlights, Highlight, HighlightKind};

@@ -1,26 +1,12 @@
 {
   "cases": [
     {
-      "id": "output-trigger-conditional-replacement",
-      "oracleScope": "owner-output",
-      "route": "success",
-      "content": "seed",
-      "output": "Hello Synthetic user!",
-      "conversation": {"scriptstate":{"$mood":"calm","preserve":"value"}},
-      "character": {
-        "customscript":[{"type":"editoutput","in":"seed","out":"{{#if {{and::{{equal::{{getvar::mood}}::calm}}::1}}}}Hello {{user}}{{/if}}{{#if_pure {{not::0}}}}!{{/if}}"}],
-        "triggerscript":[{"comment":"Read the conditional replacement","type":"output","conditions":[],"effect":[
-          {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0}
-        ]}]
-      }
-    },
-    {
       "id": "output-trigger-parsed-reply",
       "oracleScope": "owner-output",
       "route": "success",
       "content": "seed{setvar::parsedFlag::yes}}bright",
       "earlyOutput": "{{setvar::parsedFlag::yes}}bright",
-      "output": "Chosen bright. [Local]",
+      "output": "Chosen bright.",
       "root": {"authorNotePresets":[{"id":"p","name":"Synthetic note preset","text":"Linked synthesis note."}]},
       "conversation": {
         "scriptstate":{"$mood":"bright","preserve":"value"},
@@ -40,25 +26,7 @@
           {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
           {"type":"v2GetAuthorNote","outputVar":"triggerNote","indent":0},
           {"type":"v2SetVar","operator":"=","var":"triggerComparison","valueType":"value","value":"{{getvar::requestComparison}}","indent":0},
-          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Chosen {{getvar::triggerSaw}}. [{{metadata::modelName}}]","valueType":"value","indent":0}
-        ]}]
-      }
-    },
-    {
-      "id": "output-trigger-select-image",
-      "oracleScope": "owner-output",
-      "route": "success",
-      "content": "Paint the lake.",
-      "root": {"sdProvider":"webui","webUiUrl":"https://synthetic-image.invalid","usePlainFetch":true},
-      "character": {
-        "lowLevelAccess":true,
-        "image":"assets/synthetic.png",
-        "triggerscript":[{"comment":"Choose a scene and draw it after the reply","type":"output","conditions":[],"effect":[
-          {"type":"v2GetLastMessage","outputVar":"scene","indent":0},
-          {"type":"v2Wait","value":"0.001","valueType":"value","indent":0},
-          {"type":"v2GetAlertSelect","display":"scene","displayType":"var","value":"Dawn|Dusk","valueType":"value","outputVar":"light","indent":0},
-          {"type":"v2ImgGen","value":"{{getvar::scene}} Light {{getvar::light}}","valueType":"value","negValue":"fog","negValueType":"value","outputVar":"picture","indent":0},
-          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"{{getvar::scene}} Light {{getvar::light}}, picture {{getvar::picture}}.","valueType":"value","indent":0}
+          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Chosen {{getvar::triggerSaw}}.","valueType":"value","indent":0}
         ]}]
       }
     },
@@ -110,43 +78,6 @@
           {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
           {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Tentative trigger edit.","valueType":"value","indent":0},
           {"type":"extractRegex","value":"{{getvar::triggerSaw}}","regex":"^matches only$","flags":"","result":"$0","inputVar":"neverWritten"}
-        ]}]
-      }
-    },
-    {
-      "id": "output-trigger-v2-regex-tokens",
-      "oracleScope": "owner-output",
-      "route": "success",
-      "content": "Title: Hello world",
-      "earlyOutput": "Title: Hello world",
-      "output": "Hello friend (2)",
-      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
-      "character": {
-        "triggerscript":[{"comment":"Rewrite a short title","type":"output","conditions":[],"effect":[
-          {"type":"v2GetLastMessage","outputVar":"rawReply","indent":0},
-          {"type":"v2ExtractRegex","value":"rawReply","valueType":"var","regex":"^title: (.+)$","regexType":"value","flags":"i","flagsType":"value","result":"$1","resultType":"value","outputVar":"title","indent":0},
-          {"type":"v2RegexTest","value":"title","valueType":"var","regex":"^hello ","regexType":"value","flags":"i","flagsType":"value","outputVar":"matched","indent":0},
-          {"type":"v2If","source":"matched","condition":"=","target":"1","targetType":"value","indent":0},
-          {"type":"v2ReplaceString","source":"title","sourceType":"var","regex":"Hello (world)","regexType":"value","flags":"","flagsType":"value","result":"$1","resultType":"value","replacement":"friend","replacementType":"value","outputVar":"edited","indent":1},
-          {"type":"v2Tokenize","value":"edited","valueType":"var","outputVar":"tokens","indent":1},
-          {"type":"v2If","source":"tokens","condition":"=","target":"2","targetType":"value","indent":1},
-          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"{{getvar::edited}} ({{getvar::tokens}})","valueType":"value","indent":2},
-          {"type":"v2EndIndent","indent":2},
-          {"type":"v2EndIndent","indent":1}
-        ]}]
-      }
-    },
-    {
-      "id": "output-trigger-v2-regex-errors",
-      "oracleScope": "owner-output",
-      "route": "success",
-      "content": "Keep me",
-      "output": "Keep me",
-      "character": {
-        "triggerscript":[{"comment":"Keep the reply when patterns miss or fail","type":"output","conditions":[],"effect":[
-          {"type":"v2ExtractRegex","value":"Keep me","valueType":"value","regex":"^title: (.+)$","regexType":"value","flags":"i","flagsType":"value","result":"No match: $1","resultType":"value","outputVar":"absent","indent":0},
-          {"type":"v2RegexTest","value":"Keep me","valueType":"value","regex":"[","regexType":"value","flags":"","flagsType":"value","outputVar":"invalid","indent":0},
-          {"type":"v2ReplaceString","source":"Keep me","sourceType":"value","regex":"[","regexType":"value","flags":"","flagsType":"value","result":"$0","resultType":"value","replacement":"Changed","replacementType":"value","outputVar":"unchanged","indent":0}
         ]}]
       }
     },
@@ -309,7 +240,7 @@
       "moduleOutput": "deselected",
       "content": "  seed{setvar::moduleParsed::yes}}Parsed module reply. \n",
       "output": "Parsed module reply. [card-pre] [card-post]",
-      "conversation": {"bindedPersona":"persona-b","scriptstate":{"$mood":"bright","preserve":"value"}},
+      "conversation": {"scriptstate":{"$mood":"bright","preserve":"value"}},
       "earlyOutput": "{{setvar::moduleParsed::yes}}Parsed module reply. [card-pre]",
       "messages": [
         {"role":"user","data":"Synthetic earlier question.","chatId":"message-a"},
@@ -317,15 +248,8 @@
         {"role":"user","data":"Synthetic composer question.","chatId":"message-c"}
       ],
       "root": {
-        "personas": [
-          {"id":"persona-a","name":"Synthetic user","personaPrompt":"Synthetic persona.","note":"","icon":""},
-          {"id":"persona-b","name":"Bound user","personaPrompt":"{{user}} is {{getvar::mood}}.","note":"","icon":""}
-        ],
-        "enabledModules": ["lua-output-voice"],
+        "enabledModules": [],
         "modules": [
-          {"id":"lua-output-voice","name":"Voice notes","description":"","lorebook":[
-            {"comment":"voice","key":"snowfall","secondkey":"","insertorder":100,"mode":"normal","selective":false,"alwaysActive":false,"content":"{{char}} answers {{user}}"}
-          ]},
           {"id":"lua-output-listener-module","name":"Synthetic output listener","description":"","lowLevelAccess":true,"trigger":[{"comment":"Read the card listener output","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"modulePreSaw\", value)\n  return value .. \" [module-pre]\"\nend)\n"}]}]},
           {"id":"lua-output-trigger-module","name":"Synthetic output trigger","description":"","lowLevelAccess":false,"trigger":[{"comment":"Use module permissions and change the appended reply and an earlier row","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"onOutput = async(function(id)\n  local index = getChatLength(id) - 1\n  local reply = getChatData(id, index)\n  local lore = loadLoreBooksMain(id, 0):await()\n  setChatVar(id, \"modulePostPrivilege\", tostring(lore))\n  setChatVar(id, \"modulePostSaw\", reply)\n  setChat(id, index - 2, \"Earlier row rewritten by the selected module.\")\n  setChat(id, -1, reply .. \" [module-post]\")\nend)\n"}]}]}
         ]
@@ -334,73 +258,8 @@
         "lowLevelAccess": true,
         "customscript": [{"type":"editoutput","in":"^seed","out":"{"}],
         "triggerscript": [
-          {"comment":"Observe the reply before the selected modules","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"cardPreSaw\", value)\n  local voice = getLoreBooks(id, \"voice\")[1]\n  setChatVar(id, \"preContext\", cbs(\"{{lastmessage}}\") .. \" / \" .. voice.content)\n  return value .. \" [card-pre]\"\nend)\n"}]},
-          {"comment":"Observe the parsed and appended reply before the selected modules","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id)\n  local reply = getChatData(id, getChatLength(id) - 1)\n  setChatVar(id, \"cardPostSaw\", reply)\n  setChatVar(id, \"postContext\", cbs(\"{{lastmessage}} / {{getvar::moduleParsed}}\") .. \" / \" .. getPersonaDescription(id))\n  setChat(id, -1, reply .. \" [card-post]\")\nend\n"}]}
-        ]
-      }
-    },
-    {
-      "id": "output-records-failure-prefix",
-      "oracleScope": "owner-output",
-      "route": "trigger-error",
-      "historyWindow": true,
-      "content": "Failed record reply.",
-      "output": "Failed record reply.",
-      "records": {
-        "desc": "Synthetic description.",
-        "firstMessage": "Synthetic greeting.",
-        "personas": [{"id":"persona-a","personaPrompt":"Kept persona."},{"id":"persona-b","personaPrompt":"Bound persona."}],
-        "localLore": []
-      },
-      "messages": [
-        {"role":"char","data":"Hidden answer.","chatId":"trigger-hidden"},
-        {"role":"char","data":"Reset.","chatId":"trigger-reset","disabled":"allBefore"},
-        {"role":"user","data":"Visible question.","chatId":"trigger-question"}
-      ],
-      "character": {
-        "lowLevelAccess": true,
-        "triggerscript":[{"comment":"Keep the persona but discard the window draft on failure","type":"output","conditions":[],"effect":[
-          {"type":"v2SetPersonaDesc","valueType":"value","value":"Kept persona.","indent":0},
-          {"type":"triggerlua","code":"function onOutput(id)\n  upsertLocalLoreBook(id, 'draft', 'Tentative lore.', {})\nend\n"},
-          {"type":"v2GetLastMessage","outputVar":"draftReply","indent":0},
-          {"type":"extractRegex","value":"{{getvar::draftReply}}","regex":"^matches only$","flags":"","result":"$0","inputVar":"neverWritten"},
-          {"type":"v2SetPersonaDesc","valueType":"value","value":"Unreachable persona.","indent":0}
-        ]}]
-      }
-    },
-    {
-      "id": "output-records-order",
-      "oracleScope": "owner-output",
-      "route": "success",
-      "content": "Record reply.",
-      "output": "Record reply.",
-      "records": {
-        "desc": "Final description.",
-        "firstMessage": "Output greeting.",
-        "personas": [{"id":"persona-a","personaPrompt":"Selected prompt."},{"id":"persona-b","personaPrompt":"Bound persona."}],
-        "localLore": [
-          {"alwaysActive":false,"comment":"output","content":"Output lore.","insertorder":100,"mode":"normal","key":"","secondkey":"","selective":false,"useRegex":false},
-          {"alwaysActive":false,"comment":"custom","content":"Custom lore.","insertorder":"120","mode":"normal","key":"","secondkey":"","selective":false,"useRegex":false}
-        ]
-      },
-      "conversation": {"bindedPersona":"persona-b","scriptstate":{"preserve":"value","$loreOrder":"120"}},
-      "character": {
-        "triggerscript":[
-          {"comment":"Prepare the description","type":"start","conditions":[],"effect":[
-            {"type":"v2SetCharacterDesc","valueType":"value","value":"Prepared description.","indent":0}
-          ]},
-          {"comment":"Read and change the prepared description","type":"start","conditions":[],"effect":[
-            {"type":"triggerlua","code":"listenEdit('editOutput', function(id, value)\n  setChatVar(id, 'listenerSaw', getDescription(id))\n  setDescription(id, 'Listener description.')\n  return value\nend)\n"}
-          ]},
-          {"comment":"Read and change the previous listener's description","type":"start","conditions":[],"effect":[
-            {"type":"triggerlua","code":"listenEdit('editOutput', function(id, value)\n  setChatVar(id, 'nextSaw', getDescription(id))\n  setDescription(id, 'Second description.')\n  return value\nend)\n"}
-          ]},
-          {"comment":"Read the second listener and write records without editing the reply","type":"output","conditions":[],"effect":[
-            {"type":"v2GetCharacterDesc","outputVar":"triggerSaw","indent":0},
-            {"type":"triggerlua","code":"function onOutput(id)\n  setCharacterFirstMessage(id, 'Output greeting.')\n  upsertLocalLoreBook(id, 'output', 'Output lore.', {})\n  upsertLocalLoreBook(id, 'custom', 'Custom lore.', {insertOrder = getChatVar(id, 'loreOrder')})\nend\n"},
-            {"type":"v2SetCharacterDesc","valueType":"value","value":"Final description.","indent":0},
-            {"type":"v2SetPersonaDesc","valueType":"value","value":"Selected prompt.","indent":0}
-          ]}
+          {"comment":"Observe the reply before the selected modules","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"listenEdit(\"editOutput\", function(id, value)\n  setChatVar(id, \"cardPreSaw\", value)\n  return value .. \" [card-pre]\"\nend)\n"}]},
+          {"comment":"Observe the parsed and appended reply before the selected modules","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id)\n  local reply = getChatData(id, getChatLength(id) - 1)\n  setChatVar(id, \"cardPostSaw\", reply)\n  setChat(id, -1, reply .. \" [card-post]\")\nend\n"}]}
         ]
       }
     }

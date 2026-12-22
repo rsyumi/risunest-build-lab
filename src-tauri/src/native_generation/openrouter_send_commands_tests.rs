@@ -1,15 +1,16 @@
 use super::{
     finish, journal, loopback, phase, Harness, Phase, RegistryLimits, Reply,
     openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply},
-    owner, service, setup_database, wait_for_live_text, ReadyPreparation,
+    owner, service, setup_database, wait_for_live_text, GenerationError, PreparationError, ReadyPreparation,
 };
+use crate::native_generation::prepare::admit_ollama;
 use crate::persistent_store::generation::preparation_tests::{database, openrouter_catalog};
 use serde_json::{json, Value};
 
-fn free_harness(instruct: bool) -> Harness {
+fn free_harness() -> Harness {
     setup_database(database(&json!({
         "root":{"openrouterKey":"synthetic-router","openAIKey":"synthetic-unrelated","useStreaming":true,"requestRetrys":0},
-        "preset":{"aiModel":"openrouter","openrouterRequestModel":"risu/free","useInstructPrompt":instruct,"instructChatTemplate":"chatml"}
+        "preset":{"aiModel":"openrouter","openrouterRequestModel":"risu/free"}
     })))
 }
 
@@ -19,21 +20,7 @@ fn catalog_reply(catalog: &Value) -> Reply {
 
 #[tokio::test]
 async fn openrouter_free_stream_resolves_before_dispatch() {
-    for instruct in [false, true] {
-        check_free_stream(free_harness(instruct), instruct, None).await;
-    }
-    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let renamed = setup_database(database(&json!({
-        "root":{"openrouterKey":"synthetic-router","useStreaming":true,"requestRetrys":0},
-        "preset":{"aiModel":"openrouter","openrouterRequestModel":"risu/free","useInstructPrompt":true,
-            "instructChatTemplate":"jinja","JinjaTemplate":"Character: {{ risu_char }}"},
-        "character":{"triggerscript":[{"type":"start","comment":"","conditions":[],
-            "effect":[{"type":"triggerlua","code":"function onStart(id) setName(id, 'Router character') end"}]}]}
-    })));
-    check_free_stream(renamed, true, Some("Character: Router character")).await;
-}
-
-async fn check_free_stream(mut harness: Harness, instruct: bool, prompt: Option<&str>) {
+    let mut harness = free_harness();
     let mut ready = harness.ready().await;
     let stream = replay_reply(&json!({
         "contentType":"text/event-stream",
@@ -51,17 +38,6 @@ async fn check_free_stream(mut harness: Harness, instruct: bool, prompt: Option<
     let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert_eq!(body["model"], "synthetic/first");
     assert_eq!(body["stream"], true);
-    if instruct {
-        assert!(body.get("messages").is_none());
-        if let Some(prompt) = prompt {
-            assert_eq!(body["prompt"], prompt);
-        } else {
-            assert!(body["prompt"].as_str().unwrap().ends_with("<|im_start|>assistant\n"));
-        }
-    } else {
-        assert!(body["messages"].is_array());
-        assert!(body.get("prompt").is_none());
-    }
     assert_eq!(phase(&execution), Phase::Completed);
     let messages = harness.messages();
     let row = messages.last().unwrap();
@@ -72,7 +48,7 @@ async fn check_free_stream(mut harness: Harness, instruct: bool, prompt: Option<
 #[tokio::test]
 async fn openrouter_free_lookup_stops_without_dispatch() {
     for cancel in [false, true] {
-        let mut harness = free_harness(false);
+        let mut harness = free_harness();
         let before = harness.messages();
         let ticket = harness.reserve();
         let mut ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
@@ -107,7 +83,7 @@ async fn live_openrouter_send_matches_fresh_typescript_oracle() {
     let cases = oracle["cases"].as_array().unwrap();
     assert_eq!(
         cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["selected-buffered", "auto-stream", "bound-stop", "instruct-buffered", "instruct-jinja-stream", "free-buffered", "glm5-tokenizer-buffered"],
+        ["selected-buffered", "auto-stream", "bound-stop", "instruct-fallback", "free-buffered", "glm5-tokenizer-buffered"],
     );
     for case in cases {
         let id = case["id"].as_str().unwrap();
@@ -122,9 +98,21 @@ async fn live_openrouter_send_matches_fresh_typescript_oracle() {
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
         let expected_requests = case["requests"].as_array().unwrap();
-        assert!(case["decline"].is_null(), "{id}: unexpected refusal");
-        let ticket = service::reserve_ollama(&mut harness.store, &harness.intent)
-            .unwrap_or_else(|error| panic!("{id}: admission failed: {error:?}"));
+        let revision = harness.store.revision().unwrap();
+        let reservation = service::reserve_ollama(&mut harness.store, &harness.intent);
+        if let Some(expected) = case["decline"].as_str() {
+            assert!(matches!(&reservation,
+                Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == expected),
+                "{id}: {reservation:?}");
+            assert_eq!(harness.store.revision().unwrap(), revision, "{id}");
+            assert_eq!(harness.messages(), before, "{id}");
+            assert!(service::active_generations(&harness.store).unwrap().is_empty(), "{id}");
+            let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+            assert_eq!(admit_ollama(&snapshot).map(|_| ()), Err(PreparationError::Unsupported(expected.into())), "{id}");
+            continue;
+        }
+
+        let ticket = reservation.unwrap_or_else(|error| panic!("{id}: admission failed: {error:?}"));
         let mut ready = match harness.prepare(&ticket).await {
             Ok(ReadyPreparation::Ready(ready)) => ready,
             other => panic!("{id}: preparation did not become ready: {other:?}"),

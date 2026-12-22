@@ -112,21 +112,16 @@ pub(crate) enum CallStart {
 /// The part of every call of a round before `callTool`: parsing the arguments and finding the tool. The whole round
 /// is prepared before its first tool runs, so a round the native path does not run declines before any of its tools.
 pub(crate) fn prepare_calls(calls: &[ToolCallEntry], tool_names: &[Option<&Text>], budget: &Budget) -> Result<Vec<CallStart>, BuildError> {
-    calls.iter().map(|call| prepare_call(call, parse_call_arguments(&call.arguments, budget)?, tool_names, budget)).collect()
+    calls.iter().map(|call| prepare_call(call, tool_names, budget)).collect()
 }
 
-pub(super) fn parse_call_arguments(raw: &Text, budget: &Budget) -> Result<Option<Value>, Error> {
-    if raw.len_units() == 0 { return Ok(Some(Value::Object(risunest_ir::OwnedVec::new(budget)?))); }
-    match json::parse_text(raw, budget) {
-        Ok(value) => Ok(Some(value)),
-        Err(Error::Syntax { .. }) => Ok(None),
-        Err(other) => Err(other),
-    }
-}
-
-pub(super) fn prepare_call(call: &ToolCallEntry, parsed: Option<Value>, tool_names: &[Option<&Text>], budget: &Budget) -> Result<CallStart, BuildError> {
-    let Some(parsed) = parsed else {
-        return Ok(CallStart::Answered(ToolReply::failed(call, &tool_arguments_error(&call.arguments, budget)?, budget)?));
+fn prepare_call(call: &ToolCallEntry, tool_names: &[Option<&Text>], budget: &Budget) -> Result<CallStart, BuildError> {
+    let parsed = if call.arguments.len_units() == 0 { Value::Object(risunest_ir::OwnedVec::new(budget)?) } else {
+        match json::parse_text(&call.arguments, budget) {
+            Ok(value) => value,
+            Err(Error::Syntax { .. }) => return Ok(CallStart::Answered(ToolReply::failed(call, &tool_arguments_error(&call.arguments, budget)?, budget)?)),
+            Err(other) => return Err(other.into()),
+        }
     };
     if tool_names.is_empty() { return Ok(CallStart::Skip); }
     let Some(name) = call.tool_name().and_then(|name| tool_names.iter().flatten().find(|tool| tool.equals(name))) else {

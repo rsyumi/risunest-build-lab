@@ -818,43 +818,36 @@ fn json_parse(s: &[u16]) -> Option<Json> {
         None
     }
 }
-fn collect_units(o: &mut Units) -> impl FnMut(u16) -> Result<(), std::convert::Infallible> + '_ {
-    move |unit| { o.push(unit); Ok(()) }
-}
 // JSON.stringify of a string, appended to `o`.
 fn quote_into(o: &mut Units, s: &[u16]) {
-    let Ok(()) = write_quoted(&mut collect_units(o), s);
-}
-fn write_quoted<E>(put: &mut impl FnMut(u16) -> Result<(), E>, s: &[u16]) -> Result<(), E> {
-    put(34)?;
+    fn escape(o: &mut Units, c: u16) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        o.extend_from_slice(&[92, 117]);
+        o.extend([12, 8, 4, 0].map(|shift| u16::from(HEX[usize::from((c >> shift) & 15)])));
+    }
+    o.push(34);
     let mut i = 0;
     while i < s.len() {
         let c = s[i];
         match c {
-            34 | 92 => { put(92)?; put(c)?; }
-            8 => { put(92)?; put(98)?; }
-            12 => { put(92)?; put(102)?; }
-            10 => { put(92)?; put(110)?; }
-            13 => { put(92)?; put(114)?; }
-            9 => { put(92)?; put(116)?; }
+            34 | 92 => o.extend_from_slice(&[92, c]),
+            8 => o.extend_from_slice(&[92, 98]),
+            12 => o.extend_from_slice(&[92, 102]),
+            10 => o.extend_from_slice(&[92, 110]),
+            13 => o.extend_from_slice(&[92, 114]),
+            9 => o.extend_from_slice(&[92, 116]),
+            0..=31 => escape(o, c),
             0xd800..=0xdbff if s.get(i + 1).is_some_and(|c| (0xdc00..=0xdfff).contains(c)) => {
-                put(c)?;
+                o.push(c);
                 i += 1;
-                put(s[i])?;
+                o.push(s[i]);
             }
-            0..=31 | 0xd800..=0xdfff => {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                put(92)?;
-                put(117)?;
-                for shift in [12, 8, 4, 0] {
-                    put(u16::from(HEX[usize::from((c >> shift) & 15)]))?;
-                }
-            }
-            _ => put(c)?,
+            0xd800..=0xdfff => escape(o, c),
+            _ => o.push(c),
         }
         i += 1
     }
-    put(34)
+    o.push(34);
 }
 fn json_string(v: &Json) -> Units {
     let mut o = Vec::new();
@@ -863,59 +856,51 @@ fn json_string(v: &Json) -> Units {
 }
 // JSON.stringify(v), appended to `o`.
 fn json_into(o: &mut Units, v: &Json) {
-    let Ok(()) = write_json(&mut collect_units(o), v);
-}
-fn write_json<E>(put: &mut impl FnMut(u16) -> Result<(), E>, v: &Json) -> Result<(), E> {
     match v {
-        Json::Null => for c in "null".encode_utf16() { put(c)?; },
-        Json::Bool(b) => for c in (if *b { "true" } else { "false" }).encode_utf16() { put(c)?; },
+        Json::Null => o.extend_from_slice(&[110, 117, 108, 108]),
+        Json::Bool(b) => o.extend((if *b { "true" } else { "false" }).encode_utf16()),
         Json::Num(n) => {
-            if !n.is_finite() {
-                return write_json(put, &Json::Null);
+            if n.is_finite() {
+                o.extend(ryu_js::Buffer::new().format(*n).encode_utf16())
+            } else {
+                o.extend_from_slice(&[110, 117, 108, 108])
             }
-            for c in ryu_js::Buffer::new().format(*n).encode_utf16() { put(c)?; }
         }
-        Json::Str(s) => write_quoted(put, s)?,
+        Json::Str(s) => quote_into(o, s),
         Json::Arr(a) => {
-            put(91)?;
+            o.push(91);
             for (i, value) in a.iter().enumerate() {
                 if i > 0 {
-                    put(44)?;
+                    o.push(44);
                 }
-                write_json(put, value)?;
+                json_into(o, value);
             }
-            put(93)?;
+            o.push(93);
         }
-        Json::Obj(a) => write_object(put, a, None)?,
+        Json::Obj(a) => {
+            let mut order: Vec<_> = (0..a.len()).collect();
+            let key = |i: usize| -> Option<u32> {
+                let s = ascii(&a[i].0).ok()?;
+                let n: u32 = s.parse().ok()?;
+                if n != u32::MAX && n.to_string() == s {
+                    Some(n)
+                } else {
+                    None
+                }
+            };
+            order.sort_by_key(|&i| key(i).map(|n| (0, n as usize)).unwrap_or((1, i)));
+            o.push(123);
+            for (n, i) in order.into_iter().enumerate() {
+                if n > 0 {
+                    o.push(44);
+                }
+                quote_into(o, &a[i].0);
+                o.push(58);
+                json_into(o, &a[i].1);
+            }
+            o.push(125);
+        }
     }
-    Ok(())
-}
-fn write_object<E>(
-    put: &mut impl FnMut(u16) -> Result<(), E>, a: &[(Units, Json)], replacement: Option<(&[u16], &Json)>,
-) -> Result<(), E> {
-    let mut order: Vec<_> = (0..a.len()).collect();
-    let key = |i: usize| -> Option<u32> {
-        let s = ascii(&a[i].0).ok()?;
-        let n: u32 = s.parse().ok()?;
-        if n != u32::MAX && n.to_string() == s {
-            Some(n)
-        } else {
-            None
-        }
-    };
-    order.sort_by_key(|&i| key(i).map(|n| (0, n as usize)).unwrap_or((1, i)));
-    put(123)?;
-    for (n, i) in order.into_iter().enumerate() {
-        if n > 0 {
-            put(44)?;
-        }
-        let (name, value) = &a[i];
-        write_quoted(put, name)?;
-        put(58)?;
-        let value = replacement.filter(|(key, _)| *key == name.as_slice()).map_or(value, |(_, v)| v);
-        write_json(put, value)?;
-    }
-    put(125)
 }
 fn array(s: &[u16]) -> Vec<Json> {
     match json_parse(s) {

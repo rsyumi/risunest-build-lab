@@ -195,11 +195,9 @@ add('decline-output-trigger', {
     hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Triggered.' }, decline: 'outputTrigger',
 })
 add('decline-chat-output', { listeners: 1, hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Listened.' }, decline: 'chatOutput' })
-
-// An enabled inlay screen with no tags still applies the edited output.
-add('inlay-imggen-no-tag', {
+add('decline-inlay-imggen', {
     character: { inlayViewScreen: true, viewScreen: 'imggen', newGenData: genData({ prompt: 'best quality, {{slot}}', instructions: 'Describe the scene.' }) }, hooks: 1, replies: [{ suffix: ' [h]' }],
-    reply: { content: 'No image tag.' },
+    reply: { content: 'No image tag.' }, decline: 'inlayImageGeneration',
 })
 
 // A stream publishes every snapshot through the scripts, each trimmed to its last punctuation first.

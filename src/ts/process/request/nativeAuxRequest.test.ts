@@ -28,7 +28,6 @@ import { executePluginV3, loadV3Plugins } from '../../plugins/apiV3/v3.svelte'
 import { configurePluginStartup, pluginStartupState } from '../../plugins/pluginStartupGate'
 import { clearLLMCache, getLLMCache, importLLMCacheFromJSON, runTranslator, setLLMCache, translate, translateHTML, type TranslateHTMLContext } from '../../translator/translator'
 import { stableDiff } from '../stableDiff'
-import { buildImageTranslationRequest } from './imageTranslation'
 import { requestChatData } from './request'
 
 const input = () => ({ nativeAux: true, formated: [{ role: 'user' as const, content: 'sky' }], bias: {} })
@@ -271,37 +270,6 @@ it('runs the TypeScript loop after a static native refusal', async () => {
     bridge(() => ({ unsupported: 'model' }))
     await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(invoke).toHaveBeenCalledWith('native_generation_aux_request', expect.anything())
-})
-
-const canvasPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
-
-it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal translation schema', async mode => {
-    const arg = buildImageTranslationRequest(mode, 'Translate to {{slot}}', '한국어', canvasPng)
-    let request
-    bridge(value => {
-        request = value
-        return success
-    })
-    await expect(requestChatData(arg, 'translate')).resolves.toMatchObject(success)
-    expect(request).toMatchObject({
-        mode: 'translate',
-        messages: [{ role: 'user', content: 'Translate to 한국어', multimodals: [{ type: 'image', base64: canvasPng }] }],
-        options: { hasSchema: true, schema: arg.schema },
-    })
-    const schema = JSON.parse(arg.schema)
-    const text = ['content', 'translation', 'bg_hex_color', 'text_hex_color']
-    expect(schema.type).toBe(mode === 'auto' ? 'ARRAY' : 'object')
-    if (mode === 'auto') expect(schema.items.required).toEqual(['y_min', 'x_min', 'y_max', 'x_max', ...text])
-    else expect(schema.required).toEqual(text)
-})
-
-it.each([
-    ['another image input', 'data:,', ''],
-    ['a schema read through the stored extraction key', canvasPng, undefined],
-])('keeps %s on the TypeScript path', async (_name, data, extractJson) => {
-    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', data)
-    await expect(requestChatData({ ...arg, extractJson }, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
-    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
 })
 
 it('uses the selected revision and host for an image prompt before native image generation', async () => {

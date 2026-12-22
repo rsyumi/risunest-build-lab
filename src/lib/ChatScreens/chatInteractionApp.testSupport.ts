@@ -9,10 +9,8 @@ export async function bootChatInteractionApp(options: {
     realChat?: boolean
     messageCount?: number
     hypaV3?: boolean
-    hypaV3Summary?: boolean
     escapeOutput?: boolean
     emotionImages?: [string, string][]
-    customscript?: character['customscript']
     extraCharacters?: readonly { characterId: string; conversationId: string }[]
 } = {}) {
     vi.resetModules()
@@ -45,16 +43,12 @@ export async function bootChatInteractionApp(options: {
     }))
     const owner = {
         type: 'character', chaId: interactionCharacterId, name: 'Synthetic interaction owner', image: '',
-        firstMessage: options.hypaV3Summary ? 'Synthetic greeting' : '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
-        emotionImages: options.emotionImages ?? [], additionalAssets: [], globalLore: [],
-        customscript: options.customscript ?? [], triggerscript: [],
+        firstMessage: '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
+        emotionImages: options.emotionImages ?? [], additionalAssets: [], globalLore: [], customscript: [], triggerscript: [],
         ...(options.hypaV3 ? { supaMemory: true } : {}),
         ...(options.escapeOutput ? { escapeOutput: true } : {}),
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
-            ...(options.hypaV3Summary && { fmIndex: -1, hypaV3Data: { summaries: [{
-                text: 'Synthetic opening exchange', chatMemos: [null, ...messages.slice(0, 2).map(row => row.chatId)], isImportant: false,
-            }] } }),
             note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages }],
     } as unknown as character
     const seededCharacters = [owner, ...(options.extraCharacters ?? []).map(({ characterId, conversationId }): character => ({

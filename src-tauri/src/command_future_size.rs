@@ -42,7 +42,6 @@ async_command_arity!(A, B, C, D, E, G, H, I);
 async_command_arity!(A, B, C, D, E, G, H, I, J);
 async_command_arity!(A, B, C, D, E, G, H, I, J, K);
 async_command_arity!(A, B, C, D, E, G, H, I, J, K, L);
-async_command_arity!(A, B, C, D, E, G, H, I, J, K, L, M);
 
 fn future_bytes<Args>(command: impl AsyncCommand<Args>) -> usize {
     command.future_bytes()
@@ -116,7 +115,7 @@ async_commands![
     server_sync::commands::server_sync_configure,
     server_sync::commands::server_sync_lww_push,
     server_sync::commands::server_sync_lww_pull,
-    server_sync::commands::server_sync_lww_stage_receive,
+    server_sync::commands::server_sync_lww_apply_receive,
     server_sync::commands::server_sync_lww_ack,
     server_sync::commands::server_sync_lww_fence,
     server_sync::commands::server_sync_lww_activate,
@@ -146,7 +145,6 @@ async_commands![
     #[cfg(desktop)]
     appimage_integration::appimage_integration_register,
     native_tokenizer::tokenize_batch,
-    render_display::render_display_prepare,
     render_display::render_display_start,
     render_display::render_display_resume,
     render_display::render_display_styles,
@@ -210,12 +208,6 @@ async_commands![
     persistent_store::commands::pds_duplicate_chat,
     persistent_store::commands::pds_archive_character,
     persistent_store::commands::pds_restore_character,
-    persistent_store::commands::pds_native_receive_begin,
-    persistent_store::commands::pds_native_receive_advance,
-    persistent_store::commands::pds_read_conflict_copy_source,
-    persistent_store::commands::pds_verify_conflict_copy_target,
-    persistent_store::commands::pds_hydrate_conflict_copy,
-    persistent_store::commands::pds_copy_conflicted_conversation,
     persistent_store::commands::pds_hydrate_archive_reconcile,
     persistent_store::commands::pds_reconcile_archived_character,
     persistent_store::commands::image_geometry::pds_read_image_geometry,
@@ -246,14 +238,11 @@ async_commands![
     native_generation::commands::native_generation_preset_chain,
     native_generation::commands::native_generation_reserve_ollama,
     native_generation::commands::native_generation_execute,
-    native_generation::commands::native_generation_emotion,
     native_generation::commands::native_generation_cancel,
     native_generation::commands::native_generation_status,
     native_generation::commands::native_generation_stream,
     native_generation::commands::native_generation_host_exchange,
-    native_generation::commands::native_generation_request_patch,
     native_generation::commands::native_generation_active,
-    native_generation::commands::native_generation_finish_reroll,
     native_generation::commands::native_generation_capture_witness,
     native_generation::commands::native_generation_proof,
     native_script::input::native_script_input,

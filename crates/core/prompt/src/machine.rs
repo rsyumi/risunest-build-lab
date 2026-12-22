@@ -7,13 +7,13 @@
 //! [`PromptMachine::resume`]; the Lua `editRequest` listeners are the machine's own host request.
 //!
 //! The conversation holds either the complete history or a suffix window. Inputs this stage does not prepare
-//! natively yet are refused as `StageError::Unsupported(name)`, including group chats.
+//! natively yet are refused as `StageError::Unsupported(name)`, including group chats and preset chains.
 
 use crate::{accounting, examples, history, items, notes, placement::Placement};
 use risunest_ir::chat::{Multimodal, MultimodalData, PromptMessage, Role};
 use risunest_ir::stage::{
     ConversationRead, Effect, HostReply, HostRequest, LoreOutput, LoreSelector, LuaMode, LuaReply, LuaTrigger, LuaView, MemoryInput, MemoryOutput,
-    MemoryStage, ScriptRequest, ScriptRunner, SimilaritySearch, StageError, Step, TextContext, TextProcessor, TokenCounter, TokenInput, TriggerMode,
+    MemoryStage, ScriptRequest, ScriptRunner, StageError, Step, TextContext, TextProcessor, TokenCounter, TokenInput, TriggerMode,
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -39,7 +39,7 @@ pub struct PromptInput {
     pub preset: Option<Value>,
     /// The selected character.
     pub character: Value,
-    /// The selected conversation and its history rows after initial ID assignment.
+    /// The selected conversation with its history rows, every message with its `chatId`.
     pub conversation: Value,
     /// The absolute index of the first window row. `None` is the complete conversation path.
     pub history_start: Option<usize>,
@@ -53,10 +53,8 @@ pub struct PromptInput {
 pub struct PromptStages {
     /// CBS (`risuChatParser`) for the selected character and conversation.
     pub text: Box<dyn TextProcessor + Send>,
-    /// `processScriptFull` in `editprocess` mode. Scripts that inject share `text` so later rules see the edit.
+    /// `processScriptFull` in `editprocess` mode: the regex scripts and the plugin `editprocess` hooks.
     pub scripts: Box<dyn ScriptRunner + Send>,
-    /// The character's additional information search, only for a nonempty `additionalText`.
-    pub additional: Option<Box<dyn SimilaritySearch + Send>>,
     pub lore: Box<dyn LoreSelector + Send>,
     /// The character triggers; the machine runs the `start` trigger.
     pub triggers: Box<dyn TriggerRunner + Send>,
@@ -71,8 +69,6 @@ pub struct PromptStages {
 pub struct PromptOutput {
     /// The final prompt array, with CBS escapes still in place.
     pub messages: Vec<PromptMessage>,
-    /// `promptInfo.promptText` after its own Lua listeners, absent unless both settings are on.
-    pub prompt_text: Option<Value>,
     /// `generationInfo.inputTokens`: the rechecked total.
     pub input_tokens: f64,
     /// `generationInfo.outputTokens`: `maxResponse`, lowered to what the context leaves.
@@ -330,29 +326,24 @@ impl Ctx {
     /// `processScriptFull(...).data`.
     pub(crate) async fn script(&mut self, request: ScriptRequest, history: Option<history::ScriptHistory<'_>>) -> Result<js::S, StageError> {
         let budget = self.budget();
-        let mut step = self.stages.scripts.run(request, &budget);
+        let mut step = self.stages.scripts.run(request, &budget)?;
         let output = loop {
             let reply = match step {
-                Ok(Step::Done(output)) => break output,
-                Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index }))) => {
-                    history.ok_or_else(|| invalid("repeat-back-greeting"))
-                        .and_then(|history| history.repeat_back(chat_index, &self.effects, &self.budget()))
+                Step::Done(output) => break output,
+                Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })) => {
+                    let history = history.ok_or_else(|| invalid("repeat-back-greeting"))?;
+                    let index = chat_index - history.history_start.unwrap_or_default() as i64;
+                    crate::response::repeat_back_source(history.conversation.value(), history.character.value(), history.adopted,
+                        index, &self.budget())?
                 }
-                Ok(Step::NeedsHost(request)) => match self.host(request) {
-                    Ok(call) => Ok(call.await),
-                    Err(error) => Err(error),
-                },
-                Err(error) => {
-                    self.effects.extend(self.stages.scripts.take_failure_effects());
-                    return Err(error);
-                }
+                Step::NeedsHost(request) => self.host(request)?.await,
             };
             let budget = self.budget();
-            step = reply.and_then(|reply| self.stages.scripts.resume(reply, &budget));
+            step = self.stages.scripts.resume(reply, &budget)?;
         };
-        // The runner has already applied its injections to the shared CBS processor.
-        self.absorb(output.effects, true)?;
-        js::units(&output.text, &self.budget())
+        let text = js::units(&output.text, &self.budget())?;
+        self.absorb(output.effects, false)?;
+        Ok(text)
     }
 
     pub(crate) async fn lore(&mut self) -> Result<LoreOutput, StageError> {
@@ -418,10 +409,9 @@ impl Ctx {
         step
     }
 
-    pub(crate) async fn memory(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, history_start_index: usize)
-        -> Result<MemoryOutput, StageError> {
+    pub(crate) async fn memory(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>) -> Result<MemoryOutput, StageError> {
         let budget = self.budget();
-        let first = self.stages.memory.run_with_history(input, raw_memos, history_start_index, &budget)?;
+        let first = self.stages.memory.run_with_memos(input, raw_memos, &budget)?;
         let mut output: MemoryOutput = drive!(self, memory, first);
         let effects = std::mem::take(&mut output.effects);
         self.absorb(effects, false)?;
@@ -598,22 +588,15 @@ fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, history_start: us
 fn written_character(ctx: &Ctx, character: &Value, budget: &Budget) -> Result<Option<Value>, StageError> {
     let mut written = None;
     for effect in &ctx.effects {
-        if !matches!(effect, Effect::CharacterField { .. } | Effect::CharacterValue { .. }) { continue; }
+        let (field, value) = match effect {
+            Effect::CharacterValue { field, value } => (field, copy(value, budget)?),
+            Effect::CharacterField { field, value } => (field, Value::Text(value.copy(budget)?)),
+            _ => continue,
+        };
         let target = match &mut written { Some(target) => target, None => written.insert(copy(character, budget)?) };
-        apply_character_effect(target, effect, budget)?;
+        target.define(field.copy(budget)?, value, budget)?;
     }
     Ok(written)
-}
-
-/// Applies a character write to the record read by later stages, leaving its other fields (including filtered triggers) intact.
-pub fn apply_character_effect(character: &mut Value, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-    let (field, value) = match effect {
-        Effect::CharacterValue { field, value } => (field, copy(value, budget)?),
-        Effect::CharacterField { field, value } => (field, Value::Text(value.copy(budget)?)),
-        _ => return Ok(()),
-    };
-    character.define(field.copy(budget)?, value, budget)?;
-    Ok(())
 }
 
 /// `runTrigger(currentChar, 'start', { chat })`.
@@ -629,7 +612,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let conversation = Conversation::new(&input.conversation)?;
     let rows = conversation.messages(&budget)?;
     let selection = history::select(&rows, &budget)?;
-    // Every decline up to the description comes before the first host request; one found after a host request TS
+    // Every decline up to the lorebook selector comes before the first host request; one found after a host request TS
     // would make again ends the send (see `prepare`).
     let module_lua = notes::admit_records(&db, character, conversation, modules, &budget)?;
     // The start trigger runs after the greeting's editprocess hooks and Lua listeners, so the declines its records
@@ -641,9 +624,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let empty = Value::Object(OwnedVec::new(&budget)?);
     let prompt_settings = db.object("promptSettings", &budget)?.unwrap_or(Fields::new(&empty, "promptSettings")?);
     let max_thought_depth = history::max_thought_depth(prompt_settings, &budget)?;
-    // A saved summary skips stored messages, but only an explicit limit skips the greeting.
-    let explicit_window_start = input.history_start.filter(|_| !ctx.stages.memory.uses_summary_boundary());
-    let greeting_outside_window = explicit_window_start.is_some_and(|start| start > 0) && !input.history_ended_at_all_before;
+    let greeting_outside_window = input.history_start.is_some_and(|start| start > 0) && !input.history_ended_at_all_before;
     let greeting = if selection.reset_by_all_before || greeting_outside_window { None }
         else { Some(history::greeting_source(character, conversation, &budget)?) };
     history::parse_current_chat(ctx, &rows, input.history_start)?;
@@ -657,7 +638,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         let index = prompt.add(message(Role::System, &instruction, &budget)?);
         prompt.groups.post_everything.push(index);
     }
-    let description = notes::description(ctx, &mut prompt, &db, character, conversation, input.history_start).await?;
+    let description = notes::description(ctx, &mut prompt, &db, character)?;
     let lore = Placement::new(ctx.lore().await?.fragments);
     lore.groups(ctx, &mut prompt)?;
     notes::persona(ctx, &mut prompt, &db, conversation)?;
@@ -709,8 +690,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     };
     let mut raw_memos = OwnedVec::new(&budget)?;
     let history = history::ScriptHistory { conversation, character, adopted: adopted.as_ref(),
-        history_start: explicit_window_start, effects_start: ctx.effects.len() };
-    let history_start_index = chats.len();
+        history_start: input.history_start };
     tokens += history::messages(ctx, &mut prompt, &mut chats, &mut raw_memos, &rows, &selection, history, &db, &template,
         prompt_settings, max_thought_depth, modules.map(SelectedModules::records).unwrap_or_default()).await?;
     tokens += lore.count_depth(ctx).await?;
@@ -726,8 +706,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
                 input_memos.push((position, copy(raw_memos.as_slice()[at].1, &budget)?))?;
             }
         }
-        let memory_input = MemoryInput { chats: input_chats, current_tokens: tokens, max_context_tokens: max_context };
-        let output = ctx.memory(memory_input, input_memos, history_start_index).await?;
+        let output = ctx.memory(MemoryInput { chats: input_chats, current_tokens: tokens, max_context_tokens: max_context }, input_memos).await?;
         if let Some(error) = output.error {
             return Ok(failed(ctx, PromptFailure::Memory(error)));
         }
@@ -790,23 +769,13 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         let index = prompt.add(PromptMessage::new(Role::System, Text::from_str("[Continue the last response]", &budget)?));
         prompt.groups.post_everything.push(index);
     }
-    let mut prompt_text = if db.truthy("promptInfoInsideChat", &budget)? && db.truthy("promptTextInfoInsideChat", &budget)? {
-        Some(OwnedVec::new(&budget)?)
-    } else { None };
     let mut formated = items::assemble(ctx, &mut prompt, &lore, &template, description, &memories, &db, character, prompt_settings,
-        model, &state, prompt_text.as_mut()).await?;
-    let mut prompt_text = prompt_text.map(Value::Array);
+        model, &state).await?;
     let budget = ctx.budget();
     for &index in &formated { prompt.arena[index].content = prompt.arena[index].content.trim(&budget)?; }
     notes::depth_prompt(ctx, &mut prompt, &mut formated, character)?;
     if edits_request {
         formated = edit_request(ctx, &mut prompt, formated, raw_memos.as_slice(), model.merges_system).await?;
-        if let Some(original) = &prompt_text {
-            // The metadata pass sees the wire listener's writes, even when there are no template rows.
-            let payload = copy(original, &ctx.budget())?;
-            let edited = run_edit_request(ctx, payload).await?;
-            if !matches!(edited, Value::Undefined | Value::Null) { prompt_text = Some(edited); }
-        }
     }
     let input_tokens = match accounting::recheck(ctx, &mut prompt, &mut formated, max_context).await? {
         Ok(tokens) => tokens,
@@ -815,7 +784,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let output_tokens = if input_tokens + max_response > max_context { max_context - input_tokens } else { max_response };
     let budget = ctx.budget();
     let messages = formated.iter().map(|index| clone_message(&prompt.arena[*index], &budget)).collect::<Result<_, _>>()?;
-    Ok(PromptOutcome::Ready(PromptOutput { messages, prompt_text, input_tokens, output_tokens, max_tokens: max_response, max_context, biases,
+    Ok(PromptOutcome::Ready(PromptOutput { messages, input_tokens, output_tokens, max_tokens: max_response, max_context, biases,
         effects: std::mem::take(&mut ctx.effects) }))
 }
 
@@ -876,7 +845,21 @@ async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>, 
         }
         payload.push(message)?;
     }
-    match run_edit_request(ctx, Value::Array(payload)).await? {
+    // The listeners read the current chat through an access (`scriptings.ts:1903-1909`), which holds every write the
+    // send has made; `Ctx::host` adds them to the view.
+    let request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest, payload: Value::Array(payload),
+        view: LuaView::default() };
+    let (value, effects) = match ctx.host(request)?.await {
+        // `runLuaEditTriggerBatch` reads only `res`; it commits edits but does not read `stopSending`.
+        HostReply::Lua(LuaReply { value, effects, .. }) => (value, effects),
+        HostReply::Value(value) => (value, Vec::new()),
+        HostReply::Failed { .. } => (Value::Undefined, Vec::new()),
+        HostReply::Unsupported(name) => return Err(StageError::Unsupported(name)),
+        HostReply::Cancelled => return Err(StageError::Cancelled),
+        _ => return Err(invalid("editRequest")),
+    };
+    ctx.absorb(effects, false)?;
+    match value {
         Value::Undefined | Value::Null => Ok(formated),
         Value::Array(values) => {
             let budget = ctx.budget();
@@ -893,24 +876,6 @@ async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>, 
         }
         _ => Err(invalid("editRequest")),
     }
-}
-
-async fn run_edit_request(ctx: &mut Ctx, payload: Value) -> Result<Value, StageError> {
-    // The listeners read the current chat through an access (`scriptings.ts:1903-1909`), which holds every write the
-    // send has made; `Ctx::host` adds them to the view.
-    let request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest, payload,
-        view: LuaView::default() };
-    let (value, effects) = match ctx.host(request)?.await {
-        // `runLuaEditTriggerBatch` reads only `res`; it commits edits but does not read `stopSending`.
-        HostReply::Lua(LuaReply { value, effects, .. }) => (value, effects),
-        HostReply::Value(value) => (value, Vec::new()),
-        HostReply::Failed { .. } => (Value::Undefined, Vec::new()),
-        HostReply::Unsupported(name) => return Err(StageError::Unsupported(name)),
-        HostReply::Cancelled => return Err(StageError::Cancelled),
-        _ => return Err(invalid("editRequest")),
-    };
-    ctx.absorb(effects, false)?;
-    Ok(value)
 }
 
 /// UTF-16 string operations with the JS semantics the preparation relies on.
@@ -1050,7 +1015,7 @@ pub(crate) mod js {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use risunest_ir::stage::{InlayAnswer, InlayMedia, InlayRead, LuaCall, LuaDeadline, MessageEdit, PluginHookKind, ScriptMode, ScriptOutput, TextOutput};
+    use risunest_ir::stage::{InlayAnswer, InlayMedia, InlayRead, LuaCall, LuaDeadline, PluginHookKind, ScriptMode, ScriptOutput, TextOutput};
     use risunest_ir::{parse_json, Limits};
     use risunest_records::root::is_text;
     use sha2::{Digest, Sha256};
@@ -1529,7 +1494,6 @@ pub(crate) mod tests {
             None => start_triggers(&input, budget),
         };
         let stages = PromptStages {
-            additional: None,
             text: Box::new(LiteralText { name }), scripts, lore: Box::new(NoLore), triggers, memory: Box::new(NoMemory),
             tokens: Box::new(tokens),
         };
@@ -1706,7 +1670,7 @@ pub(crate) mod tests {
             "lua-read-earlier-trigger-write", "lua-setchat", "lua-setchatrole", "lua-cutchat", "lua-addchat", "lua-insertchat", "lua-removechat",
             "lua-setfullchat", "lua-runtime-error", "lua-runtrigger-manual", "lua-low-level-on", "lua-low-level-off",
             "lua-edit-request-listener", "lua-module-trigger", "lua-module-edit-request", "lua-module-edit-request-deselected",
-            "trigger-module-deselected", "trigger-command-pipeline"];
+            "trigger-module-deselected"];
         let triggered: Vec<_> = params.iter().filter(|params| matches!(get(params, "observeTriggers", &budget), Some(Value::Bool(true))))
             .map(|params| string(at(params, "id", &budget))).collect();
         // Trigger rows these literal stages cannot reproduce: a `Math.random()` draw the literal CBS does not take, a
@@ -1829,7 +1793,7 @@ pub(crate) mod tests {
     #[test]
     fn the_ollama_literal_cases_reproduce_through_the_machine() {
         let (cases, declined, mismatches) = replay(OLLAMA_EXPECTED, OLLAMA_CASES, true);
-        assert_eq!((cases, declined), (94, 51));
+        assert_eq!((cases, declined), (93, 51));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -1863,10 +1827,10 @@ pub(crate) mod tests {
 
     // Drives the machine, answering plugin token counts with one token per text and passing other requests to `reply`.
     fn drive(replay: Replay, budget: &Budget, reply: impl FnMut(HostRequest) -> HostReply) -> Result<PromptOutcome, StageError> {
-        drive_machine(&mut PromptMachine::new(replay.input, replay.stages), budget, reply)
+        drive_machine(PromptMachine::new(replay.input, replay.stages), budget, reply)
     }
 
-    fn drive_machine(machine: &mut PromptMachine, budget: &Budget, mut reply: impl FnMut(HostRequest) -> HostReply) -> Result<PromptOutcome, StageError> {
+    fn drive_machine(mut machine: PromptMachine, budget: &Budget, mut reply: impl FnMut(HostRequest) -> HostReply) -> Result<PromptOutcome, StageError> {
         let mut step = machine.start(budget)?;
         loop {
             step = match step {
@@ -1879,50 +1843,6 @@ pub(crate) mod tests {
     fn contents(outcome: &PromptOutcome) -> Vec<String> {
         let PromptOutcome::Ready(output) = outcome else { panic!("not ready: {outcome:?}") };
         output.messages.iter().map(|message| format!("{}:{}", role_name(message.role), String::from_utf16(&message.content.units().collect::<Vec<_>>()).unwrap())).collect()
-    }
-
-    #[test]
-    fn process_injection_updates_later_script_cbs() {
-        for (start, target, script_index) in [(Some(6), 7, 7), (None, 1, 0)] {
-            let (mut replay, budget) = base_replay(|character, conversation, budget| {
-                set(character, "customscript", &format!(r#"[
-                    {{"type":"editprocess","in":"WRITE:","out":"STORED:"}},
-                    {{"type":"editprocess","in":"STORED:","out":"@@inject"}},
-                    {{"type":"editprocess","in":"first","out":"read={{{{previouschatlog::{target}}}}}/{{{{chatindex}}}}"}}
-                ]"#), budget);
-                set(conversation, "message", r#"[
-                    {"role":"user","data":"OLD","chatId":"hidden","disabled":true},
-                    {"role":"user","data":"WRITE:first","chatId":"one"}
-                ]"#, budget);
-            });
-            replay.input.history_start = start;
-            replay.stages.scripts = window_scripts(&replay.input, &budget);
-            let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
-            let messages = contents(&outcome);
-            assert!(messages.contains(&format!("user:read=STORED:first/{script_index}")), "{messages:?}");
-        }
-    }
-
-    #[test]
-    fn repeat_back_reads_injected_data_from_the_previous_row() {
-        for start in [None, Some(6)] {
-            let (mut replay, budget) = base_replay(|character, conversation, budget| {
-                set(character, "customscript", r#"[
-                    {"type":"editprocess","in":"WRITE","out":"STORED"},
-                    {"type":"editprocess","in":":tag","out":"@@inject"},
-                    {"type":"editprocess","in":"STORED|WRITE","out":"@@repeat_back end"}
-                ]"#, budget);
-                set(conversation, "message", r#"[
-                    {"role":"user","data":"WRITE:tag","chatId":"one"},
-                    {"role":"user","data":"second:","chatId":"two"}
-                ]"#, budget);
-            });
-            replay.input.history_start = start;
-            replay.stages.scripts = window_scripts(&replay.input, &budget);
-            let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
-            let messages = contents(&outcome);
-            assert!(messages.contains(&"user:second:STORED".to_string()), "{start:?}: {messages:?}");
-        }
     }
 
     #[test]
@@ -1972,32 +1892,6 @@ pub(crate) mod tests {
         let PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects } = outcome else { panic!("{outcome:?}") };
         assert_eq!(name, "lua-host");
         assert_eq!(changes(&effects), [r#"lastMemory:"NewChat""#]);
-    }
-
-    #[test]
-    fn prompt_text_keeps_raw_lua_edits_or_the_original_when_a_listener_throws() {
-        let original = r#"[{"role":"system","content":"Template."}]"#;
-        let edited = r#"[{"role":"assistant","content":"  Stored.  ","extra":{"keep":true},"memo":7}]"#;
-        for throws in [false, true] {
-            let (mut replay, budget) = base_replay(|character, _, budget| {
-                set(character, "triggerscript", r#"[{"type":"manual","effect":[{"type":"triggerlua","code":""}]}]"#, budget);
-            });
-            set(&mut replay.input.root, "promptInfoInsideChat", "true", &budget);
-            set(&mut replay.input.root, "promptTextInfoInsideChat", "true", &budget);
-            set(replay.input.preset.as_mut().unwrap(), "promptTemplate",
-                r#"[{"type":"plain","role":"system","text":"  Template.  "},{"type":"chat","rangeStart":0,"rangeEnd":"end"}]"#, &budget);
-            let outcome = drive(replay, &budget, |request| {
-                let HostRequest::Lua { mode: LuaMode::EditRequest, payload, .. } = request else { panic!("{request:?}") };
-                if stringify(&payload, &budget) != original {
-                    return HostReply::Value(parse_json(r#"[{"role":"user","content":"Wire."}]"#, &budget).unwrap());
-                }
-                if throws { return HostReply::Failed { message: Text::from_str("boom", &budget).unwrap() }; }
-                HostReply::Value(parse_json(edited, &budget).unwrap())
-            }).unwrap();
-            assert_eq!(contents(&outcome), ["user:Wire."]);
-            let PromptOutcome::Ready(output) = outcome else { unreachable!() };
-            assert_eq!(stringify(output.prompt_text.as_ref().unwrap(), &budget), if throws { original } else { edited }, "metadata edit result");
-        }
     }
 
     /// Chat variables as `name=value` and chat fields as `field:value`, with each value as `JSON.stringify` writes it.
@@ -2158,38 +2052,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_saved_summary_receives_the_greeting_and_the_prompt_position_of_the_first_tail_row() {
-        struct Boundary;
-        impl MemoryStage for Boundary {
-            fn uses_summary_boundary(&self) -> bool { true }
-            fn run_with_history(&mut self, input: MemoryInput, _: OwnedVec<(usize, Value)>, start: usize, budget: &Budget)
-                -> Result<Step<MemoryOutput>, StageError> {
-                assert_eq!(start, 3);
-                assert_eq!(input.chats.iter().map(|row| String::from_utf16(&row.content.units().collect::<Vec<_>>()).unwrap()).collect::<Vec<_>>(),
-                    ["Example.", "[Start a new chat]", "Greeting.", "Tail."]);
-                Summary { error: None }.run(input, budget)
-            }
-            fn run(&mut self, _: MemoryInput, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { panic!("missing history position") }
-            fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { panic!("unexpected resume") }
-        }
-        let (mut replay, budget) = base_replay(|character, conversation, budget| {
-            set(character, "supaMemory", "true", budget);
-            set(character, "exampleMessage", r#""<user>: Example.""#, budget);
-            set(character, "firstMessage", r#""Greeting.""#, budget);
-            set(conversation, "fmIndex", "-1", budget);
-            set(conversation, "message", r#"[{"role":"user","data":"Tail.","chatId":"current"}]"#, budget);
-        });
-        set(&mut replay.input.root, "hypaV3", "true", &budget);
-        set(replay.input.preset.as_mut().unwrap(), "promptSettings", "{}", &budget);
-        replay.input.history_start = Some(4100);
-        replay.stages.memory = Box::new(Boundary);
-        let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
-        let messages = contents(&outcome);
-        assert!(messages.contains(&"system:<Previous Conversation>Summary.</Previous Conversation>".to_string()));
-        assert!(messages.contains(&"user:Tail.".to_string()));
-    }
-
-    #[test]
     fn a_memory_stage_replaces_trimming_and_its_summary_is_wrapped() {
         let (mut replay, budget) = base_replay(|character, _, budget| set(character, "supaMemory", "true", budget));
         set(&mut replay.input.root, "hypav2", "true", &budget);
@@ -2231,95 +2093,16 @@ pub(crate) mod tests {
             declined_at_start(replay, &budget)
         };
         let character = |key: &'static str, json: &'static str| move |replay: &mut Replay, budget: &Budget| set(&mut replay.input.character, key, json, budget);
+        let conversation = |key: &'static str, json: &'static str| move |replay: &mut Replay, budget: &Budget| set(&mut replay.input.conversation, key, json, budget);
+        let message = |json: &'static str| conversation("message", json);
         assert_eq!(declined(&character("type", "\"group\"")), "groupChat");
-    }
-
-    fn history_processor(rows: &Value, window_start: Option<usize>, budget: &Budget) -> Box<dyn TextProcessor + Send> {
-        use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
-        let character = Character { first_message: Some(js::s("Synthetic greeting.")), chat: Chat { window_start, first_message_index: -1.0,
-            messages: rows.array().unwrap().iter().map(|row| copy(row, budget).unwrap()).collect(), ..Chat::default()
-        }, ..Character::default() };
-        let source = Source::Database(Box::new(Database { character: Some(character), ..Database::default() }));
-        Box::new(Processor::new(Snapshot { source, ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new())))
-    }
-
-    #[test]
-    fn prompt_history_assigns_each_id_before_cbs_and_keeps_its_memo() {
-        let (mut replay, budget) = base_replay(|_, conversation, budget| {
-            set(conversation, "message", r#"[
-                {"role":"char","chatId":"","data":"Reset","disabled":"allBefore"},
-                {"role":"user","chatId":"","data":"First"},
-                {"role":"char","chatId":"","data":"Skipped","disabled":true},
-                {"role":"user","chatId":"","data":"Last"}
-            ]"#, budget);
-        });
-        let preset = replay.input.preset.as_mut().unwrap();
-        set(preset, "promptTemplate", r#"[{"type":"chat","rangeStart":0,"rangeEnd":"end"}]"#, &budget);
-        set(preset, "promptSettings", r#"{"trimStartNewChat":true,"sendName":true}"#, &budget);
-        set(preset, "messageNameTemplate", r#""{{history}}""#, &budget);
-        replay.stages.text = history_processor(at(&replay.input.conversation, "message", &budget), None, &budget);
-        let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
-        let PromptOutcome::Ready(output) = outcome else { panic!("{outcome:?}") };
-        let [Effect::Message(MessageEdit::SetId { index: 1.0, chat_id: first }),
-            Effect::Message(MessageEdit::SetId { index: 3.0, chat_id: last }),
-            Effect::ChatField { field, value: Value::Text(memory) }] = output.effects.as_slice() else { panic!("{:?}", output.effects) };
-        assert!(field.equals_ascii(b"lastMemory"));
-        assert_eq!(memory, first);
-        assert_ne!(first, last);
-        let [earlier, later] = output.messages.as_slice() else { panic!("{:?}", output.messages) };
-        assert_eq!(earlier.memo.as_ref(), Some(first));
-        assert_eq!(later.memo.as_ref(), Some(last));
-        let history = earlier.content.as_unicode().unwrap();
-        assert!(history.contains(first.as_unicode().unwrap()));
-        assert!(!history.contains(last.as_unicode().unwrap()));
-        assert!(later.content.as_unicode().unwrap().contains(last.as_unicode().unwrap()));
-    }
-
-    #[test]
-    fn additional_text_uses_the_conversation_head_and_parses_only_selected_information() {
-        use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
-
-        // Equal scores keep document order at the embedding boundary.
-        struct TiedSearch;
-        impl SimilaritySearch for TiedSearch {
-            fn search(&mut self, documents: Vec<Text>, query: Text, _: &Budget) -> Result<Step<Vec<Text>>, StageError> {
-                assert_eq!(query.as_unicode(), Some("Bound user: One.\n\nName: Two.\n\nGuest: Three.\n\nName: Four."));
-                Ok(Step::Done(documents))
-            }
-            fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<Vec<Text>>, StageError> { Err(invalid("resume")) }
-        }
-
-        let (mut replay, budget) = base_replay(|character, conversation, budget| {
-            set(character, "name", r#""Name""#, budget);
-            set(character, "nickname", r#""Alias""#, budget);
-            set(character, "desc", r#""Guide.""#, budget);
-            set(character, "additionalText", r#""A.\n\n\n\n{{getvar::number}}.\n\nD.""#, budget);
-            set(character, "personality", r#""Kind.""#, budget);
-            set(conversation, "bindedPersona", r#""persona-b""#, budget);
-            set(conversation, "message", r#"[
-                {"role":"user","data":"One.","chatId":"a"},
-                {"role":"char","data":"Two.","disabled":"allBefore","chatId":"b"},
-                {"role":"user","saying":"Guest","data":"{{setvar::number::Three}}Three.","chatId":"c"},
-                {"role":"char","data":"Four.","chatId":"d"},
-                {"role":"user","data":"Five.","chatId":"e"}]"#, budget);
-        });
-        replay.input.history_start = Some(2);
-        replay.stages.additional = Some(Box::new(TiedSearch));
-        let stored = at(&replay.input.conversation, "message", &budget);
-        let character = Character { name: js::s("Name"), nickname: js::s("Alias"),
-            chat: Chat { window_start: replay.input.history_start,
-                messages: stored.array().unwrap().iter().map(|row| copy(row, &budget).unwrap()).collect(), ..Chat::default()
-            }, ..Character::default() };
-        let source = Source::Database(Box::new(Database { character: Some(character), ..Database::default() }));
-        replay.stages.text = Box::new(Processor::new(Snapshot { source, ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new())));
-        replay.stages.triggers = start_triggers(&replay.input, &budget);
-        let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
-        let sent = contents(&outcome).join("\n");
-        assert!(sent.contains("Guide.\n\nA.\n\n\n\nThree.\n\nDescription of Alias: Kind."), "selected information: {sent}");
+        assert_eq!(declined(&character("additionalText", "\"Extra.\"")), "additionalText");
+        assert_eq!(declined(&message(r#"[{"role":"user","data":"No id."}]"#)), "messageIdNormalization");
     }
 
     #[test]
     fn presend_history_uses_live_complete_rows_a_window_snapshot_and_updated_lore() {
+        use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
         use risunest_lorebook::selector::{LoreInput, LoreSelection};
         for history_start in [None, Some(0), Some(8)] {
             let (mut replay, budget) = base_replay(|character, conversation, budget| {
@@ -2339,7 +2122,11 @@ pub(crate) mod tests {
             replay.stages.lore = Box::new(LoreSelection::new(lore, Passthrough, lore_counter(risunest_tokenizer::id::TokenizerId::Cl100kBase),
                 risunest_regex::engine::JsPatternEngine::default(), risunest_ir::rng::Tape::new(Vec::new())));
             let stored = at(&replay.input.conversation, "message", &budget);
-            replay.stages.text = history_processor(stored, history_start, &budget);
+            let character = Character { chat: Chat { window_start: history_start,
+                messages: stored.array().unwrap().iter().map(|row| copy(row, &budget).unwrap()).collect(), ..Chat::default()
+            }, ..Character::default() };
+            let source = Source::Database(Box::new(Database { character: Some(character), ..Database::default() }));
+            replay.stages.text = Box::new(Processor::new(Snapshot { source, ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new())));
             let stored = copy(stored, &budget).unwrap();
             let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
             let sent = contents(&outcome).join("\n");
@@ -2583,11 +2370,7 @@ pub(crate) mod tests {
     #[test]
     fn captured_modules_admit_only_supported_contributions_before_lore() {
         use risunest_records::modules::ModuleSources;
-        for contribution in [
-            r#""trigger":[{}]"#, r#""mcp":{"url":5}"#,
-            r#""trigger":[{"type":"output","effect":[{"type":"setvar"},{"type":"triggerlua","code":""}]}]"#,
-            r#""trigger":[{"type":"output","effect":[{"type":"triggercode"}]}]"#,
-        ] {
+        for contribution in [r#""trigger":[{}]"#, r#""mcp":{"url":5}"#] {
             let (mut replay, budget) = base_replay(|_, _, _| {});
             set(&mut replay.input.root, "modules", &format!(r#"[{{"id":"selected",{contribution}}}]"#), &budget);
             set(&mut replay.input.character, "modules", r#"["selected"]"#, &budget);
@@ -2633,8 +2416,8 @@ pub(crate) mod tests {
         let sources = ModuleSources::for_conversation(&replay.input.root, &replay.input.character, &replay.input.conversation, &budget).unwrap();
         let modules = SelectedModules::capture(&sources, None, &budget).unwrap();
         set(&mut replay.input.root, "modules", "[]", &budget);
-        let mut machine = PromptMachine::with_captured_modules(replay.input, replay.stages, PromptPolicy::Owned, modules);
-        let outcome = drive_machine(&mut machine, &budget, |request| {
+        let machine = PromptMachine::with_captured_modules(replay.input, replay.stages, PromptPolicy::Owned, modules);
+        let outcome = drive_machine(machine, &budget, |request| {
             let HostRequest::Inlay(InlayRead::AssetImage { path }) = request else { panic!("{request:?}") };
             HostReply::Inlay(InlayAnswer::Image { data: path, width: None, height: None })
         }).unwrap();
@@ -2645,38 +2428,6 @@ pub(crate) mod tests {
             data.as_unicode().unwrap()
         }).collect();
         assert_eq!(images, ["assets/local.png", "assets/first.png", "assets/icon.png"]);
-    }
-
-    #[test]
-    fn captured_module_triggers_distinguish_selected_phases_and_keep_manual_target_order() {
-        use risunest_records::modules::ModuleSources;
-        let budget = budget();
-        let root = parse_json(r#"{"modules":[
-            {"id":"first","trigger":[{"type":"start","effect":[{"type":"runtrigger","value":"one"}]}]},
-            {"id":"submitted","trigger":[{"type":"input","effect":[{"type":"runtrigger","value":"nested"}]}]},
-            {"id":"reply","trigger":[{"type":"output","effect":[{"type":"setvar","var":"saved","value":"yes","operator":"="}]}]},
-            {"id":"request","trigger":[{"type":"request","effect":[{"type":"v2RunTrigger","target":"skipped","indent":0},
-                {"type":"v2GetRequestStateLength","outputVar":"n","indent":0}]}]},
-            {"id":"second","trigger":[{"type":"start","effect":[{"type":"v2RunTrigger","target":"two","indent":0}]}]},
-            {"id":"script","trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"function onOutput(id) end"}]}]}
-        ]}"#, &budget).unwrap();
-        let classify = |ids: &str| {
-            let ids = parse_json(ids, &budget).unwrap();
-            let sources = ModuleSources { root: &root, chat_modules: Some(&ids), character_modules: None, bound_persona: None };
-            let modules = SelectedModules::capture(&sources, None, &budget).unwrap();
-            admit_selected_modules(&modules, &budget).unwrap()
-        };
-        let submitted = classify(r#"["submitted"]"#);
-        assert!(!submitted.declarative_start && !submitted.declarative_request && !submitted.declarative_output && submitted.lua.as_slice().is_empty());
-        let reply = classify(r#"["reply"]"#);
-        assert!(reply.declarative_output && !reply.declarative_start && !reply.declarative_request && reply.lua.as_slice().is_empty());
-        let other = classify(r#"["second","script","first"]"#);
-        assert!(other.declarative_start && !other.declarative_output);
-        assert_eq!(other.lua.as_slice().len(), 1);
-        let all = classify(r#"["second","reply","request","first","submitted"]"#);
-        assert!(all.declarative_start && all.declarative_output && all.declarative_request);
-        let names: Vec<_> = all.manual_targets.as_slice().iter().map(Text::as_unicode).collect();
-        assert_eq!(names, [Some("one"), Some("nested"), Some("two")]);
     }
 
     #[test]
@@ -2754,21 +2505,15 @@ pub(crate) mod tests {
     #[test]
     fn inlay_failure_keeps_the_host_message() {
         let (mut replay, budget) = base_replay(|_, conversation, budget| {
-            set(conversation, "message", r#"[
-                {"role":"user","chatId":"","data":"{{inlay::a}}"},
-                {"role":"char","chatId":"","data":"Not reached."}
-            ]"#, budget);
+            set(conversation, "message", r#"[{"role":"user","chatId":"m","data":"{{inlay::a}}"}]"#, budget);
         });
         replay.stages.text = Box::new(Passthrough);
-        let mut machine = PromptMachine::new(replay.input, replay.stages);
-        let result = drive_machine(&mut machine, &budget, |request| {
+        let result = drive(replay, &budget, |request| {
             assert!(matches!(&request, HostRequest::Inlay(InlayRead::Inlay { id }) if id.equals_ascii(b"a")));
             assert!(!request.kind().commits());
             HostReply::Inlay(InlayAnswer::Failed { message: Text::from_str("caption failed", &budget).unwrap() })
         });
         assert_eq!(result.unwrap_err(), StageError::Host(js::s("caption failed")));
-        assert!(matches!(machine.take_effects().as_slice(),
-            [Effect::Message(MessageEdit::SetId { index: 0.0, chat_id })] if chat_id.len_units() != 0));
     }
 
     /// A start trigger that writes `drained`, asks for a token count, then writes `after` and fails with the reply's

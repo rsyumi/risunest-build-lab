@@ -15,18 +15,18 @@ pub(super) fn sampled(mut harness: Harness, handlers: u32, after_request: u32) -
 }
 
 // The next call the port offers, or the one an answer already delivered; returns its id and wire call.
-pub(super) async fn next_call(port: &HostPort, consumer: uuid::Uuid, delivered: &mut Option<HostExchange>) -> (DecimalU64, Value) {
+async fn next_call(port: &HostPort, consumer: uuid::Uuid, delivered: &mut Option<HostExchange>) -> (DecimalU64, Value) {
     let call = match delivered.take() {
         Some(call) => call,
         None => port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap(),
     };
     let wire = serde_json::to_value(&call).unwrap();
-    let HostExchange::Call { id, .. } = call else { panic!("no host call: {wire}") };
+    let HostExchange::Call { id, .. } = call else { panic!("no plugin call: {wire}") };
     (id, wire["call"].clone())
 }
 
 // Answers the held call and keeps a call the same exchange delivered.
-pub(super) async fn answer(port: &HostPort, consumer: uuid::Uuid, id: DecimalU64, text: &str) -> Option<HostExchange> {
+async fn answer(port: &HostPort, consumer: uuid::Uuid, id: DecimalU64, text: &str) -> Option<HostExchange> {
     let part = serde_json::from_value(json!({"id": id, "index": 0, "last": true, "text": text})).unwrap();
     let next = port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
     matches!(next, HostExchange::Call { .. }).then_some(next)
@@ -42,17 +42,9 @@ pub(super) async fn replay_multigen(harness: &Harness, mut ready: ReadyOllama, h
     let mut first_revision = None;
     for (index, hook) in hooks.iter().enumerate() {
         let (id, call) = next_call(&port, consumer, &mut delivered).await;
-        let chat = harness.conversation();
-        let rows = chat["message"].as_array().unwrap();
-        let evidence = harness.evidence(&ticket);
-        if let Some(state) = hook.get("scriptstate") {
-            assert_eq!(call["listenerCommitted"], true);
-            assert_eq!(&chat["scriptstate"], state, "variables visible to editoutput {index}");
-        } else {
-            assert!(call.get("listenerCommitted").is_none());
-        }
-        if let Some(previous) = hook.get("previous") { assert_eq!(&rows[rows.len() - 2]["data"], previous); }
-        // Lose the choice acknowledgement after SQLite commits.
+        let rows = harness.messages();
+        let output = harness.evidence(&ticket).output;
+        // Lose each write's acknowledgement after SQLite commits. The final row has the same text but now owns variants.
         harness.faults(vec![Some(Fault::LoseReply)]);
         delivered = answer(&port, consumer, id, &json!({"ok":true,"value":hook["value"]}).to_string()).await;
         assert_eq!(call["text"], hook["text"]);
@@ -64,212 +56,17 @@ pub(super) async fn replay_multigen(harness: &Harness, mut ready: ReadyOllama, h
             assert_eq!(call["processedChoice"], hooks[index - 1]["value"]);
             if let Some(role) = hook.get("latestRole") { assert_eq!(&latest["role"], role); }
             assert!(latest.get("responseVariants").is_none());
-            assert_eq!(latest["time"], evidence.status.message_time);
-            let OutputState::Committed(receipt) = evidence.output else { panic!("missing first choice receipt") };
+            let OutputState::Committed(receipt) = output else { panic!("missing first choice receipt") };
             assert_eq!(receipt.source_sequence, 1);
-            assert_eq!(receipt.output_hash, risunest_sync_wire::hash(latest["data"].as_str().unwrap().as_bytes()));
             first_revision = Some(receipt.receipt_revision);
         }
     }
     let execution = finish(task).await;
     let receipt = execution.output.as_ref().expect("missing completed choice receipt");
     assert_eq!(receipt.source_sequence, 2);
-    let refreshed = hooks.last().is_some_and(|hook| hook["postParserRefresh"] == true);
-    assert_eq!(receipt.receipt_revision, first_revision.unwrap() + if refreshed { 2 } else { 1 });
+    assert_eq!(receipt.receipt_revision, first_revision.unwrap() + 1);
     assert_eq!(harness.evidence(&ticket).output, OutputState::Committed(receipt.clone()));
     execution
-}
-
-pub(super) async fn replay_lua_continue(harness: &Harness, mut ready: ReadyOllama, original: &Value, suffix: &str) -> OwnerExecution {
-    let ticket = ready.ticket().clone();
-    let port = Arc::<HostPort>::default();
-    ready.attach_host_port(|| Some(port.clone()));
-    let task = harness.execute(ready);
-    let consumer = uuid::Uuid::new_v4();
-    let mut delivered = None;
-    let mut expected = original.clone();
-    expected["data"] = json!("Temporary tail.");
-    let combined = format!("{}{} Combined.", original["data"].as_str().unwrap(), suffix);
-    for (text, previous) in [("Discarded first pass.", "Edited"), (combined.as_str(), "Edited before")] {
-        let (id, call) = next_call(&port, consumer, &mut delivered).await;
-        assert_eq!(call, json!({"kind":"script","mode":"editoutput","text":text,"listenerCommitted":true}));
-        let chat = harness.conversation();
-        let rows = chat["message"].as_array().unwrap();
-        assert_eq!(rows.len(), harness.message_count);
-        assert_eq!(rows.last().unwrap(), &expected);
-        assert_eq!(rows[rows.len() - 2]["data"], previous);
-        assert_eq!(chat["scriptstate"]["$suffix"], suffix.trim());
-        assert_eq!(harness.evidence(&ticket).output, OutputState::None);
-        delivered = answer(&port, consumer, id, r#"{"ok":true}"#).await;
-    }
-    assert!(delivered.is_none());
-    finish(task).await
-}
-
-#[tokio::test]
-async fn stop_inside_editoutput_keeps_lua_edits_and_only_the_reply_already_saved() {
-    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let code = r#"listenEdit("editOutput", function(id, value)
-        setChatVar(id, "seen", value)
-        setChat(id, 0, value == "A" and "Changed" or "U")
-        if value == "B" then setChat(id, 1, getChatData(id, 1) .. " revised") end
-        return value
-    end)"#;
-    for multiple in [false, true] {
-        let provider = if multiple {
-            let response = json!({"choices":[{"index":0,"message":{"role":"assistant","content":"A"}},
-                {"index":1,"message":{"role":"assistant","content":"B"}}]});
-            Reply::Respond { status: "200 OK", body: response.to_string().into_bytes() }
-        } else { reply(r#""A""#, None) };
-        let server = serve(vec![provider]).await;
-        let mut case = json!({"messages":[{"role":"user","data":"U","chatId":"message-a"}],
-            "character":{"triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}});
-        if multiple {
-            case["root"] = json!({"genTime":2,"openAIKey":"synthetic-key"});
-            case["preset"] = json!({"aiModel":"gpt-5.5"});
-        }
-        let mut harness = sampled(output_harness(&server.origin, &case), 1, 0);
-        let mut ready = harness.ready().await;
-        if multiple { ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin)); }
-        let ticket = ready.ticket().clone();
-        let port = Arc::<HostPort>::default();
-        ready.attach_host_port(|| Some(port.clone()));
-        let task = harness.execute(ready);
-        let consumer = uuid::Uuid::new_v4();
-        let mut delivered = None;
-        let (mut id, call) = next_call(&port, consumer, &mut delivered).await;
-        assert_eq!(call, json!({"kind":"script","mode":"editoutput","text":"A","listenerCommitted":true}));
-        let chat = harness.conversation();
-        assert_eq!(chat["message"], json!([{"role":"user","data":"Changed","chatId":"message-a"}]));
-        assert_eq!(chat["scriptstate"]["$seen"], "A");
-        assert_eq!(harness.evidence(&ticket).output, OutputState::None);
-        let effects = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
-        let revision = harness.store.revision().unwrap();
-        assert!(effects.receipts.iter().any(|r| r.revision == revision));
-        for key in [r#"["messages","character","conversation"]"#, r#"["conversation","character","conversation","scriptstate"]"#] {
-            assert!(effects.affected_unit_keys.iter().any(|k| k == key));
-        }
-        let saved = if multiple {
-            let value = format!("Saw {}", chat["scriptstate"]["$seen"].as_str().unwrap());
-            delivered = answer(&port, consumer, id, &json!({"ok":true,"value":value}).to_string()).await;
-            let (next, call) = next_call(&port, consumer, &mut delivered).await;
-            id = next;
-            assert_eq!(call, json!({"kind":"script","mode":"editoutput","text":"B","listenerCommitted":true,"processedChoice":"Saw A"}));
-            let chat = harness.conversation();
-            assert_eq!(chat["scriptstate"]["$seen"], "B");
-            assert_eq!(chat["message"][0]["data"], "U");
-            let row = &chat["message"][1];
-            assert_eq!(row["data"], "Saw A revised");
-            assert_eq!(row["chatId"], harness.evidence(&ticket).status.message_id);
-            assert_eq!(row["generationInfo"]["generationId"], row["chatId"]);
-            assert!(row.get("responseVariants").is_none());
-            let OutputState::Committed(receipt) = harness.evidence(&ticket).output else { panic!("missing revised reply") };
-            assert_eq!(receipt.output_hash, risunest_sync_wire::hash(b"Saw A revised"));
-            assert_eq!(receipt.receipt_revision, harness.store.revision().unwrap());
-            Some(receipt)
-        } else { None };
-        let visible = harness.conversation();
-        let revision = harness.store.revision().unwrap();
-        service::cancel_generation_for(&mut harness.store, &ticket, CancelReason::User).unwrap();
-        let closed = port.exchange(consumer, true, Some(id), None, Duration::from_secs(20)).await.unwrap();
-        assert!(matches!(closed, HostExchange::Cancelled { .. } | HostExchange::Closed));
-        let execution = finish(task).await;
-        assert_eq!(phase(&execution), Phase::Cancelled);
-        assert_eq!(execution.output, saved);
-        assert_eq!(harness.evidence(&ticket).status.checkpoint.0, u64::from(multiple));
-        assert_eq!(harness.conversation(), visible);
-        assert_eq!(harness.store.revision().unwrap(), revision);
-        assert_eq!(server.requests().len(), 1);
-    }
-}
-
-#[tokio::test]
-async fn lua_choice_wait_keeps_the_completed_listener_on_page_loss() {
-    interrupt_lua_choices(false).await;
-}
-
-#[tokio::test]
-async fn lost_choice_refresh_ack_reports_the_new_receipt_for_unchanged_text() {
-    interrupt_lua_choices(true).await;
-}
-
-pub(super) async fn open_choice_dialog(port: &HostPort, consumer: uuid::Uuid, message: &str) -> DecimalU64 {
-    let (id, call) = next_call(port, consumer, &mut None).await;
-    assert_eq!(call, json!({"kind":"dialog","type":"input","msg":message,"deferred":true}));
-    let opened = serde_json::from_value(json!({"id":id,"index":0,"last":true,"opened":true,"text":""})).unwrap();
-    let result = port.exchange(consumer, false, Some(id), Some(opened), Duration::ZERO).await.unwrap();
-    assert!(matches!(result, HostExchange::Idle), "{result:?}");
-    id
-}
-
-async fn interrupt_lua_choices(lose_ack: bool) {
-    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let code = r#"listenEdit("editOutput", function(id, value)
-        setChatVar(id, "seen", value)
-        if value ~= "A" then
-            local edit = alertInput(id, value):await()
-            if edit ~= "" then setChat(id, 0, edit) end
-        end
-        return value .. "-Lua"
-    end)"#;
-    let choices = ["A", "B", "C"].into_iter().enumerate().map(|(index, content)|
-        json!({"index":index,"message":{"role":"assistant","content":content}})).collect::<Vec<_>>();
-    let server = serve(vec![Reply::Respond { status: "200 OK", body: json!({"choices":choices}).to_string().into_bytes() }]).await;
-    let mut harness = output_harness(&server.origin, &json!({
-        "root":{"genTime":3,"openAIKey":"synthetic-key"},"preset":{"aiModel":"gpt-5.5"},
-        "messages":[{"role":"char","data":"Earlier","chatId":"message-a"},{"role":"user","data":"U","chatId":"message-b"}],
-        "character":{"triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}
-    }));
-    harness.intent.host.as_mut().unwrap().page_calls = true;
-    let mut ready = harness.ready().await;
-    ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
-    let ticket = ready.ticket().clone();
-    let port = Arc::<HostPort>::default();
-    ready.attach_host_port(|| Some(port.clone()));
-    let task = harness.execute(ready);
-    let consumer = uuid::Uuid::new_v4();
-    let id = open_choice_dialog(&port, consumer, "B").await;
-    assert_eq!(harness.conversation()["scriptstate"]["$seen"], "A");
-    let before = harness.messages();
-    assert_eq!(before[2]["data"], "A-Lua");
-    assert!(before[2].get("responseVariants").is_none());
-    let revision = harness.store.revision().unwrap();
-
-    if lose_ack { harness.faults(vec![Some(Fault::LoseAcknowledgement)]); }
-    let edit = if lose_ack { "" } else { "Edited by B" };
-    let result = answer(&port, consumer, id, &json!({"ok":true,"value":edit}).to_string()).await;
-    assert!(result.is_none());
-    let execution = if lose_ack {
-        tokio::select! {
-            done = finish(task) => done,
-            next = port.exchange(consumer, true, None, None, Duration::from_secs(60)) => panic!("unexpected next hook: {next:?}"),
-        }
-    } else {
-        open_choice_dialog(&port, consumer, "C").await;
-        assert_eq!(harness.conversation()["scriptstate"]["$seen"], "B");
-        assert_eq!(harness.messages()[0]["data"], edit);
-        port.exchange(uuid::Uuid::new_v4(), false, None, None, Duration::ZERO).await.unwrap();
-        finish(task).await
-    };
-    let evidence = harness.evidence(&ticket);
-    if lose_ack {
-        assert_eq!(phase(&execution), Phase::Failed);
-        assert_eq!(evidence.failure, failure("store", Some("listener-commit"), Some("output")));
-    } else {
-        assert_eq!((phase(&execution), evidence.cancel_decision), (Phase::Cancelled, None));
-        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().terminal,
-            Some(generation::TerminalDecision::Cancelled { reason: CancelReason::Authority }));
-    }
-    assert_eq!(harness.conversation()["scriptstate"]["$seen"], "B");
-    let mut expected = before;
-    if !lose_ack { expected[0]["data"] = json!(edit); }
-    assert_eq!(harness.messages(), expected);
-    let OutputState::Committed(saved) = evidence.output else { panic!("missing first choice") };
-    assert_eq!(saved.source_sequence, 1);
-    assert_eq!(saved.receipt_revision, revision + 1);
-    assert_eq!(harness.store.revision().unwrap(), saved.receipt_revision);
-    assert_eq!(execution.output, Some(saved));
-    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -282,7 +79,7 @@ async fn igp_uses_final_choices_and_preserves_reroll_on_stop_or_lost_ack() {
             if stop { Reply::HoldHeaders } else { gated(&release, reply(r#""[extra]""#, None)) }]).await;
         let mut harness = sampled(output_harness(&server.origin, &json!({
             "root":{"genTime":2,"openAIKey":"synthetic-key","subModel":"ollama-hosted",
-                "igpPrompt":"<|im_start|>user\nReply: {{lastmessage}} / {{dictelement::{{arrayelement::{{charhistory}}::-1}}::chatId}}<|im_end|>"},
+                "igpPrompt":"<|im_start|>user\nReply: {{lastmessage}}<|im_end|>"},
             "preset":{"aiModel":"gpt-5.5"},
             "character":{"triggerscript":[{"type":"output","conditions":[],"effect":[{
                 "type":"v2ModifyChat","index":"3","indexType":"value","value":"Final.","valueType":"value","indent":0
@@ -324,7 +121,7 @@ async fn igp_uses_final_choices_and_preserves_reroll_on_stop_or_lost_ack() {
         assert!(answer(&port, consumer, id, r#"{"ok":true}"#).await.is_none());
         while server.requests().len() < 2 { server.seen().await; }
         let body: Value = serde_json::from_slice(&server.requests()[1].body).unwrap();
-        assert_eq!(body["messages"], json!([{"role":"user","content":format!("Reply: Final. / {key}")}]));
+        assert_eq!(body["messages"], json!([{"role":"user","content":"Reply: Final."}]));
         if stop {
             service::cancel_generation(&mut harness.store, &ticket).unwrap();
         } else {
@@ -424,21 +221,14 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
             // A display read waiting for text is the demand under which a partial snapshot runs its handlers.
             let read = live.as_ref().filter(|_| index + 1 < gates.len()).map(|live| {
                 let (reader, have) = (live.clone(), u64::try_from(index).unwrap());
-                tokio::spawn(async move { reader.read(Some(have), Duration::from_secs(20), None).await })
+                tokio::spawn(async move { reader.read(Some(have), Duration::from_secs(20)).await })
             });
             if let Some(live) = &live {
                 if read.is_some() { live.wait_for_reader(u64::try_from(index).unwrap() + 1).await; }
                 gates[index].notify_one();
             }
             let (call_id, call) = next_call(&port, consumer, &mut delivered).await;
-            let mut expected_call = json!({"kind": "script", "mode": "editoutput", "text": entry["text"]});
-            if chunks.is_some() && !continuing {
-                let status = harness.evidence(&ticket).status;
-                let previous = if index == 0 { "" } else { entries[index - 1]["result"].as_str().unwrap() };
-                expected_call["transient"] = json!({"index":before.len(),"chatId":status.message_id,
-                    "saying":"character","time":status.message_time,"data":previous});
-            }
-            assert_eq!(call, expected_call, "{id} pass {index}");
+            assert_eq!(call, json!({"kind": "script", "mode": "editoutput", "text": entry["text"]}), "{id}");
             assert_eq!(server.requests().len(), 1, "{id}");
             assert_eq!(harness.messages(), before, "{id}: output was committed before its handlers ran");
             if matches!(id, "stop" | "stream-stop") && index + 1 == entries.len() {
@@ -521,107 +311,6 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
             // TS fails with JavaScript's error for the value it could not read; native shows the route's own text.
             assert!(expected["error"].is_string() && diagnostic.message.is_none(), "{id}");
         }
-    }
-}
-
-#[tokio::test]
-async fn continue_keeps_deferred_cbs_added_by_editoutput() {
-    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let listener = r#"listenEdit("editOutput", function(id, value)
-        setChatVar(id, "prior", getChatData(id, -1))
-        setChat(id, -2, getChatData(id, -2) .. " edited")
-        setChat(id, -1, "Temporary tail")
-        return value
-    end)"#;
-    for (streamed, preview) in [(false, false), (true, false), (true, true)] {
-        let terminal = Arc::new(Notify::new());
-        let server = serve(vec![if preview {
-            Reply::Stream(vec![
-                (stream_line(&json!({"message":{"content":" con"},"done":false})), None),
-                (stream_line(&json!({"message":{"content":"tinued."},"done":true})), Some(terminal.clone())),
-            ])
-        } else if streamed {
-            Reply::Stream(vec![(stream_line(&json!({"message":{"content":" continued."},"done":true})), None)])
-        } else {
-            reply(r#"" continued.""#, None)
-        }]).await;
-        let mut harness = sampled(output_harness(&server.origin, &json!({
-            "root":{"useStreaming":streamed},
-            "character":{"triggerscript":if preview { json!([{"type":"manual","comment":"","conditions":[],"effect":[
-                {"type":"triggerlua","code":listener}
-            ]}]) } else { json!([]) }},
-            "conversation":{"scriptstate":{"$mood":"old"}},
-            "messages":[{"role":"user","data":"Question","chatId":"a"},
-                {"role":"char","data":"Base","chatId":"b","saying":"character","time":100}]
-        })), 1, 0);
-        harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 };
-        let mut ready = harness.ready().await;
-        let ticket = ready.ticket().clone();
-        let port = Arc::<HostPort>::default();
-        ready.attach_host_port(|| Some(port.clone()));
-        let owner = harness.execute(ready);
-        let consumer = uuid::Uuid::new_v4();
-        let mut delivered = None;
-        let mut tail = json!({"index":1,"chatId":"b","saying":"character","time":100,"data":"Base","replaceTail":true});
-        if preview {
-            server.seen().await;
-            let scope = owner::scope(&harness.store).unwrap();
-            let live = owner::stream_output(&scope, &ticket).unwrap();
-            let reader = live.clone();
-            let read = tokio::spawn(async move { reader.read(Some(0), Duration::from_secs(20), None).await });
-            let (id, call) = next_call(&port, consumer, &mut delivered).await;
-            assert_eq!(call["text"], "Base con");
-            assert_eq!(call["transient"], tail);
-            assert!(harness.conversation()["scriptstate"].get("$prior").is_none());
-            assert_eq!(harness.messages()[0]["data"], "Question");
-            let variables = port.script_variables(consumer, id.0).expect("held Continue editoutput");
-            let issued = harness.store.generation_execution(&ticket).unwrap().unwrap();
-            let holder = owner::request_patch_owner(&scope, &ticket, &issued.lifecycle_id).unwrap();
-            let patch = generation::GenerationRequestPatch {
-                request_id: uuid::Uuid::new_v4().to_string(), expected_revision: harness.store.revision().unwrap(),
-                character_id: "character".into(), conversation_id: "conversation".into(), conversations: vec![],
-                unit_mutations: vec![lww::UnitMutation::Set {
-                    key: UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(),
-                    value: json!({"$mood":"old","$seen":"Base"}),
-                }],
-            };
-            harness.store.generation_script_patch(&holder, patch, &mut variables.lock()).unwrap();
-            delivered = answer(&port, consumer, id, r#"{"ok":true,"value":"Edited preview"}"#).await;
-            read.await.unwrap();
-            assert_eq!(live.newest().as_deref(), Some("Edited preview"));
-            tail["data"] = json!("Edited preview");
-            terminal.notify_one();
-        } else if !streamed {
-            let (id, call) = next_call(&port, consumer, &mut delivered).await;
-            assert_eq!(call["text"], "continued.");
-            delivered = answer(&port, consumer, id, r#"{"ok":true}"#).await;
-        }
-        let (id, call) = next_call(&port, consumer, &mut delivered).await;
-        assert_eq!(call["text"], "Base continued.");
-        if streamed {
-            assert_eq!(call["transient"], tail);
-            assert_eq!(harness.messages()[1]["data"], "Base");
-        }
-        if preview {
-            assert_eq!(call["listenerCommitted"], true);
-            assert_eq!(harness.conversation()["scriptstate"]["$prior"], "Edited preview");
-            assert_eq!(harness.messages()[0]["data"], "Question edited");
-        }
-        let edited = "Base continued. {{setvar::mood::lost}}{{screenwidth}}";
-        assert!(answer(&port, consumer, id, &json!({"ok":true,"value":edited}).to_string()).await.is_none());
-        let execution = finish(owner).await;
-        assert_eq!(phase(&execution), Phase::Completed, "streamed={streamed} preview={preview}: {:?}", execution.diagnostic);
-        let rows = harness.messages();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1]["data"], edited);
-        if streamed { assert_eq!(rows[1]["chatId"], "b"); }
-        if preview {
-            assert_eq!(rows[0]["data"], "Question edited");
-            assert_eq!(harness.conversation()["scriptstate"]["$prior"], "Edited preview");
-            assert_eq!(harness.conversation()["scriptstate"]["$seen"], "Base");
-        }
-        assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
-        assert_eq!(server.requests().len(), 1);
     }
 }
 
@@ -728,7 +417,7 @@ async fn a_display_read_during_provider_silence_runs_the_handlers_on_the_pending
     let consumer = uuid::Uuid::new_v4();
     assert!(matches!(port.exchange(consumer, true, None, None, Duration::ZERO).await.unwrap(), HostExchange::Idle));
     let reader = live.clone();
-    let read = tokio::spawn(async move { reader.read(Some(0), Duration::from_secs(20), None).await });
+    let read = tokio::spawn(async move { reader.read(Some(0), Duration::from_secs(20)).await });
     let mut delivered = None;
     let (call_id, call) = next_call(&port, consumer, &mut delivered).await;
     assert_eq!(call["text"], "Synthetic");
@@ -738,104 +427,9 @@ async fn a_display_read_during_provider_silence_runs_the_handlers_on_the_pending
     terminal.notify_one();
     let (call_id, call) = next_call(&port, consumer, &mut delivered).await;
     assert_eq!(call["text"], "Synthetic reply.");
-    assert_eq!(call["transient"]["index"], harness.message_count);
-    assert_eq!(call["transient"]["data"], "Synthetic [edited]\n[visible]");
     assert!(answer(&port, consumer, call_id, r#"{"ok":true,"value":"Synthetic reply. [edited]"}"#).await.is_none());
     let execution = finish(owner).await;
     assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
     assert_eq!(server.requests().len(), 1);
     assert_output_row(&harness, &ticket, &execution, "Synthetic reply. [edited]\n[visible]");
-}
-
-#[tokio::test]
-async fn streamed_lua_edits_use_the_previous_publication_and_only_commit_at_terminal() {
-    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let script = |kind: &str, code: &str| json!([{"type":kind,"comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
-    let card = r#"
-        listenEdit("editOutput", function(id, value, meta)
-            local rows = getFullChat(id)
-            local slot = rows[meta.index + 1]
-            if #rows ~= meta.index + 1 or slot.role ~= "char" then return "Missing reply slot" end
-            setChatVar(id, "slot", slot.chatId)
-            setChatVar(id, "at", string.format("%d", slot.time))
-            setChatVar(id, "seen", getChatVar(id, "seen") .. value)
-            setChat(id, -2, getChatData(id, -2) .. value .. "{{setvar::parsed::yes}}")
-            setChat(id, -1, "MARK")
-            return value .. "[" .. slot.data .. "]"
-        end)
-        function onOutput(id)
-            setChatVar(id, "post", getChatVar(id, "post") .. getChatVar(id, "parsed") .. ":" .. getChatData(id, -1))
-        end
-    "#;
-    let module = script("start", r#"listenEdit("editOutput", function(id, value)
-        return value .. " {{lastmessage}}"
-    end)"#);
-    for case in ["replay", "pending", "fresh", "changed", "stop"] {
-        let second = Arc::new(Notify::new());
-        let terminal = Arc::new(Notify::new());
-        let mut steps = vec![(stream_line(&json!({"message":{"content":"A"},"done":false})), None)];
-        if case == "replay" {
-            steps.push((stream_line(&json!({"message":{"content":"B"},"done":false})), Some(second.clone())));
-        }
-        let mut end = Vec::new();
-        if case == "pending" {
-            // The reader has seen A. This new update still reaches the listener with the same cumulative text.
-            end.extend(stream_line(&json!({"message":{"content":""},"done":false})));
-        }
-        let tail = if case == "fresh" { "B" } else { "" };
-        end.extend(stream_line(&json!({"message":{"content":tail},"done":true})));
-        steps.push((end, Some(terminal.clone())));
-        let server = serve(vec![Reply::Stream(steps)]).await;
-        let mut harness = output_harness(&server.origin, &json!({
-            "root":{"useStreaming":true,"enabledModules":["selected"],"modules":[{"id":"selected","trigger":module}]},
-            "messages":[{"role":"user","data":"U","chatId":"question"}],
-            "conversation":{"scriptstate":{"$seen":"seed:","$post":"post:"}},
-            "character":{"triggerscript":script("manual", card),"customscript":[output_rule("MARK$", "RULE")]}
-        }));
-        let ready = harness.ready().await;
-        let ticket = ready.ticket().clone();
-        let task = harness.execute(ready);
-        server.seen().await;
-        let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-        let before = harness.conversation();
-        live.read(Some(0), Duration::from_secs(20), None).await;
-        assert_eq!(live.newest().as_deref(), Some("A[] RULE"), "{case}");
-        if case == "replay" {
-            second.notify_one();
-            live.read(Some(1), Duration::from_secs(20), None).await;
-            assert_eq!(live.newest().as_deref(), Some("AB[A[] RULE] RULE"));
-        }
-        assert_eq!(harness.conversation(), before, "{case}");
-        if case == "changed" {
-            harness.commit(WorkingSetCommit { unit_mutations: Some(vec![lww::UnitMutation::Set {
-                key: UnitKey::new(&["character", "character", "triggerscript"]).unwrap(),
-                value: script("manual", &card.replace("MARK", "UPDATED")),
-            }]), ..Default::default() });
-        }
-        if case == "stop" { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
-        else { terminal.notify_one(); }
-        let execution = finish(task).await;
-        assert_eq!(server.requests().len(), 1, "{case}");
-        let chat = harness.conversation();
-        if case == "stop" {
-            assert_eq!(phase(&execution), Phase::Cancelled);
-            assert_output_row(&harness, &ticket, &execution, "A[] RULE");
-            assert_eq!(chat["message"][0], before["message"][0]);
-            assert_eq!(chat["scriptstate"], before["scriptstate"]);
-            continue;
-        }
-        assert_eq!(phase(&execution), Phase::Completed, "{case}: {:?}", execution.diagnostic);
-        let (input, reply) = match case {
-            "pending" => ("A", "A[A[] RULE] RULE"),
-            "changed" => ("A", "A[A[] RULE] UPDATED"),
-            _ => ("AB", "AB[A[] RULE] RULE"),
-        };
-        assert_output_row_at(&harness, &ticket, &execution, reply, 2);
-        assert_eq!(chat["message"][0]["data"], format!("U{input}"), "{case}");
-        let vars = &chat["scriptstate"];
-        assert_eq!(vars["$slot"], chat["message"][1]["chatId"], "{case}");
-        assert_eq!(vars["$at"], chat["message"][1]["time"].to_string(), "{case}");
-        assert_eq!(vars["$seen"], format!("seed:{input}"), "{case}");
-        assert_eq!(vars["$post"], format!("post:yes:{reply}"), "{case}");
-    }
 }

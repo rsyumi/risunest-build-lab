@@ -11,8 +11,7 @@
     import TextAreaInput from "../../UI/GUI/TextAreaInput.svelte";
     import { tokenizeAccurate } from "src/ts/tokenizer";
     import { DBState } from "src/ts/stores.svelte";
-    import LoreBookList, { getLoreTokenHistory } from "./LoreBookList.svelte";
-    import { onDestroy } from "svelte";
+    import LoreBookList from "./LoreBookList.svelte";
 
     interface Props {
         value: loreBook;
@@ -43,15 +42,11 @@
     }: Props = $props();
     
     let open = $derived(isOpen)
-    const tokenHistory = getLoreTokenHistory()
-    const HistoryEditor = $derived(tokenHistory?.(value.content))
-    let disposed = false
-    onDestroy(() => { disposed = true })
 
     async function getTokens(data:string){
         const count = await tokenizeAccurate(data)
         // A count that resolves after the prompt changed again is dropped.
-        if(!disposed && data === value.content){
+        if(data === value.content){
             tokens = count
         }
         return count
@@ -59,7 +54,7 @@
     let tokens = $state(0)
 
     function isLocallyActivated(book: loreBook){
-        return book.id ? getCurrentChat()?.localLore.some(e => e.mode === 'child' && e.id === book.id) : false
+        return book.id ? getCurrentChat()?.localLore.some(e => e.id === book.id) : false
     }
     function activateLocally(book: loreBook){
         if(!book.id){
@@ -80,9 +75,12 @@
         getCurrentChat().localLore.push(childLore)
     }
     function deactivateLocally(book: loreBook){
-        if(!isLocallyActivated(book)) return
+        if(!book.id) return
         const chat = getCurrentChat()
-        chat.localLore = chat.localLore.filter(e => e.mode !== 'child' || e.id !== book.id)
+        const childLore = chat?.localLore?.find(e => e.id === book.id)
+        if(childLore){
+            chat.localLore = chat.localLore.filter(e => e.id !== book.id)
+        }
     }
     function toggleLocalActive(check: boolean, book: loreBook){
         if(check){
@@ -159,7 +157,6 @@
             {/if}
         </button>
         <button class="valuer" onclick={async () => {
-            const entry = value;
             const title = language.removeConfirm + (value.comment || 'Unnamed Folder');
             const confirmed = value.mode === 'folder' && externalLoreBooks.some(e => e.folder === value.key)
                 ? (await alertCheckboxConfirm({
@@ -171,7 +168,8 @@
                     requireChecked: true,
                 })).confirmed
                 : await alertConfirm(title);
-            if (confirmed && !disposed && value === entry) {
+            if (confirmed) {
+                deactivateLocally(value);
                 onRemove();
             }
         }}>
@@ -183,9 +181,8 @@
             <span>{getParentLoreName(value)}</span>
         </button>
         <button class="valuer" onclick={async () => {
-            const entry = value
-            const d = await alertConfirm(language.removeConfirm + getParentLoreName(entry))
-            if(d && !disposed && value === entry){
+            const d = await alertConfirm(language.removeConfirm + getParentLoreName(value))
+            if(d){
                 onRemove()
             }
         }}>
@@ -257,15 +254,11 @@
             {/if}
             <span class="text-textcolor mt-4 mb-2">{language.prompt}</span>
             <TextAreaInput highlight autocomplete="off" bind:value={value.content} />
-            {#if HistoryEditor}
-                <HistoryEditor />
-            {:else}
-                {#await getTokens(value.content)}
-                    <span class="text-textcolor2 mt-2 mb-2 text-sm">{tokens} {language.tokens}</span>
-                {:then e}
-                    <span class="text-textcolor2 mt-2 mb-2 text-sm">{e} {language.tokens}</span>
-                {/await}
-            {/if}
+            {#await getTokens(value.content)}
+                <span class="text-textcolor2 mt-2 mb-2 text-sm">{tokens} {language.tokens}</span>
+            {:then e}
+                <span class="text-textcolor2 mt-2 mb-2 text-sm">{e} {language.tokens}</span>
+            {/await}
             <div class="flex items-center mt-4">
                 <Check bind:check={value.alwaysActive} name={language.alwaysActive}/>
             </div>

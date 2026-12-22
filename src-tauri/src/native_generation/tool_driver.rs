@@ -1,44 +1,22 @@
 //! The host side of a send's tool loop. A family's [`ToolLoop`] machine owns the request body and yields steps; this
 //! driver performs them for any family: a follow-up request after the journal claim of [`FollowUps`] (each through the
 //! family's [`FollowUpSend`], which runs the interceptors, the exchange and the network log), a tool call through
-//! [`Tools`], a record of the call for the chat's `toolCalls`, and an alert. A streaming transport drives the reads and delivery.
+//! [`Tools`], a record of the call for the chat's `toolCalls`, and an alert. Streamed rounds are not driven here yet.
 //!
-//! A family supplies its machine, the first response and the sender for follow-up requests. The machine selects
-//! the parts it needs from each tool result and decides which ones to remember.
+//! What a family supplies: its machine, the first response it already read, how a follow-up is sent, and how a tool's
+//! result becomes the parts its machine reads ([`chat_parts`] for Chat Completions).
 #![cfg_attr(not(test), allow(dead_code))]
 
-use super::ollama_decode::CancelOrigin;
 use super::ollama_transport::{self as transport, Failure, Stage, TransportContext};
-use super::preparation_effects::PreparedVariablePlan;
 use super::provider_http as http;
 use super::tools::{Pending, Settled, Tools, ToolsError};
 use risunest_ir::chat::copy_value;
-use risunest_ir::provider::ToolSpec;
 use risunest_ir::{json, Budget, Error, Text, Value};
 use risunest_providers::common::tool_loop::{KeptParts, Outcome, Reply, Step, ToolCallRecord, ToolLoop};
 use risunest_providers::common::tools::ToolResponsePart;
 use risunest_providers::common::BuildError;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
-
-/// What the tool loops read from the database and the send's arguments.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct ToolLoopSettings {
-    /// `arg.rememberToolUsage`, which the main send takes from `db.rememberToolUsage`.
-    pub(super) remember_tool_usage: bool,
-    /// `db.simplifiedToolUse`.
-    pub(super) simplified_tool_use: bool,
-    /// `db.requestRetrys`, which bounds the attempts of each follow-up request.
-    pub(super) request_retries: f64,
-}
-
-/// Each request build needs an owned copy of the tools listed for this send.
-pub(super) fn copy_tools(offered: &[ToolSpec], budget: &Budget) -> Result<Vec<ToolSpec>, Error> {
-    offered.iter().map(|tool| Ok(ToolSpec {
-        name: copy_value(&tool.name, 0, budget)?, description: copy_value(&tool.description, 0, budget)?,
-        input_schema: copy_value(&tool.input_schema, 0, budget)?,
-    })).collect()
-}
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The journal side of follow-up requests.
 pub(super) trait FollowUps: Send {
@@ -48,97 +26,19 @@ pub(super) trait FollowUps: Send {
 }
 
 /// How a family sends the body its machine holds after a tool round.
-pub(super) trait FollowUpSend<M: ToolLoop + ?Sized>: Send {
+pub(super) trait FollowUpSend<M: ToolLoop>: Send {
     /// Interceptors can mutate the machine's body before it is sent, including on a failed request.
     fn send<'a>(&'a mut self, machine: &'a mut M, context: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>>;
-
-    /// A Gemini reply can report usage before a later item fails to decode.
-    fn observe<'a>(&'a mut self, _machine: &'a mut M, _context: &'a TransportContext) -> Pending<'a, Result<(), Failure>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn machine_failure(&self, error: BuildError, tools_ran: bool) -> Failure { buffered_machine_failure(error, tools_ran) }
 }
 
 /// The `toolCalls` records of one send, in the order `encodeToolCall` stored them: each key with its record.
 #[derive(Debug, Default)]
-pub(crate) struct ToolCallRecords {
-    state: Mutex<ToolState>,
-    // A failed or unrecorded invocation also prevents transfer to a fallback model.
-    attempted: AtomicBool,
-}
-
-#[derive(Debug, Default)]
-struct ToolState {
-    calls: Vec<(String, serde_json::Value)>,
-    graph: Option<Arc<PreparedVariablePlan>>,
-    staged: Option<PreparedVariablePlan>,
-    // A Stop or checkpoint can hold an older plan while waiting for store admission.
-    snapshots: Vec<(Weak<PreparedVariablePlan>, bool)>,
-}
-
-impl ToolState {
-    fn release_graph(&mut self) {
-        self.snapshots.retain(|(plan, _)| plan.strong_count() != 0);
-        if let Some(plan) = self.graph.take().filter(|plan| Arc::strong_count(plan) > 1) {
-            self.snapshots.push((Arc::downgrade(&plan), false));
-        }
-    }
-}
+pub(crate) struct ToolCallRecords(Mutex<Vec<(String, serde_json::Value)>>);
 
 impl ToolCallRecords {
-    pub(super) fn tools_ran(&self) -> bool { self.attempted.load(Ordering::Relaxed) }
-
-    // Stop can run between WriteChatVariable and Remember. Publish the pair in one critical section.
-    fn publish(&self, record: Option<(String, serde_json::Value)>) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(record) = record { state.calls.push(record); }
-        if let Some(plan) = state.staged.take() {
-            state.release_graph();
-            state.graph = Some(Arc::new(plan));
-        }
-    }
-
-    pub(super) fn retire_graph(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.release_graph();
-        state.staged = None;
-        for (_, retired) in &mut state.snapshots { *retired = true; }
-    }
-
-    pub(super) fn retired_graph(&self, graph: &PreparedVariablePlan) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.snapshots.iter().any(|(plan, retired)| *retired && std::ptr::eq(plan.as_ptr(), graph))
-    }
-
-    pub(super) fn effects(&self) -> (Vec<(String, serde_json::Value)>, Option<Arc<PreparedVariablePlan>>) {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        (state.calls.clone(), state.graph.clone())
-    }
-
+    fn push(&self, key: String, record: serde_json::Value) { self.0.lock().unwrap_or_else(PoisonError::into_inner).push((key, record)); }
     /// Every record so far.
-    pub(crate) fn snapshot(&self) -> Vec<(String, serde_json::Value)> { self.state.lock().unwrap_or_else(PoisonError::into_inner).calls.clone() }
-
-    pub(super) fn pending_graph(&self, key: &str, budget: &Budget) -> Result<Option<Text>, Error> {
-        self.graph().as_ref().and_then(|plan| plan.assignments.last()).filter(|(name, _)| name == key)
-            .and_then(|(_, value)| value.as_str()).map(|text| Text::from_str(text, budget)).transpose()
-    }
-
-    // The store guard checks the value read before the first append.
-    pub(super) fn write_graph(&self, mut plan: PreparedVariablePlan) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(first) = &state.graph {
-            if plan.original != first.original { plan.original.clone_from(&first.original); }
-            if plan.malformed_scriptstate != first.malformed_scriptstate {
-                plan.malformed_scriptstate.clone_from(&first.malformed_scriptstate);
-            }
-        }
-        state.staged = Some(plan);
-    }
-
-    pub(super) fn graph(&self) -> Option<Arc<PreparedVariablePlan>> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).graph.clone()
-    }
+    pub(crate) fn snapshot(&self) -> Vec<(String, serde_json::Value)> { self.0.lock().unwrap_or_else(PoisonError::into_inner).clone() }
 }
 
 /// What one send's tool loop keeps between its steps.
@@ -149,15 +49,15 @@ pub(super) struct ToolSession {
     /// The texts of `alertError` calls, in order.
     alerts: Vec<Text>,
     alert_sink: Option<Arc<dyn Fn(String) + Send + Sync>>,
-    /// One listing per send, lent to the active provider for each request and its follow-ups.
-    pub(super) offered: Vec<ToolSpec>,
+    /// Whether a tool ran, after which a decline can no longer fall back to TypeScript.
+    tools_ran: bool,
     /// What the last tool call resolved with, for the record that follows it.
     last_result: Option<Value>,
 }
 
 impl ToolSession {
     pub(super) fn new(tools: Tools, follow_ups: Box<dyn FollowUps>, records: Arc<ToolCallRecords>) -> Self {
-        Self { tools, follow_ups, records, alerts: Vec::new(), alert_sink: None, offered: Vec::new(), last_result: None }
+        Self { tools, follow_ups, records, alerts: Vec::new(), alert_sink: None, tools_ran: false, last_result: None }
     }
 
     pub(super) fn with_alerts(mut self, sink: Arc<dyn Fn(String) + Send + Sync>) -> Self {
@@ -165,14 +65,9 @@ impl ToolSession {
         self
     }
 
-    async fn claim_follow_up(&mut self, context: &TransportContext) -> Result<bool, Failure> {
-        if context.cancel.is_cancelled() { return Ok(false); }
-        Ok(self.follow_ups.claim().await? && !context.cancel.is_cancelled())
-    }
+    pub(super) fn tools_ran(&self) -> bool { self.tools_ran }
 
-    pub(super) fn tools_ran(&self) -> bool { self.records.tools_ran() }
-
-    pub(super) fn has_selected_entries(&self) -> bool { self.tools.has_selected_entries() }
+    pub(super) fn has_entries(&self) -> bool { self.tools.has_entries() }
 
     pub(super) fn tools_mut(&mut self) -> &mut Tools { &mut self.tools }
 
@@ -207,7 +102,7 @@ impl ToolSession {
         let mut stored = serde_json::Map::new();
         stored.insert("call".into(), serde_json::Value::Object(call));
         stored.insert("response".into(), serde_json::Value::Array(response));
-        self.records.publish(Some((lossy(key), serde_json::Value::Object(stored))));
+        self.records.push(lossy(key), serde_json::Value::Object(stored));
         Ok(())
     }
 }
@@ -255,36 +150,21 @@ pub(super) fn chat_parts(value: &Value, budget: &Budget) -> Result<Result<Vec<To
 /// What ends a listing or a loop outside the client's and the machine's own results.
 pub(super) fn tools_failure(error: ToolsError) -> Failure {
     match error {
-        ToolsError::Handshake(message) => Failure::Sdk { stage: Stage::Request, message },
         ToolsError::Budget(error) => transport::at(Stage::Request, error),
         ToolsError::Thrown(message) => Failure::Sdk { stage: Stage::Request, message },
-        ToolsError::Page(detail) => http::diagnostic("plugin", Stage::Request, Some(detail), None, None),
         ToolsError::Declined(_) => http::diagnostic("unsupported", Stage::Request, Some("tools-remote-url"), None, None),
         ToolsError::Protocol(name) => http::diagnostic("compat", Stage::Request, Some(name), None, None),
     }
 }
 
 /// A machine error: before any tool ran, the reply is one the send cannot run; afterwards the request ends.
-fn loop_failure(error: BuildError, tools_ran: bool, stage: Stage) -> Failure {
+fn machine_failure(error: BuildError, tools_ran: bool) -> Failure {
     match error {
-        BuildError::Budget(error) => transport::at(stage, error),
-        BuildError::Unsupported(_) if !tools_ran => http::diagnostic("decode", stage, Some("unsupported-reply"), None, None),
-        BuildError::Unsupported(name) => http::diagnostic("compat", stage, Some(name), None, None),
-        BuildError::Fail(_) | BuildError::Thrown(_) => Failure::Type { stage, operation: "tool-loop" },
+        BuildError::Budget(error) => transport::at(Stage::BufferedJson, error),
+        BuildError::Unsupported(_) if !tools_ran => http::diagnostic("decode", Stage::BufferedJson, Some("unsupported-reply"), None, None),
+        BuildError::Unsupported(name) => http::diagnostic("compat", Stage::BufferedJson, Some(name), None, None),
+        BuildError::Fail(_) | BuildError::Thrown(_) => Failure::Type { stage: Stage::BufferedJson, operation: "tool-loop" },
     }
-}
-
-pub(super) fn buffered_machine_failure(error: BuildError, tools_ran: bool) -> Failure {
-    loop_failure(error, tools_ran, Stage::BufferedJson)
-}
-
-pub(super) fn machine_failure(error: BuildError, tools_ran: bool) -> Failure {
-    loop_failure(error, tools_ran, Stage::StreamJson)
-}
-
-/// A call in progress finishes even after Stop. The transport still checks cancellation before each send and read.
-pub(super) fn loop_budget(context: &TransportContext) -> Result<Budget, Failure> {
-    Budget::new(*context.budget.limits(), Arc::new(AtomicBool::new(false))).map_err(|error| transport::at(Stage::Request, error))
 }
 
 /// `String(error)` of what `fetch` rejects with once the caller's signal fired.
@@ -295,127 +175,80 @@ const ABORTED: &str = "AbortError: signal is aborted without reason";
 /// the round finish first, since `callTool` ignores the stop, and the send then ends as stopped.
 pub(super) async fn run_buffered<M: ToolLoop + Send>(machine: &mut M, status: u16, body: &Text, session: &mut ToolSession,
     sender: &mut dyn FollowUpSend<M>, context: &TransportContext) -> Result<Outcome, Failure> {
-    let budget = loop_budget(context)?;
-    if !matches!(machine.start().map_err(|error| sender.machine_failure(error, session.tools_ran()))?, Step::Send) {
-        return Err(Failure::Type { stage: Stage::BufferedJson, operation: "tool-loop-start" });
-    }
+    // The loop answers every step it is given once a stop is heard, so its own work does not observe the stop.
+    let mut budget = Budget::new(*context.budget.limits(), Arc::new(AtomicBool::new(false))).map_err(|error| transport::at(Stage::Request, error))?;
+    let failed = |tools_ran: bool| move |error: BuildError| machine_failure(error, tools_ran);
+    if !matches!(machine.start().map_err(failed(false))?, Step::Send) { return Err(Failure::Type { stage: Stage::BufferedJson, operation: "tool-loop-start" }); }
     let first = body.as_unicode().ok_or(Failure::Type { stage: Stage::BufferedJson, operation: "response-text" })?;
-    let response = machine.resume(Reply::Response { status, body: first.as_bytes() }, &budget);
-    finish_buffered(machine, response, session, sender, context, budget).await
-}
-
-pub(super) async fn finish_buffered<M: ToolLoop + Send>(machine: &mut M, response: Result<Step, BuildError>, session: &mut ToolSession,
-    sender: &mut dyn FollowUpSend<M>, context: &TransportContext, mut budget: Budget) -> Result<Outcome, Failure> {
-    sender.observe(machine, context).await?;
-    let step = response.map_err(|error| sender.machine_failure(error, session.tools_ran()))?;
-    match drive(machine, step, session, context, &mut budget, Some(sender)).await? {
-        Step::Done(outcome) => Ok(outcome),
-        _ => Err(Failure::Type { stage: Stage::BufferedJson, operation: "tool-loop-stream" }),
-    }
-}
-
-/// Continue a streamed machine after a response or read. A returned Send already has its follow-up claim.
-pub(super) async fn advance<M: ToolLoop + Send + ?Sized>(machine: &mut M, step: Step, session: &mut ToolSession,
-    context: &TransportContext, budget: &mut Budget, status: u16) -> Result<Step, Failure> {
-    drive(machine, step, session, context, budget, None).await.map_err(|mut failure| {
-        if let Failure::Provider { stage: Stage::StreamJson, status: current, .. } = &mut failure {
-            *current = Some(status);
-        }
-        failure
-    })
-}
-
-/// Run the host effects in order. A buffered sender handles exchanges here. A streaming caller owns its body.
-async fn drive<M: ToolLoop + Send + ?Sized>(machine: &mut M, step: Step, session: &mut ToolSession, context: &TransportContext,
-    budget: &mut Budget, sender: Option<&mut dyn FollowUpSend<M>>) -> Result<Step, Failure> {
-    let result = drive_steps(machine, step, session, context, budget, sender).await;
-    // A budget failure can end the loop after a successful graph write but before the record is encoded.
-    if result.is_err() { session.records.publish(None); }
-    result
-}
-
-async fn drive_steps<M: ToolLoop + Send + ?Sized>(machine: &mut M, mut step: Step, session: &mut ToolSession, context: &TransportContext,
-    budget: &mut Budget, mut sender: Option<&mut dyn FollowUpSend<M>>) -> Result<Step, Failure> {
+    let mut step = machine.resume(Reply::Response { status, body: first.as_bytes() }, &budget).map_err(failed(false))?;
     let mut stopped = false;
     loop {
-        // Keep the same work interval across chunks of one response.
-        if !matches!(step, Step::Show(_) | Step::Read | Step::ReadBody) {
-            budget.restart_interval().map_err(|error| transport::at(Stage::Request, error))?;
-        }
+        budget.restart_interval().map_err(|error| transport::at(Stage::Request, error))?;
+        let tools_ran = session.tools_ran;
         step = match step {
+            Step::Done(_) if stopped => return Err(Failure::Cancelled),
+            Step::Done(outcome) => return Ok(outcome),
             Step::Send => {
-                let sent = if !session.claim_follow_up(context).await? { Err(Failure::Cancelled) }
-                    else if let Some(sender) = &mut sender { sender.send(machine, context).await }
-                    else { return Ok(Step::Send) };
+                let sent = if context.cancel.is_cancelled() { Err(Failure::Cancelled) }
+                    else if !session.follow_ups.claim().await? { Err(Failure::Cancelled) }
+                    else { sender.send(machine, context).await };
                 match sent {
                     Ok((status, body)) => {
                         let body = body.as_unicode().ok_or(Failure::Type { stage: Stage::BufferedJson, operation: "response-text" })?;
-                        let response = machine.resume(Reply::Response { status, body: body.as_bytes() }, budget);
-                        if let Some(sender) = &mut sender { sender.observe(machine, context).await?; }
-                        response
+                        machine.resume(Reply::Response { status, body: body.as_bytes() }, &budget)
                     }
                     Err(Failure::Cancelled | Failure::ConsumerCancelled) => {
                         stopped = true;
                         machine.abort();
-                        let aborted = Text::from_str(ABORTED, budget).map_err(|error| transport::at(Stage::Request, error))?;
-                        machine.resume(Reply::Rejected(&aborted), budget)
+                        let aborted = Text::from_str(ABORTED, &budget).map_err(|error| transport::at(Stage::Request, error))?;
+                        machine.resume(Reply::Rejected(&aborted), &budget)
                     }
                     // The page catches interceptor throws. A lost or invalid host reply still ends the send.
                     Err(failure @ (Failure::Limit(_) | Failure::Allocation | Failure::Provider { category: "plugin", .. })) => return Err(failure),
                     // `globalFetch` answers a request that failed as a failed response, which the round retries.
                     Err(failure) => {
-                        let text = Text::from_str(&rejected_text(&failure), budget).map_err(|error| transport::at(Stage::Request, error))?;
-                        machine.resume(Reply::Rejected(&text), budget)
+                        let text = Text::from_str(&rejected_text(&failure), &budget).map_err(|error| transport::at(Stage::Request, error))?;
+                        machine.resume(Reply::Rejected(&text), &budget)
                     }
                 }
             }
             Step::CallTool(invocation) => {
-                session.records.attempted.store(true, Ordering::Relaxed);
-                let settled: Settled = session.tools.call(&invocation.name, &invocation.arguments, budget).await.map_err(|error| {
-                    if matches!(error, ToolsError::Budget(Error::Cancelled)) {
-                        context.cancel.cancel_as(session.tools.cancel_origin().unwrap_or(CancelOrigin::Owner));
-                    }
-                    tools_failure(error)
-                })?;
+                session.tools_ran = true;
+                let settled: Settled = session.tools.call(&invocation.name, &invocation.arguments, &budget).await.map_err(tools_failure)?;
                 if context.cancel.is_cancelled() {
                     stopped = true;
                     machine.abort();
                 }
                 let reply = match settled {
                     Ok(value) => {
-                        let parts = chat_parts(&value, budget).map_err(|error| transport::at(Stage::Request, error))?;
-                        session.last_result = Some(copy_value(&value, 0, budget).map_err(|error| transport::at(Stage::Request, error))?);
+                        let parts = chat_parts(&value, &budget).map_err(|error| transport::at(Stage::Request, error))?;
+                        session.last_result = Some(copy_value(&value, 0, &budget).map_err(|error| transport::at(Stage::Request, error))?);
                         parts
                     }
                     Err(thrown) => { session.last_result = None; Err(thrown) }
                 };
-                let next = machine.resume(Reply::Tool(reply), budget);
-                // With tool history disabled the provider skips Remember.
-                if !matches!(next, Ok(Step::Remember(_))) { session.records.publish(None); }
-                next
+                machine.resume(Reply::Tool(reply), &budget)
             }
             Step::Remember(record) => {
-                let key = match record.key(budget).map_err(|error| transport::at(Stage::Request, error))? {
+                let key = match record.key(&budget).map_err(|error| transport::at(Stage::Request, error))? {
                     Some(key) => key,
-                    None => Text::from_str(&uuid::Uuid::new_v4().to_string(), budget).map_err(|error| transport::at(Stage::Request, error))?,
+                    None => Text::from_str(&uuid::Uuid::new_v4().to_string(), &budget).map_err(|error| transport::at(Stage::Request, error))?,
                 };
-                session.remember(&record, &key, budget).map_err(|error| transport::at(Stage::Request, error))?;
-                machine.resume(Reply::Remembered(Ok(key)), budget)
+                session.remember(&record, &key, &budget).map_err(|error| transport::at(Stage::Request, error))?;
+                machine.resume(Reply::Remembered(Ok(key)), &budget)
             }
             Step::Alert(text) => {
                 if let Some(sink) = &session.alert_sink { sink(lossy(&text)); }
                 else { session.alerts.push(text); }
-                machine.resume(Reply::Ack, budget)
+                machine.resume(Reply::Ack, &budget)
             }
-            other => return if stopped { Err(Failure::Cancelled) } else { Ok(other) },
-        }.map_err(|error| match &sender {
-            Some(sender) => sender.machine_failure(error, session.tools_ran()),
-            None => machine_failure(error, session.tools_ran()),
-        })?;
+            // A buffered machine never reads a stream.
+            Step::Show(_) | Step::Read | Step::ReadBody => return Err(Failure::Type { stage: Stage::BufferedJson, operation: "tool-loop-stream" }),
+        }.map_err(failed(tools_ran || session.tools_ran))?;
     }
 }
 
-pub(super) fn rejected_text(failure: &Failure) -> String {
+fn rejected_text(failure: &Failure) -> String {
     match failure {
         Failure::Provider { message: Some(message), .. } => format!("TypeError: {}", String::from_utf16_lossy(message)),
         _ => "TypeError: Failed to fetch".to_owned(),
@@ -480,45 +313,6 @@ mod tests {
             ("fresh-key".to_owned(), serde_json::json!({"call": {"id": "fresh-key", "name": "roll", "arg": ""},
                 "response": [{"type": "text", "text": "a", "extra": 1}, {"type": "text", "text": "b"}]})),
         ]);
-    }
-
-    #[test]
-    fn stop_freezes_completed_graph_writes_with_their_records() {
-        use super::super::live_output::LiveOutput;
-        use crate::persistent_store::generation::OutputInfo;
-
-        let budget = budget();
-        let records = Arc::new(ToolCallRecords::default());
-        let mut session = ToolSession::new(Tools::empty_for_tests(), Box::new(NoFollowUps), records.clone());
-        let info = OutputInfo { model: String::new(), input_tokens: 0.into(), output_tokens: 0.into(),
-            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
-        let output = LiveOutput::new(info.clone(), Some(records.clone()), None);
-        let inlays: Arc<[String]> = vec!["face.png".into()].into();
-        let stream = LiveOutput::new(info, Some(records.clone()), Some(inlays.clone()));
-        let graph = |original: &str, value: &str| PreparedVariablePlan {
-            original: [("$graphmem_graph".into(), Some(original.into()))].into(),
-            assignments: vec![("graphmem_graph".into(), value.into())], ..Default::default()
-        };
-        let mut remember = |key: &str| {
-            let record = ToolCallRecord { id: Value::Undefined, name: Text::from_str("writeMemory", &budget).unwrap(),
-                arg: Value::Undefined, response: KeptParts::Text };
-            session.remember(&record, &Text::from_str(key, &budget).unwrap(), &budget).unwrap();
-        };
-        records.write_graph(graph("[]", "[1]"));
-        remember("first");
-        records.write_graph(graph("[1]", "[1,2]"));
-        assert!(stream.publish("Saved".into()));
-        let (_, preview, variables) = stream.checkpoint_snapshot().unwrap();
-        assert_eq!(preview.prepared_inlays.as_deref(), Some(inlays.as_ref()));
-        assert_eq!(preview.info.tool_calls.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["first"]);
-        assert_eq!(variables.as_deref(), Some(&graph("[]", "[1]")), "checkpoint excludes the unfinished write");
-        let stopped = output.freeze();
-        remember("second");
-        let settled = output.freeze();
-        assert_eq!(stopped.records().iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["first"]);
-        assert_eq!(stopped.variables.as_deref(), Some(&graph("[]", "[1]")));
-        assert_eq!(settled.records().iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["first", "second"]);
-        assert_eq!(settled.variables.as_deref(), Some(&graph("[]", "[1,2]")));
     }
 
     struct NoFollowUps;

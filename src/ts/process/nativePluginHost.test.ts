@@ -7,13 +7,10 @@ import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 }
 import type { RisuPlugin } from '../plugins/plugins.svelte'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { localforageInstance } from '../plugins/localforage.testSupport'
-import { createLocalPluginPermissionStore, getPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
-import { getDatabase } from '../storage/database.svelte'
-import { captureNativeHost, capturePreparingProviders, pinNativeProviders } from './nativeHostCapture'
+import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import type { NativeHostAnswerPart, NativeHostCall, NativeHostExchange } from '../storage/nativeGeneration'
-import { registerMCPModule, unregisterMCPModule } from './mcp/pluginmcp'
-import { captureNativePreviewHooks, handoffNativePluginHost, startNativeInferenceHost, startNativeInputHost, startNativePluginHost } from './nativePluginHost'
+import { handoffNativePluginHost, startNativeEmbeddingHost, startNativeInputHost, startNativePluginHost } from './nativePluginHost'
 
 const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
@@ -84,218 +81,15 @@ afterEach(async () => {
     }
 })
 
-function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<NativeHostExchange>,
-    options?: Parameters<typeof startNativePluginHost>[2]) {
+function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<NativeHostExchange>) {
     boundary.invoke.mockImplementation(async (command: string, args: ExchangeArgs) => {
         if (command !== 'native_generation_host_exchange') throw new Error(`Unexpected native command: ${command}`)
         return respond(args)
     })
-    return host = startNativePluginHost(ticket, undefined, options)
+    return host = startNativePluginHost(ticket)
 }
 
-describe('native MCP page entries', () => {
-    const entry = 'plugin:synthetic-a'
-    const other = 'plugin:synthetic-b'
-    const tool = (description: string) => ({ name: 'shared', description, inputSchema: { type: 'object' } })
-    const content = [{ type: 'text' as const, text: 'done' }]
-    const initialize = { kind: 'mcp', entry, action: 'initialize' } as const
-    const list = { kind: 'mcp', entry, action: 'list' } as const
-    const call = { kind: 'mcp', entry, action: 'call', name: 'shared', arguments: { items: [1, false] } } as const
-    const effects: unknown[] = []
-
-    function register(identifier: string, method: Parameters<typeof registerMCPModule>[2] = async () => content,
-        onList?: () => Promise<void>) {
-        return registerMCPModule({ identifier, name: identifier, version: '1', description: '' }, async () => {
-            effects.push(identifier)
-            if (onList) await onList()
-            return [tool(identifier)]
-        }, async (name, args) => {
-            effects.push({ identifier, name, args })
-            return method(name, args)
-        })
-    }
-
-    afterEach(async () => {
-        await unregisterMCPModule(entry)
-        await unregisterMCPModule(other)
-        effects.length = 0
-    })
-
-    function exchange(calls: Extract<NativeHostCall, { kind: 'mcp' }>[],
-        options?: Parameters<typeof startNativePluginHost>[2], afterAnswer?: (index: number) => void | Promise<void>) {
-        const replies: unknown[] = []
-        const active = serve(async args => {
-            if (!args.serve) return observation.promise
-            if (args.answer) {
-                replies.push(JSON.parse(args.answer.text))
-                await afterAnswer?.(replies.length)
-                return { state: 'idle' }
-            }
-            const next = calls[replies.length]
-            return next ? { state: 'call', id: String(replies.length + 1), call: next } : closed
-        }, { target: { characterId: 'character', conversationId: 'conversation' }, ...options })
-        return { ...active, replies }
-    }
-
-    it('delivers duplicate tool names only to the chosen entry', async () => {
-        await register(entry)
-        await register(other)
-        const active = exchange([
-            { ...initialize, entry: 'plugin:missing' }, { ...initialize, entry: 'internal:dice' },
-            initialize, { ...initialize, entry: other }, list, { ...list, entry: other },
-            list, { ...list, entry: other }, { ...call, entry: other },
-        ])
-        await active.finished
-        expect(active.replies).toEqual([
-            { ok: true, value: false }, { ok: false, message: 'Error: Unsupported page MCP entry' },
-            { ok: true, value: true }, { ok: true, value: true },
-            { ok: true, value: [tool(entry)] }, { ok: true, value: [tool(other)] },
-            { ok: true, value: [tool(entry)] }, { ok: true, value: [tool(other)] }, { ok: true, value: content },
-        ])
-        expect(effects).toEqual([entry, other, entry, other, { identifier: other, name: call.name, args: call.arguments }])
-    })
-
-    it('rejects a replacement after listing', async () => {
-        await register(entry)
-        const active = exchange([initialize, list, call], undefined, async index => {
-            if (index === 2) await register(entry)
-        })
-        await active.finished
-        expect(active.replies[2]).toEqual({ ok: false, message: 'Error: Plugin MCP is no longer registered' })
-        expect(effects).toEqual([entry])
-    })
-
-    it.each(['list', 'call'])('discards a replaced plugin reply during %s', async action => {
-        const entered = deferred<void>()
-        const release = deferred<void>()
-        const hold = () => {
-            entered.resolve()
-            return release.promise
-        }
-        await register(entry, async () => {
-            await hold()
-            return content
-        }, action === 'list' ? hold : undefined)
-        const active = exchange(action === 'list' ? [initialize, list] : [initialize, list, call])
-        await entered.promise
-        await register(entry)
-        release.resolve()
-        await active.finished
-        expect(active.replies.at(-1)).toEqual({ ok: false, message: 'Error: Plugin MCP is no longer registered' })
-        expect(effects).toEqual(action === 'list' ? [entry] : [entry, { identifier: entry, name: call.name, args: call.arguments }])
-    })
-
-    it('reports tool errors to the owner', async () => {
-        await register(entry, async () => { throw new Error('synthetic method failure') })
-        const active = exchange([initialize, list, call])
-        await active.finished
-        expect(active.replies[2]).toEqual({ ok: false, message: 'Error: synthetic method failure' })
-    })
-
-    it('reports an oversized tool result as a limit', async () => {
-        await register(entry, async () => [{ type: 'text', text: '한'.repeat(6 * 1024 * 1024) }])
-        const active = exchange([initialize, list, call])
-        await active.finished
-        expect(active.replies[2]).toEqual({ ok: false, limit: true })
-    })
-
-    it('rejects MCP on a restored ticket before the first tool poll', async () => {
-        await register(entry)
-        loadedStore.set(true)
-        pluginStartupGate.state.set({ phase: 'released', since: 0 })
-        const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!
-        window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { type: 'SCRIPT_SETTLED' } }))
-        const cancellations: string[] = []
-        boundary.invoke.mockImplementation(async (command: string, args: ExchangeArgs & { reason: string }) => {
-            if (command === 'native_generation_cancel') {
-                cancellations.push(args.reason)
-                return
-            }
-            if (!args.serve) return args.holding ? observation.promise : { state: 'idle' }
-            return args.answer ? closed : { state: 'call', id: '1', call: initialize }
-        })
-        await expect(handoffNativePluginHost(ticket, new AbortController().signal)).rejects.toThrow('Unexpected native MCP call')
-        expect(cancellations).toEqual(['authority'])
-    })
-
-    it.each(['preview', 'input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
-        await register(entry)
-        boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
-            if (!args.serve) return observation.promise
-            return args.answer ? closed : { state: 'call', id: '1', call: list }
-        })
-        const preview = {
-            ...captureNativePreviewHooks(undefined, 'body'), localMiniLM: false,
-            target: { characterId: 'character', conversationId: 'conversation' },
-            assertTarget() {}, assertCurrent() {}, afterHook() {},
-            async recordProcessEmotions() {}, checkBody: async () => false,
-        }
-        const active = kind === 'preview' ? startNativePluginHost(ticket, undefined, { preview })
-            : kind === 'input' ? startNativeInputHost('synthetic')
-            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
-        await expect(active.finished).rejects.toThrow(kind === 'preview' ? 'Unexpected native preview call' : 'Unexpected native MCP call')
-        expect(effects).toEqual([])
-    })
-
-    it.each(['before', 'during'])('honors Stop %s the initial tool listing', async when => {
-        const stop = new AbortController()
-        await register(entry, undefined, async () => stop.abort())
-        const active = exchange([initialize, list], { callStop: stop.signal }, index => {
-            if (when === 'before' && index === 1) stop.abort()
-        })
-        await active.finished
-        expect(active.replies).toEqual([{ ok: true, value: true }])
-        expect(effects).toEqual(when === 'before' ? [] : [entry])
-    })
-
-    it.each(['Stop', 'close', 'Stop then close', 'Stop then pagehide'])('handles a pending tool on %s', async action => {
-        const entered = deferred<void>()
-        const result = deferred<typeof content>()
-        await register(entry, async () => {
-            entered.resolve()
-            return result.promise
-        })
-        const stop = new AbortController()
-        const lookup = [{ ...initialize, finishOnStop: true }, { ...list, finishOnStop: true }, call] as const
-        const active = exchange([initialize, list, ...lookup, ...lookup], { callStop: stop.signal })
-        await entered.promise
-        if (action === 'close') active.stop()
-        else stop.abort()
-        if (action === 'Stop then close') {
-            observation.resolve(closed)
-            await expect(active.finished).resolves.toBeUndefined()
-        }
-        if (action === 'Stop then pagehide') {
-            window.dispatchEvent(new Event('pagehide'))
-            await expect(active.finished).rejects.toThrow('MCP page closed')
-            host = undefined
-        }
-        result.resolve(content)
-        if (action !== 'Stop then pagehide') await active.finished
-        const listed = [{ ok: true, value: true }, { ok: true, value: [tool(entry)] }]
-        const answer = { ok: true, value: content }
-        expect(active.replies).toEqual([
-            ...listed, ...listed, ...(action === 'Stop' ? [answer, ...listed, answer] : []),
-        ])
-        const invoked = { identifier: entry, name: call.name, args: call.arguments }
-        expect(effects).toEqual(action === 'Stop' ? [entry, entry, invoked, entry, invoked] : [entry, entry, invoked])
-    })
-})
-
 describe('native plugin host exchange', () => {
-    it('rejects an output image if the page closed before the host started', async () => {
-        const image = { state: 'call', id: '1', call: {
-            kind: 'image', prompt: 'rain', negative: '', v2: true, character: { chaId: 'synthetic' },
-        } } satisfies NativeHostExchange
-        boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) =>
-            !args.serve ? observation.promise : args.answer ? closed : image)
-        const active = startNativePluginHost(ticket, undefined, {
-            pageLost: true,
-            beforeNextChoice: async () => () => false,
-        })
-        await expect(active.finished).rejects.toThrow('Lost native image owner')
-    })
-
     it('rejects a plugin call delivered to the preparation host before running the registered replacer', async () => {
         const replacer = vi.fn((messages: typeof request.call.messages) => messages)
         await api.addRisuReplacer('beforeRequest', replacer)
@@ -308,7 +102,7 @@ describe('native plugin host exchange', () => {
             answers.push(args.answer)
             return closed
         })
-        const preparation = startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: true, assertCurrent() {} })
+        const preparation = startNativeEmbeddingHost(ticket, { assertCurrent() {} })
         try {
             await expect(preparation.finished).rejects.toThrow('Invalid native preparation embedding call')
             expect(replacer).not.toHaveBeenCalled()
@@ -647,129 +441,11 @@ describe('native plugin host exchange', () => {
         finally { for (const handler of handlers) await api.removeRisuScriptHandler(mode, handler as never) }
     }
 
-    const providerId = '21'
-    // V3 rewrites argument.mode in place. Each native exchange delivers a fresh argument.
-    function providerRequest(preparing?: true, collectStream?: true, name = 'synthetic', id = providerId): NativeHostExchange {
-        return { state: 'call', id, call: { kind: 'provider', name, preparing, collectStream, argument: {
-            prompt_chat: [], mode: 'model', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
-            presence_penalty: 0, min_p: 0, top_k: 0, top_p: 1, repetition_penalty: 1,
-        } } }
-    }
+    const provider = { state: 'call', id: '21', call: { kind: 'provider', name: 'synthetic', argument: {
+        prompt_chat: [], mode: 'model', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
+        presence_penalty: 0, min_p: 0, top_k: 0, top_p: 1, repetition_penalty: 1,
+    } } } satisfies NativeHostExchange
     const preview = { state: 'call', id: '22', call: { kind: 'script', mode: 'editoutput', text: 'First' } } satisfies NativeHostExchange
-
-    it.each([false, true])('pins restored providers at readiness and reports a stream only for the original wrapper (replaced=%s)', async replaced => {
-        const recipients: string[] = []
-        function register(name: string) {
-            api.addProvider('synthetic', async () => {
-                recipients.push(name)
-                return { success: true, content: new ReadableStream<string>({ start(controller) { controller.close() } }) }
-            })
-        }
-        register('original')
-        loadedStore.set(true)
-        pluginStartupGate.state.set({ phase: 'released', since: 0 })
-        const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!
-        window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { type: 'SCRIPT_SETTLED' } }))
-        const answers: unknown[] = []
-        let streaming: boolean | undefined
-        boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
-            if (!args.serve) return args.holding ? observation.promise : { state: 'idle' }
-            if (!args.answer) {
-                if (replaced) register('replacement')
-                return providerRequest()
-            }
-            answers.push(JSON.parse(args.answer.text).value)
-            return args.answer.chunk ? { state: 'more' } : closed
-        })
-        await handoffNativePluginHost(ticket, new AbortController().signal, () => reply => { streaming = reply })
-        expect(recipients).toEqual(replaced ? [] : ['original'])
-        expect(streaming).toBe(!replaced)
-        expect(answers).toEqual(replaced ? [{ kind: 'fail', value: language.pluginProviderNotFound }] : [{ kind: 'open' }, { kind: 'end' }])
-    })
-
-    it.each(['before dispatch', 'during permission review'])('withholds the fallback prompt if the provider is replaced %s', async timing => {
-        const recipients: string[] = []
-        function register(name: string) {
-            api.addProvider('synthetic', async () => {
-                recipients.push(name)
-                return { success: true, content: name }
-            })
-        }
-        register('original')
-        const db = getDatabase()
-        const { fallbackModels } = db
-        db.fallbackModels = { ...fallbackModels, model: ['ollama-hosted', 'pluginmodel:::synthetic'] }
-        onTestFinished(() => { db.fallbackModels = fallbackModels })
-        const providerPins = pinNativeProviders(captureNativeHost(undefined, 'send').plugins)
-        if (timing === 'before dispatch') register('replacement')
-        else {
-            const permissions = getPluginPermissionStore()
-            installPluginPermissionStore({ ...permissions, isGranted(hash, permission) {
-                if (permission === 'provider') register('replacement')
-                return permissions.isGranted(hash, permission)
-            } })
-        }
-        const answers: NativeHostAnswerPart[] = []
-        await serve(({ serve, answer }) => {
-            if (!serve) return observation.promise
-            if (!answer) return providerRequest()
-            answers.push(answer)
-            return closed
-        }, { providerPins }).finished
-        expect(recipients).toEqual([])
-        expect(answers.map(answer => JSON.parse(answer.text))).toEqual([
-            { ok: true, value: { kind: 'fail', value: language.pluginProviderNotFound } },
-        ])
-    })
-
-    function prepareProviders(memory = false) {
-        const db = getDatabase()
-        const { subModel, fallbackModels } = db
-        try {
-            db.subModel = 'pluginmodel:::synthetic'
-            if (!memory) db.fallbackModels = { ...fallbackModels, model: [db.subModel, 'pluginmodel:::next'] }
-            return capturePreparingProviders(captureNativeHost(undefined, memory ? 'submodel' : 'send', !memory).plugins)
-        } finally {
-            db.subModel = subModel
-            db.fallbackModels = fallbackModels
-        }
-    }
-
-    it.each(['before', 'during'] as const)('rejects a preparing provider replaced %s permission lookup', async when => {
-        const guests: string[] = []
-        const guest = (id: string) => async () => {
-            guests.push(id)
-            return { success: true, content: id }
-        }
-        api.addProvider('synthetic', guest('obsolete'))
-        api.addProvider('next', guest('fallback'))
-        const preparingProviders = prepareProviders()
-        const replace = () => api.addProvider('synthetic', guest('replacement'))
-        if (when === 'before') replace()
-        const permissions = getPluginPermissionStore()
-        installPluginPermissionStore({
-            ...permissions,
-            async lastGrantAt(owner, action) {
-                const granted = await permissions.lastGrantAt(owner, action)
-                if (action === 'provider') {
-                    guests.push('permission')
-                    if (when === 'during') replace()
-                }
-                return granted
-            },
-        })
-        const outcome = await serve(({ serve, answer }) => {
-            if (!serve) return observation.promise
-            if (!answer) return providerRequest(true)
-            if (answer.id === providerId && JSON.parse(answer.text).value?.kind === 'fail') {
-                return providerRequest(true, undefined, 'next', '23')
-            }
-            return closed
-        }, { preparingProviders }).finished.catch(error => error)
-        host = undefined
-        expect(guests.join(), `${when} permission identity`).toBe(when === 'before' ? '' : 'permission')
-        expect(outcome, `${when} permission rejection`).toMatchObject({ message: 'Native preparation provider changed' })
-    })
 
     it('cancels a memory provider stream without reading a chunk', async () => {
         const streamEvents: string[] = []
@@ -781,41 +457,14 @@ describe('native plugin host exchange', () => {
         const answers: NativeHostAnswerPart[] = []
         await serve(({ serve, answer }) => {
             if (!serve) return observation.promise
-            if (!answer) return providerRequest(true)
+            if (!answer) return { ...provider, call: { ...provider.call, preparing: true } }
             answers.push(answer)
             return closed
-        }, { preparingProviders: prepareProviders(true) }).finished
+        }).finished
         expect(streamEvents).toEqual(['cancel'])
         expect(answers.map(part => [part.chunk, JSON.parse(part.text)])).toEqual([
             [undefined, { ok: true, value: { kind: 'open' } }],
         ])
-    })
-
-    it('collects a preparing provider stream before the primary request phase', async () => {
-        const chunks = ['First', ' second']
-        const stream = new ReadableStream<string>({
-            pull(controller) {
-                if (chunks.length) controller.enqueue(chunks.shift()!)
-                else controller.close()
-            },
-        }, { highWaterMark: 0 })
-        api.addProvider('synthetic', async () => ({ success: true, content: stream }))
-        const next = vi.fn(async () => ({ success: true, content: 'late' }))
-        api.addProvider('next', next)
-        const answers: NativeHostAnswerPart[] = []
-        await serve(({ serve, answer }) => {
-            if (!serve) return observation.promise
-            if (!answer) return providerRequest(true, true)
-            answers.push(answer)
-            if (answer.chunk) return { state: 'more' }
-            host!.stop()
-            return providerRequest(true, true, 'next', '23')
-        }, { preparingProviders: prepareProviders(), bufferedProviders: true, requestPhase: new Promise<void>(() => {}) }).finished
-        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'preparing stream parts').toEqual([
-            [0, true, { kind: 'open' }], [1, true, { kind: 'delta', value: 'First' }],
-            [2, true, { kind: 'delta', value: ' second' }], [3, undefined, { kind: 'end' }],
-        ])
-        expect(next).not.toHaveBeenCalled()
     })
 
     it('waits for the delta acknowledgement while serving an editoutput preview on the held provider', async () => {
@@ -834,13 +483,13 @@ describe('native plugin host exchange', () => {
         await withScriptHandlers([text => text + '!'], async () => {
             await serve(({ serve, holding, answer }) => {
                 if (!serve) {
-                    if (!answer) return holding === providerId ? observation.promise : new Promise(() => {})
+                    if (!answer) return holding === provider.id ? observation.promise : new Promise(() => {})
                     previewAnswer = { holding, id: answer.id, result: JSON.parse(answer.text) }
                     remaining = [...chunks]
                     receipt.resolve({ state: 'more' })
                     return { state: 'idle' }
                 }
-                if (!answer) return providerRequest()
+                if (!answer) return provider
                 answers.push(answer)
                 if (answer.index === 1) {
                     observation.resolve(preview)
@@ -850,72 +499,11 @@ describe('native plugin host exchange', () => {
             }).finished
         }, 'editoutput')
         expect(remaining).toEqual([' second'])
-        expect(previewAnswer).toEqual({ holding: providerId, id: preview.id, result: { ok: true, value: 'First!' } })
+        expect(previewAnswer).toEqual({ holding: provider.id, id: preview.id, result: { ok: true, value: 'First!' } })
         expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value])).toEqual([
             [0, true, { kind: 'open' }], [1, true, { kind: 'delta', value: 'First' }],
             [2, true, { kind: 'delta', value: ' second' }], [3, undefined, { kind: 'end' }],
         ])
-    })
-
-    it('serves Lua questions, a missing persona icon and editoutput after the provider end acknowledgement goes idle', async () => {
-        const stream = new ReadableStream<string>({ start(controller) { controller.enqueue('First'); controller.close() } })
-        api.addProvider('synthetic', async () => ({ success: true, content: stream }))
-        const calls: NativeHostExchange[] = [
-            { state: 'call', id: '23', call: { kind: 'dialog', type: 'input', msg: 'Name?', deferred: true } },
-            { state: 'call', id: '24', call: { kind: 'dialog', type: 'confirm', msg: 'Save?', deferred: true } },
-            { state: 'call', id: '25', call: { kind: 'luaAvatar', avatar: 'persona', characterId: 'synthetic' } },
-            preview,
-        ]
-        const done = deferred<NativeHostExchange>()
-        const answers: NativeHostAnswerPart[] = []
-        let next = deferred<NativeHostExchange>()
-        let started = false
-        let ended = false
-        await withScriptHandlers([text => text + '!'], async () => {
-            const active = serve(({ serve, holding, answer }) => {
-                if (serve) {
-                    if (!started) { started = true; return providerRequest() }
-                    if (answer) return answer.chunk ? { state: 'more' } : { state: 'idle' }
-                    // The foreground has returned from the final delivery. Expire the old observation.
-                    ended = true
-                    observation.resolve({ state: 'idle' })
-                    return done.promise
-                }
-                if (answer) {
-                    answers.push(answer)
-                    if (!answer.opened) {
-                        if (answer.id === preview.id) done.resolve(closed)
-                        next.resolve({ state: 'idle' })
-                        next = deferred<NativeHostExchange>()
-                    }
-                    return { state: 'idle' }
-                }
-                if (!ended) return observation.promise
-                if (holding === providerId) return calls.shift() ?? done.promise
-                // The observer can poll the same ID before answerPreview clears it.
-                if (answers.some(part => part.id === holding && part.last && !part.opened)) return { state: 'idle' }
-                return next.promise
-            }, {
-                avatarTarget: { characterId: 'synthetic', assertCurrent() {} },
-                beforeNextChoice: async () => () => true,
-            })
-            try {
-                await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Name?' }))
-                alertStore.set({ type: 'none', msg: 'Ada' })
-                await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'ask', msg: 'Save?' }))
-                alertStore.set({ type: 'none', msg: 'yes' })
-                await vi.waitFor(() => expect(answers.map(part => [part.id, part.opened ? 'opened' : JSON.parse(part.text)])).toEqual([
-                    ['23', 'opened'], ['23', { ok: true, value: 'Ada' }],
-                    ['24', 'opened'], ['24', { ok: true, value: true }],
-                    ['25', { ok: true, value: '' }],
-                    [preview.id, { ok: true, value: 'First!' }],
-                ]))
-                await active.finished
-            } finally {
-                active.stop()
-                if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
-            }
-        }, 'editoutput')
     })
 
     it('cancels a blocked provider read while a preview handler is still pending', async () => {
@@ -930,10 +518,10 @@ describe('native plugin host exchange', () => {
         try {
             await withScriptHandlers([() => { previewStarted.resolve(); return blocked.promise }], async () => {
                 await serve(async ({ serve, holding, answer }) => {
-                    if (serve) return answer ? { state: 'more' } : providerRequest()
+                    if (serve) return answer ? { state: 'more' } : provider
                     if (holding !== preview.id) return observation.promise
                     await previewStarted.promise
-                    return { state: 'cancelled', id: providerId }
+                    return { state: 'cancelled', id: provider.id }
                 }).finished
             }, 'editoutput')
             expect(cancelled).toBe(true)

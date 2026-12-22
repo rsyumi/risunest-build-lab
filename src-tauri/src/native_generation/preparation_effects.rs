@@ -1,9 +1,7 @@
 use super::inputs::{PreparationError, PreparationSnapshot};
-use crate::persistent_store::generation::GenerationScriptVariables;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, MessageEdit};
 use risunest_ir::{Budget, Text, Value as Ir};
-use risunest_prompt::response::ResponseEffect;
 use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,7 +37,7 @@ pub(crate) struct PreparedMemory {
 }
 
 /// A stored field outside the conversation's own that a trigger or Lua write of the send changes.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RecordUnit {
     /// A field of the send's character, one of [`CHARACTER_RECORD_FIELDS`].
     Character(&'static str),
@@ -65,7 +63,7 @@ impl RecordUnit {
     }
 }
 
-/// A record write as TS's next save stores it (`None` removes the field) and the value the stage read (`None` when
+/// A record write as TS's next save stores it (`None` removes the field) and the value preparation read (`None` when
 /// absent).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PreparedRecord {
@@ -75,7 +73,7 @@ pub(crate) struct PreparedRecord {
 }
 
 /// The ID of the persona the root selects, which a `v2SetPersonaDesc` write changes.
-pub(crate) fn selected_persona_id<'a>(root: &'a Value, conversation: &Value) -> Option<&'a str> {
+pub(super) fn selected_persona_id<'a>(root: &'a Value, conversation: &Value) -> Option<&'a str> {
     super::inputs::selected_persona(root, conversation).0.and_then(|persona| persona["id"].as_str())
 }
 
@@ -96,10 +94,6 @@ pub(crate) struct PreparedVariablePlan {
     pub hypa_v3_data: Option<PreparedMemory>,
     /// The message edits, which TS stores with the variables (`ScriptConversationAccess.commit`).
     pub messages: Option<PreparedMessages>,
-    /// Image keys returned to scripts during preparation, checked only against edited messages.
-    pub prepared_inlays: Vec<String>,
-    /// Absolute indices of acknowledged plugin edits in this response's replacement range.
-    pub patched_rows: Vec<usize>,
     /// Canonical GUI selection, independent of the effective send preset override.
     pub selected_preset_id: Option<String>,
     /// The record writes in the order each unit was first written; a later write of a unit keeps the last value and the
@@ -108,10 +102,6 @@ pub(crate) struct PreparedVariablePlan {
 }
 
 impl PreparedVariablePlan {
-    pub(super) fn character_name_write(&self) -> Option<&str> {
-        self.records.iter().find(|record| record.unit == RecordUnit::Character("name"))?.value.as_ref()?.as_str()
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.assignments.is_empty() && self.note.is_none() && self.last_memory.is_none()
             && self.supa_memory_data.is_none() && self.hypa_v2_data.is_none() && self.hypa_v3_data.is_none()
@@ -164,7 +154,7 @@ fn replaced(messages: &Ir) -> Option<Vec<Value>> {
 
 fn role_name(role: &MessageRole) -> &'static str { match role { MessageRole::User => "user", MessageRole::Char => "char" } }
 
-// One preparation edit of the stored rows under the index rules of `risunest_records::edits::edit_messages`, which the
+// One trigger or Lua edit of the stored rows under the index rules of `risunest_records::edits::edit_messages`, which the
 // prompt reads the same edits through. Message data is text; other values decline for now.
 fn edit_rows(rows: &mut Vec<Value>, offset: usize, edit: &MessageEdit) -> Result<(), PreparationError> {
     let declined = || PreparationError::Invalid("effect.message".into());
@@ -174,12 +164,6 @@ fn edit_rows(rows: &mut Vec<Value>, offset: usize, edit: &MessageEdit) -> Result
             if let Some(row) = window_at_index(*index, offset, rows.len()).and_then(|at| rows[at].as_object_mut()) {
                 row.insert("data".into(), text(data)?);
             }
-        }
-        MessageEdit::SetId { index, chat_id } => {
-            let at = window_at_index(*index, offset, rows.len()).ok_or_else(declined)?;
-            if !super::operation::history_id_vacant(&rows[at], true) { return Err(declined()); }
-            let row = rows[at].as_object_mut().ok_or_else(declined)?;
-            row.insert("chatId".into(), Value::String(string(chat_id).ok_or_else(declined)?));
         }
         MessageEdit::Cut { start, end } => {
             let range = window_slice(*start, *end, offset, rows.len());
@@ -225,9 +209,7 @@ pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[E
     converted(snapshot, effects)
 }
 
-fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
-    -> (PreparedVariablePlan, Result<(), PreparationError>)
-{
+fn converted(snapshot: &PreparationSnapshot, effects: &[Effect]) -> (PreparedVariablePlan, Result<(), PreparationError>) {
     let mut plan = PreparedVariablePlan::default();
     let mut edited: Option<Vec<Value>> = None;
     let scriptstate = snapshot.history.conversation.get("scriptstate");
@@ -235,6 +217,12 @@ fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item
     let persona = selected_persona_id(&snapshot.root, &snapshot.history.conversation);
     let record = |plan: &mut PreparedVariablePlan, unit: Option<RecordUnit>, value: Option<Value>| -> Result<(), PreparationError> {
         let reserved = |unit: &RecordUnit| snapshot.record_units.as_ref().map_or(true, |units| units.contains(unit));
+        // A persona selected after the reservation named another one keeps its prompt, as a unit another writer changed
+        // keeps its value.
+        if let Some(unit @ RecordUnit::Persona(_)) = &unit {
+            let persona = |unit: &RecordUnit| matches!(unit, RecordUnit::Persona(_));
+            if !reserved(unit) && snapshot.record_units.as_ref().is_some_and(|units| units.iter().any(persona)) { return Ok(()); }
+        }
         // A write of a unit the reservation's guard does not hold declines.
         let unit = unit.filter(reserved).ok_or_else(|| PreparationError::Invalid("effect.record".into()))?;
         plan.selected_preset_id = snapshot.selected_preset_id.clone();
@@ -264,16 +252,7 @@ fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item
                         .ok_or_else(|| PreparationError::Invalid("effect".into()))?;
                     record(plan, RecordUnit::of(field, None), Some(Value::String(saved_text(value))))?;
                 }
-                Effect::PersonaPrompt { value } => {
-                    // A removed or reselected persona keeps its prompt, as a unit another writer changed keeps its value.
-                    let unit = RecordUnit::of("personaPrompt", persona);
-                    if let Some(units) = &snapshot.record_units {
-                        if units.iter().any(|reserved| matches!(reserved, RecordUnit::Persona(_)) && Some(reserved) != unit.as_ref()) {
-                            continue;
-                        }
-                    }
-                    record(plan, unit, stored(value))?;
-                }
+                Effect::PersonaPrompt { value } => record(plan, RecordUnit::of("personaPrompt", persona), stored(value))?,
                 Effect::ChatField { field, value } if field.equals_ascii(b"localLore") =>
                     record(plan, Some(RecordUnit::LocalLore), stored(value))?,
                 Effect::ChatVariable { name, value } => {
@@ -338,136 +317,37 @@ fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item
     (plan, result)
 }
 
-/// Only the data acknowledged by storage. The response stage keeps its original history and all its effects.
-#[derive(Default)]
-pub(super) struct SavedResponse {
-    records: BTreeMap<RecordUnit, Option<Value>>,
-    rows: BTreeMap<usize, String>,
-    variables: BTreeMap<String, Option<Value>>,
-    patched_rows: BTreeSet<usize>,
-}
-
-#[derive(PartialEq)]
-enum ResponseWrite { Listener, RefreshChoice, Final(Option<usize>) }
-
-impl SavedResponse {
-    pub(super) fn apply_committed_changes(&mut self, changes: GenerationScriptVariables) {
-        self.variables.extend(changes.changes);
-        self.patched_rows.extend(changes.patched_rows);
-    }
-
-    pub(super) fn listener<'a>(&self, snapshot: &PreparationSnapshot, effects: &'a [ResponseEffect], first_saved: bool)
-        -> Result<(PreparedVariablePlan, Option<&'a Text>), PreparationError>
-    {
-        self.buffered_response_variables(snapshot, effects, if first_saved { ResponseWrite::RefreshChoice } else { ResponseWrite::Listener })
-    }
-
-    pub(super) fn acknowledge(&mut self, plan: PreparedVariablePlan, snapshot: &PreparationSnapshot) {
-        self.records.extend(plan.records.into_iter().map(|record| (record.unit, record.value)));
-        for (name, value) in plan.assignments {
-            self.variables.insert(format!("${name}"), (!plan.removed.contains(&name)).then_some(value));
-        }
-        if let Some(messages) = plan.messages {
-            let start = messages.start - snapshot.history.offset();
-            for (index, mut row) in (start..).zip(messages.rows) {
-                let Some(Value::String(data)) = row.get_mut("data").map(Value::take) else { continue };
-                if snapshot.history.messages[index]["data"].as_str() == Some(data.as_str()) {
-                    self.rows.remove(&index);
-                } else {
-                    self.rows.insert(index, data);
-                }
-            }
-        }
-    }
-
-    pub(super) fn finish(&self, snapshot: &PreparationSnapshot, effects: &[ResponseEffect], committed_index: Option<usize>)
-        -> Result<PreparedVariablePlan, PreparationError>
-    {
-        self.buffered_response_variables(snapshot, effects, ResponseWrite::Final(committed_index)).map(|(plan, _)| plan)
-    }
-
-    fn buffered_response_variables<'a>(&self, snapshot: &PreparationSnapshot, effects: &'a [ResponseEffect], write: ResponseWrite)
-        -> Result<(PreparedVariablePlan, Option<&'a Text>), PreparationError>
-    {
-        let mut writes = Vec::new();
-        let mut edited = BTreeMap::new();
-        let mut primary = None;
-        let stored = &snapshot.history.messages;
-        let output = match write {
-            ResponseWrite::Listener => None,
-            ResponseWrite::RefreshChoice => snapshot.history.total().checked_sub(usize::from(snapshot.mode.is_continue())),
-            ResponseWrite::Final(index) => index,
-        };
-        let invalid = || PreparationError::Invalid("effect.message".into());
-        for effect in effects {
-            match effect {
-                ResponseEffect::Conversation(effect @ (Effect::ChatVariable { .. } | Effect::CharacterValue { .. }
-                    | Effect::CharacterField { .. } | Effect::PersonaPrompt { .. })) => writes.push(effect),
-                ResponseEffect::Conversation(effect @ Effect::ChatField { field, .. }) if field.equals_ascii(b"localLore") => writes.push(effect),
-                ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index, data: Ir::Text(data) })) => {
-                    // With no generated choice the old Continue tail is still an editable history row.
-                    if output.is_some_and(|output| *index == output as f64) {
-                        if write == ResponseWrite::RefreshChoice { primary = Some(data); }
-                        continue;
-                    }
-                    let index = window_at_index(*index, snapshot.history.offset(), stored.len()).ok_or_else(invalid)?;
-                    if !stored[index].is_object() { return Err(invalid()); }
-                    edited.insert(index, saved_text(data));
-                }
-                ResponseEffect::AppendMessage(_) | ResponseEffect::SetMessage { .. } | ResponseEffect::Emotion(_) => {}
-                ResponseEffect::Conversation(_) => return Err(PreparationError::Invalid("effect".into())),
-            }
-        }
-
-        let (mut plan, result) = converted(snapshot, writes);
-        result?;
-        plan.records.retain_mut(|record| {
-            if let Some(saved) = self.records.get(&record.unit) {
-                if &record.value == saved { return false; }
-                record.original = saved.clone();
-            }
-            true
-        });
-        if !self.variables.is_empty() {
-            plan.malformed_scriptstate = None;
-            for (key, original) in &mut plan.original {
-                if let Some(saved) = self.variables.get(key) { *original = saved.clone(); }
-            }
-        }
-        if !matches!(write, ResponseWrite::Final(_)) && plan.malformed_scriptstate.is_none() {
-            let mut seen = BTreeSet::new();
-            if plan.assignments.iter().rev().all(|(name, value)| !seen.insert(name)
-                || plan.original[&format!("${name}")].as_ref() == (!plan.removed.contains(name)).then_some(value)) {
-                plan.assignments.clear();
-                plan.original.clear();
-                plan.removed.clear();
-            }
-        }
-
-        edited.retain(|index, data| {
-            let current = self.rows.get(index).map(String::as_str).or_else(|| stored[*index]["data"].as_str());
-            current != Some(data.as_str())
-        });
-        if let (Some(&start), Some(&last)) = (edited.keys().next(), edited.keys().next_back()) {
-            // Only the final write needs a suffix reaching the reply.
-            let end = if matches!(write, ResponseWrite::Final(_)) { stored.len() } else { last + 1 };
-            let mut rows = stored[start..end].to_vec();
-            for (&index, data) in self.rows.range(start..end) {
-                rows[index - start]["data"] = Value::String(data.clone());
-            }
-            for (index, data) in edited { rows[index - start]["data"] = Value::String(data); }
-            let start = snapshot.history.offset() + start;
-            plan.patched_rows.extend(self.patched_rows.range(start..start + rows.len()).copied());
-            plan.messages = Some(PreparedMessages { base_count: snapshot.history.total(), start,
-                delete_count: rows.len(), rows });
-        }
-        Ok((plan, primary))
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effects: Vec<ResponseEffect>,
-    committed_index: Option<usize>) -> Result<PreparedVariablePlan, PreparationError>
+pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effects: Vec<risunest_prompt::response::ResponseEffect>)
+    -> Result<PreparedVariablePlan, PreparationError>
 {
-    SavedResponse::default().finish(snapshot, &effects, committed_index)
+    use risunest_prompt::response::ResponseEffect;
+    let mut variables = Vec::new();
+    let mut edited = None;
+    let stored = &snapshot.history.messages;
+    for effect in effects {
+        match effect {
+            ResponseEffect::Conversation(effect @ Effect::ChatVariable { .. }) => variables.push(effect),
+            ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index, data: Ir::Text(data) })) => {
+                // The reply is taken from the stage's final row. The earlier stored rows keep their existing fields.
+                let output = snapshot.history.total() as f64 - usize::from(snapshot.mode.is_continue()) as f64;
+                if index == output { continue; }
+                let index = window_at_index(index, snapshot.history.offset(), stored.len()).ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;
+                let rows = edited.get_or_insert_with(|| stored.clone());
+                let row = rows[index].as_object_mut().ok_or_else(|| PreparationError::Invalid("effect.message".into()))?;
+                row.insert("data".into(), Value::String(saved_text(&data)));
+            }
+            ResponseEffect::AppendMessage(_) | ResponseEffect::SetMessage { .. } | ResponseEffect::Emotion(_) => {}
+            ResponseEffect::Conversation(_) => return Err(PreparationError::Invalid("effect".into())),
+        }
+    }
+    let (mut plan, result) = converted(snapshot, &variables);
+    result?;
+    if let Some(rows) = edited {
+        let start = stored.iter().zip(&rows).take_while(|(previous, current)| previous == current).count();
+        if start < stored.len() {
+            plan.messages = Some(PreparedMessages { base_count: snapshot.history.total(), start: snapshot.history.offset() + start,
+                delete_count: stored.len() - start, rows: rows.into_iter().skip(start).collect() });
+        }
+    }
+    Ok(plan)
 }

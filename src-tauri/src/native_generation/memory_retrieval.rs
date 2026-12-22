@@ -1,12 +1,4 @@
-use super::{
-    host_port::HostPort,
-    memory,
-    memory_http::{Executor, Operation, arc_bytes},
-    ollama_decode::Cancellation,
-    ollama_transport::TransportLimits,
-    preparation_owner::{admit_tool, embedding_call, http_limits, EmbeddingCaller, OwnerError},
-    tools::ToolsError,
-};
+use super::memory_http::{Operation, arc_bytes};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use risunest_ir::{Budget, Charge, OwnedVec, Text, Value};
 use risunest_ir::stage::{EmbedRequest, HostReply, HostRequest, StageError, Step};
@@ -14,7 +6,6 @@ use risunest_memory::{hanurai::{Retrieval, RetrievalOutput, ScoredDocument}, hyp
     EmbeddingInput, EmbeddingPurpose, EmbeddingRequest, EmbeddingService, EmbeddingTarget, EmbeddingVector,
     HypaV1Retrieval, ImmediateCache}};
 use risunest_providers::embeddings::{self, CapturedConfig, Failure, Input, Output, Purpose, RemoteTarget, Service};
-use risunest_services::exchange::{EmbedInput, EmbedPurpose, Reply};
 use std::{mem::size_of, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
 
 pub(crate) struct CandidateCount {
@@ -113,25 +104,19 @@ impl<C: Fn(&Budget) -> Result<CapturedConfig, Failure>> Adapter<C> {
             Err(error) => Err(self.failure(error, budget)),
         }
     }
-    fn start(&mut self, target: EmbeddingTarget, purpose: Purpose, input: Input, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        budget.check()?;
-        if self.terminal || self.pending.is_some() { return Err(self.failure(Failure::Invalid("native-http-adapter-pending"), budget)); }
-        let config = (self.capture)(budget).map_err(|error| self.failure(error, budget))?;
-        let target = RemoteTarget::capture(target.model(), None, Some(target.custom_endpoint()), None, budget)
-            .map_err(|error| self.failure(error, budget))?;
-        let mut service = Service::new();
-        let result = service.run(embeddings::Request { target, config, purpose, input }, budget);
-        self.settle(service, purpose, result, budget)
-    }
 }
 impl<C: Fn(&Budget) -> Result<CapturedConfig, Failure>> EmbeddingService for Adapter<C> {
     fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+        budget.check()?;
+        if self.terminal || self.pending.is_some() { return Err(self.failure(Failure::Invalid("native-http-adapter-pending"), budget)); }
+        let config = (self.capture)(budget).map_err(|error| self.failure(error, budget))?;
+        let target = RemoteTarget::capture(request.target.model(), None, Some(request.target.custom_endpoint()), None, budget)
+            .map_err(|error| self.failure(error, budget))?;
         let purpose = match request.purpose { EmbeddingPurpose::Document => Purpose::Document, EmbeddingPurpose::Query => Purpose::Query };
         let input = match request.input { EmbeddingInput::Scalar(text) => Input::Scalar(text), EmbeddingInput::Batch(texts) => Input::Batch(texts) };
-        self.start(request.target, purpose, input, budget)
-    }
-    fn embed_document_groups(&mut self, target: EmbeddingTarget, groups: OwnedVec<OwnedVec<Text>>, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        self.start(target, Purpose::Document, Input::DocumentGroups(groups), budget)
+        let mut service = Service::new();
+        let result = service.run(embeddings::Request { target, config, purpose, input }, budget);
+        self.settle(service, purpose, result, budget)
     }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
         budget.check()?;
@@ -238,82 +223,8 @@ impl<F: Fn(&Budget) -> Result<CapturedConfig, Failure>> EmbeddingService for Pol
     fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
         match self { Self::Remote(remote) => remote.embed(request, budget), Self::Local(local) => local.embed(request, budget) }
     }
-    fn embed_document_groups(&mut self, target: EmbeddingTarget, groups: OwnedVec<OwnedVec<Text>>, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        match self {
-            Self::Remote(remote) => remote.embed_document_groups(target, groups, budget),
-            Self::Local(local) => local.embed_document_groups(target, groups, budget),
-        }
-    }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
         match self { Self::Remote(remote) => remote.resume(reply, budget), Self::Local(local) => local.resume(reply, budget) }
-    }
-}
-
-fn embedding_error(error: StageError) -> ToolsError {
-    match error {
-        StageError::Cancelled => ToolsError::Budget(risunest_ir::Error::Cancelled),
-        StageError::Limit(_) => ToolsError::Budget(risunest_ir::Error::Limit("graphmem-embedding")),
-        _ => ToolsError::Protocol("graphmem-embedding"),
-    }
-}
-
-fn http_error(error: Failure) -> ToolsError { embedding_error(terminal_failure(error)) }
-
-/// Graphmem calls getEmbeds directly, without the retrieval cache or a user Stop signal.
-pub(super) async fn graphmem_embed(db: &serde_json::Value, purpose: EmbedPurpose, input: EmbedInput, port: Option<&HostPort>,
-    transport: TransportLimits, budget: &Budget, hard_cancel: &Cancellation) -> Result<Reply, ToolsError> {
-    if hard_cancel.is_cancelled() { return Err(embedding_error(StageError::Cancelled)); }
-    if !memory::graphmem_supported(db, true) {
-        return Ok(Reply::EmbedFailed(Some(Text::from_str("Unsupported embedding model.", budget)?)));
-    }
-    let local = memory::remote_embedding(db).is_none();
-    let (target, capture, _) = memory::embedding_config(db, local, budget).map_err(embedding_error)?;
-    let purpose = match purpose {
-        EmbedPurpose::Document => EmbeddingPurpose::Document,
-        EmbedPurpose::Query => EmbeddingPurpose::Query,
-    };
-    let input = match input {
-        EmbedInput::One(text) => EmbeddingInput::Scalar(text),
-        EmbedInput::Batch(texts) => {
-            let mut batch = OwnedVec::new(budget)?;
-            for text in texts { batch.push(text)?; }
-            EmbeddingInput::Batch(batch)
-        }
-    };
-    let operation = admit_tool(budget).map_err(http_error)?;
-    let mut service = if local { PolicyEmbedding::Local(LocalService::default()) }
-        else { PolicyEmbedding::Remote(Adapter::new(capture, CandidateCount::new(&operation).map_err(http_error)?)) };
-    let result = match service.embed(EmbeddingRequest { target, purpose, input }, budget) {
-        Ok(Step::NeedsHost(HostRequest::Http(request))) => {
-            let mut executor = Executor::new(operation, http_limits(transport)).map_err(http_error)?;
-            let reply = executor.execute(request, Some(hard_cancel)).await.map_err(http_error)?;
-            executor.resume(reply, |answer| service.resume(answer, budget)).map_err(http_error)?
-        }
-        Ok(Step::NeedsHost(HostRequest::Embed(request))) => {
-            let reply = embedding_call(request, port, &operation, Some(hard_cancel), EmbeddingCaller::Tool).await.map_err(|error| match error {
-                OwnerError::Http(error) => http_error(error),
-                OwnerError::Stage(error) => embedding_error(error),
-                OwnerError::Join => ToolsError::Protocol("graphmem-embedding"),
-            })?;
-            service.resume(reply, budget)
-        }
-        other => other,
-    };
-    if hard_cancel.is_cancelled() { return Err(embedding_error(StageError::Cancelled)); }
-    match result {
-        // The graphmem search discards the decoded vectors. Avoid copying them into a second uncharged buffer.
-        Ok(Step::Done(_)) => Ok(Reply::Embedded(Vec::new())),
-        Ok(Step::NeedsHost(_)) => Err(ToolsError::Protocol("graphmem-embedding")),
-        Err(StageError::Host(message)) => {
-            let failure = match &mut service { PolicyEmbedding::Remote(remote) => remote.take_failure(), _ => None };
-            match failure {
-                Some(Failure::Remote { .. } | Failure::Transport { .. }) => Ok(Reply::EmbedFailed(None)),
-                Some(Failure::Decode { diagnostic }) if diagnostic.equals_ascii(b"embedding-response-json") => Ok(Reply::EmbedFailed(None)),
-                Some(Failure::Decode { .. }) => Ok(Reply::EmbedFailed(Some(Text::from_str("Invalid embedding response.", budget)?))),
-                _ => Ok(Reply::EmbedFailed(Some(Text::from_units(&message, budget)?))),
-            }
-        }
-        Err(error) => Err(embedding_error(error)),
     }
 }
 
@@ -334,13 +245,7 @@ impl<C: ImmediateCache, F: Fn(&Budget) -> Result<CapturedConfig, Failure>> Polic
         let inner = HypaV1Retrieval::new(target, cache, embedding, cache_batch)?;
         Ok(Self { inner, prepared: false, allowance: None, excess: None, host_charge: None, candidates })
     }
-
-    fn begin_prepare(&mut self, rows: usize, budget: &Budget) -> Result<(), StageError> {
-        budget.check()?;
-        if self.prepared { return Err(StageError::Invalid("hypa-v1-state".into())); }
-        self.prepared = true;
-        self.candidates.record(rows).map_err(terminal_failure)
-    }
+    pub(crate) fn for_summary_chunks(mut self) -> Self { self.inner = self.inner.for_summary_chunks(); self }
 
     fn accept(&mut self, result: Result<Step<RetrievalOutput>, StageError>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         budget.check()?;
@@ -366,21 +271,11 @@ impl<C: ImmediateCache, F: Fn(&Budget) -> Result<CapturedConfig, Failure>> Polic
 }
 impl<C: ImmediateCache, F: Fn(&Budget) -> Result<CapturedConfig, Failure>> Retrieval for PolicyRetrieval<C, F> {
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        self.begin_prepare(documents.len(), budget)?;
-        let result = self.inner.prepare(documents, budget);
-        self.accept(result, budget)
-    }
-    fn is_contextual_summary(&self) -> bool { self.inner.is_contextual_summary() }
-    fn document_order(&self) -> Option<&[usize]> { self.inner.document_order() }
-    fn queued_embeddings(&self) -> Option<usize> { self.inner.queued_embeddings() }
-    fn prepare_queries(&mut self, queries: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         budget.check()?;
-        let result = self.inner.prepare_queries(queries, budget);
-        self.accept(result, budget)
-    }
-    fn prepare_groups(&mut self, documents: Vec<Text>, group_lengths: &[usize], budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        self.begin_prepare(documents.len(), budget)?;
-        let result = self.inner.prepare_groups(documents, group_lengths, budget);
+        if self.prepared { return Err(StageError::Invalid("hypa-v1-state".into())); }
+        self.prepared = true;
+        self.candidates.record(documents.len()).map_err(terminal_failure)?;
+        let result = self.inner.prepare(documents, budget);
         self.accept(result, budget)
     }
     fn query(&mut self, query: Text, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {

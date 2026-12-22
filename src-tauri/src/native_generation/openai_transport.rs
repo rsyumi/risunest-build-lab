@@ -1,30 +1,27 @@
 use super::{
-    chat_template::ChatTemplate,
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, DiagnosticSecrets},
-    tool_driver::{self, FollowUpSend, ToolLoopSettings, ToolSession},
+    tool_driver::{self, FollowUpSend, ToolSession},
     tool_records::ToolRecords,
     tools::Pending,
 };
 use risunest_ir::{chat::{copy_value, MessageRole, PromptMessage}, json, provider::{FailureCategory, HttpRequestSpec, LlmFlag, LlmFormat, ProviderCall, ToolSpec}, Budget, Error, Text, Value};
-use risunest_providers::common::tool_loop::{Outcome as LoopOutcome, Reply, Step, ToolLoop};
+use risunest_providers::common::tool_loop::Outcome as LoopOutcome;
 use risunest_providers::openai_compatible::{
     owner::{read_buffered, BufferedReply},
     project::Projected,
     reformat::reformat,
-    request::{build_request, check_direct_reply_with_tools, check_ordinary_direct_reply, prepare_instruct_messages, BuiltRequest},
+    request::{build_request, check_direct_reply_with_tools, check_ordinary_direct_reply, BuiltRequest},
     response::{Buffered, ParseContext},
-    responses_response::{self, ResponsesContext, ResponsesOutcome, ResponsesRead},
+    responses_response::{self, ResponsesContext, ResponsesOutcome},
     responses_stream,
     stream::{stream_start, SessionOptions, StreamContext, StreamEnd, StreamSession, StreamStart},
     tool_loop::{ChatLoopOptions, ChatToolLoop},
     BuildError,
 };
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 mod openrouter;
-#[path = "responses_transport.rs"]
-mod responses_transport;
 
 #[cfg(test)]
 tokio::task_local! {
@@ -38,7 +35,6 @@ pub(super) struct OpenAiConfig {
     streaming: bool,
     local_idle: Option<Duration>,
     tool_records: ToolRecords,
-    pub(super) instruct_template: Option<ChatTemplate>,
     tool_loop: ToolLoopSettings,
     /// The tools `getTools()` listed for this send, which the request offers.
     offered: Vec<ToolSpec>,
@@ -52,6 +48,17 @@ pub(super) struct OpenAiConfig {
     continuing: bool,
 }
 
+/// What the Chat Completions tool loop reads from the database and the send's arguments.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ToolLoopSettings {
+    /// `arg.rememberToolUsage`, which the main send takes from `db.rememberToolUsage`.
+    pub(super) remember_tool_usage: bool,
+    /// `db.simplifiedToolUse`.
+    pub(super) simplified_tool_use: bool,
+    /// `db.requestRetrys`, which bounds the attempts of each follow-up request.
+    pub(super) request_retries: f64,
+}
+
 impl std::fmt::Debug for OpenAiConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("OpenAiConfig").field("retry_count", &self.retry_count).finish_non_exhaustive()
@@ -63,7 +70,7 @@ impl OpenAiConfig {
         let free_openrouter = projected.ai_model.equals_ascii(b"openrouter") && projected.settings.openrouter_request_model.equals_ascii(b"risu/free");
         Self { projected, free_openrouter, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(),
             tool_loop: ToolLoopSettings::default(), offered: Vec::new(), mode: "model", no_multi_gen: false, #[cfg(test)] direct_test_url: None,
-            continuing: false, caller_bias: Vec::new(), schema: None, extract_json: None, instruct_template: None }
+            continuing: false, caller_bias: Vec::new(), schema: None, extract_json: None }
     }
 
     pub(super) fn sends_schema(&self) -> bool {
@@ -86,12 +93,6 @@ impl OpenAiConfig {
         self
     }
 
-    pub(super) fn set_chat_bias(&mut self, bias: Vec<(Text, f64)>) {
-        if !self.is_responses() { self.caller_bias = bias; }
-    }
-
-    pub(super) fn take_chat_bias(&mut self) -> Vec<(Text, f64)> { std::mem::take(&mut self.caller_bias) }
-
     /// A Continue send, which TS sends without `multiGen`.
     pub(super) fn with_continue(mut self, continuing: bool) -> Self {
         self.continuing = continuing;
@@ -99,7 +100,7 @@ impl OpenAiConfig {
     }
 
     /// `arg.multiGen` of a Chat Completions request; the Responses API leaves it out.
-    pub(super) fn multi_gen(&self) -> bool { !self.is_responses() && self.projected.multi_gen(self.continuing, self.no_multi_gen) }
+    fn multi_gen(&self) -> bool { !self.is_responses() && self.projected.multi_gen(self.continuing, self.no_multi_gen) }
 
     /// The n selected by genTime, before additional parameters and body interceptors.
     pub(super) fn multi_gen_count(&self) -> Option<f64> {
@@ -124,10 +125,11 @@ impl OpenAiConfig {
         self
     }
 
+    /// Whether this send runs the tool rounds of its replies: the buffered Chat Completions request.
+    pub(super) fn serves_tool_loop(&self) -> bool { !self.streaming && !self.is_responses() }
+
     /// Offers the listed tools in the request.
     pub(super) fn offer(&mut self, tools: Vec<ToolSpec>) { self.offered = tools; }
-
-    pub(super) fn take_offered(&mut self) -> Vec<ToolSpec> { std::mem::take(&mut self.offered) }
 
     fn chat_loop_options(&self, http_error_prefix: &Text, budget: &Budget) -> Result<ChatLoopOptions, Error> {
         // `arg.tools.find(t => t.name === name)` matches only a text name.
@@ -151,7 +153,7 @@ impl OpenAiConfig {
 
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
 
-    pub(super) fn is_responses(&self) -> bool { self.projected.model.format == LlmFormat::OpenAIResponseAPI }
+    fn is_responses(&self) -> bool { self.projected.model.format == LlmFormat::OpenAIResponseAPI }
 
     fn is_openrouter(&self) -> bool { self.projected.ai_model.equals_ascii(b"openrouter") }
 
@@ -234,14 +236,17 @@ impl OpenAiConfig {
         label.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&label.units().collect::<Vec<_>>()))
     }
 
-    fn authorization(built_headers: &[(String, String)]) -> impl Iterator<Item = &str> {
-        built_headers.iter().filter(|(name, _)| http::auth_header(name)).flat_map(|(name, value)| {
-            let value = http::header_value(value);
-            // Preserve the Bearer prefix and apply the output threshold to the token alone.
-            let bearer = name.eq_ignore_ascii_case("authorization")
-                && value.split_once([' ', '\t']).is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"));
-            http::header_secrets(name, value).filter(move |part| !bearer || *part != value)
-        })
+    fn authorization<'a>(&'a self, built_headers: &'a [(String, String)]) -> impl Iterator<Item = &'a str> {
+        let key = self.projected.key.as_ref().and_then(Text::as_unicode);
+        let authorization = built_headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| {
+                let value = http::header_value(value);
+                match value.split_once([' ', '\t']) {
+                    Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => http::header_value(token),
+                    _ => value,
+                }
+            });
+        key.into_iter().chain(authorization)
     }
 
     fn secrets(&self, built_headers: &[(String, String)], budget: &Budget) -> Result<DiagnosticSecrets, Failure> {
@@ -251,45 +256,28 @@ impl OpenAiConfig {
         });
         let headers = headers.flat_map(|value| std::iter::once(value)
             .chain(Some(http::header_value(value)).filter(|trimmed| *trimmed != value)));
-        let key = self.projected.key.as_ref().and_then(Text::as_unicode);
-        DiagnosticSecrets::new(key.into_iter().chain(Self::authorization(built_headers)).chain(headers), budget)
+        DiagnosticSecrets::new(self.authorization(built_headers).chain(headers), budget)
     }
 }
 
-/// Validate an auxiliary target without a catalog lookup or rendering a synthetic conversation.
+/// Probe all normal build guards without requesting the catalog or returning a dispatchable request.
 pub(super) fn validate(messages: Vec<PromptMessage>, config: &mut OpenAiConfig, budget: &Budget) -> Result<(), BuildError> {
-    let projected = &config.projected;
-    let messages = reformat(messages, &projected.model.flags, &projected.settings, budget)?;
-    let prompt = config.instruct_template.as_ref().map(|_| Text::from_str("", budget)).transpose()?;
-    let original = if config.is_free_openrouter() {
-        Some(std::mem::replace(&mut config.projected.settings.openrouter_request_model, Text::from_str("probe", budget)?))
-    } else { None };
-    let result = build_formatted(messages, config, prompt, !config.offered.is_empty(), budget).map(drop);
-    if let Some(model) = original { config.projected.settings.openrouter_request_model = model; }
+    if !config.is_free_openrouter() { return build(messages, config, budget).map(drop); }
+    let original = std::mem::replace(&mut config.projected.settings.openrouter_request_model, Text::from_str("probe", budget)?);
+    let result = build(messages, config, budget).map(drop);
+    config.projected.settings.openrouter_request_model = original;
     result
 }
 
-fn format_messages(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget)
-    -> Result<(Vec<PromptMessage>, Option<Text>), Failure> {
+pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
-    let failure = |error| build_failure(error, config, budget);
-    let mut messages = reformat(messages, &projected.model.flags, &projected.settings, budget).map_err(failure)?;
-    let prompt = if let Some(template) = &config.instruct_template {
-        prepare_instruct_messages(&mut messages, &projected.model.flags, &projected.settings, budget).map_err(failure)?;
-        Some(template.render(&messages, &risunest_ir::clock::System, budget)?)
-    } else { None };
-    Ok((messages, prompt))
-}
-
-pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, Failure> {
-    let (messages, prompt) = format_messages(messages, config, budget)?;
-    build_formatted(messages, config, prompt, !config.offered.is_empty(), budget).map_err(|error| build_failure(error, config, budget))
-}
-
-fn build_formatted(messages: Vec<PromptMessage>, config: &OpenAiConfig, prompt: Option<Text>, tool_rounds: bool, budget: &Budget)
-    -> Result<BuiltRequest, BuildError> {
-    let projected = &config.projected;
-    let tools = tool_driver::copy_tools(&config.offered, budget)?;
+    let messages = reformat(messages, &projected.model.flags, &projected.settings, budget)?;
+    let mut tools = Vec::with_capacity(config.offered.len());
+    for tool in &config.offered {
+        tools.push(ToolSpec { name: copy_value(&tool.name, 0, budget)?, description: copy_value(&tool.description, 0, budget)?,
+            input_schema: copy_value(&tool.input_schema, 0, budget)? });
+    }
+    let tool_rounds = !tools.is_empty();
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools, schema: config.schema.as_ref().map(|schema| copy_value(schema, 0, budget)).transpose()?,
@@ -299,9 +287,7 @@ fn build_formatted(messages: Vec<PromptMessage>, config: &OpenAiConfig, prompt: 
     let built = if config.is_responses() {
         projected.build_responses_request(&call, &mut |marker| records.decode(marker, budget), budget)?
     } else {
-        let mut inputs = projected.inputs(&config.caller_bias, config.multi_gen());
-        inputs.instruct_prompt = prompt;
-        let built = build_request(&call, inputs, &mut |marker| records.chat(marker, budget), budget)?;
+        let built = build_request(&call, &projected.inputs(&config.caller_bias, config.multi_gen()), &mut |marker| records.chat(marker, budget), budget)?;
         if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {
             if tool_rounds { check_direct_reply_with_tools(&built)?; }
             else { check_ordinary_direct_reply(&built)?; }
@@ -339,61 +325,38 @@ fn build_failure(failure: BuildError, config: &OpenAiConfig, budget: &Budget) ->
 
 // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
 pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<Text, Failure> {
-    build(messages, config, budget)?.preview(budget).map_err(|error| build_failure(error, config, budget))
+    build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(|error| build_failure(error, config, budget))
 }
 
 /// A buffered reply: one text, or the texts of a `multiline` result in choice order.
 enum Received { Text(Text), Lines(Vec<Text>) }
 
-fn build_for_send(messages: Vec<PromptMessage>, config: &OpenAiConfig, tool_rounds: bool, budget: &Budget) -> Result<BuiltRequest, Failure> {
-    let (messages, prompt) = format_messages(messages, config, budget)?;
-    build_formatted(messages, config, prompt, tool_rounds, budget).map_err(|error| match error {
+async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
+    context: &TransportContext) -> Result<Received, Failure> {
+    let budget = &context.budget;
+    let built = build(messages, config, budget).map_err(|error| match error {
         // requestOpenAI returns this failure before globalFetch, without the localized HTTP error prefix.
         BuildError::Fail(message) if config.multi_gen() && !config.offered.is_empty() =>
             http::diagnostic("decode", Stage::Request, Some("multi-gen-tools"), None, Some(message.units().collect())),
         error => build_failure(error, config, budget),
-    })
-}
-
-// A follow-up serializes the updated input again, so only the parsed body needs to survive the first send.
-fn first_spec(request: &mut BuiltRequest) -> HttpRequestSpec {
-    let body = std::mem::take(&mut request.spec.body);
-    HttpRequestSpec { body, ..request.spec.clone() }
-}
-
-async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
-    context: &TransportContext) -> Result<Received, Failure> {
-    let budget = &context.budget;
-    // Even without offers, a provider may ask for tools. Only listed names can run.
-    let mut built = build_for_send(messages, config, tools.is_some(), budget)?;
-    // A charset retry retains the offered tools on the wire, but cannot execute them again.
-    let tools = tools.filter(|session| !session.tools_ran());
+    })?;
     http::global_fetch_url_refusal(&built)?;
     let fetch_error = built.fetch_error;
     let secrets = config.secrets(&built.spec.headers, budget)?;
-    let output_secrets = Arc::new(DiagnosticSecrets::new(OpenAiConfig::authorization(&built.spec.headers), budget)?);
-    let mut responses = None;
+    let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
+    // A selected client may list nothing. TS then skips each call but still sends the assistant message again.
+    let tools = tools.filter(|session| session.has_entries() && config.serves_tool_loop());
     let stage = Stage::BufferedJson;
     let at = |error| transport::at(stage, error);
     let empty = Text::from_str("", budget).map_err(at)?;
-    let (wire, kept) = match tools {
-        Some(session) if config.is_responses() => {
-            let wire = responses_transport::wire(first_spec(&mut built), config, context).await?;
-            responses = Some((session, built));
-            (wire, None)
-        }
-        Some(session) => {
-            let wire = first_spec(&mut built);
-            let mut machine = ChatToolLoop::buffered(built, config.chat_loop_options(&empty, budget).map_err(at)?);
-            machine.set_reply_filter(http::tool_reply_filter(&output_secrets));
-            (tool_wire(wire, &mut machine, config, context).await?, Some((session, machine)))
-        }
-        None => {
-            let mut wire = wire_request(built.spec, config);
-            let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
-            http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
-            (wire, None)
-        }
+    let (wire, kept) = if let Some(session) = tools {
+        let mut machine = ChatToolLoop::buffered(built, config.chat_loop_options(&empty, budget).map_err(at)?);
+        (tool_wire(&mut machine, config, context).await?, Some((session, machine)))
+    } else {
+        let mut wire = wire_request(built.spec, config);
+        let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
+        http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
+        (wire, None)
     };
     http::fetch_refusal(fetch_error)?;
     let opened = http::exchange(wire, limits, context, "native-generation-openai").await?;
@@ -404,26 +367,12 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
         Err(Error::Syntax { .. }) => return Err(secrets.invalid_json(status, &body, budget)?),
         Err(error) => return Err(transport::at(Stage::BufferedJson, error)),
     };
+    let body = kept.is_some().then_some(body);
     let unsupported = || http::diagnostic("decode", stage, Some("unsupported-reply"), Some(status), None);
     if config.is_responses() {
         let parse = ResponsesContext { extract_json: config.extract_json.as_ref(), http_error_prefix: &empty };
-        let reply = BufferedReply::Json { status, data: &data };
-        let decode_error = |error| match error {
-            BuildError::Budget(error) => at(error),
-            _ => unsupported(),
-        };
-        let outcome = if let Some((session, built)) = responses {
-            match responses_response::read_buffered_round(&reply, &parse, budget).map_err(decode_error)? {
-                ResponsesRead::Done(outcome) => outcome,
-                ResponsesRead::Round(round) => {
-                    drop(data);
-                    drop(body);
-                    return responses_transport::follow_up(built, config, session, limits, context, &secrets, &output_secrets, round).await;
-                }
-            }
-        } else {
-            responses_response::read_buffered(&reply, &parse, budget).map_err(decode_error)?
-        };
+        let outcome = responses_response::read_buffered(&BufferedReply::Json { status, data: &data }, &parse, budget)
+            .map_err(|error| match error { BuildError::Budget(error) => at(error), _ => unsupported() })?;
         return match outcome.result {
             ResponsesOutcome::Success(text) => output_secrets.output(text, budget).map(Received::Text),
             ResponsesOutcome::Fail(shown) => {
@@ -432,7 +381,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
             }
         };
     }
-    let body = kept.is_some().then_some(body);
     let parse = ParseContext { flags: &config.projected.model.flags, multi_gen: config.multi_gen(),
         extract_json: config.extract_json.as_ref(), http_error_prefix: &empty };
     let multiline = |texts: Vec<Text>| texts.into_iter().map(|text| output_secrets.output(text, budget)).collect::<Result<_, _>>()
@@ -473,8 +421,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
     }
 }
 
-async fn tool_wire(spec: HttpRequestSpec, machine: &mut ChatToolLoop, config: &OpenAiConfig, context: &TransportContext) -> Result<HttpRequestSpec, Failure> {
-    let mut wire = wire_request(spec, config);
+async fn tool_wire(machine: &mut ChatToolLoop, config: &OpenAiConfig, context: &TransportContext) -> Result<HttpRequestSpec, Failure> {
+    let mut wire = wire_request(machine.request().spec.clone(), config);
     if let Some(body) = http::intercept_tool_round(&mut wire, "openai_basic", context).await? {
         machine.retain_body(&body, &context.budget).map_err(|error| build_failure(error, config, &context.budget))?;
     }
@@ -491,7 +439,7 @@ struct ChatFollowUp<'c> {
 impl FollowUpSend<ChatToolLoop> for ChatFollowUp<'_> {
     fn send<'a>(&'a mut self, machine: &'a mut ChatToolLoop, context: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>> {
         Box::pin(async move {
-            let wire = tool_wire(machine.spec().clone(), machine, self.config, context).await?;
+            let wire = tool_wire(machine, self.config, context).await?;
             let opened = http::exchange(wire, self.limits, context, "native-generation-openai").await?;
             let status = opened.status;
             Ok((status, http::read_body_text(opened, self.limits, context).await?))
@@ -509,7 +457,7 @@ pub(super) async fn generate_with_tools(messages: Vec<PromptMessage>, config: &O
     limits: TransportLimits, context: &TransportContext, sink: &mut dyn OutputSink) -> Outcome {
     let mut result = execute(messages, config, tools, limits, context).await;
     if let Err(Failure::Provider { category, stage, detail, message: Some(_), prefix, .. }) = &mut result {
-        if !matches!(*detail, Some("multi-gen-tools" | "chat-template"))
+        if *detail != Some("multi-gen-tools")
             && (!config.is_responses() || *stage != Stage::BufferedJson || *category == "http" || *detail == Some("invalid-json")) {
             *prefix = Some(http::HTTP_ERROR_PREFIX);
         }
@@ -533,38 +481,12 @@ fn stream_failure(error: BuildError, stage: Stage, detail: &'static str, status:
     }
 }
 
-type StreamLoop = dyn ToolLoop + Send;
-
-enum OpenAiStream<'a> {
+enum OpenAiStream {
     Chat(StreamSession),
     Responses(responses_stream::StreamSession),
-    Tools(Box<StreamLoop>, &'a mut ToolSession),
 }
 
-enum RoundEnd<'a> {
-    Complete(Option<Text>),
-    FollowUp(ToolRound<'a>, Option<Text>),
-}
-
-struct ToolRound<'a> {
-    machine: &'a mut StreamLoop,
-    tools: &'a mut ToolSession,
-    step: Step,
-    status: u16,
-}
-
-// One read can yield several cumulative snapshots. Acknowledge each before asking for more data.
-fn tool_snapshots(machine: &mut StreamLoop, reply: Reply<'_>, budget: &Budget) -> Result<(Step, Option<Text>), BuildError> {
-    let mut step = machine.resume(reply, budget)?;
-    let mut latest = None;
-    while let Step::Show(text) = step {
-        latest = Some(text);
-        step = machine.resume(Reply::Ack, budget)?;
-    }
-    Ok((step, latest))
-}
-
-impl OpenAiStream<'_> {
+impl OpenAiStream {
     fn new(config: &OpenAiConfig, budget: &Budget) -> Result<Self, Failure> {
         let extract_json = config.extract_json.as_ref().map(|key| key.copy(budget)).transpose()
             .map_err(|error| transport::at(Stage::StreamJson, error))?;
@@ -575,24 +497,19 @@ impl OpenAiStream<'_> {
             .map_err(|error| transport::at(Stage::StreamJson, error))
     }
 
-    fn push(&mut self, bytes: &[u8], status: u16, budget: &Budget) -> Result<Option<Text>, Failure> {
-        let failed = |error| stream_failure(error, Stage::StreamJson, "stream-reply", status);
+    fn push(&mut self, bytes: &[u8], budget: &Budget) -> Result<Option<Text>, BuildError> {
         match self {
-            Self::Chat(session) => session.push(bytes, budget).map_err(failed),
-            Self::Responses(session) => session.feed_latest(bytes, budget).map_err(failed),
-            Self::Tools(machine, _) => match tool_snapshots(machine.as_mut(), Reply::Chunk(bytes), budget).map_err(failed)? {
-                (Step::Read, latest) => Ok(latest),
-                _ => Err(http::diagnostic("decode", Stage::StreamJson, Some("stream-reply"), Some(status), None)),
-            },
+            Self::Chat(session) => session.push(bytes, budget),
+            Self::Responses(session) => session.feed_latest(bytes, budget),
         }
     }
 
-    fn finish(&mut self, secrets: &DiagnosticSecrets, status: u16, budget: &Budget) -> Result<RoundEnd<'_>, Failure> {
+    fn finish(&mut self, secrets: &DiagnosticSecrets, status: u16, budget: &Budget) -> Result<Option<Text>, Failure> {
         let failed = |error| stream_failure(error, Stage::StreamJson, "stream-reply", status);
         let tools = || http::diagnostic("decode", Stage::StreamJson, Some("unsupported-reply"), Some(status), None);
         match self {
             Self::Chat(session) => match session.finish(budget).map_err(failed)? {
-                StreamEnd::Complete => Ok(RoundEnd::Complete(None)),
+                StreamEnd::Complete => Ok(None),
                 StreamEnd::Errored(message) => Err(http::diagnostic("decode", Stage::StreamJson, Some("stream-reply"),
                     Some(status), Some(secrets.shown(&message, budget)?))),
                 StreamEnd::ToolRound(_) => Err(tools()),
@@ -600,63 +517,8 @@ impl OpenAiStream<'_> {
             Self::Responses(session) => {
                 let end = session.finish_latest(budget).map_err(failed)?;
                 if end.decline.is_some() { return Err(tools()); }
-                if !end.final_event { return Ok(RoundEnd::Complete(None)); }
-                Ok(RoundEnd::Complete(end.snapshots.into_iter().last()))
+                Ok(end.snapshots.into_iter().last())
             }
-            Self::Tools(machine, session) => {
-                let machine = machine.as_mut();
-                let (step, latest) = tool_snapshots(machine, Reply::Ended, budget).map_err(failed)?;
-                match step {
-                    Step::Done(LoopOutcome::Closed) => Ok(RoundEnd::Complete(latest)),
-                    Step::Done(LoopOutcome::Errored(message)) => Err(http::diagnostic("decode", Stage::StreamJson, Some("stream-reply"),
-                        Some(status), Some(secrets.shown(&message, budget)?))),
-                    _ => Ok(RoundEnd::FollowUp(ToolRound { machine, tools: session, step, status }, latest)),
-                }
-            }
-        }
-    }
-}
-
-async fn stream_follow_up(round: ToolRound<'_>, config: &OpenAiConfig, limits: TransportLimits, context: &TransportContext,
-    secrets: &DiagnosticSecrets, output_secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>, latest: &mut Text)
-    -> Result<Option<(http::OpenResponse, Option<Text>)>, Failure> {
-    let ToolRound { machine, tools, mut step, mut status } = round;
-    let budget = &context.budget;
-    let mut effects = tool_driver::loop_budget(context)?;
-    let invalid = || Failure::Type { stage: Stage::StreamJson, operation: "tool-loop" };
-    loop {
-        if context.cancel.is_cancelled() { return Err(Failure::Cancelled); }
-        match tool_driver::advance(machine, step, tools, context, &mut effects, status).await? {
-            Step::Show(prefix) => {
-                // Responses publishes the tool marker before the follow-up is claimed, even if all attempts fail.
-                *latest = prefix;
-                delivery.stream_updated();
-                publish_streamed(latest, output_secrets, delivery, limits, budget, false).await?;
-                step = machine.resume(Reply::Ack, budget)
-                    .map_err(|error| stream_failure(error, Stage::StreamJson, "stream-reply", status))?;
-                continue;
-            }
-            Step::Send => (),
-            Step::Done(LoopOutcome::Closed) => return Ok(None),
-            _ => return Err(invalid()),
-        }
-        // fetchNative receives JSON.stringify(body). A replacement affects only this exchange.
-        let mut wire = wire_request(machine.spec().clone(), config);
-        let label = if config.is_responses() { "openai_response_api_tool" } else { "openai_tool" };
-        http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;
-        let opened = http::exchange_streamed(wire, limits, context, "native-generation-openai", config.local_idle).await?;
-        status = opened.status;
-        let content_type = opened.content_type(budget)?;
-        let reply = Reply::Opened { status, content_type: content_type.as_ref() };
-        // Chat publishes the prefix only after the follow-up stream was accepted.
-        let (next, prefix) = tool_snapshots(machine, reply, budget)
-            .map_err(|error| stream_failure(error, Stage::Headers, "stream-content-type", status))?;
-        match next {
-            Step::Read => return Ok(Some((opened, prefix))),
-            Step::Send | Step::Alert(_) => step = next,
-            Step::Done(LoopOutcome::Errored(message)) => return Err(http::diagnostic("decode", Stage::StreamJson,
-                Some("stream-reply"), Some(status), Some(secrets.shown(&message, budget)?))),
-            _ => return Err(invalid()),
         }
     }
 }
@@ -668,50 +530,24 @@ async fn publish_streamed(text: &Text, secrets: &DiagnosticSecrets, delivery: &m
     delivery.publish_snapshot(Value::Text(text), limits, false, terminal).await
 }
 
-async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
+async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let mut built = build_for_send(messages, config, tools.is_some(), budget)?;
+    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     let fetch_error = built.fetch_error;
     let secrets = config.secrets(&built.spec.headers, budget)?;
-    let output_secrets = Arc::new(DiagnosticSecrets::new(OpenAiConfig::authorization(&built.spec.headers), budget)?);
-    let (spec, mut machine) = if let Some(session) = tools {
-        let spec = first_spec(&mut built);
-        let mut machine: Box<StreamLoop> = if config.is_responses() {
-            Box::new(responses_transport::machine(built, config, true, budget, &output_secrets)?)
-        } else {
-            let at = |error| transport::at(Stage::StreamJson, error);
-            let empty = Text::from_str("", budget).map_err(at)?;
-            let options = config.chat_loop_options(&empty, budget).map_err(at)?;
-            let mut machine = ChatToolLoop::streaming(built, options, budget).map_err(at)?;
-            machine.set_reply_filter(http::tool_reply_filter(&output_secrets));
-            Box::new(machine)
-        };
-        if !matches!(machine.start().map_err(|error| build_failure(error, config, budget))?, Step::Send) {
-            return Err(Failure::Type { stage: Stage::Request, operation: "tool-loop-start" });
-        }
-        (spec, Some((machine, session)))
-    } else { (built.spec, None) };
-    let mut wire = wire_request(spec, config);
+    let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
+    let mut wire = wire_request(built.spec, config);
     let label = if config.is_responses() { "openai_response_api_streaming" } else { "openai_streaming" };
     http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;
     http::fetch_refusal(fetch_error)?;
     let opened = http::exchange_streamed(wire, limits, context, "native-generation-openai", config.local_idle).await?;
-    let mut status = opened.status;
+    let status = opened.status;
     let content_type = opened.content_type(budget)?;
-    let failed = |error| stream_failure(error, Stage::Headers, "stream-content-type", status);
-    let accepted = if let Some((machine, _)) = &mut machine {
-        match machine.resume(Reply::Opened { status, content_type: content_type.as_ref() }, budget).map_err(failed)? {
-            Step::Read => true,
-            Step::ReadBody => false,
-            _ => return Err(Failure::Type { stage: Stage::Headers, operation: "tool-loop-open" }),
-        }
-    } else {
-        !(config.is_responses() && content_type.is_none())
-            && stream_start(status, content_type.as_ref(), budget).map_err(failed)? != StreamStart::Reject
+    let decision = if config.is_responses() && content_type.is_none() { StreamStart::Reject } else {
+        stream_start(status, content_type.as_ref(), budget).map_err(|error| stream_failure(error, Stage::Headers, "stream-content-type", status))?
     };
-    if !accepted {
-        drop(machine);
+    if decision == StreamStart::Reject {
         let body = http::read_body_text(opened, limits, context).await?;
         let category = if status == 200 { "decode" } else { "http" };
         let message = secrets.shown(&body, budget)?;
@@ -720,14 +556,10 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
         return Err(http::diagnostic(category, Stage::Headers, Some("stream-rejected"), Some(status), Some(message)));
     }
 
-    delivery.stream_opened();
-    let mut session = match machine {
-        Some((machine, session)) => OpenAiStream::Tools(machine, session),
-        None => OpenAiStream::new(config, budget)?,
-    };
+    let mut body = opened.into_body(limits, context)?;
+    let mut session = OpenAiStream::new(config, budget)?;
     let mut latest = Text::from_str("", budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
     let mut pending = false;
-    let mut body = opened.into_body(limits, context)?;
     let result = loop {
         let part = {
             let pull = body.pull(&context.cancel);
@@ -743,49 +575,24 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
                 }
             } else { pull.await }
         };
-        match part {
-            Ok(Some(part)) => match session.push(part.bytes(), status, budget) {
-                Ok(Some(text)) => latest = text,
-                Ok(None) => continue,
-                Err(error) => break Err(error),
-            },
-            Ok(None) => {
-                drop(body);
-                match session.finish(&secrets, status, budget) {
-                    Ok(RoundEnd::Complete(terminal)) => break Ok(terminal),
-                    Ok(RoundEnd::FollowUp(round, terminal)) => {
-                        // Flush even an unterminated final event before a tool can block or Stop can freeze the text.
-                        if let Some(text) = terminal {
-                            latest = text;
-                            delivery.stream_updated();
-                            pending = true;
-                        }
-                        if pending {
-                            publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?;
-                            pending = false;
-                        }
-                        let Some((next, prefix)) = stream_follow_up(round, config, limits, context, &secrets,
-                            &output_secrets, delivery, &mut latest).await? else { break Ok(None) };
-                        status = next.status;
-                        body = next.into_body(limits, context)?;
-                        let Some(prefix) = prefix else { continue };
-                        latest = prefix;
-                    }
-                    Err(error) => break Err(error),
-                }
-            }
+        let part = match part {
+            Ok(Some(part)) => part,
+            Ok(None) => break Ok(()),
             Err(error) => break Err(http::read_failure(error.into(), status)),
+        };
+        match session.push(part.bytes(), budget) {
+            Ok(Some(text)) => {
+                latest = text;
+                if delivery.stream_ready_at().is_some() { pending = true; }
+                else { publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?; }
+            }
+            Ok(None) => (),
+            Err(error) => break Err(stream_failure(error, Stage::StreamJson, "stream-reply", status)),
         }
-        delivery.stream_updated();
-        pending = delivery.stream_ready_at().is_some();
-        if !pending { publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?; }
     };
+    drop(body);
+    let result = result.and_then(|()| session.finish(&secrets, status, budget));
     if let Ok(terminal) = result {
-        if terminal.is_some() { delivery.stream_updated(); }
-        // Responses emits an empty fallback on its first flush. Chat can close without emitting anything.
-        if !delivery.has_stream_update() && !config.is_responses() {
-            return delivery.publish_snapshot(Value::Undefined, limits, false, true).await;
-        }
         return publish_streamed(terminal.as_ref().unwrap_or(&latest), &output_secrets, delivery, limits, budget, true).await;
     }
     if pending && !context.cancel.is_cancelled() {
@@ -796,14 +603,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
 
 pub(super) async fn generate_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool) {
-    generate_streamed_with_tools(messages, config, None, limits, context, sink).await
-}
-
-pub(super) async fn generate_streamed_with_tools(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>,
-    limits: TransportLimits, context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool) {
     let mut delivery = Delivery::new(context, sink);
     let mut allow_retry = false;
-    let result = execute_streamed(messages, config, tools, limits, context, &mut delivery, &mut allow_retry).await;
+    let result = execute_streamed(messages, config, limits, context, &mut delivery, &mut allow_retry).await;
     (delivery.settle(result), allow_retry)
 }
 

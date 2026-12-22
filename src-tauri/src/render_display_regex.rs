@@ -132,16 +132,18 @@ struct DisplayText<R> {
     first_message: bool,
 }
 
-// The transient message is after every stored row, even if the projection read only a few of them.
-fn append_transient(messages: &mut Vec<Value>, prepared: &mut Option<DisplayPrepared>, message: Value) -> usize {
-    let index = if let Some(prepared) = prepared {
-        let index = prepared.total;
-        prepared.indices.push(index);
-        prepared.total += 1;
+impl<R> DisplayText<R> {
+    // The transient message is after every stored row, even if the projection read only a few of them.
+    fn append_transient(&mut self, message: Value) -> usize {
+        let index = if let Some(prepared) = &mut self.prepared {
+            let index = prepared.total;
+            prepared.indices.push(index);
+            prepared.total += 1;
+            index
+        } else { self.messages.len() };
+        self.messages.push(message);
         index
-    } else { messages.len() };
-    messages.push(message);
-    index
+    }
 }
 
 fn history(messages: &[Value], prepared: Option<&DisplayPrepared>, budget: &Budget)
@@ -300,10 +302,7 @@ impl<R: Rng + Send> DisplayScripts<R> {
                 (index as i64, slot)
             }
             DisplayScriptRow::Greeting => (-1, 0),
-            DisplayScriptRow::Transient(message) => {
-                let index = append_transient(&mut processor.messages, &mut processor.prepared, copy(message, budget)?);
-                (index as i64, self.stored)
-            }
+            DisplayScriptRow::Transient(message) => (processor.append_transient(copy(message, budget)?) as i64, self.stored),
         };
         let (role, first_message) = match row {
             DisplayScriptRow::Greeting => (Some(String::from("char")), true),
@@ -546,22 +545,6 @@ struct VariableReads {
 }
 
 impl VariableReads {
-    fn observe(cbs: &mut DisplayCbs<OsEntropy>) -> Arc<Mutex<Self>> {
-        let reads = Arc::new(Mutex::new(Self::default()));
-        let capture = reads.clone();
-        cbs.observe_variables(move |key| capture.lock().unwrap().note(key));
-        reads
-    }
-
-    fn take(reads: &Mutex<Self>) -> (Vec<WireText>, bool) {
-        let reads = std::mem::take(&mut *reads.lock().unwrap());
-        let keys = reads.keys.into_iter().map(|u| match String::from_utf16(&u) {
-            Ok(key) => WireText::Text(key),
-            Err(_) => WireText::Units { u },
-        }).collect();
-        (keys, reads.untracked)
-    }
-
     fn note(&mut self, key: Option<&[u16]>) {
         let Some(key) = key else { self.untracked = true; return };
         if self.keys.contains(key) { return; }
@@ -570,20 +553,6 @@ impl VariableReads {
         if self.units > 65536 { self.untracked = true; return; }
         self.keys.insert(key.to_vec());
     }
-}
-
-/// Parse the delivered message before translation, with the unmodified reply in the projected history.
-pub(crate) fn prepare_live_display(mut records: DisplayRecords, host: &DisplayHost, transient: Value, text: &Text, budget: &Budget)
-    -> Result<(Text, Vec<WireText>, bool), StageError> {
-    let mut cbs = DisplayCbs::new(&records, host, OsEntropy, budget)?;
-    let reads = VariableReads::observe(&mut cbs);
-    let role = role_text(Some(&transient), budget)?;
-    let index = append_transient(&mut records.messages, &mut records.prepared, transient);
-    let row = DisplayRow { index: Some(index), role: role.as_deref(), first_message: false };
-    let history = history(&records.messages, records.prepared.as_ref(), budget)?;
-    let text = cbs.message(text, &row, history, budget)?;
-    let (keys, untracked) = VariableReads::take(&reads);
-    Ok((text, keys, untracked))
 }
 
 fn attach_messages(input: &mut PromptInput, messages: Vec<Value>, budget: &Budget) -> Result<(), StageError> {
@@ -613,16 +582,18 @@ pub(crate) struct DisplayPass {
 impl DisplayPass {
     pub(crate) fn new(records: DisplayRecords, host: &DisplayHost, scripts: &DisplayScriptHost, previous_id: Option<Text>,
         live: bool, budget: &Budget) -> Result<Self, StageError> {
-        let reads;
+        let reads = Arc::new(Mutex::new(VariableReads::default()));
+        let capture = reads.clone();
+        let observe = move |key: Option<&[u16]>| capture.lock().unwrap().note(key);
         let kind = if live {
             let mut pass = LiveDisplayScripts::new(records, host, scripts, previous_id, OsEntropy, budget)?;
-            reads = VariableReads::observe(pass.cbs());
+            pass.cbs().observe_variables(observe);
             // A display trigger can also read variables directly, outside CBS.
             if !scripts.display_recovery && pass.live.display_trigger { reads.lock().unwrap().untracked = true; }
             PassKind::Live(Box::new(pass))
         } else {
             let mut pass = DisplayScripts::new(&records, host, scripts, OsEntropy, budget)?;
-            reads = VariableReads::observe(pass.cbs());
+            pass.cbs().observe_variables(observe);
             let trigger = if !scripts.display_recovery && pass.live.display_trigger {
                 Some(Box::new(DetachedTrigger { messages: records.messages, host: host.clone() }))
             } else { None };
@@ -698,14 +669,12 @@ impl DisplayPass {
     }
 
     pub(crate) fn take_reads(&mut self) -> (Vec<WireText>, bool) {
-        VariableReads::take(&self.reads)
-    }
-
-    pub(crate) fn transient_text(&mut self, budget: &Budget) -> Result<Option<Text>, StageError> {
-        let PassKind::Capture { scripts, .. } = &mut self.kind else { return Ok(None) };
-        let processor = scripts.runner.processor();
-        let Some(message) = processor.messages.get(scripts.stored) else { return Ok(None) };
-        Ok(message.get(b"data", budget)?.unwrap_or(&Value::Undefined).stored_text(budget)?)
+        let reads = std::mem::take(&mut *self.reads.lock().unwrap());
+        let keys = reads.keys.into_iter().map(|u| match String::from_utf16(&u) {
+            Ok(key) => WireText::Text(key),
+            Err(_) => WireText::Units { u },
+        }).collect();
+        (keys, reads.untracked)
     }
 
     pub(crate) fn replace_history(&mut self, messages: Vec<Value>, prepared: DisplayPrepared) {
@@ -716,9 +685,7 @@ impl DisplayPass {
                 scripts.stored = messages.len();
                 processor.messages = messages;
                 processor.prepared = Some(prepared);
-                if let Some(message) = transient {
-                    append_transient(&mut processor.messages, &mut processor.prepared, message);
-                }
+                if let Some(message) = transient { processor.append_transient(message); }
             }
         }
     }

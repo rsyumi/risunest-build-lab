@@ -170,7 +170,7 @@ fn a_window_gives_its_rows_without_an_id_one_in_the_same_commit() {
         let row = database["characters"][0]["chats"][0]["message"][1].as_object_mut().unwrap();
         row.remove("chatId");
     });
-    let mut request = request(&store, "{{charhistory}}|{{userhistory}}");
+    let mut request = request(&store, "next");
     request.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
     let reply = run(&mut store, &request).unwrap();
     assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
@@ -180,9 +180,6 @@ fn a_window_gives_its_rows_without_an_id_one_in_the_same_commit() {
         r#"{"role":"char","data":"message-001","time":1700000000001,"chatId":"id-1"}"#);
     assert_eq!(rows[3]["chatId"], json!("id-2"));
     assert_eq!(rows[0]["chatId"], json!("msg-000"));
-    let characters = json!([rows[1].to_string()]);
-    let users = json!([rows[0].to_string(), rows[2].to_string()]);
-    assert_eq!(rows[3]["data"], format!("{characters}|{users}"));
 }
 
 #[test]
@@ -363,32 +360,28 @@ fn input_trigger_and_user_row_read_the_captured_environment() {
         database["botPresets"][0]["aiModel"] = json!("uncaptured");
         database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
             {"type":"v2SetVar","operator":"=","var":"viewport","valueType":"value","indent":0,
-                "value":"{{screen_width}}x{{screen_height}} {{metadata::majorver}} {{trigger_id}}"}
+                "value":"{{screen_width}}x{{screen_height}} {{metadata::majorver}}"}
         ]))]);
     });
-    let sample = json!({"screenWidth":360,"screenHeight":640,"appVersion":"21.2.0","language":"ko","browserLanguage":"en-US","triggerId":"input-click"});
+    let sample = json!({"screenWidth":360,"screenHeight":640,"appVersion":"21.2.0","language":"ko","browserLanguage":"en-US"});
     for key in ["modelname", "unknown"] {
         let mut invalid = request(&store, &format!("{{{{metadata::{key}}}}}"));
         invalid.host.cbs = Some(serde_json::from_value(sample.clone()).unwrap());
         assert_eq!(run(&mut store, &invalid).unwrap(), failed("cbs.metadata"));
         assert_eq!(store.revision().unwrap(), invalid.expected_revision);
     }
-    let mut said = request(&store, "{{getvar::viewport}} {{metadata::locale}} {{metadata::browserlang}} {{screenheight}} {{triggerid}}");
+    let mut said = request(&store, "{{getvar::viewport}} {{metadata::locale}} {{metadata::browserlang}} {{screenheight}}");
     said.host.cbs = Some(serde_json::from_value(sample).unwrap());
     assert!(matches!(run(&mut store, &said).unwrap(), InputReply::Committed { .. }));
-    assert_eq!(rows(&store)[3]["data"], "360x640 21 null ko en-US 640 input-click");
+    assert_eq!(rows(&store)[3]["data"], "360x640 21 ko en-US 640");
 }
 
 #[test]
 fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
     let (_directory, mut store) = fixture_with(|database| {
-        database["globalChatVariables"] = json!({"rate":"8", "bonus":"4"});
-        database["characters"][0]["chats"][0]["useLocallySetGlobalVariables"] = json!(true);
-        database["characters"][0]["chats"][0]["GLGlobalVariables"] = json!({"rate":"2"});
         database["characters"][0]["triggerscript"] = json!([
             stored_trigger(json!([
                 {"type": "setvar", "operator": "=", "var": "a", "value": "1"},
-                {"type": "v2Calculate", "expression": "$a+@rate+@bonus", "expressionType": "value", "outputVar": "total", "indent": 0},
                 {"type": "v2SetCharacterDesc", "value": "Updated", "valueType": "value", "indent": 0},
                 {"type": "impersonate", "role": "char", "value": "{{description}}."},
                 {"type": "v2Wait", "value": "0", "valueType": "value", "indent": 0},
@@ -414,7 +407,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
     assert_eq!(rows, [(json!("char"), json!("message-001"), json!("msg-001")), (json!("user"), json!("message-002"), json!("msg-002")),
         (json!("char"), json!("Updated."), json!("id-1")), (json!("user"), json!("said [1] Updated"), json!("id-2"))]);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "Updated");
-    assert_eq!(conversation["scriptstate"], json!({"$a": "1", "$total": "7"}));
+    assert_eq!(conversation["scriptstate"], json!({"$a": "1"}));
     assert_eq!(conversation["note"], json!("Trigger note."));
 
     // A blank input runs no trigger.

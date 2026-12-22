@@ -83,21 +83,14 @@ fn oracle(which: &str, id: &str) -> Json {
 }
 
 #[derive(Default)]
-struct Sink(Vec<Arc<Snapshot>>, Option<usize>);
+struct Sink(Vec<Arc<Snapshot>>);
 
 #[async_trait]
 impl OutputSink for Sink {
-    fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.1.map(|_| tokio::time::Instant::now()) }
-    fn stream_ready(&self) -> Option<transport::StreamReady> {
-        let previews = self.1?;
-        if self.0.len() >= previews { return None; }
-        Some(Box::pin(std::future::ready(())))
-    }
     async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
     async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
-        let observed = self.1.is_some() && !snapshot.terminal;
         self.0.push(snapshot);
-        if observed { OfferResult::Observed } else { OfferResult::Accepted }
+        OfferResult::Accepted
     }
 }
 
@@ -266,100 +259,21 @@ async fn schema_chat_and_streamed_responses_extract_the_selected_field() {
 }
 
 #[tokio::test]
-async fn responses_extracts_the_selected_field_before_and_after_a_tool_round() {
-    use crate::native_generation::tools::Tools;
-
-    struct Claim;
-    impl tool_driver::FollowUps for Claim {
-        fn claim(&mut self) -> Pending<'_, Result<bool, Failure>> { Box::pin(async { Ok(true) }) }
-    }
-
-    for streaming in [false, true] {
-        let answer = |data: Json| if streaming {
-            stream_reply(vec![response_frame(json!({"type":"response.completed","response":data}))], End::Finish)
-        } else { reply("200 OK", data.to_string().into_bytes()) };
-        let server = serve(|_, _| vec![
-            answer(json!({"status":"completed","output_text":r#"{"answer":"First"}"#,"output":[
-                {"type":"function_call","name":"unknown","call_id":"call_1","arguments":"{}"}]})),
-            answer(json!({"status":"completed","output_text":r#"{"answer":"Second"}"#})),
-        ]).await;
-        let limits = OwnerLimits::production();
-        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
-        let budget = &context.budget;
-        let mut cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":"gpt-5-mini-response-api",
-            "openAIKey":DIRECT_KEY,"jsonSchemaEnabled":true}), budget).with_streaming(streaming, None);
-        cfg.set_direct_test_url(format!("{}{RESPONSES_PATH}", server.origin));
-        let schema = json!({"type":"object","properties":{"answer":{"type":"string"}}});
-        cfg.set_schema(Some(json::parse_json(&schema.to_string(), budget).unwrap()), Some(Text::from_str("answer", budget).unwrap()));
-        let mut session = ToolSession::new(Tools::empty_for_tests(), Box::new(Claim), Arc::default());
-        let mut sink = Sink::default();
-        let outcome = if streaming {
-            generate_streamed_with_tools(messages(budget), &cfg, Some(&mut session), limits.transport, &context, &mut sink).await.0
-        } else { generate_with_tools(messages(budget), &cfg, Some(&mut session), limits.transport, &context, &mut sink).await };
-        assert!(matches!(outcome.settlement, Settlement::Normal), "{streaming}: {outcome:?}");
-        assert_eq!(text_value(&sink.0.last().unwrap().value), Some("First\n\nSecond"), "streaming={streaming}");
-        let requests = server.requests();
-        assert_eq!(requests.len(), 2);
-        let follow_up: Json = serde_json::from_slice(&requests[1].body).unwrap();
-        assert_eq!(follow_up["text"]["format"]["schema"], schema);
-        let output = follow_up["input"].as_array().unwrap().last().unwrap();
-        assert_eq!(output["type"], "function_call_output");
-        assert_eq!(output["call_id"], "call_1");
-    }
-}
-
-#[tokio::test]
-async fn responses_silent_stream_publishes_an_empty_reply() {
-    let server = serve(|_, _| vec![stream_reply(Vec::new(), End::Finish)]).await;
-    let limits = OwnerLimits::production();
-    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
-    let mut cfg = responses_config("gpt-5-mini-response-api", true, &context.budget);
-    cfg.set_direct_test_url(format!("{}{RESPONSES_PATH}", server.origin));
-    let mut sink = Sink::default();
-    let (outcome, _) = generate_streamed(messages(&context.budget), &cfg, limits.transport, &context, &mut sink).await;
-    assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
-    let [terminal] = sink.0.as_slice() else { panic!("expected one terminal reply") };
-    assert!(terminal.terminal && !terminal.terminal_repeat);
-    assert_eq!(text_value(&terminal.value), Some(""));
-}
-
-#[tokio::test]
-async fn an_empty_delta_pending_at_eof_is_a_new_output_update() {
-    let delta = |text: &str| response_frame(json!({"type":"response.output_text.delta","delta":text}));
-    let server = serve(|_, _| vec![stream_reply(vec![delta("Visible"), delta("")], End::Finish)]).await;
-    let limits = OwnerLimits::production();
-    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
-    let mut cfg = responses_config("gpt-5-mini-response-api", true, &context.budget);
-    cfg.set_direct_test_url(format!("{}{RESPONSES_PATH}", server.origin));
-    let mut sink = Sink(Vec::new(), Some(1));
-    let (outcome, _) = generate_streamed(messages(&context.budget), &cfg, limits.transport, &context, &mut sink).await;
-    assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
-    let [preview, terminal] = sink.0.as_slice() else { panic!("expected a preview and terminal reply") };
-    assert_eq!(text_value(&preview.value), Some("Visible"));
-    assert_eq!(text_value(&terminal.value), text_value(&preview.value));
-    assert!(terminal.terminal && !terminal.terminal_repeat);
-}
-
-#[tokio::test]
 async fn stock_responses_uses_official_endpoint_and_preserves_thinking_and_text() {
-    for (model, wire_model, effort, completion_suffix) in [
-        ("gpt41-mini-response-api", "gpt-4.1-mini", None, None),
-        ("gpt-5.5-response-api", "gpt-5.5", Some("xhigh"), None),
-        ("gpt-5-mini-response-api", "gpt-5-mini", Some("high"), Some("\r\n\r\n")),
-        ("gpt-5-mini-response-api", "gpt-5-mini", Some("high"), Some("")),
+    for (model, wire_model, effort, streaming) in [
+        ("gpt41-mini-response-api", "gpt-4.1-mini", None, false),
+        ("gpt-5.5-response-api", "gpt-5.5", Some("xhigh"), false),
+        ("gpt-5-mini-response-api", "gpt-5-mini", Some("high"), true),
     ] {
-        let streaming = completion_suffix.is_some();
         let content = format!("Synthetic development {DIRECT_KEY} 끝");
         let completed = json!({"status":"completed","output_text":content,"output":[{"type":"reasoning",
             "summary":[{"type":"summary_text","text":"합성🐿️"}]}]});
-        let server = serve(|_, _| if let Some(suffix) = completion_suffix {
+        let server = serve(|_, _| if streaming {
             let reason = response_frame(json!({"type":"response.reasoning_summary_text.delta","delta":"합성🐿️"}));
-            let delta = if suffix.is_empty() { content.as_str() } else { "Synthetic development" };
-            let event = json!({"type":"response.completed","response":completed});
             let split = reason.windows(4).position(|bytes| bytes == "🐿".as_bytes()).unwrap() + 1;
             vec![stream_reply(vec![reason[..split].to_vec(), reason[split..].to_vec(),
-                response_frame(json!({"type":"response.output_text.delta","delta":delta})),
-                format!("data: {event}{suffix}").into_bytes()], End::Finish)]
+                response_frame(json!({"type":"response.output_text.delta","delta":"Synthetic development"})),
+                response_frame(json!({"type":"response.completed","response":completed}))], End::Finish)]
         } else { vec![reply("200 OK", completed.to_string().into_bytes())] }).await;
         let limits = OwnerLimits::production();
         let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
@@ -379,11 +293,6 @@ async fn stock_responses_uses_official_endpoint_and_preserves_thinking_and_text(
         let terminal = sink.0.last().unwrap();
         assert!(terminal.terminal && terminal.buffered != streaming);
         assert_eq!(text_value(&terminal.value), Some("<Thoughts>\n\n합성🐿️\n\n</Thoughts>\nSynthetic development [redacted] 끝"));
-        if let Some(suffix) = completion_suffix {
-            let preview = sink.0.iter().rev().find(|snapshot| !snapshot.terminal).unwrap();
-            assert_eq!(text_value(&preview.value), text_value(&terminal.value));
-            assert_eq!(terminal.terminal_repeat, !suffix.is_empty(), "completion suffix {suffix:?}");
-        }
 
         let requests = server.requests();
         assert_eq!(requests.len(), 1);
@@ -540,9 +449,7 @@ fn direct_chat_preparation_declines_advanced_additional_parameters_only_for_dire
                 "applyAdditionalParamsToAll":true,"additionalParams":[[parameter,value]]}), budget);
             let result = build(messages(budget), &cfg, budget);
             if model == "reverse_proxy" { assert!(result.is_ok()); }
-            else { assert!(matches!(result, Err(Failure::Provider {
-                category: "unsupported", stage: Stage::Request, detail: Some(detail), ..
-            }) if detail == reason), "{result:?}"); }
+            else { assert!(matches!(result, Err(BuildError::Unsupported(detail)) if detail == reason), "{result:?}"); }
         }
     }
     for model in ["gpt41-mini", "deepinfra_deepseek-ai/DeepSeek-V3", "reverse_proxy"] {

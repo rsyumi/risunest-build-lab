@@ -17,21 +17,18 @@
     import { alertError } from 'src/ts/alert'
     import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator'
     import { refreshAuthorNoteCopy } from 'src/ts/chatBindings.svelte'
-    // During pagehide the old wrapper can end before the next document claims its native reply.
-    let pageActive = $state(true)
     let recovering = new Set<string>()
     $effect(() => {
         const character = DBState.db?.characters?.[$selectedCharID]
         const chat = character?.chats?.[character.chatPage]
         const active = $activeRerollConversations
-        if (!pageActive || $persistentWorkingSetInputBlocked || !chat?.rerollRecovery || active.includes(chat.id) || recovering.has(chat.id)) return
+        if ($persistentWorkingSetInputBlocked || !chat?.rerollRecovery || active.includes(chat.id) || recovering.has(chat.id)) return
         const target = captureSelectedConversationTarget()
         if (!target) return
         const { characterId, conversationId } = target
         const attemptId = chat.rerollRecovery.attemptId
         recovering.add(conversationId)
         const isSelected = () => {
-            if (!pageActive || $persistentWorkingSetInputBlocked || $activeRerollConversations.includes(conversationId)) return null
             const selected = DBState.db.characters[$selectedCharID]
             const current = selected?.chats[selected.chatPage]
             return selected?.chaId === characterId && current?.id === conversationId
@@ -104,5 +101,3 @@
         untrack(() => refreshAuthorNoteCopy()).catch(() => {})
     })
 </script>
-
-<svelte:window onpagehide={() => pageActive = false} onpageshow={() => pageActive = true} />

@@ -290,7 +290,6 @@ pub fn units_text(units: &[u16], budget: &StageBudget) -> Result<Text, risunest_
 /// Evaluates CBS natively against a [`Snapshot`], drawing `Math.random` from `rng`. Every registration the snapshot
 /// cannot serve is `StageError::Unsupported` with the engine's reason, and the caller runs the product parser
 /// instead; a declined call keeps none of its writes. `setChatVar` calls come back as effects in call order.
-#[derive(Clone)]
 pub struct Processor<R> {
     context: Context,
     options: Options,
@@ -483,21 +482,6 @@ impl<R: Rng + Send> Processor<R> {
         let output = evaluated?;
         self.last_arg = arg;
         Ok(output)
-    }
-}
-
-/// Direct arithmetic over the processor's snapshot, without parsing the expression as CBS again.
-pub trait Calculator {
-    /// `None` is the undefined result whose `toString()` throws.
-    fn calc_string(&self, expression: &[u16], budget: &StageBudget) -> Result<Option<Text>, StageError>;
-}
-
-impl<R: Rng + Send> Calculator for Processor<R> {
-    fn calc_string(&self, expression: &[u16], budget: &StageBudget) -> Result<Option<Text>, StageError> {
-        let mut local = Budget::shared(budget);
-        let result = super::calc::calc_string_with_variables(expression, Some(&self.context), &mut local);
-        local.settle().map_err(stage_error)?;
-        Ok(result.map_err(stage_error)?.map(|number| units_text(&super::js_string(number), budget)).transpose()?)
     }
 }
 
@@ -1034,18 +1018,17 @@ mod tests {
         assert_eq!(process(&mut p, "{{previouschatlog::4}}|{{role}}", &TextContext { chat_index: 0, ..TextContext::default() }, &b).unwrap(),
             "second|{{role}}");
 
-        let messages = risunest_ir::parse_json(r#"[{"chatId":""}]"#, &b).unwrap();
+        let messages = risunest_ir::parse_json(r#"[{"chatId":"old"}]"#, &b).unwrap();
         p.apply(&Effect::Message(MessageEdit::Replace { messages }), &b).unwrap();
-        p.apply(&Effect::Message(MessageEdit::SetId { index: 0.0, chat_id: t("assigned") }), &b).unwrap();
         p.apply(&Effect::Message(MessageEdit::SetData { index: 0.0, data: Value::Text(t("edited {{getvar::mood}}")) }), &b).unwrap();
         let history = |p: &mut Processor<Tape>| {
             let output = process(p, "{{history}}", &TextContext::default(), &b).unwrap();
             let parsed = risunest_ir::parse_json(&output, &b).unwrap();
             parsed.array().unwrap()[1].to_text(&b).unwrap()
         };
-        assert_eq!(history(&mut p).as_unicode(), Some(r#"{"chatId":"assigned","data":"edited calm"}"#));
+        assert_eq!(history(&mut p).as_unicode(), Some(r#"{"chatId":"old","data":"edited calm"}"#));
         p.apply(&Effect::Message(MessageEdit::SetRole { index: 0.0, role: MessageRole::User }), &b).unwrap();
-        assert_eq!(history(&mut p).as_unicode(), Some(r#"{"chatId":"assigned","data":"edited calm","role":"user"}"#));
+        assert_eq!(history(&mut p).as_unicode(), Some(r#"{"chatId":"old","data":"edited calm","role":"user"}"#));
     }
 
     #[test]

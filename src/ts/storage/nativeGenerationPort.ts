@@ -1,8 +1,4 @@
-import { toStore } from 'svelte/store'
-import type {
-    NativeGenerationDecimal, NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult,
-    NativeGenerationStreamUpdate,
-} from './nativeGeneration'
+import type { NativeGenerationDecimal, NativeGenerationStreamUpdate } from './nativeGeneration'
 import type { DataRevision } from './persistentDataStore'
 import type {
     NativeGenerationGuardCancelReason,
@@ -20,15 +16,9 @@ export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus
     readonly characterId: string
     readonly conversationId: string
     readonly streaming: boolean
-    readonly rerollPending?: true
-    readonly rerollDetached?: true
-    readonly banCharacterset?: readonly string[]
-    readonly cancelDecision?: NativeGenerationCancelReason | null
     readonly deferStreamingDisplay?: boolean
     readonly messageId?: string
-    readonly continuedMessageId?: string
     readonly messageTime?: number
-    readonly outputRecordKeys?: readonly string[]
     readonly dispatch?: 'none' | 'issued' | 'uncertain'
     readonly toolAlerts?: readonly string[]
     /** The revision of the ticket's last commit, or null before its first. */
@@ -38,7 +28,6 @@ export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus
 export interface NativeGenerationLiveReplyStatus extends NativeGenerationGuardTarget {
     readonly ticket: NativeGenerationGuardTicket
     readonly messageId: string
-    readonly continuedMessageId?: string
     readonly time: number
     readonly deferDisplay: boolean
 }
@@ -50,41 +39,9 @@ export interface NativeGenerationProof {
     readonly at: 'issued' | Exclude<NativeGenerationGuardPhase, 'reserved' | 'running'>
     /** Unit keys in the encoding the working-set projection consumes. */
     readonly affectedUnitKeys: readonly string[]
-    readonly outputRecordKeys?: readonly string[]
-}
-
-/** A persona write targets the selection captured at reservation. Hold changes to that selection too. */
-export function nativeGenerationRecordGuardKeys(keys: readonly string[] = []): readonly string[] {
-    return keys.some(key => JSON.parse(key)[0] === 'persona')
-        ? [...keys, JSON.stringify(['root', 'selectedPersona'])]
-        : keys
-}
-
-export function nativeGenerationPreparationGuardKeys(target: NativeGenerationGuardTarget, records?: readonly string[]): string[] {
-    const keys = [
-        ['root', 'statics'], ['character', target.characterId, 'lastInteraction'],
-        ['conversation', target.characterId, target.conversationId, 'lastMemory'],
-        ['conversation', target.characterId, target.conversationId, 'supaMemoryData'],
-    ].map(key => JSON.stringify(key))
-    return keys.concat(nativeGenerationRecordGuardKeys(records))
 }
 
 export type NativeGenerationCancelReason = NativeGenerationGuardCancelReason | 'user' | 'authority'
-
-/** Buffered retries use the reservation's list, even when an edit predates this subscription. */
-export function watchNativeGenerationBans(bans: readonly string[], read: () => { banCharacterset?: readonly string[] } | null | undefined, stop: () => void) {
-    const changed = () => {
-        const database = read()
-        if (!database) return false
-        const current = database.banCharacterset ?? []
-        return current.length !== bans.length || bans.some((set, i) => set !== current[i])
-    }
-    if (changed()) {
-        stop()
-        return
-    }
-    return toStore(changed).subscribe(different => { if (different) stop() })
-}
 
 /** The longest `native_generation_status` wait native accepts. */
 export const NATIVE_GENERATION_STATUS_WAIT_MS = 25_000
@@ -101,7 +58,7 @@ export interface NativeGenerationPort {
     /** `native_generation_active`: Running or unresolved tickets of the active library. */
     active(): Promise<readonly NativeGenerationRouteStatus[]>
     /** Lets a new document supersede the previous plugin consumer before serving any work. */
-    handoffRestoredHost?(ticket: NativeGenerationGuardTicket, signal: AbortSignal, onProviderStart?: () => (streaming: boolean) => void): Promise<void>
+    handoffRestoredHost?(ticket: NativeGenerationGuardTicket, signal: AbortSignal): Promise<void>
     /** Surfaces the live plugin failure of a current, newly followed ticket after adoption. */
     reportRestoredHostFailure?(status: NativeGenerationRouteStatus): void
     reportRestoredToolAlert?(message: string): void
@@ -111,11 +68,9 @@ export interface NativeGenerationPort {
      */
     status(ticket: NativeGenerationGuardTicket, waitMs?: number): Promise<NativeGenerationRouteStatus>
     /** Reads the current reply text or a delta from the last delivered display sequence. */
-    stream(ticket: NativeGenerationGuardTicket, have: NativeGenerationDecimal | undefined, waitMs: number, seenEmotions?: number): Promise<NativeGenerationStreamUpdate>
+    stream(ticket: NativeGenerationGuardTicket, have: NativeGenerationDecimal | undefined, waitMs: number): Promise<NativeGenerationStreamUpdate>
     /** `native_generation_proof` at Issued or at the terminal phase. */
     proof(ticket: NativeGenerationGuardTicket): Promise<NativeGenerationProof>
-    /** Settle a tracked candidate or recover it after its renderer is gone. */
-    finishReroll?(request: NativeGenerationFinishRerollRequest): Promise<NativeGenerationFinishRerollResult>
     /** `native_generation_cancel`. */
-    cancel(ticket: NativeGenerationGuardTicket, reason: NativeGenerationCancelReason, beforeReply?: true): Promise<unknown>
+    cancel(ticket: NativeGenerationGuardTicket, reason: NativeGenerationCancelReason): Promise<unknown>
 }

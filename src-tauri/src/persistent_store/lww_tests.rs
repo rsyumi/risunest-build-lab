@@ -685,9 +685,6 @@ fn full_restore_recovers_original_inputs_after_library_and_device_transaction_fa
         let mut store=PersistentStore::open(dir.path()).unwrap();
         if scratch_failures==3 {
             assert_device_restore_label(&store,"old");
-            let drain = crate::persistent_store::receive_batches::Source::Drain { binding_authority: header.binding_authority };
-            assert!(matches!(store.prepare_native_receive(&drain),
-                Err(StoreError::Validation { message }) if message == "native-receive-drain-quarantined"));
             let selected=store.lww_quarantined_intents().unwrap().into_iter().find(|intent|intent.request_id==header.request_id).unwrap();
             assert!(selected.recoverable && !selected.discardable);
             assert!(store.lww_complete_quarantined_intent(&selected.request_id,&selected.token,store.revision().unwrap()).unwrap());
@@ -4198,14 +4195,10 @@ fn admission_intent_state(store: &PersistentStore, request: &str) -> Option<Stri
          FROM lww_intents i WHERE request_id=?1", [request], |row| row.get(0)).optional().unwrap()
 }
 
-fn prepare_admission_drain(store: &PersistentStore) -> crate::persistent_store::receive_batches::BeginRequest {
+fn assert_admission_begin_busy(store: &mut PersistentStore) {
     use crate::persistent_store::receive_batches as batches;
     let source = batches::Source::Drain { binding_authority: store.lww_binding_authority().unwrap() };
-    batches::BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source, native_baseline: None }
-}
-
-fn assert_admission_begin_busy(store: &mut PersistentStore) {
-    let request = prepare_admission_drain(store);
+    let request = batches::BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source, native_baseline: None };
     assert!(matches!(store.begin_local_native_receive(&request), Err(StoreError::CommitBusy)));
 }
 
@@ -4362,24 +4355,8 @@ fn direct_quarantine_completion_and_discard_cannot_pass_a_live_admission_guard()
     assert_eq!(peer.lww_binding_authority().unwrap().0, request.header.binding_authority.0 + 1);
     assert!(peer.lww_quarantined_intents().unwrap().is_empty());
 
-    use crate::persistent_store::receive_batches::{BeginRequest, Source};
-    let drain = prepare_admission_drain(&peer);
-    let header = Header { binding_authority: peer.lww_binding_authority().unwrap(), request_id: "pending-receive".into() };
-    let page = StageReceive { header: header.clone(), changes: vec![change(&["root", "username"], 7, serde_json::json!("pending"))],
-        progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: 7.into() };
-    let log = stage_stored_fixture(&mut peer, &page);
     let selected = quarantined_commit(&mut owner, "discardable-commit");
     assert!(selected.discardable && !selected.recoverable);
-    assert!(matches!(peer.begin_local_native_receive(&drain), Err(StoreError::CommitBusy)));
-    for source in [Source::Staged { header: header.clone() }, Source::Stored { header }] {
-        let request = BeginRequest { candidate: peer.prepare_native_receive(&source).unwrap(), source, native_baseline: None };
-        let result = match request.source {
-            Source::Stored { .. } => peer.begin_stored_native_receive(&log.0, &request),
-            _ => peer.begin_local_native_receive(&request),
-        };
-        assert!(matches!(result, Err(StoreError::CommitBusy)));
-    }
-    assert!(peer.recover_native_receive().unwrap().is_empty());
     let other = quarantined_commit(&mut owner, "retained-quarantine");
     let frozen = admission_intent_state(&owner, &selected.request_id);
     let unrelated = admission_intent_state(&owner, &other.request_id);
@@ -4685,8 +4662,6 @@ fn replacement_input_rows_are_owned_before_reservation_and_retry_after_interrupt
             let inspecting = PersistentStore::open(directory.path()).unwrap();
             let (header, staging, changes) = if target { new_device_stage(&mut owner) }
                 else { (Header { binding_authority: 0.into(), request_id: "replacement-input-owner".into() }, restore_stage(&mut owner, "replacement"), vec![]) };
-            // A fresh drain would stop at the quarantine. Keep a candidate already held by the peer.
-            let drain = prepare_admission_drain(&peer);
             let unrelated = Header { binding_authority: 0.into(), request_id: "quarantined-input-owner".into() };
             let unrelated_stage = restore_stage(&mut owner, "quarantined");
             let row = intent_rows::target_row(&change(&["root", "language"], 7, serde_json::json!("quarantined")));
@@ -4706,7 +4681,7 @@ fn replacement_input_rows_are_owned_before_reservation_and_retry_after_interrupt
                 assert_ne!(rows, "[]");
                 assert!(peer.lww_request_unreserved(&request).unwrap());
                 assert!(matches!(peer.lww_recover_intents(), Err(StoreError::CommitBusy)));
-                assert!(matches!(peer.begin_local_native_receive(&drain), Err(StoreError::CommitBusy)));
+                assert_admission_begin_busy(&mut peer);
                 assert_eq!(admission_input_rows(&peer, &request), rows);
                 assert_eq!(admission_intent_state(&peer, "quarantined-input-owner"), retained_in_hook);
                 assert_eq!(peer.lww_clock_state().unwrap().issued, clock);
@@ -4818,7 +4793,7 @@ fn begin_kernel(store: &mut PersistentStore) -> crate::persistent_store::receive
     let source = crate::persistent_store::receive_batches::Source::Drain { binding_authority: store.lww_binding_authority().unwrap() };
     begin_kernel_from(store, source)
 }
-pub(super) fn begin_kernel_from(store: &mut PersistentStore, source: crate::persistent_store::receive_batches::Source)
+fn begin_kernel_from(store: &mut PersistentStore, source: crate::persistent_store::receive_batches::Source)
     -> crate::persistent_store::receive_batches::Capability {
     use crate::persistent_store::receive_batches::{BeginRequest, BeginResult};
     let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
@@ -4842,7 +4817,7 @@ fn kernel_manifest(store: &PersistentStore, cap: &crate::persistent_store::recei
 }
 /// Steps the real settlement path until both partitions seal, so local writes are admitted again
 /// and a test can restore what a receive installed.
-pub(super) fn seal_kernel(store: &PersistentStore, cap: &crate::persistent_store::receive_batches::Capability)
+fn seal_kernel(store: &PersistentStore, cap: &crate::persistent_store::receive_batches::Capability)
     -> crate::persistent_store::receive_batches::Outcome {
     use crate::persistent_store::receive_batches::Phase;
     for _ in 0..1000 {
@@ -4858,128 +4833,6 @@ fn kernel_ready_for_settlement(store: &PersistentStore, cap: &crate::persistent_
         let manifest = kernel_manifest(store, cap, partition);
         manifest.ticket.is_none() && manifest.cursor.phase == ScanPhase::Dispositions
     })
-}
-
-fn stage_stored_fixture(store: &mut PersistentStore, page: &StageReceive) -> crate::server_sync::lww_client::OperationLog {
-    let log = crate::server_sync::lww_client::OperationLog::open(store.repository_root()).unwrap();
-    log.0.execute("INSERT INTO receive_pages VALUES(?1,?2,NULL,0,1)",
-        params![page.header.binding_authority.0.to_string(), serde_json::to_string(page).unwrap()]).unwrap();
-    store.lww_stage_stored_receive_source(page, &log.0).unwrap();
-    log
-}
-
-#[test]
-fn renderer_plugin_writes_cannot_overwrite_a_received_device_value_with_a_stale_observation() {
-    for stored in [true, false] { check_renderer_plugin_observation(stored); }
-}
-
-fn check_renderer_plugin_observation(stored: bool) {
-    use crate::persistent_store::{commands::*, receive_batches::*};
-    use device_store::plugin_values::{text_value, PluginDeviceMutation as Mutation, PluginDeviceObservation};
-    use tauri::{async_runtime::block_on, Manager};
-
-    let (_directory, mut store) = store();
-    store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
-    let key = ["plugin-local", "owner", "string", "setting"];
-    receive(&mut store, "prior-value", vec![change(&key, 1, serde_json::json!("prior"))], vec![]);
-    let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "next-value".into() };
-    let page = StageReceive { header: header.clone(), changes: vec![change(&key, 2, serde_json::json!("received"))],
-        progress: Progress { kind: "server".into(), cursor: 2.into(), writer_id: None }, admitted_time_upper_ms: 2.into() };
-    let app = crate::test_app::mock_app();
-    let source = if stored {
-        let root = store.repository_root();
-        app.manage(crate::native_file_jobs::NativeFileJobState::initialize(root.join("native-file-jobs")));
-        app.manage(crate::server_sync::commands::ServerSyncCommandState::default());
-        stage_stored_fixture(&mut store, &page);
-        Source::Stored { header }
-    } else {
-        store.lww_stage_receive_source(&page).unwrap();
-        Source::Staged { header }
-    };
-    app.manage(PersistentStoreState::with_test_store(store));
-    let sequence = |key: &str| pds_plugin_device_sequence(app.state(), "owner".into(), "string".into(), key.into()).unwrap();
-    let hydrate = || pds_hydrate_plugin_device_storage(app.state(), "owner".into()).unwrap().entries.pop().unwrap();
-    let observed = PluginDeviceObservation { space: "string".into(), key: "setting".into(), sequence: sequence("setting") };
-    let untouched = sequence("other");
-    let initial = hydrate();
-    assert_eq!(initial.value, "prior");
-    assert_eq!(initial.sequence, observed.sequence);
-    let write = |mutation, observation: &PluginDeviceObservation| with_store_mut(app.state(), |store| {
-        store.device_store_mut()?.write_plugin_device_values_observed("owner", &[mutation], std::slice::from_ref(observation),
-            text_value::PART_BYTES as u64, text_value::REQUEST_BYTES)
-    });
-    let set = |value: &str| Mutation::Set { space: "string".into(), key: "setting".into(), value: value.into() };
-    let candidate = pds_native_receive_prepare(app.state(), source.clone()).unwrap();
-    let request = BeginRequest { candidate, source, native_baseline: None };
-    let BeginResult::Admitted { mut state } = block_on(native_receive_begin(app.handle().clone(), request)).unwrap()
-        else { panic!("expected fresh receive") };
-    let mut during = None;
-    for _ in 0..100 {
-        if state.phase == Phase::Sealed { break; }
-        let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
-        let AdvanceResult::Advanced { state: next, .. } = block_on(native_receive_advance(app.handle().clone(), advance)).unwrap()
-            else { panic!("current progress token was stale") };
-        state = next;
-        if during.is_none() && hydrate().value == "received" {
-            assert_ne!(state.phase, Phase::Sealed);
-            during = Some(sequence("setting"));
-            assert!(write(set("stale"), &observed).is_err());
-            assert_eq!(hydrate().value, "received");
-        }
-    }
-    assert_eq!((state.phase, state.outcome), (Phase::Sealed, Some(Outcome::Processed)));
-    for mutation in [set("stale"), Mutation::Delete { space: "string".into(), key: "setting".into() },
-        Mutation::Clear { space: "string".into() }] {
-        let failure = write(mutation, &observed).unwrap_err();
-        assert!(failure.to_string().contains("PLUGIN_STORAGE_STALE"));
-        assert_eq!(hydrate().value, "received");
-    }
-    let current = hydrate();
-    assert_ne!(current.sequence, observed.sequence);
-    assert_eq!(current.sequence, during.unwrap());
-    assert_eq!(sequence("other"), untouched);
-    write(set("fresh"), &PluginDeviceObservation { sequence: current.sequence, ..observed }).unwrap();
-    assert_eq!(hydrate().value, "fresh");
-}
-
-#[test]
-fn plugin_order_changes_fence_the_projecting_step_without_reporting_changed_values() {
-    use crate::persistent_store::receive_batches::*;
-    for explicit in [true, false] {
-        let (_directory, mut store) = store();
-        let order = ["order", "plugin-storage", "owner"];
-        let first = ["plugin", "owner", "alpha"];
-        receive(&mut store, "original-order", vec![
-            change(&first, 1, serde_json::json!("a")),
-            change(&["plugin", "owner", "beta"], 2, serde_json::json!("b")),
-            change(&order, 3, serde_json::json!([])),
-        ], vec![]);
-        let keys = |store: &PersistentStore| store.query_plugin_storage_for_owner(None, Some("owner")).unwrap()
-            .items.into_iter().map(|item| item.key).collect::<Vec<_>>();
-        assert_eq!(keys(&store), ["alpha", "beta"]);
-        // Unlisted keys sort by stamp, so a newer stamp can move an unchanged value.
-        let incoming = if explicit { change(&order, 4, serde_json::json!(["beta", "alpha"])) }
-            else { change(&first, 4, serde_json::json!("a")) };
-        let header = stage_kernel_rows(&mut store, "reorder", vec![incoming]);
-        let cap = begin_kernel_from(&mut store, Source::Staged { header });
-        for _ in 0..100 {
-            let AdvanceResult::Advanced { state, fence } = step_kernel(&store, &cap).unwrap()
-                else { panic!("current token was stale") };
-            if keys(&store) == ["beta", "alpha"] {
-                assert_eq!(fence.keys, vec![unit_key(&order).unwrap()]);
-                break;
-            }
-            assert_ne!(state.phase, Phase::Sealed);
-        }
-        assert_eq!(keys(&store), ["beta", "alpha"]);
-        assert_eq!(seal_kernel(&store, &cap), Outcome::Processed);
-        let read = ReadPage { capability: cap, partition: Partition::Library, kind: PageKind::Effects,
-            ordinal: 0.into(), previous_digest: "0".repeat(64) };
-        let HistoryPage::Effects { page, .. } = store.read_native_receive_page(&read).unwrap()
-            else { panic!("expected order effect") };
-        assert_eq!(page.effects.len(), 1);
-        assert!(page.effects[0].affected && !page.effects[0].plugin_storage_changed);
-    }
 }
 
 #[test]

@@ -1509,7 +1509,6 @@ export const languageSpanish = {
         downloadThenConnect: "Descargar y luego conectar",
         downloadFailedNotConnected: "No se pudieron descargar los archivos, así que no se realizó la conexión. Vuelva a intentarlo o conecte sin descargar.",
         previousStorageUnavailable: "No se pudieron obtener archivos guardados solo en el servidor o almacenamiento externo usado antes, así que la sincronización se detuvo. Vuelva a intentarlo cuando se pueda acceder.",
-        disconnectServerFirst: "En los ajustes, desconecte el servidor de sincronización personal y vuelva a intentar la conexión.",
         registrationRevoked: "El registro de este dispositivo se eliminó en el servidor, por lo que no puede sincronizar. Vuelva a registrar este dispositivo en el servidor y después introduzca el nuevo código de registro.",
         registrationUsed: "Este código de registro ya se usó, por lo que este dispositivo no puede conectarse con él. Registre un dispositivo nuevo en el servidor y después introduzca el nuevo código de registro.",
         registrationUsedOnboarding: "Este código de registro ya se usó, por lo que este dispositivo no puede conectarse con él. Registre un dispositivo nuevo en el servidor y después introduzca el nuevo código de registro.",

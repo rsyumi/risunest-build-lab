@@ -2,21 +2,18 @@ import { get } from 'svelte/store'
 import { invoke } from '@tauri-apps/api/core'
 import { Buffer } from 'buffer'
 import { language } from 'src/lang'
-import { joinAbortSignals } from '../abortSignals'
 import { alertConfirm, alertError, alertInput, alertNormal, alertSelect } from '../alert'
-import { capturePluginParticipation, pluginV2, type EditFunction } from '../plugins/plugins.svelte'
+import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { localModels, type LocalModel } from './memory/localModels'
 import { getDatabase } from '../storage/database.svelte'
 import type { GeneratingConversation } from '../storage/persistentDataStore'
-import { openGenerationRequestPhase, openNativeGenerationRequestPhase, openNativeOutputRead } from './generationRequestPhase'
-import { bodyIntercepterStore, loadedStore, selectedCharID } from '../stores.svelte'
-import { findCharacterById } from './scriptCharacterLookup'
+import { openGenerationRequestPhase } from './generationRequestPhase'
+import { bodyIntercepterStore, loadedStore } from '../stores.svelte'
 import {
     isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, nativeGenerationProof,
     NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
     retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
-    type NativeHostAnswerPart, type NativeHostCall, type NativeHostExchange, type NativeGenerationPreview,
-    type NativeGenerationPreviewReply, type NativePluginParticipation,
+    type NativeHostAnswerPart, type NativeHostCall, type NativeHostExchange, type NativeGenerationPreview, type NativePluginParticipation,
 } from '../storage/nativeGeneration'
 
 const PART_UNITS = 262_144
@@ -25,7 +22,7 @@ const REQUEST_ANSWER_BYTES = 64 * 1024 * 1024
 const DIAGNOSTIC_UNITS = 4_096
 const EMBEDDING_MAX_ROWS = 64
 const EMBEDDING_MAX_DIMENSIONS = 16_384
-const MAX_INFERENCE_INPUT_UNITS = 9 * 1024 * 1024
+const MAX_EMBEDDING_INPUT_UNITS = 9 * 1024 * 1024
 
 let consumer: string | undefined
 const documentConsumer = () => consumer ??= crypto.randomUUID()
@@ -35,13 +32,11 @@ interface NativePluginHost {
     finished: Promise<void>
 }
 
-interface NativeInferencePreparation {
-    localEmbedding: true | undefined
-    localSummary: true | undefined
+interface NativeEmbeddingPreparation {
     assertCurrent(): void
 }
 
-interface NativeInferenceHost extends NativePluginHost {
+interface NativeEmbeddingHost extends NativePluginHost {
     release(): Promise<void>
 }
 
@@ -77,8 +72,7 @@ function encodeAnswer(id: NativeGenerationDecimal, kind: NativeHostCall['kind'],
         }
         if (parts.at(-1)?.last) return parts
     }
-    const text = kind === 'mcp' ? JSON.stringify({ ok: false, limit: true }) : failureAnswer(language.risuNest.plugins.generationTooLarge)
-    return [{ id, index: 0, last: true, text }]
+    return [{ id, index: 0, last: true, text: failureAnswer(language.risuNest.plugins.generationTooLarge) }]
 }
 
 function waitWhileLive<T>(operation: Promise<T>, signal: AbortSignal, assertTarget?: () => void): Promise<T> {
@@ -138,45 +132,17 @@ async function runReplacers<T>(
     return answer(value)
 }
 
-async function invokeOutputHandler(handler: EditFunction, text: string) {
-    return handler(text)
-}
-
 // One call site's chain of script handlers, with `processScriptFull`'s nullish rule. A chain that ends with something
 // other than text answers a non-text value, which the native runner rejects.
-async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, signal: AbortSignal, options: NativePluginHostOptions,
-    holding: NativeGenerationDecimal): Promise<string> {
+async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, signal: AbortSignal, preview?: NativePreviewHost): Promise<string> {
     const handlers = pluginV2[call.mode]
     if (handlers.size === 0) return '{"ok":true}'
-    const { preview, ticket, requestPatch } = options
-    const transient = ticket && !preview && !call.preparing && call.mode === 'editoutput' ? call.transient : undefined
-    const row = transient && {
-        index: transient.index,
-        ...(transient.replaceTail && { replaceTail: transient.replaceTail }),
-        message: { role: 'char' as const, data: transient.data, chatId: transient.chatId, time: transient.time, saying: transient.saying },
-    }
-    const patch = row && ticket && requestPatch ? {
-        ticket, consumer: documentConsumer(), holding,
-        characterId: requestPatch.characterId, conversationId: requestPatch.conversationId,
-        assertCurrent() {
-            signal.throwIfAborted()
-            requestPatch.assertCurrent()
-        },
-    } : undefined
     let data: unknown = call.text
     try {
         for (const handler of preview?.editProcess ?? handlers) {
             if (preview && !handlers.has(handler)) continue
             preview?.assertTarget()
-            signal.throwIfAborted()
-            const { outputTarget } = options
-            const close = row && openNativeOutputRead(outputTarget, handler, row, signal,
-                () => !!outputTarget && options.outputTarget === outputTarget && outputTarget.isCurrent(row.message.chatId, row.replaceTail),
-                patch, requestPatch?.assertProjected)
-            // Stop releases this script chain, but only the guest's own settlement releases its parser scope.
-            const result = close
-                ? await waitWhileLive(invokeOutputHandler(handler, data as string).finally(close), signal)
-                : await handler(data as string)
+            const result = await handler(data as string)
             signal.throwIfAborted()
             if (result !== null && result !== undefined) data = result
         }
@@ -191,23 +157,14 @@ async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, sig
     return typeof data === 'string' ? replacerAnswer(data) : '{"ok":true,"value":false}'
 }
 
-function* previewIntercepters(preview: NativePreviewHost) {
-    for (const { interceptor, callback } of preview.summary?.intercepters ?? []) {
-        if (!bodyIntercepterStore.includes(interceptor) || interceptor.callback !== callback) continue
-        preview.assertTarget()
-        yield interceptor
-    }
-}
-
 /** The interceptor loop of `globalFetch` and `fetchNative`: a falsy result keeps the body and a throw is logged. */
-export async function runBodyIntercepters(label: string, body: unknown, signal?: AbortSignal, toolRound = false,
-    intercepters: Iterable<(typeof bodyIntercepterStore)[number]> = bodyIntercepterStore): Promise<string> {
+export async function runBodyIntercepters(label: string, body: unknown, signal?: AbortSignal, toolRound = false): Promise<string> {
     if (bodyIntercepterStore.length === 0) return '{"ok":true}'
     if (label === 'meta_gemini' || label === 'meta_gemini_stream') {
         // Gemini hands every interceptor the same response metadata, with all three fields, and ignores what they return.
         const { usageMetadata, modelStatus, promptFeedback } = body as Record<string, unknown>
         const value = label === 'meta_gemini' ? { usageMetadata, modelStatus, promptFeedback } : body
-        for (const interceptor of intercepters) {
+        for (const interceptor of bodyIntercepterStore) {
             signal?.throwIfAborted()
             try {
                 await interceptor.callback(value, label)
@@ -221,7 +178,7 @@ export async function runBodyIntercepters(label: string, body: unknown, signal?:
     }
     const original = body
     const initial = toolRound ? replacerAnswer(original) : undefined
-    for (const interceptor of intercepters) {
+    for (const interceptor of bodyIntercepterStore) {
         signal?.throwIfAborted()
         try {
             body = await interceptor.callback(body, label) || body
@@ -262,53 +219,11 @@ async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }>): Pro
     }
 }
 
-type ImageCall = Extract<NativeHostCall, { kind: 'image' }>
-type AvatarCall = Extract<NativeHostCall, { kind: 'luaAvatar' }>
-
-async function runLuaAvatar(call: AvatarCall, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
-    const target = options.avatarTarget
-    if (!options.ticket || !target || target.characterId !== call.characterId
-        || (call.avatar !== 'character' && call.avatar !== 'persona')) throw new Error('Invalid native avatar request')
-    const preparing = !!call.preparing
-    let ownsOutput: (() => boolean) | undefined
-    const assertCurrent = () => {
-        signal.throwIfAborted()
-        if (!preparing) options.callStop?.throwIfAborted()
-        if (options.avatarTarget !== target || (ownsOutput && !ownsOutput())) throw new Error('Lost native avatar owner')
-        target.assertCurrent(preparing)
-    }
-    assertCurrent()
-    if (!preparing) {
-        if (!options.beforeNextChoice) throw new Error('Missing native avatar checkpoint')
-        ownsOutput = await options.beforeNextChoice(undefined, signal, true)
-        assertCurrent()
-    }
-    try {
-        const { readImage } = await import('../globalApi.svelte')
-        const { writeInlayImage } = await import('./files/inlays')
-        const { getUserIcon } = await import('../util')
-        assertCurrent()
-        // The character belongs to the invocation. The persona follows the live selection.
-        const name = call.avatar === 'persona' ? getUserIcon()
-            : findCharacterById(getDatabase().characters, call.characterId, get(selectedCharID))?.image
-        if (!name) return replacerAnswer('')
-        const data = await readImage(name)
-        assertCurrent()
-        const id = await writeInlayImage(new Image(), { name, id: name, data, signal, assertCurrent })
-        assertCurrent()
-        return replacerAnswer(`{{inlayed::${id}}}`)
-    } catch {
-        assertCurrent()
-        return replacerAnswer('')
-    }
-}
-
-async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?: () => boolean): Promise<string | undefined> {
+async function runImage(call: Extract<NativeHostCall, { kind: 'image' }>, signal: AbortSignal): Promise<string> {
     try {
         const { generateAIImage } = await import('./stableDiff')
         const { writeInlayImage, removeInlayAsset } = await import('./files/inlays')
         signal.throwIfAborted()
-        if (ownsOutput && !ownsOutput()) return
         const options = call.orientation ? { orientation: call.orientation } : undefined
         const generated = await generateAIImage(call.prompt, call.character, call.negative, 'inlay', options, signal)
         signal.throwIfAborted()
@@ -330,42 +245,19 @@ async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?: () =>
 type ProviderCall = Extract<NativeHostCall, { kind: 'provider' }>
 type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'delta' | 'error'; value: string }
 
-async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean,
-    options?: NativePluginHostOptions, preview?: NativePreviewHost): AsyncGenerator<ProviderUnit> {
-    const primary = !call.preparing && !preview ? options : undefined
-    const provider = preview ? preview.summary?.providers.get(call.name)
-        : call.preparing ? options?.preparingProviders?.get(call.name) : pluginV2.providers.get(call.name)
-    // A V3 permission prompt can outlive the registration or the preview that requested it.
-    let admitting = false
-    const checkProvider = (call.preparing || preview) && call.argument !== null ? () => {
-        admitting = true
-        preview?.assertTarget()
-        if (!provider || pluginV2.providers.get(call.name) !== provider) {
-            throw new Error(preview ? 'Native preview provider changed' : 'Native preparation provider changed')
-        }
-        admitting = false
-    } : undefined
-    checkProvider?.()
-    if (!provider || call.argument === null || (primary?.providerPins && primary.providerPins.get(call.name) !== provider)) {
+async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean): AsyncGenerator<ProviderUnit> {
+    const provider = pluginV2.providers.get(call.name)
+    if (!provider || call.argument === null) {
         yield { kind: 'fail', value: language.pluginProviderNotFound }
         return
     }
-    let replaced = false
-    const admit = checkProvider ? async () => checkProvider() : primary ? async () => {
-        if (pluginV2.providers.get(call.name) !== provider) {
-            replaced = true
-            throw new Error('Native provider changed')
-        }
-    } : undefined
     let reader: ReadableStreamDefaultReader<string>
     try {
-        const result = await provider(call.argument, signal, admit)
+        const result = await provider(call.argument, signal)
         if (signal.aborted) {
             if (result?.content instanceof ReadableStream) void result.content.cancel(signal.reason).catch(() => {})
             return
         }
-        // Permission denial or unload can end the wrapper before it asks for admission.
-        if (!result?.success) checkProvider?.()
         if (!result) {
             yield { kind: 'fail', value: language.errors.unknownModel }
             return
@@ -390,12 +282,6 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
         reader = content.getReader()
     } catch (error) {
         signal.throwIfAborted()
-        if (replaced) {
-            yield { kind: 'fail', value: language.pluginProviderNotFound }
-            return
-        }
-        if (admitting) throw error
-        checkProvider?.()
         let cause: string
         try { cause = JSON.stringify(error) }
         catch { cause = '{}' }
@@ -430,18 +316,11 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
 
 type Exchange = (serve: boolean, answer?: NativeHostAnswerPart, waitMs?: number, heldId?: NativeGenerationDecimal) => Promise<NativeHostExchange>
 
-// A preview must settle plugin saves and check its target before sending even the first provider answer.
-async function previewProviderAnswer(call: ProviderCall, signal: AbortSignal, preview: NativePreviewHost): Promise<string> {
-    for await (const unit of providerAnswers(call, signal, true, undefined, preview)) return replacerAnswer(unit)
-    signal.throwIfAborted()
-    throw new Error('Native plugin provider finished without a reply')
-}
-
 async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange,
-    buffered: boolean, options?: NativePluginHostOptions): Promise<NativeHostExchange> {
-    const onReply = !call.preparing ? options?.onProviderStart?.() : undefined
+    buffered: boolean, onProviderStart?: NativePluginHostOptions['onProviderStart']): Promise<NativeHostExchange> {
+    const onReply = onProviderStart?.()
     let index = 0
-    for await (const unit of providerAnswers(call, signal, buffered, options)) {
+    for await (const unit of providerAnswers(call, signal, buffered)) {
         if (index === 0 && !signal.aborted) onReply?.(unit.kind === 'open')
         signal.throwIfAborted()
         const chunk = !buffered && (unit.kind === 'open' || unit.kind === 'delta')
@@ -516,34 +395,24 @@ async function adoptInlay(ticket: NativeGenerationTicket | undefined, signal: Ab
     return '{"ok":true}'
 }
 
-type MCPCall = Extract<NativeHostCall, { kind: 'mcp' }>
-
-function runPluginCall(call: Exclude<NativeHostCall, ProviderCall | ImageCall | MCPCall>, signal: AbortSignal, options: NativePluginHostOptions,
-    holding: NativeGenerationDecimal): Promise<string> {
+function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
     const { preview } = options
-    const hooks = call.preparing ? preview?.summary : preview
     if (call.kind === 'igpPrimary') {
         if (!options.igpPrimary) throw new Error('IGP reply belongs to the initiating Send')
         return options.igpPrimary(call.messageId, call.outputHash, signal).then(() => '{"ok":true}')
     }
     if (call.kind === 'inlayPublished') return adoptInlay(options.ticket, signal)
-    if (call.kind === 'luaAvatar') return runLuaAvatar(call, signal, options)
     if (isMediaRead(call)) return runMediaRead(call, signal)
-    if (call.kind === 'embed') return runEmbeddingCall(call, signal)
-    if (call.kind === 'localSummary') throw new Error('Unexpected summary on the native plugin host')
-    if (call.kind === 'script') return runScripts(call, signal, options, holding)
+    if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
+    if (call.kind === 'script') return runScripts(call, signal, preview)
     if (call.kind === 'bodyIntercepter' || call.kind === 'toolRoundIntercepter') {
-        return runBodyIntercepters(call.label, call.body, signal, call.kind === 'toolRoundIntercepter',
-            preview && previewIntercepters(preview))
+        return runBodyIntercepters(call.label, call.body, signal, call.kind === 'toolRoundIntercepter')
     }
     if (call.kind === 'dialog') return runDialog(call)
-    if (call.kind === 'previewBody') {
-        if (!preview) throw new Error('Unexpected native preview call')
-        return preview.checkBody(call, signal).then(replacerAnswer)
-    }
+    if (call.kind === 'image') return runImage(call, signal)
     return call.kind === 'replacerBeforeRequest'
-        ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer, hooks?.beforeRequest, preview?.assertTarget)
-        : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer, hooks?.afterRequest, preview?.assertTarget)
+        ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer, preview?.beforeRequest, preview?.assertTarget)
+        : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
 }
 
 function embeddingAnswer(model: LocalModel, vectors: Float32Array[], expectedRows: number): string {
@@ -567,120 +436,61 @@ function embeddingAnswer(model: LocalModel, vectors: Float32Array[], expectedRow
     return JSON.stringify({ ok: true, value: { dimensions, data: Buffer.from(bytes).toString('base64') } })
 }
 
-async function runInferenceCall(call: NativeHostCall, signal: AbortSignal,
-    preparation: NativeInferencePreparation | NativePreviewHost): Promise<string> {
-    if (call.kind === 'localSummary') {
-        if (!('localSummary' in preparation) || !preparation.localSummary || call.finishOnStop !== true
-            || typeof call.text !== 'string' || call.text.length > MAX_INFERENCE_INPUT_UNITS) {
-            throw new Error('Invalid native preparation summary call')
-        }
-        try {
-            const { runSummarizer } = await import('./transformers')
-            preparation.assertCurrent()
-            signal.throwIfAborted()
-            const value = await runSummarizer(call.text)
-            signal.throwIfAborted()
-            preparation.assertCurrent()
-            if (typeof value !== 'string' || value.length > ANSWER_BYTES) throw new Error('Invalid DistilBART summary')
-            return JSON.stringify({ ok: true, value })
-        } catch (error) {
-            signal.throwIfAborted()
-            preparation.assertCurrent()
-            return failureAnswer(String(error))
-        }
-    }
-    if ('localMiniLM' in preparation ? !preparation.localMiniLM : !preparation.localEmbedding) {
-        throw new Error('Invalid native preparation embedding call')
-    }
-    return runEmbeddingCall(call, signal, preparation)
-}
-
-async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, preparation?: { assertCurrent(): void }): Promise<string> {
+async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, preparation: NativeEmbeddingPreparation): Promise<string> {
     let units = 0
     if (call.kind !== 'embed' || typeof call.model !== 'string' || !Object.hasOwn(localModels.models, call.model) || !Array.isArray(call.texts)
         || !call.texts.length || call.texts.length > EMBEDDING_MAX_ROWS
-        || !call.texts.every(text => typeof text === 'string' && (units += text.length) <= MAX_INFERENCE_INPUT_UNITS)) {
+        || !call.texts.every(text => typeof text === 'string' && (units += text.length) <= MAX_EMBEDDING_INPUT_UNITS)) {
         throw new Error('Invalid native preparation embedding call')
     }
     try {
         const { runEmbedding } = await import('./transformers')
-        preparation?.assertCurrent()
+        preparation.assertCurrent()
         signal.throwIfAborted()
         const device = localModels.gpuModels.includes(call.model) ? 'webgpu' : 'wasm'
         const vectors = await runEmbedding(call.texts, localModels.models[call.model], device, signal)
         signal.throwIfAborted()
-        preparation?.assertCurrent()
         return embeddingAnswer(call.model, vectors, call.texts.length)
     } catch (error) {
         signal.throwIfAborted()
-        preparation?.assertCurrent()
-        return failureAnswer(error instanceof Error ? error.message : preparation ? String(error) : 'Unknown error occurred')
+        preparation.assertCurrent()
+        return failureAnswer(error instanceof Error ? error.message : String(error))
     }
 }
 
 export function captureNativePreviewHooks(plugins: NativePluginParticipation | undefined, kind: 'prompt' | 'body') {
-    const beforeRequest = plugins?.settled && plugins.replacerBeforeRequest > 0 ? new Set(pluginV2.replacerbeforeRequest) : undefined
-    const afterRequest = plugins?.settled && plugins.replacerAfterRequest > 0 ? new Set(pluginV2.replacerafterRequest) : undefined
-    const intercepters = plugins?.settled && plugins.bodyIntercepters > 0
-        ? bodyIntercepterStore.map(interceptor => ({ interceptor, callback: interceptor.callback })) : undefined
-    const providers = new Map(plugins?.settled ? plugins.auxProviders?.map(({ name, registered }) =>
-        [name, registered ? pluginV2.providers.get(name) : undefined] as const) : undefined)
+    const body = kind === 'body' && plugins?.settled
     return {
         editProcess: plugins?.settled && plugins.editProcess > 0 ? new Set(pluginV2.editprocess) : undefined,
-        beforeRequest: kind === 'body' ? beforeRequest : undefined,
-        afterRequest: kind === 'body' ? afterRequest : undefined,
-        summary: beforeRequest || afterRequest || intercepters || providers.size
-            ? { beforeRequest, afterRequest, intercepters, providers } : undefined,
+        beforeRequest: body && plugins.replacerBeforeRequest > 0 ? new Set(pluginV2.replacerbeforeRequest) : undefined,
+        afterRequest: body && plugins.replacerAfterRequest > 0 ? new Set(pluginV2.replacerafterRequest) : undefined,
     }
 }
 
 type NativePreviewHost = ReturnType<typeof captureNativePreviewHooks> & {
-    assertCurrent(): void
     target: GeneratingConversation
-    recordProcessEmotions(names: string[], assertLive: () => void): Promise<void>
-    localMiniLM: boolean
     assertTarget(): void
+    assertCurrent(): void
     afterHook(): void
 }
 
 function previewHook(preview: NativePreviewHost, call: NativeHostCall): boolean {
-    if (call.preparing) {
-        const { summary } = preview
-        if (!summary) return false
-        if (call.kind === 'replacerBeforeRequest') return !!summary.beforeRequest && call.mode === 'memory'
-        if (call.kind === 'replacerAfterRequest') return !!summary.afterRequest && call.mode === 'memory'
-        if (call.kind === 'bodyIntercepter') return !!summary.intercepters
-        if (call.kind !== 'provider' || !summary.providers.has(call.name)) return false
-        const provider = summary.providers.get(call.name)
-        return provider ? call.argument?.mode === 'memory' && provider === pluginV2.providers.get(call.name) : call.argument === null
-    }
     if (call.kind === 'script') return !!preview.editProcess && call.mode === 'editprocess'
-    if (call.kind === 'previewBody') return !!preview.afterRequest && !call.preparing
     return call.kind === 'replacerBeforeRequest' && !!preview.beforeRequest && call.mode === 'model'
 }
 
-type PreviewBodyCall = Extract<NativeHostCall, { kind: 'previewBody' }>
-
 interface NativePluginHostOptions {
     ticket?: NativeGenerationTicket
-    providerPins?: typeof pluginV2.providers
     /** Resolve the main provider response type before forwarding its first answer. */
     onProviderStart?(): (streaming: boolean) => void
-    /** Only the page that initiated Send may serve its MCP entries. */
-    target?: Readonly<{ characterId: string; conversationId: string }>
-    pageLost?: boolean
     igpPrimary?(messageId: string, outputHash: string, signal: AbortSignal): Promise<void>
-    preview?: NativePreviewHost & { checkBody(call: PreviewBodyCall, signal: AbortSignal): Promise<boolean> }
+    preview?: NativePreviewHost
     /** Settles once the page has adopted the preparation commit. */
     requestPhase?: Promise<void>
-    requestPatch?: GeneratingConversation & { assertCurrent(): void; assertProjected(): void }
-    outputTarget?: GeneratingConversation & { isCurrent(messageId: string, replaceTail?: true): boolean }
-    avatarTarget?: { characterId: string; assertCurrent(preparing: boolean): void }
-    preparingProviders?: typeof pluginV2.providers
     bufferedProviders?: true
-    /** Adopt buffered Lua edits or a preceding choice and return a live ownership check for the handler. */
-    beforeNextChoice?(text: string | undefined, signal: AbortSignal, listenerCommitted: boolean): Promise<() => boolean>
-    /** Stop cancellable embeddings, initial tool discovery and output images while a tool round or Start can finish. */
+    /** Adopt the preceding buffered choice and return a live ownership check for the next handler. */
+    beforeNextChoice?(text: string, signal: AbortSignal): Promise<() => boolean>
+    /** Stops the host during or before a call native does not mark `finishOnStop`. */
     callStop?: AbortSignal
     /** A pending input call may outlive the selection that started it. */
     inputStopped?: () => boolean
@@ -690,7 +500,7 @@ interface NativePluginHostOptions {
 type HostSend = (request: { consumer: string; serve: boolean; holding?: NativeGenerationDecimal; answer?: NativeHostAnswerPart;
     waitMs: number }) => Promise<NativeHostExchange>
 
-async function pumpHost(send: HostSend, controller: AbortController, preparation?: NativeInferencePreparation,
+async function pumpHost(send: HostSend, controller: AbortController, preparation?: NativeEmbeddingPreparation,
     options: NativePluginHostOptions = {}): Promise<void> {
     const { signal } = controller
     const stopHost = () => controller.abort()
@@ -706,24 +516,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             return send(request)
         }, signal), signal)
     }
-    let dispatchMCP: ReturnType<typeof import('./mcp/mcp').createNativeMCPDispatch> | undefined
-    const runMCP = async (call: MCPCall) => {
-        if (!dispatchMCP) {
-            const { createNativeMCPDispatch } = await import('./mcp/mcp')
-            signal.throwIfAborted()
-            dispatchMCP = createNativeMCPDispatch(signal, options.target)
-        }
-        try {
-            const value = await dispatchMCP(call)
-            signal.throwIfAborted()
-            return JSON.stringify({ ok: true, value })
-        } catch (error) {
-            signal.throwIfAborted()
-            return failureAnswer(String(error))
-        }
-    }
-    let holdingProvider: NativeGenerationDecimal | undefined
-    let activeEmbedding: AbortController | undefined
+    let holdingProvider = false
     let previewId: NativeGenerationDecimal | undefined
     const watchFailed = (error: unknown) => {
         if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) watchFailure = { error }
@@ -749,41 +542,15 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             if (part.last || receipt.state !== 'more') throw new Error('Invalid native Lua dialog acknowledgement')
         }
     }
-    const openDialog = async (id: NativeGenerationDecimal, call: Extract<NativeHostCall, { kind: 'dialog' }>) => {
-        // Lua may issue another call before awaiting this one. Retry only the acknowledgement.
-        if (!pendingDialogs.size) window.addEventListener('pagehide', loseDialogs, { once: true })
-        pendingDialogs.add(id)
-        const answer = runDialog(call)
-        const opened = await exchange(false, { id, opened: true, index: 0, last: true, text: '' }, 0, id)
-        if (opened.state === 'closed' || opened.state === 'cancelled') return stopHost()
-        if (opened.state !== 'idle') throw new Error('Invalid native Lua dialog acknowledgement')
-        void answerDialog(id, answer).catch(watchFailed).finally(() => {
-            pendingDialogs.delete(id)
-            if (!pendingDialogs.size) window.removeEventListener('pagehide', loseDialogs)
-        })
-    }
-    // A tool and its grants belong to the document that received it.
-    const page = options.ticket && typeof window !== 'undefined' ? window : undefined
-    let pageLost = !!options.pageLost
-    let holdingTool = false
-    let holdingPreparationPlugin = false
-    const losePage = () => {
-        pageLost = true
-        options.outputTarget = undefined
-        options.avatarTarget = undefined
-        if (holdingTool) watchFailed(new Error('MCP page closed'))
-        if (holdingPreparationPlugin) watchFailed(new Error('Native preparation page closed'))
-    }
     // Keep watching for Stop while a preview runs editoutput, even if the provider has no new delta.
     const answerPreview = async (providerId: NativeGenerationDecimal, id: NativeGenerationDecimal,
-        call: Extract<NativeHostCall, { kind: 'script' | 'dialog' | 'luaAvatar' }>) => {
-        if (call.kind === 'dialog' && 'deferred' in call && call.deferred) return openDialog(id, call)
-        const json = await runPluginCall(call, signal, options, id)
+        call: Extract<NativeHostCall, { kind: 'script' }>) => {
+        const json = await runScripts(call, signal)
         signal.throwIfAborted()
-        for (const part of encodeAnswer(id, call.kind, json)) {
-            const receipt = await exchange(false, part, 0, providerId)
+        for (const script of encodeAnswer(id, call.kind, json)) {
+            const receipt = await exchange(false, script, 0, providerId)
             if (receipt.state === 'closed' || receipt.state === 'cancelled') return stopHost()
-            if (receipt.state !== (part.last ? 'idle' : 'more')) throw new Error('Invalid stream preview acknowledgement')
+            if (receipt.state !== (script.last ? 'idle' : 'more')) throw new Error('Invalid stream preview acknowledgement')
         }
     }
     const watchCancellation = async () => {
@@ -791,25 +558,11 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
         watching = true
         try {
             // A held callback may never return. The observer also serves editoutput during a provider stream.
-            while ((holding || holdingProvider) && !signal.aborted) {
-                const observed = previewId ?? holding ?? holdingProvider
-                const reply = await exchange(false, undefined, undefined, observed)
-                if (reply.state === 'detached') {
-                    if (reply.id !== observed || observed !== holding) continue
-                    activeEmbedding?.abort()
-                    return
-                }
-                if (reply.state === 'call' && (reply.call.kind === 'dialog' || reply.call.kind === 'luaAvatar'
-                    || (reply.call.kind === 'script' && reply.call.mode === 'editoutput'))) {
-                    if (!holdingProvider || observed !== holdingProvider) continue
+            while (holding && !signal.aborted) {
+                const reply = await exchange(false, undefined, undefined, previewId ?? holding)
+                if (reply.state === 'call' && holdingProvider && !previewId && reply.call.kind === 'script' && reply.call.mode === 'editoutput') {
                     previewId = reply.id
-                    const stops = reply.call.kind === 'luaAvatar' ? options.callStop : undefined
-                    if (stops?.aborted) return stopHost()
-                    stops?.addEventListener('abort', stopHost, { once: true })
-                    void answerPreview(holdingProvider, reply.id, reply.call).catch(watchFailed).finally(() => {
-                        stops?.removeEventListener('abort', stopHost)
-                        if (previewId === reply.id) previewId = undefined
-                    })
+                    void answerPreview(holding, reply.id, reply.call).catch(watchFailed).finally(() => { previewId = undefined })
                     continue
                 }
                 if (reply.state === 'closed' || reply.state === 'cancelled') {
@@ -825,8 +578,6 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
         }
     }
 
-    if (pageLost) losePage()
-    else page?.addEventListener('pagehide', losePage, { once: true })
     try {
         let reply = await exchange(true)
         while (!signal.aborted) {
@@ -835,124 +586,68 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 reply = await exchange(true)
                 continue
             }
-            holdingProvider = undefined
-            previewId = undefined
             if (!preparation && !options.preview && reply.call.kind === 'dialog' && 'deferred' in reply.call && reply.call.deferred) {
-                await openDialog(reply.id, reply.call)
-                if (signal.aborted) return
+                // Lua may issue another call before awaiting this one. Retry only the acknowledgement.
+                const { id } = reply
+                if (!pendingDialogs.size) window.addEventListener('pagehide', loseDialogs, { once: true })
+                pendingDialogs.add(id)
+                const answer = runDialog(reply.call)
+                const opened = await exchange(false, { id, opened: true, index: 0, last: true, text: '' }, 0, id)
+                if (opened.state === 'closed' || opened.state === 'cancelled') return
+                if (opened.state !== 'idle') throw new Error('Invalid native Lua dialog acknowledgement')
+                void answerDialog(id, answer).catch(watchFailed).finally(() => {
+                    pendingDialogs.delete(id)
+                    if (!pendingDialogs.size) window.removeEventListener('pagehide', loseDialogs)
+                })
                 reply = await exchange(true)
                 continue
             }
             holding = reply.id
-            holdingTool = reply.call.kind === 'mcp' || (!preparation && !options.preview && reply.call.kind === 'embed')
-            if (holdingTool && pageLost) return losePage()
-            if (pageLost && reply.call.kind === 'image') throw new Error('Lost native image owner')
-            holdingPreparationPlugin = !!options.ticket && !!reply.call.preparing && (reply.call.kind === 'provider'
-                || reply.call.kind === 'replacerBeforeRequest' || reply.call.kind === 'replacerAfterRequest'
-                || reply.call.kind === 'bodyIntercepter')
-            if (holdingPreparationPlugin && pageLost) throw new Error('Native preparation page closed')
+            holdingProvider = reply.call.kind === 'provider'
             preparation?.assertCurrent()
             options.preview?.assertCurrent()
             const media = isMediaRead(reply.call)
             const hook = options.preview && previewHook(options.preview, reply.call) ? options.preview : undefined
-            const inferenceHost = options.preview?.localMiniLM && reply.call.kind === 'embed' ? options.preview : preparation
-            if (options.preview && !media && !hook && !inferenceHost) throw new Error('Unexpected native preview call')
-            if (!preparation && !options.preview && reply.call.kind === 'provider' && !reply.call.preparing && !options.bufferedProviders) {
-                // An idle end acknowledgement can precede a slow preview. Observe until the next foreground call.
-                holdingProvider = holding
-            }
+            if (options.preview && !media && !hook) throw new Error('Unexpected native preview call')
             void watchCancellation()
-            if (holdingTool && (!options.target || reply.call.preparing)) {
-                throw new Error('Unexpected native MCP call')
-            }
-            // Even the initial tool listing can read the preparation's committed variables.
             const preparing = reply.call.preparing || media || (reply.call.kind === 'script' && reply.call.mode === 'editprocess')
-                || reply.call.kind === 'dialog'
-            const outputImage = (reply.call.kind === 'image' || reply.call.kind === 'luaAvatar')
-                && !reply.call.preparing && !!options.ticket
-            const stopInference = (reply.call.kind === 'embed' || reply.call.kind === 'localSummary') && !reply.call.finishOnStop
-            const stopListing = reply.call.kind === 'mcp' && reply.call.action !== 'call' && !reply.call.finishOnStop
-            const stops = outputImage || stopInference || stopListing ? options.callStop : undefined
-            if (outputImage) window.addEventListener('pagehide', stopHost, { once: true })
+                || reply.call.kind === 'dialog' || reply.call.kind === 'image'
+            if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
+            // A call native marks `finishOnStop` (a trigger's similarity search) finishes after Stop; any other stops the host.
+            const { callStop } = options
+            const stops = callStop && !(reply.call.kind === 'embed' && reply.call.finishOnStop) ? callStop : undefined
             if (stops?.aborted) stopHost()
             stops?.addEventListener('abort', stopHost, { once: true })
-            let json: string | undefined
+            let json: string
             let closeRequestPhase: (() => Promise<void>) | undefined
             try {
-                if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
                 signal.throwIfAborted()
-                if (hook && (reply.call.preparing || reply.call.kind === 'replacerBeforeRequest')) {
-                    closeRequestPhase = openGenerationRequestPhase(hook.target)
-                }
-                const { requestPatch, ticket } = options
-                const hostCall = reply.call
-                if (requestPatch && ticket && !preparing && !options.preview && !preparation
-                    && (hostCall.kind === 'replacerBeforeRequest' || hostCall.kind === 'replacerAfterRequest')
-                    && hostCall.mainRequest === true && hostCall.mode === 'model') {
-                    closeRequestPhase = openNativeGenerationRequestPhase({
-                        ticket, consumer: documentConsumer(), holding,
-                        characterId: requestPatch.characterId, conversationId: requestPatch.conversationId,
-                        assertCurrent() {
-                            signal.throwIfAborted()
-                            requestPatch.assertCurrent()
-                        },
-                    })
-                }
+                if (hook && reply.call.kind === 'replacerBeforeRequest') closeRequestPhase = openGenerationRequestPhase(hook.target)
                 if (options.inputStopped?.()) json = '{"ok":true}'
-                else if (inferenceHost) {
-                    activeEmbedding = new AbortController()
-                    const inference = joinAbortSignals([signal, activeEmbedding.signal])
-                    try {
-                        json = await waitWhileLive(runInferenceCall(reply.call, inference.signal, inferenceHost), inference.signal, options.preview?.assertCurrent)
-                    } catch (error) {
-                        if (!activeEmbedding.signal.aborted) throw error
-                        // Lua dropped this search. Acknowledge its ID without waiting for the model.
-                    } finally {
-                        inference.dispose()
-                        activeEmbedding = undefined
-                    }
-                } else if (reply.call.kind === 'mcp') json = await waitWhileLive(runMCP(reply.call), signal)
-                else if (reply.call.kind === 'image') {
-                    // The inlay write must use the checkpoint revision, even if the status poll is still behind.
-                    const ownsOutput = outputImage && options.beforeNextChoice
-                        ? await waitWhileLive(options.beforeNextChoice(undefined, signal, true), signal) : undefined
-                    const answer = await waitWhileLive(runImage(reply.call, signal, ownsOutput), signal)
-                    if (answer === undefined) return
-                    json = answer
-                } else if (hook && reply.call.kind === 'provider') {
-                    json = await waitWhileLive(previewProviderAnswer(reply.call, signal, hook), signal, hook.assertTarget)
-                } else if (reply.call.kind === 'provider') {
-                    const buffered = reply.call.preparing ? !reply.call.collectStream : !!options.bufferedProviders
-                    const providerOptions = reply.call.preparing || (!buffered && reply.call.argument?.mode === 'model') ? options : undefined
-                    reply = await waitWhileLive(serveProvider(holding, reply.call, signal, exchange, buffered, providerOptions), signal)
-                    holdingPreparationPlugin = false
+                else if (preparation) json = await waitWhileLive(runEmbeddingCall(reply.call, signal, preparation), signal)
+                else if (reply.call.kind === 'provider') {
+                    const buffered = !!(reply.call.preparing || options.bufferedProviders)
+                    const onStart = !buffered && reply.call.argument?.mode === 'model' ? options.onProviderStart : undefined
+                    reply = await waitWhileLive(serveProvider(holding, reply.call, signal, exchange, buffered, onStart), signal)
+                    holdingProvider = false
                     holding = undefined
                     continue
                 } else {
                     const { call } = reply
-                    if (call.kind === 'script' && call.mode === 'editoutput' && options.beforeNextChoice
-                        && (call.processedChoice !== undefined || call.listenerCommitted)) {
-                        const ownsOutput = await waitWhileLive(options.beforeNextChoice(call.processedChoice, signal, !!call.listenerCommitted), signal)
+                    if (call.kind === 'script' && call.mode === 'editoutput' && call.processedChoice !== undefined && options.beforeNextChoice) {
+                        const ownsOutput = await waitWhileLive(options.beforeNextChoice(call.processedChoice, signal), signal)
                         signal.throwIfAborted()
                         if (!ownsOutput()) return
                     }
-                    json = await waitWhileLive(runPluginCall(call, signal, options, holding), signal, hook?.assertTarget)
+                    json = await waitWhileLive(runPluginCall(call, signal, options), signal, hook?.assertTarget)
                 }
             } finally {
-                if (outputImage) window.removeEventListener('pagehide', stopHost)
                 stops?.removeEventListener('abort', stopHost)
-                if (closeRequestPhase) {
-                    if (options.requestPatch) {
-                        await waitWhileLive(closeRequestPhase(), signal)
-                        options.requestPatch.assertProjected()
-                    } else await closeRequestPhase()
-                }
+                if (closeRequestPhase) await closeRequestPhase()
             }
             signal.throwIfAborted()
-            if (reply.call.kind !== 'previewBody') hook?.afterHook()
-            holdingPreparationPlugin = false
-            holdingTool = false
-            const parts = json === undefined ? [{ id: holding, index: 0, last: true, text: '' }] : encodeAnswer(holding, reply.call.kind, json)
+            hook?.afterHook()
+            const parts = encodeAnswer(holding, reply.call.kind, json)
             for (const part of parts) {
                 reply = await exchange(true, part)
                 if (reply.state === 'closed' || reply.state === 'cancelled') return
@@ -964,14 +659,12 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
         if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) throw error
     } finally {
         if (pendingDialogs.size) window.removeEventListener('pagehide', loseDialogs)
-        page?.removeEventListener('pagehide', losePage)
         if (watchFailure) throw watchFailure.error
     }
 }
 
 /** Supersedes the previous document before waiting for plugin startup to serve its pending call. */
-export async function handoffNativePluginHost(ticket: NativeGenerationTicket, signal: AbortSignal,
-    onProviderStart?: NativePluginHostOptions['onProviderStart']): Promise<void> {
+export async function handoffNativePluginHost(ticket: NativeGenerationTicket, signal: AbortSignal): Promise<void> {
     try {
         if (signal.aborted) return
         const request = { ticket, consumer: documentConsumer(), serve: false, waitMs: 0 }
@@ -982,44 +675,22 @@ export async function handoffNativePluginHost(ticket: NativeGenerationTicket, si
             await waitWhileLive(new Promise(resolve => setTimeout(resolve, 50)), signal)
         }
         if (signal.aborted) return
-        // A restored document knows the registered wrappers, but not the original ticket's fallback list.
-        const providerPins = new Map(pluginV2.providers)
         // The new document may have loaded before the first reply was committed. Only the initiating Send owns speech.
-        let firstChoiceGuard: (() => boolean) | undefined
+        let ownsOutput: (() => boolean) | undefined
         try {
-            const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
-            const runtime = getPersistentDataRuntime()
-            const epoch = runtime.getStorageAuthorityEpoch()
-            const navigation = runtime.getNavigationGeneration()
-            const heldTarget = () => runtime.getNativeGenerationGuards().find(entry =>
-                entry.ticket.epoch === ticket.epoch && entry.ticket.sequence === ticket.sequence
-                && entry.state === 'holding' && !entry.cancelled)
-            const target = heldTarget()
             await startNativePluginHost(ticket, signal, {
-                providerPins, onProviderStart,
-                avatarTarget: target && {
-                    characterId: target.characterId,
-                    assertCurrent(preparing) {
-                        runtime.assertPersistentMutationAllowed(epoch)
-                        if (preparing || !heldTarget()) throw new Error('Lost native avatar owner')
-                    },
-                },
-                outputTarget: target && {
-                    characterId: target.characterId, conversationId: target.conversationId,
-                    isCurrent: () => runtime.getStorageAuthorityEpoch() === epoch && runtime.getNavigationGeneration() === navigation
-                        && !!heldTarget(),
-                },
-                async beforeNextChoice(text, live, listenerCommitted) {
-                    if (firstChoiceGuard && !listenerCommitted) return firstChoiceGuard
-                    const ownsOutput = () => !!heldTarget()
+                async beforeNextChoice(_, live) {
+                    if (ownsOutput) return ownsOutput
+                    const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
+                    const runtime = getPersistentDataRuntime()
+                    ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
+                        entry.ticket.epoch === ticket.epoch && entry.ticket.sequence === ticket.sequence
+                        && entry.state === 'holding' && !entry.cancelled)
                     const checkpoint = await retryNativeGenerationRead(() => nativeGenerationProof(ticket), live)
                     live.throwIfAborted()
                     if (!ownsOutput()) return ownsOutput
-                    if (checkpoint.at !== 'issued' || (text !== undefined && checkpoint.outputMessageId === null)) {
-                        throw new Error('Missing native generation checkpoint')
-                    }
+                    if (checkpoint.at !== 'issued' || checkpoint.outputMessageId === null) throw new Error('Missing native generation checkpoint')
                     await runtime.adoptNativeGenerationCommit(checkpoint)
-                    if (text !== undefined) firstChoiceGuard = ownsOutput
                     return ownsOutput
                 },
             }).finished
@@ -1039,14 +710,14 @@ export function startNativePluginHost(ticket: NativeGenerationTicket, signal?: A
 }
 
 /**
- * Serves only negotiated local inference while the initiating Send owns preparation. `signal` stops the host
+ * Serves only built-in local embedding requests for the initiating Send. `signal` stops the host
  * during or before a call native does not mark `finishOnStop`.
  */
-export function startNativeInferenceHost(
+export function startNativeEmbeddingHost(
     ticket: NativeGenerationTicket,
-    preparation: NativeInferencePreparation,
+    preparation: NativeEmbeddingPreparation,
     signal?: AbortSignal,
-): NativeInferenceHost {
+): NativeEmbeddingHost {
     return {
         ...startHost(ticket, undefined, preparation, { callStop: signal }),
         async release() {
@@ -1057,17 +728,10 @@ export function startNativeInferenceHost(
     }
 }
 
-/** An emotion search has its own port after the preparation host has closed. */
-export function startNativeEmotionHost(ticket: NativeGenerationTicket, assertCurrent: () => void): NativePluginHost {
-    return startPump(JSON.stringify([ticket.epoch, ticket.sequence, 'emotion']),
-        request => nativeGenerationHostExchange({ ticket, ...request, emotion: true }), undefined,
-        { localEmbedding: true, localSummary: undefined, assertCurrent })
-}
-
 function startHost(
     ticket: NativeGenerationTicket,
     signal: AbortSignal | undefined,
-    preparation?: NativeInferencePreparation,
+    preparation?: NativeEmbeddingPreparation,
     options?: NativePluginHostOptions,
 ): NativePluginHost {
     const send: HostSend = request => nativeGenerationHostExchange({ ticket, ...request, ...(preparation && { preparation: true as const }) })
@@ -1078,7 +742,7 @@ function startPump(
     key: string,
     send: HostSend,
     signal: AbortSignal | undefined,
-    preparation?: NativeInferencePreparation,
+    preparation?: NativeEmbeddingPreparation,
     options?: NativePluginHostOptions,
 ): NativePluginHost {
     const active = pumps.get(key)
@@ -1100,74 +764,46 @@ function startPump(
 }
 
 /** A preview has no generation ticket. Its port lives only as long as its initiating page and command. */
-export async function serveNativePreview(operation: string, reply: Promise<NativeGenerationPreviewReply>,
+export async function serveNativePreview(operation: string, reply: Promise<NativeGenerationPreview>,
     preview: NativePreviewHost): Promise<NativeGenerationPreview> {
     const lost = new AbortController()
     let served = false
-    let pending: NativeHostCall['kind'] | undefined
+    let pending = false
     const exchange = async (request: Parameters<HostSend>[0], close = false) => {
-        if (request.answer?.last) pending = undefined
+        if (request.answer?.last) pending = false
         const response = await invoke<NativeHostExchange>('native_generation_preview_host_exchange', {
             operation, ...request, holding: request.holding ?? null, answer: request.answer ?? null, close,
         })
         if (response.state === 'call') {
             served = true
-            pending = response.call.kind
+            pending = true
         }
         // Normal completion closes the observer after the last answer. Earlier closure loses the call.
         if (response.state === 'cancelled' || (pending && response.state === 'closed')) lost.abort()
         return response
     }
-    const finish = async (result: NativeGenerationPreview, processEmotions: string[] | undefined, signal: AbortSignal) => {
-        if (!('unsupported' in result) && processEmotions?.length) {
-            const assertLive = () => {
-                signal.throwIfAborted()
-                preview.assertCurrent()
-            }
-            assertLive()
-            await waitWhileLive(preview.recordProcessEmotions(processEmotions, assertLive), signal)
-        }
-        // The successful Body is already escaped. Keep it on the page for the normal afterRequest chain.
-        if (preview.afterRequest && 'body' in result) {
-            for (const replacer of preview.afterRequest) {
-                if (!pluginV2.replacerafterRequest.has(replacer)) continue
-                signal.throwIfAborted()
-                preview.assertCurrent()
-                const closeRequestPhase = openGenerationRequestPhase(preview.target)
-                try {
-                    result.body = await waitWhileLive(Promise.resolve(replacer(result.body, 'model')), signal, preview.assertTarget)
-                } finally { await closeRequestPhase() }
-                preview.afterHook()
-            }
-        }
-    }
-    let accepted: { body: string } | undefined
-    const checkBody = async ({ body, processEmotions }: PreviewBodyCall, signal: AbortSignal) => {
-        const result = { body }
-        await finish(result, processEmotions, signal)
-        const blank = result.body.trim() === ''
-        if (!blank) accepted = result
-        return blank
-    }
-    const host = startPump(JSON.stringify(['preview', operation]), exchange, lost.signal, undefined, {
-        preview: { ...preview, checkBody },
-    })
+    const host = startPump(JSON.stringify(['preview', operation]), exchange, lost.signal, undefined, { preview })
     const losePage = () => lost.abort()
     window.addEventListener('pagehide', losePage, { once: true })
     void host.finished.catch(error => lost.abort(error))
     try {
-        const { processEmotions, ...result } = await waitWhileLive(reply, lost.signal, preview.assertTarget)
-        lost.signal.throwIfAborted()
+        const result = await waitWhileLive(reply, lost.signal)
         if (served && 'unsupported' in result) throw new Error('Native preview refused after preparation started')
-        // The preview result can arrive before the observer sees that Lua dropped its search.
-        if (pending === 'embed' && preview.localMiniLM) pending = undefined
         if (pending) throw new Error('Native preview ended before the host answered')
         host.stop()
-        if ('bodyHandled' in result) {
-            if (!result.bodyHandled || !accepted) throw new Error('Missing edited preview body')
-            return accepted
+        // The successful Body is already escaped. Keep it on the page for the normal afterRequest chain.
+        if (preview.afterRequest && 'body' in result) {
+            for (const replacer of preview.afterRequest) {
+                if (!pluginV2.replacerafterRequest.has(replacer)) continue
+                lost.signal.throwIfAborted()
+                preview.assertCurrent()
+                const closeRequestPhase = openGenerationRequestPhase(preview.target)
+                try {
+                    result.body = await waitWhileLive(Promise.resolve(replacer(result.body, 'model')), lost.signal, preview.assertTarget)
+                } finally { await closeRequestPhase() }
+                preview.afterHook()
+            }
         }
-        await finish(result, processEmotions, lost.signal)
         return result
     } finally {
         host.stop()

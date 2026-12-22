@@ -8,8 +8,7 @@ use crate::error::{RenderError, Result};
 use crate::meter::Meter;
 use crate::utils::{ascii_lower, s, starts_with, units_of, Units};
 use risunest_ir::num::{number_to_text, to_int32};
-use risunest_ir::{Budget, OwnedVec, Text};
-use std::ops::Range;
+use risunest_ir::{Budget, Text};
 
 /// The tag names of `assetRegex`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,8 +99,9 @@ struct Tag { start: usize, end: usize, tag: AssetTag, name: (usize, usize) }
 /// The matches of `/{{(raw|path|…|source)::(.+?)}}/gms`. The name runs to the first `}}` one unit or more after `::`.
 /// When no such `}}` follows an opener, no later opener has one either: the openers' prefixes hold no `{{`, so a later
 /// one starts past this one's `::`.
-fn scan_with(src: &[u16], meter: &Meter, mut found: impl FnMut(Tag) -> Result<()>) -> Result<()> {
+fn scan(src: &[u16], meter: &Meter) -> Result<Vec<Tag>> {
     meter.work(src.len())?;
+    let mut found = Vec::new();
     let mut index = 0;
     while index + 1 < src.len() {
         if src[index] != 0x7b || src[index + 1] != 0x7b {
@@ -117,24 +117,9 @@ fn scan_with(src: &[u16], meter: &Meter, mut found: impl FnMut(Tag) -> Result<()
         let close = (after + 1..src.len().saturating_sub(1)).find(|&at| src[at] == 0x7d && src[at + 1] == 0x7d);
         meter.work(close.map_or(src.len(), |close| close + 2) - index)?;
         let Some(close) = close else { break };
-        found(Tag { start: index, end: close + 2, tag, name: (after, close) })?;
+        found.push(Tag { start: index, end: close + 2, tag, name: (after, close) });
         index = close + 2;
     }
-    Ok(())
-}
-
-fn scan(src: &[u16], meter: &Meter) -> Result<Vec<Tag>> {
-    let mut found = Vec::new();
-    scan_with(src, meter, |tag| { found.push(tag); Ok(()) })?;
-    Ok(found)
-}
-
-/// UTF-16 name ranges of asset tags in source order, before any display or path resolution.
-pub fn asset_name_ranges(src: &[u16], budget: &Budget) -> Result<OwnedVec<(AssetTag, Range<usize>)>> {
-    let meter = Meter::new(budget);
-    let mut found = OwnedVec::new(budget)?;
-    scan_with(src, &meter, |tag| Ok(found.push((tag.tag, tag.name.0..tag.name.1))?))?;
-    meter.finish()?;
     Ok(found)
 }
 

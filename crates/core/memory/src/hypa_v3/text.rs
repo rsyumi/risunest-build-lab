@@ -3,12 +3,13 @@
 use crate::hypa_v2::SummaryOutput;
 use risunest_ir::stage::StageError;
 use risunest_ir::text::is_whitespace;
-use risunest_ir::{Budget, Charge, OwnedVec, Text, TextBuilder};
-use risunest_regex::engine::{CompileError, CompiledPattern, DEFAULT_COMPILE_LIMITS, DEFAULT_MATCH_LIMITS};
+use risunest_ir::{Budget, OwnedVec, Text, TextBuilder};
 
-pub(super) struct Separator {
-    pattern: CompiledPattern,
-    _charge: Charge,
+/// What `text.split(separatorRegExp)` splits on, for the separators this port evaluates.
+pub(crate) enum Separator {
+    /// The empty pattern, which splits between every UTF-16 unit.
+    Units,
+    Literal(OwnedVec<u16>),
 }
 
 fn units(text: &Text, budget: &Budget) -> Result<OwnedVec<u16>, StageError> {
@@ -21,59 +22,97 @@ fn units(text: &Text, budget: &Budget) -> Result<OwnedVec<u16>, StageError> {
     Ok(units)
 }
 
+fn literal(value: &[u8], budget: &Budget) -> Result<Separator, StageError> {
+    let mut units = OwnedVec::new(budget)?;
+    for &unit in value { units.push(u16::from(unit))?; }
+    Ok(Separator::Literal(units))
+}
+
 fn line_terminator(unit: u16) -> bool { matches!(unit, 10 | 13 | 0x2028 | 0x2029) }
 
-/// Recognize the same slash form as the setting's /^\/(.+)\/([gimuy]*)$/ parser.
-fn compile_separator(all: &[u16]) -> Result<CompiledPattern, CompileError> {
+/// Parses the configured separator. `/pattern/flags` (`/^\/(.+)\/([gimuy]*)$/`) and plain patterns are evaluated
+/// when they denote a fixed string; a pattern `new RegExp` rejects falls back to `"\n\n"` as TS does. `None` is any
+/// other pattern, or the `i` or `u` flag, which this port does not evaluate.
+pub(crate) fn separator(value: &Text, budget: &Budget) -> Result<Option<Separator>, StageError> {
+    let all = units(value, budget)?;
+    let all = all.as_slice();
     let mut pattern = all;
-    let mut flags = String::new();
+    let mut flags: &[u16] = &[];
     if all.first() == Some(&47) && !all.iter().any(|&unit| line_terminator(unit)) {
         let last = all.iter().rposition(|&unit| unit == 47).expect("leading slash");
         if last >= 2 && all[last + 1..].iter().all(|&unit| b"gimuy".iter().any(|&flag| u16::from(flag) == unit)) {
             pattern = &all[1..last];
-            for &unit in &all[last + 1..] {
-                let flag = char::from(unit as u8);
-                if flags.contains(flag) { return Err(CompileError::Syntax); }
-                flags.push(flag);
-            }
+            flags = &all[last + 1..];
         }
     }
-    // split scans all positions from zero even for non-global or sticky expressions.
-    flags.retain(|flag| flag != 'g' && flag != 'y');
-    flags.push('g');
-    CompiledPattern::compile_bounded(pattern, &flags, DEFAULT_COMPILE_LIMITS)
+    let mut seen = 0u8;
+    for &flag in flags {
+        let bit = 1u8 << b"gimuy".iter().position(|&known| u16::from(known) == flag).expect("flag");
+        // A repeated flag makes `new RegExp` throw.
+        if seen & bit != 0 { return Ok(Some(literal(b"\n\n", budget)?)); }
+        seen |= bit;
+    }
+    // `g`, `m` and `y` do not change how a fixed-string pattern splits; `i` and `u` do.
+    if flags.iter().any(|&flag| flag == u16::from(b'i') || flag == u16::from(b'u')) { return Ok(None); }
+    let mut result = OwnedVec::new(budget)?;
+    let mut at = 0;
+    while at < pattern.len() {
+        budget.work(1)?;
+        let unit = pattern[at];
+        if unit == u16::from(b'\\') {
+            // `\` at the end of a pattern is a syntax error.
+            let Some(&next) = pattern.get(at + 1) else { return Ok(Some(literal(b"\n\n", budget)?)) };
+            let escaped = match u8::try_from(next) {
+                Ok(b'n') => 10,
+                Ok(b'r') => 13,
+                Ok(b't') => 9,
+                Ok(b'f') => 12,
+                Ok(b'v') => 11,
+                // `\0` before a digit is a legacy octal escape.
+                Ok(b'0') if !pattern.get(at + 2).is_some_and(|unit| (48..=57).contains(unit)) => 0,
+                Ok(byte) if byte.is_ascii_alphanumeric() => return Ok(None),
+                _ => next,
+            };
+            result.push(escaped)?;
+            at += 2;
+            continue;
+        }
+        if b"^$.*+?()[]{}|".iter().any(|&meta| u16::from(meta) == unit) { return Ok(None); }
+        result.push(unit)?;
+        at += 1;
+    }
+    Ok(Some(if result.as_slice().is_empty() { Separator::Units } else { Separator::Literal(result) }))
 }
 
-pub(super) fn separator(value: &Text, budget: &Budget) -> Result<Separator, StageError> {
-    let all = units(value, budget)?;
-    let pattern = match compile_separator(all.as_slice()) {
-        Ok(pattern) => pattern,
-        Err(CompileError::Syntax) => CompiledPattern::compile_bounded(&[10, 10], "g", DEFAULT_COMPILE_LIMITS)
-            .map_err(|_| super::invalid("hypa-v3-separator"))?,
-        Err(CompileError::Unsupported(name)) => return Err(StageError::Limit(name.into())),
-    };
-    let charge = budget.reserve_owned(pattern.compiled_bytes())?;
-    Ok(Separator { pattern, _charge: charge })
-}
-
-pub(super) fn split(text: &Text, separator: &Separator, budget: &Budget) -> Result<OwnedVec<Text>, StageError> {
+/// `text.split(separator)` per `RegExp.prototype[@@split]`.
+pub(crate) fn split(text: &Text, separator: &Separator, budget: &Budget) -> Result<OwnedVec<Text>, StageError> {
     let all = units(text, budget)?;
     let all = all.as_slice();
     let mut pieces = OwnedVec::new(budget)?;
-    let mut start = 0;
-    separator.pattern.each_match(all, DEFAULT_MATCH_LIMITS, budget, |groups| {
-        let whole = groups[0].as_ref().expect("whole match");
-        // Zero-width matches split only within a piece, never at either edge.
-        if whole.end == start || whole.start == all.len() { return Ok(()); }
-        pieces.push(Text::from_units(&all[start..whole.start], budget)?)?;
-        budget.work(groups.len())?;
-        for capture in groups[1..].iter().flatten() {
-            pieces.push(Text::from_units(&all[capture.clone()], budget)?)?;
+    match separator {
+        Separator::Units => {
+            // An empty string matches the empty pattern and yields no piece.
+            for &unit in all {
+                budget.work(1)?;
+                pieces.push(Text::from_units(&[unit], budget)?)?;
+            }
         }
-        start = whole.end;
-        Ok(())
-    })?;
-    pieces.push(Text::from_units(&all[start..], budget)?)?;
+        Separator::Literal(pattern) => {
+            let pattern = pattern.as_slice();
+            let (mut start, mut at) = (0, 0);
+            while at < all.len() {
+                budget.work(1)?;
+                if at & 4095 == 0 { budget.check()?; }
+                if all.len() - at >= pattern.len() && &all[at..at + pattern.len()] == pattern {
+                    budget.work(pattern.len())?;
+                    pieces.push(Text::from_units(&all[start..at], budget)?)?;
+                    at += pattern.len();
+                    start = at;
+                } else { at += 1; }
+            }
+            pieces.push(Text::from_units(&all[start..], budget)?)?;
+        }
+    }
     Ok(pieces)
 }
 

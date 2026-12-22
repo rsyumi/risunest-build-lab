@@ -5,8 +5,6 @@ import { getCurrentCharacter, normalizeDatabaseDefaults, setDatabaseLite, type D
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { selectedCharID } from '../../src/ts/stores.svelte'
 import { requestChatData, requestChatDataMain } from '../../src/ts/process/request/request'
-import { buildImageTranslationRequest } from '../../src/ts/process/request/imageTranslation'
-import { runTrigger, type triggerscript } from '../../src/ts/process/triggers'
 import { getModelInfo } from '../../src/ts/model/modellist'
 import { customV3ProviderMetaStore } from '../../src/ts/plugins/apiV3/v3.svelte'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
@@ -31,17 +29,14 @@ type Case = {
     id: string
     mode: Args[1]
     settings: Partial<Database>
-    options: Pick<Args[0], 'bias' | 'maxTokens' | 'temperature' | 'noMultiGen' | 'useStreaming' | 'staticModel' | 'blockPlugins' | 'schema'>
+    options: Pick<Args[0], 'bias' | 'maxTokens' | 'temperature' | 'noMultiGen' | 'useStreaming' | 'staticModel' | 'blockPlugins'>
         & { expectedModel?: string }
-    /** Set by the caller, which then reads the whole reply. The native command takes it as given with a schema. */
-    extractJson?: Args[0]['extractJson']
     direct?: boolean
     messages: Args[0]['formated']
     replies: Reply[]
     cancel?: 'before' | 'during'
     unsupported?: string
     plugin?: SubrequestPlugin
-    context?: typeof requestContext
 }
 type RequestRecord = { method: string; path: string; body: unknown; url?: string; headers?: Record<string, string> }
 
@@ -109,29 +104,6 @@ const structured = {
 }
 const buffered = { useStreaming: false, noMultiGen: true }
 
-const requestContext = {
-    chat: { scriptstate: { $prefix: 'high' }, message: [{ role: 'user', data: 'Tide', chatId: 'last' }] },
-    triggerscript: [{ type: 'request', comment: '', conditions: [], effect: [
-        { type: 'v2GetRequestState', index: '0', indexType: 'value', outputVar: 'current', indent: 0 },
-        { type: 'v2ConcatString', source1: 'current', source1Type: 'var', source2: ' {{lastmessage}}', source2Type: 'value', outputVar: 'edited', indent: 0 },
-        { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'edited', valueType: 'var', indent: 0 },
-    ] }] satisfies triggerscript[],
-}
-const dynamicSchema = {
-    ...structured, subModel: 'gpt4om',
-    jsonSchema: 'interface Reply {\n    {{getvar::prefix}}{{lastmessage}}: string;\n}',
-    extractJson: '{{getvar::prefix}}{{lastmessage}}',
-}
-const dynamicReply = answer('{"highTide":"Full tide."}')
-const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
-const translated = { content: 'Tide', translation: 'Marée' }
-const regions = JSON.stringify([{ ...translated, x_min: 0, y_min: 0, x_max: 1, y_max: 1, bg_hex_color: '#ffffff', text_hex_color: '#000000' }])
-
-function imageTranslation(id: string, mode: 'auto' | 'manual', settings: Case['settings'], reply: Reply): Case {
-    const { formated, bias, schema, extractJson } = buildImageTranslationRequest(mode, 'Translate into {{slot}}.', 'French', png)
-    return { ...row('image-translation-' + id, 'translate', settings, { bias, schema }, [reply]), extractJson, messages: formated }
-}
-
 function novelList(id: string, body: Reply['body'], status = 200): Case {
     return {
         ...row(id, 'model', { novellistAPI: 'synthetic-novellist' },
@@ -142,21 +114,6 @@ function novelList(id: string, body: Reply['body'], status = 200): Case {
 }
 
 const cases: Case[] = [
-    { ...row('schema-selected', 'submodel', dynamicSchema, buffered, [dynamicReply]), context: requestContext },
-    { ...row('direct-schema-selected', 'memory', { ...dynamicSchema, fallbackModels: fallback('gpt4o') },
-        { staticModel: 'gpt4om', blockPlugins: true }, [dynamicReply]), context: requestContext, direct: true },
-    { ...row('trigger-retry-reset', 'translate', {
-        requestRetrys: 1, fallbackModels: { ...fallback(), translate: ['gpt4o', 'gpt41-nano'] },
-    }, {}, [failure, failure, answer('Recovered')]), messages: [{ role: 'user', content: '\uE9B8hello\uE9B9' }],
-        context: requestContext, plugin: 'replacers' },
-    imageTranslation('auto', 'auto', { subModel: 'gpt4om', gptVisionQuality: 'high' }, answer(regions)),
-    imageTranslation('manual', 'manual', {
-        ...structured, extractJson: 'translation', subModel: 'gemini-2.5-flash', google: { accessToken: 'synthetic-google', projectId: '' },
-    }, { status: 200, body: { candidates: [
-        { finishReason: 'STOP', content: { role: 'model', parts: [{ text: JSON.stringify(translated) }] } },
-    ] } }),
-    imageTranslation('claude', 'auto', { subModel: 'claude-sonnet-4-6' },
-        { ...recovered, body: { ...recovered.body, content: [{ type: 'text', text: regions }] } }),
     row('schema-translate', 'translate', { ...separate, ...structured }, { ...buffered, maxTokens: 512 },
         [answer('{"answer":"La marea subió."}')]),
     row('schema-memory-fallback', 'memory', {
@@ -276,69 +233,23 @@ const endpoints = new Set([
     'https://ollama.com/api/chat', 'https://ollama.com/v1/chat/completions', 'https://ollama.com/v1/responses',
     'https://ollama.com/v1/messages',
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=synthetic-google',
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google',
 ])
 
-function configure(settings: Partial<Database>, context?: Case['context']) {
+for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
     const database = normalizeDatabaseDefaults({
         selectedPersona: 0, personas: [{ id: 'selected', name: 'Synthetic User', personaPrompt: '', note: '', icon: '' }],
         characters: [{ type: 'character', chaId: 'synthetic-character', name: 'Synthetic Character', chatPage: 0,
-            chats: [{ id: 'synthetic-chat', name: 'Synthetic chat', message: [], ...structuredClone(context?.chat) }],
-            customscript: [], triggerscript: structuredClone(context?.triggerscript ?? []), globalLore: [], bias: [] }],
-        botPresets: [], plugins: [], modules: [], enabledModules: [], ...structuredClone(defaults), ...structuredClone(settings),
+            chats: [{ id: 'synthetic-chat', name: 'Synthetic chat', message: [] }], customscript: [], triggerscript: [], globalLore: [], bias: [] }],
+        botPresets: [], plugins: [], modules: [], enabledModules: [], ...structuredClone(defaults), ...structuredClone(entry.settings),
     } as unknown as Database)
     deriveEffectivePersonaMirrors(database)
     setDatabaseLite(database)
     selectedCharID.set(0)
     startup.ready = true
     for (const activate of startup.roots.splice(0)) activate()
-}
-
-it('uses the first Start reply for the submodel schema and extraction path', async () => {
-    const ollamaURL = 'http://synthetic-ollama.invalid'
-    const forceReplaceUrl = 'https://synthetic-proxy.invalid/fixture/custom'
-    configure({
-        aiModel: 'ollama-hosted', ollamaURL, ollamaModel: 'synthetic-model', useStreaming: false,
-        subModel: 'reverse_proxy', forceReplaceUrl, autofillRequestUrl: false, customProxyRequestModel: 'synthetic-proxy',
-        ...structured, jsonSchema: 'interface Reply {\n    {{getvar::first}}: string;\n}', extractJson: '{{getvar::first}}',
-    })
-    const card = getCurrentCharacter()
-    card.lowLevelAccess = true
-    card.triggerscript = [{ type: 'start', comment: '', conditions: [], effect: [
-        { type: 'runLLM', value: '<|im_start|>system\nBrief<|im_end|><|im_start|>user\nHello<|im_end|>', inputVar: 'first' },
-        { type: 'v2RunLLM', model: 'submodel', value: 'first', valueType: 'var', outputVar: 'second', indent: 0 },
-    ] }]
-    const requests: unknown[] = []
-    const network = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-        if (url.href === ollamaURL + '/api/chat') return Response.json({ message: { role: 'assistant', content: 'answer' }, done: true })
-        if (url.href !== forceReplaceUrl) {
-            testNetwork.check(input)
-            throw Error('Unexpected Start endpoint')
-        }
-        const body = typeof init?.body === 'string' ? init.body : new TextDecoder().decode(init?.body as Uint8Array)
-        requests.push(JSON.parse(body))
-        return Response.json(answer('{"answer":"Sub answer."}').body)
-    })
-    try {
-        const result = await runTrigger(card, 'start', { chat: card.chats[card.chatPage] })
-        expect(requests).toEqual([expect.objectContaining({ model: 'synthetic-proxy', response_format: {
-            type: 'json_schema', json_schema: { name: 'format', strict: true, schema: {
-                $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', additionalProperties: false,
-                properties: { answer: { type: 'string' } }, required: ['answer'],
-            } },
-        } })])
-        expect(result?.chat.scriptstate).toMatchObject({ $first: 'answer', $second: 'Sub answer.' })
-    } finally {
-        network.mockRestore()
-    }
-})
-
-for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
-    configure(entry.settings, entry.context)
 
     const requests: RequestRecord[] = []
-    const viaPlugin = entry.options.staticModel === 'novellist_damsel' || entry.id === 'direct-schema-selected'
+    const viaPlugin = entry.options.staticModel === 'novellist_damsel'
     const caller = new AbortController()
     if (entry.cancel === 'before') caller.abort()
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -349,7 +260,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         }
         const body = typeof init?.body === 'string' ? init.body : new TextDecoder().decode(init?.body as Uint8Array)
         const request: RequestRecord = { method: init?.method ?? 'GET', path: url.pathname + url.search, body: JSON.parse(body) }
-        if (entry.id.startsWith('profile-') || entry.options.staticModel === 'novellist_damsel') {
+        if (entry.id.startsWith('profile-') || viaPlugin) {
             const headers = new Headers(init?.headers)
             headers.delete('user-agent') // The Ollama SDK adds platform and version information.
             request.url = url.href
@@ -376,46 +287,9 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         const messages = structuredClone(entry.messages)
         const pending = viaPlugin
             ? (await loadSyntheticPlugin()).runLLMModel({ mode: entry.mode, messages, staticModel: options.staticModel })
-            : request({ currentChar, formated: messages, extractJson: entry.extractJson, ...options }, entry.mode, caller.signal)
+            : request({ currentChar, formated: messages, ...options }, entry.mode, caller.signal)
         const outcome = await pending.then(result => ({ result }), (error: Error) => ({ thrown: error.message }))
         expect(requests).toHaveLength(entry.replies.length)
-        if (entry.id === 'schema-selected' || entry.id === 'direct-schema-selected') {
-            expect(requests[0].body).toMatchObject({
-                messages: [{ content: entry.direct ? 'The tide rose.' : 'The tide rose. Tide' }],
-                response_format: { json_schema: { schema: { required: ['highTide'], properties: { highTide: { type: 'string' } } } } },
-            })
-            expect(outcome).toEqual({ result: { type: 'success', result: 'Full tide.' } })
-        }
-        if (entry.id === 'trigger-retry-reset') {
-            expect(requests.map(request => request.body)).toMatchObject([
-                { model: 'gpt-4o', messages: [{ content: '{hello}! Tide' }] },
-                { model: 'gpt-4o', messages: [{ content: '{hello}! Tide! Tide' }] },
-                { model: 'gpt-4.1-nano', messages: [{ content: '{hello}! Tide' }] },
-            ])
-            expect(outcome).toEqual({ result: { type: 'success', result: 'Recovered!', model: 'gpt41-nano' } })
-        }
-        if (entry.id === 'image-translation-auto') {
-            expect(requests[0].body).toMatchObject({
-                messages: [{ content: [{ image_url: { url: png, detail: 'high' } }, { text: 'Translate into French.' }] }],
-                response_format: { json_schema: { schema: JSON.parse(entry.options.schema!) } },
-            })
-        }
-        if (entry.id === 'image-translation-manual') {
-            expect(requests[0].body).toMatchObject({
-                contents: [{ parts: [{ text: 'Translate into French.' }, { inlineData: { mimeType: 'image/png', data: png.split(',')[1] } }] }],
-                generation_config: { response_schema: { properties: { translation: { type: 'string' } } } },
-            })
-            expect(outcome).toEqual({ result: { type: 'success', result: JSON.stringify(translated) } })
-        }
-        if (entry.id === 'image-translation-claude') {
-            expect(requests[0].body).toMatchObject({ messages: [{ content: [
-                { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.split(',')[1] } },
-                { type: 'text', text: 'Translate into French.' },
-            ] }] })
-        }
-        if (entry.id === 'image-translation-auto' || entry.id === 'image-translation-claude') {
-            expect(outcome).toEqual({ result: { type: 'success', result: regions } })
-        }
         if (entry.id === 'direct-multigen-chat') {
             expect(requests[0].body).toMatchObject({
                 model: 'gpt-4o', n: 2, stream: false,

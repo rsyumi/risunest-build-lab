@@ -5,9 +5,9 @@
 //! unpaused, and `chained` runs the rest over their text and the updated store. Each commit is fenced by the
 //! revision the WebView saved, and replaying its request id returns its first reply.
 
-use crate::native_generation::cbs::{LuaSeed, OLLAMA_CLOUD, OLLAMA_HOSTED};
+use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
-use crate::native_generation::operation::{history_id_vacant, StoredHistory, StoredWindow};
+use crate::native_generation::operation::{StoredHistory, StoredWindow};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
@@ -437,22 +437,18 @@ fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &Preparati
 }
 
 /// Run both Lua phases against one snapshot. As in sendMain, stopSending is not consulted at input.
-fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRequest, rng: SharedRng<R>, clock: Arc<dyn Clock + Send + Sync>,
-    new_id: &mut dyn FnMut() -> String, listeners: Option<&[(Text, bool)]>, lua: &mut InputLua, budget: &Budget) -> Result<Triggered, StageError> {
+fn run_trigger<R: Rng + Send>(records: &mut Records, request: &InputRequest, rng: SharedRng<R>, clock: Arc<dyn Clock + Send + Sync>,
+    new_id: &mut dyn FnMut() -> String, listeners: &[(Text, bool)], lua: &mut InputLua, budget: &Budget) -> Result<Triggered, StageError> {
     let modules = modules(&records.input, budget)?;
     let input = crate::native_generation::trigger_input(&records.input, &modules, budget)?;
-    let cbs = snapshot(&records.input, &modules, &request.host, budget)?;
-    let mut cache = LuaRecords::preparation();
-    // A trigger may run Lua even when no edit listeners were registered.
-    if listeners.is_some() {
-        let seed = snapshot(&records.input, &modules, &request.host, budget)?;
-        cache.set_seed(LuaSeed::new(seed, &records.input, &modules, rng.clone(), Arc::clone(&clock), budget)?);
-    }
-    let listeners = listeners.unwrap_or_default();
+    let mut cbs = snapshot(&records.input, &modules, &request.host, budget)?;
+    // `runTrigger` sets the trigger ID store to null for the run, which `{{trigger_id}}` reads.
+    cbs.declined.retain(|name| *name != "trigger_id");
     let text = Processor::with_clock(cbs, rng.clone(), clock);
     let mut run = TriggerRun::new(input, text, SkippedCounts, JsPatternEngine::default(), rng, Ids(new_id)).with_lua().with_records();
     let mut step = run.run(input_trigger(), budget)?;
     let mut effects = Vec::new();
+    let mut cache = LuaRecords::preparation();
     loop {
         match step {
             Step::Done(output) => { effects.extend(output.effects); break; }
@@ -586,15 +582,25 @@ pub(crate) fn process<R: Rng + Send>(input: &PromptInput, host: &InputHost, text
     Ok((lossy(&output.text), emotions))
 }
 
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => value.as_f64().is_some_and(|value| value != 0.0 && !value.is_nan()),
+        Some(Value::String(value)) => !value.is_empty(),
+        Some(_) => true,
+    }
+}
+
 /// Assign IDs to window rows, then run only the steps of this phase.
-fn prepare<R: Rng + Send + 'static>(records: &mut Records, request: &InputRequest, rng: R,
-    clock: Arc<dyn Clock + Send + Sync>, new_id: &mut dyn FnMut() -> String, listeners: Option<&[(Text, bool)]>, lua: &mut InputLua,
+fn prepare<R: Rng + Send>(records: &mut Records, request: &InputRequest, rng: R,
+    clock: Arc<dyn Clock + Send + Sync>, new_id: &mut dyn FnMut() -> String, listeners: &[(Text, bool)], lua: &mut InputLua,
     budget: &Budget) -> Result<Prepared, StageError> {
     let mut edits = BTreeMap::new();
     // Opening the window assigns ids once. A shorter trigger edit may reveal earlier rows on the fresh read.
     if let Some(start) = records.input.history_start.filter(|_| request.initial()) {
         for (offset, row) in records.snapshot.history.messages.iter_mut().enumerate() {
-            if !history_id_vacant(row, true) { continue; }
+            if truthy(row.get("chatId")) { continue; }
             let Some(fields) = row.as_object_mut() else { continue };
             fields.insert("chatId".into(), Value::String(new_id()));
             edits.insert((start + offset) as i64, row.clone());
@@ -800,7 +806,7 @@ impl InputLua {
 }
 
 /// One request through admission, the run and the commit, with the stage's clock, `Math.random()` and message IDs.
-fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
+fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
     new_id: &mut dyn FnMut() -> String, budget: &Budget, running: &mut Running, lua: &mut InputLua) -> StoreResult<InputReply> {
     if request.initial() {
         if request.text.starts_with('/') { return Ok(declined("command")); }
@@ -834,14 +840,14 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
                 // Even a failed store operation or a worker unwind must not let a lost reply run Lua twice.
                 running.state = Some(State::Done(failed("input-interrupted")));
                 lua.text = Some(request.text.clone());
-                Some(listeners)
+                listeners
             }
-            Ok(None) => None,
+            Ok(None) => Vec::new(),
             Err(StageError::Unsupported(name)) => return Ok(InputReply::Declined { name }),
             Err(_) => return Ok(declined("records")),
         }
-    } else { None };
-    let prepared = match prepare(&mut records, request, rng, clock, new_id, listeners.as_deref(), lua, budget) {
+    } else { Vec::new() };
+    let prepared = match prepare(&mut records, request, rng, clock, new_id, &listeners, lua, budget) {
         Ok(prepared) => prepared,
         Err(error) => return Ok(failed(failure_name(&error))),
     };
@@ -952,7 +958,7 @@ impl Drop for Running<'_> {
 }
 
 /// `native_script_input` over an admitted store: the reply of the request id's first call, or a new run.
-pub(crate) fn input_in<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
+pub(crate) fn input_in<R: Rng + Send>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
     new_id: &mut dyn FnMut() -> String, cancel: Arc<AtomicBool>) -> StoreResult<InputReply> {
     let begun = begin(request)?;
     let mut running = Running { id: &request.request_id, state: None };

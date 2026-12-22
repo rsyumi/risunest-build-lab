@@ -1,20 +1,18 @@
 //! Replays the actual TS HypaV3 observations through the public stage, immediately and with every dependency
-//! suspended. Standard mode replays retrieval results. Experimental mode runs native retrieval against recorded
-//! local embeddings and a cache shared across invocations. Both replay tokenizer counts and `Math.random` values,
-//! check each summary request against the request TS sent and supply its recorded reply.
+//! suspended. The replay feeds back the recorded tokenizer counts, retrieval results and `Math.random` values, and
+//! answers the product summary adapter's request with the recorded auxiliary-model reply after checking it is the
+//! request TS sent; it does not replay selection or ranking decisions.
 use risunest_ir::chat::{MessageRole, PromptMessage};
 use risunest_ir::provider::{FailureCategory, OutputShape, ProviderFailure, ProviderOutput};
 use risunest_ir::rng::{Rng, Tape as RandomTape};
 use risunest_ir::stage::{EmbedRequest, Effect, HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TextContext, TextOutput, TextProcessor, TokenCounter, TokenInput};
 use risunest_ir::{json, parse_json, Budget, Error, Limits, OwnedVec, Text, Value as Ir};
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
-use risunest_memory::hypa_v1::{CacheError, CacheKey, CacheRow, CacheWrite, EmbeddingBatch, EmbeddingInput,
-    EmbeddingPurpose, EmbeddingRequest, EmbeddingService, EmbeddingTarget, EmbeddingVector, HypaV1Retrieval, ImmediateCache};
 use risunest_memory::hypa_v3::{HypaV3, HypaV3Config, HypaV3PreparedHistory};
 use risunest_memory::summary::Summary;
 use serde_json::{json as j, Value as J};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 fn budget() -> Budget {
@@ -99,11 +97,10 @@ fn host(failure: &J, b: &Budget) -> StageError {
 fn field<'a>(value: &'a Ir, key: &str, b: &Budget) -> Option<&'a Ir> { value.get(key.as_bytes(), b).unwrap() }
 fn number(value: &Ir) -> f64 { match value { Ir::Number(n) => *n, _ => panic!("number") } }
 
-#[derive(Clone)]
-struct Tape { context: Arc<str>, events: Arc<Mutex<VecDeque<J>>> }
+type Tape = Arc<Mutex<VecDeque<J>>>;
 fn next(tape: &Tape, kind: &str) -> J {
-    let event = tape.events.lock().unwrap().pop_front().unwrap_or_else(|| panic!("{}: unrecorded {kind} call", tape.context));
-    assert_eq!(event["kind"], kind, "{}: dependency order changed", tape.context);
+    let event = tape.lock().unwrap().pop_front().unwrap_or_else(|| panic!("unrecorded {kind} call"));
+    assert_eq!(event["kind"], kind, "dependency order changed");
     event
 }
 fn leaf_request(kind: &str, b: &Budget) -> HostRequest {
@@ -136,7 +133,7 @@ impl TokenCounter for Tokens {
     fn count(&mut self, input: TokenInput<'_>, b: &Budget) -> Result<Step<u32>, StageError> {
         let TokenInput::Message(message) = input else { panic!("HypaV3 counts complete messages") };
         let event = next(&self.tape, "tokenizeChat");
-        assert!(same_js_value(&pack_message(message, b), &event["message"]), "{}: counted {} where TS counted {}", self.tape.context, pack_message(message, b), event["message"]);
+        assert!(same_js_value(&pack_message(message, b), &event["message"]), "counted {} where TS counted {}", pack_message(message, b), event["message"]);
         let result = match event.get("failure") { Some(failure) => Err(host(failure, b)), None => Ok(event["count"].as_u64().unwrap() as u32) };
         self.held.deliver(result, b)
     }
@@ -221,70 +218,12 @@ impl Retrieval for Search {
     }
 }
 
-struct LocalEmbeddings { tape: Tape, held: Yielding<EmbeddingBatch> }
-impl EmbeddingService for LocalEmbeddings {
-    fn embed(&mut self, request: EmbeddingRequest, b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        let event = next(&self.tape, "local-embedding");
-        let purpose = match request.purpose { EmbeddingPurpose::Document => "document", EmbeddingPurpose::Query => "query" };
-        let texts = match &request.input {
-            EmbeddingInput::Scalar(text) => std::slice::from_ref(text),
-            EmbeddingInput::Batch(texts) => texts.as_slice(),
-        };
-        assert_eq!(request.target.model().as_unicode(), Some("MiniLM"), "{}", self.tape.context);
-        assert_eq!(event["purpose"], purpose, "{}", self.tape.context);
-        assert_eq!(event["input"], J::Array(texts.iter().map(pack_text).collect()), "{}: {purpose} misses", self.tape.context);
-        if let Some(failure) = event.get("failure") { return self.held.deliver(Err(host(failure, b)), b); }
-        let mut batch = OwnedVec::new(b)?;
-        for vector in event["reply"].as_array().unwrap() {
-            let mut bits = OwnedVec::new(b)?;
-            for component in vector.as_array().unwrap() { bits.push((tagged_number(component) as f32).to_bits())?; }
-            batch.push(Some(EmbeddingVector::F32(bits)))?;
-        }
-        self.held.deliver(Ok(batch), b)
-    }
-    fn resume(&mut self, reply: HostReply, b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        assert!(matches!(reply, HostReply::Embeddings(_)), "{}: wrong embedding reply", self.tape.context);
-        self.held.resume(b)
-    }
-}
-
-struct Cache<'a> { tape: Tape, rows: &'a mut HashMap<CacheKey, Vec<u32>> }
-fn key_id(key: &CacheKey) -> J { J::String(String::from_utf8(key.hex().to_vec()).unwrap()) }
-impl ImmediateCache for Cache<'_> {
-    fn read_batch(&mut self, keys: &[CacheKey], b: &Budget) -> Result<OwnedVec<Option<CacheRow>>, CacheError> {
-        let event = next(&self.tape, "cache-read");
-        assert_eq!(event["ids"], J::Array(keys.iter().map(key_id).collect()), "{}: cache read", self.tape.context);
-        let mut rows = OwnedVec::new(b).unwrap();
-        for key in keys {
-            if let Some(data) = self.rows.get(key) {
-                let mut bits = OwnedVec::new(b).unwrap();
-                bits.extend(data).unwrap();
-                rows.push(Some(CacheRow { key: *key, dimensions: data.len(), bits })).unwrap();
-            }
-        }
-        Ok(rows)
-    }
-    fn write_batch(&mut self, target: &EmbeddingTarget, entries: &[CacheWrite], _: &Budget) -> Result<(), CacheError> {
-        let event = next(&self.tape, "cache-write");
-        assert_eq!(target.producer(), "hypa-v2", "{}", self.tape.context);
-        let ids = entries.iter().map(|entry| key_id(entry.key.as_ref().unwrap())).collect();
-        assert_eq!(event["ids"], J::Array(ids), "{}: cache write", self.tape.context);
-        for (index, entry) in entries.iter().enumerate() {
-            let bits = entry.bits.as_slice();
-            let bytes: Vec<u8> = bits.iter().flat_map(|value| value.to_le_bytes()).collect();
-            assert_eq!(event["bytes"][index], j!(bytes), "{}: stored vector {index}", self.tape.context);
-            self.rows.insert(entry.key.unwrap(), bits.to_vec());
-        }
-        Ok(())
-    }
-}
-
 struct Random(Arc<Mutex<RandomTape>>);
 impl Rng for Random {
     fn random(&mut self) -> Result<f64, Error> { self.0.lock().unwrap().random() }
 }
 
-fn complete(stage: &mut dyn MemoryStage, mut step: Result<Step<MemoryOutput>, StageError>, tape: &Tape, b: &Budget) -> Result<MemoryOutput, StageError> {
+fn complete<M: MemoryStage>(stage: &mut M, mut step: Result<Step<MemoryOutput>, StageError>, tape: &Tape, b: &Budget) -> Result<MemoryOutput, StageError> {
     loop {
         step = match step? {
             Step::Done(output) => return Ok(output),
@@ -331,17 +270,14 @@ fn config(input: &Ir, b: &Budget) -> HypaV3Config {
     }
 }
 
-const STANDARD: &[&str] = &["tokenizeChat", "summary", "prepare", "query"];
-const EXPERIMENTAL: &[&str] = &["tokenizeChat", "summary", "cache-read", "cache-write", "local-embedding"];
+const KINDS: [&str; 4] = ["tokenizeChat", "summary", "prepare", "query"];
 
 fn replay(case: &Ir, expected: &J, id: &str, yields: u8) {
     let b = budget();
     assert_eq!(expected["scope"], "actual-hypav3-submodel-minilm-policy");
     let input = field(case, "input", &b).unwrap();
     let mut previous: Option<Text> = None;
-    let mut cache = HashMap::new();
     let invocations = field(input, "invocations", &b).unwrap().array().unwrap();
-    assert_eq!(invocations.len(), expected["invocations"].as_array().unwrap().len(), "{id}");
     for (index, invocation) in invocations.iter().enumerate() {
         let observed = &expected["invocations"][index];
         let context = format!("{id} invocation {index} yields={yields}");
@@ -356,33 +292,19 @@ fn replay(case: &Ir, expected: &J, id: &str, yields: u8) {
         let chats = unpack(field(input, "chats", &b).unwrap(), &b);
         let chats: Vec<PromptMessage> = match chats { Ir::Array(mut values) => values.as_mut_slice().iter_mut()
             .map(|value| PromptMessage::from_value(std::mem::replace(value, Ir::Undefined), &b).unwrap()).collect(), _ => panic!() };
-        let config = config(input, &b);
-        let kinds = if config.use_experimental_impl { EXPERIMENTAL } else { STANDARD };
-        let events = observed["events"].as_array().unwrap().iter()
-            .filter(|event| kinds.contains(&event["kind"].as_str().unwrap())).cloned().collect();
-        let tape = Tape { context: Arc::from(context.as_str()), events: Arc::new(Mutex::new(events)) };
+        let tape: Tape = Arc::new(Mutex::new(observed["events"].as_array().unwrap().iter()
+            .filter(|event| KINDS.contains(&event["kind"].as_str().unwrap())).cloned().collect()));
         let draws: Vec<f64> = observed["random"].as_array().unwrap().iter().map(tagged_number).collect();
         let random = Arc::new(Mutex::new(RandomTape::new(draws.clone())));
         let memory_input = MemoryInput { chats, current_tokens: number(&unpack(field(invocation, "currentTokens", &b).unwrap(), &b)),
             max_context_tokens: number(&unpack(field(invocation, "maxContextTokens", &b).unwrap(), &b)) };
-        let tokens = Tokens { tape: tape.clone(), held: Yielding::new(yields, "tokenizer") };
-        let rng = Random(random.clone());
-        let mut stage: Box<dyn MemoryStage + '_> = if config.use_experimental_impl {
-            let empty = Text::from_str("", &b).unwrap();
-            let model = Text::from_str("MiniLM", &b).unwrap();
-            let target = EmbeddingTarget::capture(&model, None, &empty, &empty, &b).unwrap().for_experimental_summary();
-            let store = Cache { tape: tape.clone(), rows: &mut cache };
-            let local = LocalEmbeddings { tape: tape.clone(), held: Yielding::new(yields, "embedding") };
-            let retrieval = HypaV1Retrieval::new(target, store, local, 1024).unwrap();
-            Box::new(HypaV3::new(config, stored, tokens, retrieval, summary(input, &b), rng))
-        } else {
-            let search = Search { tape: tape.clone(), held: Yielding::new(yields, "retrieval") };
-            Box::new(HypaV3::new(config, stored, tokens, search, summary(input, &b), rng))
-        };
+        let mut stage = HypaV3::new(config(input, &b), stored, Tokens { tape: tape.clone(), held: Yielding::new(yields, "tokenizer") },
+            Search { tape: tape.clone(), held: Yielding::new(yields, "retrieval") }, summary(input, &b),
+            Random(random.clone()));
         let step = stage.run(memory_input, &b);
-        let result = complete(stage.as_mut(), step, &tape, &b);
+        let result = complete(&mut stage, step, &tape, &b);
         assert!(matches!(stage.resume(HostReply::Cancelled, &b), Err(StageError::Invalid(_))), "{context}: finished stage resumed");
-        if let Some(event) = tape.events.lock().unwrap().front() { panic!("{context}: unconsumed observation {event}"); }
+        assert!(tape.lock().unwrap().is_empty(), "{context}: unconsumed observations {:?}", tape.lock().unwrap().front());
         assert_eq!(random.lock().unwrap().consumed(), draws.len(), "{context}: Math.random draws");
         let outcome = &observed["outcome"];
         match result {
@@ -425,7 +347,6 @@ fn real_typescript_hypa_v3_policy_matches_immediate_and_suspended_native_policy(
     assert_eq!(number(field(&cases, "schema", &b).unwrap()), expected["schema"].as_f64().unwrap());
     let cases = field(&cases, "cases", &b).unwrap().array().unwrap();
     let expected = expected["cases"].as_array().unwrap();
-    assert!(!cases.is_empty());
     assert_eq!(cases.len(), expected.len());
     for (case, expected) in cases.iter().zip(expected) {
         let Some(Ir::Text(id)) = field(case, "id", &b) else { panic!("case id") };

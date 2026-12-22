@@ -73,7 +73,7 @@ pub(super) fn prepare(snapshot: &PreparationSnapshot, budget: &Budget, draws: &D
             message.thoughts = Some(part.thoughts.iter().map(|thought| Text::from_units(thought, budget)).collect::<Result<_, _>>()?);
             messages.push(message);
         }
-        Ok(Some(SubRequest { mode: Text::from_str("emotion", budget)?, messages, options: Ir::Undefined, collect_plugin_stream: false }))
+        Ok(Some(SubRequest { mode: Text::from_str("emotion", budget)?, messages, options: Ir::Undefined }))
     };
     let Some(request) = build().map_err(stage_error)? else { return Ok(None); };
     let plan = resolve(snapshot, &db, budget, user_agent).map_err(failure)?;

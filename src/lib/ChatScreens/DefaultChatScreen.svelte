@@ -36,7 +36,7 @@
     import { aiLawApplies, chatFoldedState, chatFoldedStateMessageIndex, downloadFile, LocalWriter } from 'src/ts/globalApi.svelte';
     import { runTrigger } from 'src/ts/process/triggers';
     import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax';
-    import { generateResponseCandidate, generateWindowedResponseCandidate, moveResponseCandidate, moveWindowedResponseCandidate, type NativeRerollAttempt, type OpenResponseTail } from 'src/ts/durableReroll'
+    import { generateResponseCandidate, generateWindowedResponseCandidate, moveResponseCandidate, moveWindowedResponseCandidate, type OpenResponseTail } from 'src/ts/durableReroll'
     import { responseRange } from 'src/ts/responseVariants'
     import { processMultiCommand } from 'src/ts/process/command'
     import { postChatFile } from 'src/ts/process/files/multisend';
@@ -109,8 +109,7 @@
     interface ConversationOperationContext {
         requireCurrent(): ConversationOperationAuthority
     }
-    import { readSelectedConversationLatestTail, SelectedConversationTailStaleError } from '../../ts/selectedConversationTail';
-    import isEqual from 'lodash/isEqual';
+    import { readSelectedConversationLatestTail } from '../../ts/selectedConversationTail';
     import { writeConversationSuggestions } from '../../ts/autoSuggestionMetadata';
     import { moveAlternateGreeting } from './conversationStartMutations';
 
@@ -712,48 +711,6 @@
         return rerollCandidate()
     }
 
-    // A restored document may finish its existing reply, but must not start another request.
-    function watchRerollPage({ signal, background }: ChatGeneration) {
-        const departure = new AbortController()
-        let hidden = false
-        let suspended: Promise<void> | undefined
-        let wake: (() => void) | undefined
-        const aborted = () => signal.aborted || !!background?.signal.aborted
-        const endWait = () => {
-            wake?.()
-            wake = undefined
-            suspended = undefined
-        }
-        const hide = (event: PageTransitionEvent) => {
-            hidden = true
-            if (event.persisted && !aborted()) suspended ??= new Promise<void>(resolve => { wake = resolve })
-            else endWait()
-            departure.abort()
-        }
-        const show = () => {
-            if (!suspended) return
-            hidden = false
-            endWait()
-        }
-        window.addEventListener('pagehide', hide)
-        window.addEventListener('pageshow', show)
-        signal.addEventListener('abort', endWait)
-        background?.signal.addEventListener('abort', endWait)
-        return {
-            departure: departure.signal,
-            get hidden() { return hidden },
-            get suspended() { return suspended },
-            get aborted() { return aborted() },
-            release() {
-                window.removeEventListener('pagehide', hide)
-                window.removeEventListener('pageshow', show)
-                signal.removeEventListener('abort', endWait)
-                background?.signal.removeEventListener('abort', endWait)
-                endWait()
-            },
-        }
-    }
-
     async function rerollCandidate(expectedLastMessage?: string) {
         if (refuseGenerationWhilePluginsWait()) return
         if ($doingChat || rerollBusy || sending) return
@@ -761,17 +718,15 @@
         if (!generation) return
         rerollBusy = true
         const signal = generation.signal
-        const page = watchRerollPage(generation)
         const endTarget = persistentRuntime.captureSelectedConversationTarget()
         const endRun = endTarget ? beginGenerationEndRun(endTarget, { reroll: true }) : null
-        const generate = (nativeReroll?: NativeRerollAttempt) => captureGeneration(endRun, () =>
-            page.departure.aborted || page.aborted ? Promise.resolve(false) : sendChat({ signal, nativeIntent: 'ordinary', historyLimit: true, nativeReroll }, generation))()
+        const generate = captureGeneration(endRun, () => signal.aborted ? Promise.resolve(false) : sendChat({ signal, nativeIntent: 'ordinary', historyLimit: true }, generation))
         let completed = false
         let windowed = false
         try {
             if (historyLimitApplies()) {
                 windowed = true
-                completed = await rerollWindowed(page, generate, expectedLastMessage)
+                completed = await rerollWindowed(signal, generate, expectedLastMessage)
                 return
             }
             await runSelectedConversationOperation('reroll-response', async (context) => {
@@ -786,7 +741,6 @@
                 }
                 const candidateCompleted = await generateResponseCandidate({
                     chat: conversation,
-                    page,
                     currentChat: current,
                     session: () => {
                         const session = getActiveConversationSession()
@@ -796,20 +750,18 @@
                     createId: v4,
                     flush: () => persistentRuntime.flushPendingData('reroll-candidate'),
                     generate,
-                    aborted: () => page.aborted,
+                    aborted: () => signal.aborted,
                 })
                 if (candidateCompleted) {
                     completed = true
                     await persistentRuntime.acknowledgeGenerationCompletion()
-                    if (page.hidden || page.aborted || !isCurrent()) return
                     await notifyGenerationCompletion(current()?.message.at(-1)?.data ?? '')
-                    if (!page.hidden && !page.aborted && isCurrent() && DBState.db.playMessage) new Audio(sendSound).play().catch(() => {})
+                    if (DBState.db.playMessage) new Audio(sendSound).play().catch(() => {})
                 }
             })
         } catch (error) {
-            if (!page.hidden && (!windowed || !(error instanceof PersistentMutationFencedError))) alertError(error)
+            if (!windowed || !(error instanceof PersistentMutationFencedError)) alertError(error)
         } finally {
-            page.release()
             rerollBusy = false
             generation.release()
             if (endTarget) endRun?.finish(generationEndStatus(completed, signal, endTarget))
@@ -817,36 +769,33 @@
     }
 
     async function rerollWindowed(
-        page: ReturnType<typeof watchRerollPage>,
-        generate: (nativeReroll?: NativeRerollAttempt) => Promise<boolean>,
+        signal: AbortSignal,
+        generate: () => Promise<boolean>,
         expectedLastMessage?: string,
     ): Promise<boolean> {
         const target = persistentRuntime.captureSelectedConversationTarget()
         if (!target) return false
         const result = await generateWindowedResponseCandidate({
             open: openResponseTailWindow,
-            page,
             isCurrent: () => isSelectedConversationTarget(target),
             createId: v4,
             flush: () => persistentRuntime.flushPendingData('reroll-candidate'),
             generate,
-            aborted: () => page.aborted,
+            aborted: () => signal.aborted,
             expectedLastMessage,
         })
-        if (page.hidden) return false
         if (!result) {
             reportUnopenedHistoryWindow(target)
             return false
         }
         if (result.reopenFailed) {
-            if (!page.aborted) reportUnopenedHistoryWindow(target, language.generationConversationChanged)
+            if (!signal.aborted) reportUnopenedHistoryWindow(target, language.generationConversationChanged)
             return false
         }
         if (!result.completed) return false
         await persistentRuntime.acknowledgeGenerationCompletion()
-        if (page.hidden || page.aborted || !isSelectedConversationTarget(target)) return false
         await notifyGenerationCompletion(result.lastMessage ?? '')
-        if (!page.hidden && !page.aborted && isSelectedConversationTarget(target) && DBState.db.playMessage) new Audio(sendSound).play().catch(() => {})
+        if (DBState.db.playMessage) new Audio(sendSound).play().catch(() => {})
         return true
     }
 
@@ -910,101 +859,28 @@
         })
     }
 
-    async function updateSelectedConversationMetadata(
-        reason: string,
-        edit: (authority: ConversationOperationAuthority) => boolean,
-    ): Promise<boolean> {
-        const character = DBState.db.characters[$selectedCharID]
-        const conversation = character?.chats[character.chatPage]
-        if (!character || !conversation) return false
-        if (isMetadataOnlySelectedConversation(conversation)) {
-            const target = persistentRuntime.captureSelectedConversationTarget()
-            const authority = persistentRuntime.captureSelectedConversationAuthority()
-            if (!target || !authority || character.chaId !== target.characterId || conversation.id !== target.conversationId ||
-                authority.characterId !== target.characterId || authority.conversationId !== target.conversationId ||
-                authority.storeRevision !== target.storeRevision) return false
-            const chat = { ...cloneConversationMetadata(conversation), message: [] } as ChatRecord
-            const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
-            if (!controller) return false
-            try {
-                return edit({ character, conversation: chat, session: null }) &&
-                    controller.isCurrent() && controller.applyRange(0, 0, [], 'update-metadata')
-            } finally {
-                controller.release()
-            }
-        }
-        const result = await runSelectedConversationOperation(reason, (context) => {
-            if (!edit(context.requireCurrent())) return false
+    async function writeSelectedConversationSuggestions(suggestions: readonly string[]): Promise<boolean> {
+        const result = await runSelectedConversationOperation('write-auto-suggestions', (context) => {
+            const authority = context.requireCurrent()
+            writeConversationSuggestions(authority.conversation, authority.session, suggestions)
             context.requireCurrent()
             return true
         })
         return result === true
     }
 
-    async function readSuggestionRequest(signal?: AbortSignal) {
-        const target = persistentRuntime.captureSelectedConversationTarget()
-        const character = DBState.db.characters[$selectedCharID]
-        const conversation = character?.chats[character.chatPage]
-        if (!target || target.navigationGeneration !== persistentRuntime.getNavigationGeneration() ||
-            character?.chaId !== target.characterId || conversation?.id !== target.conversationId) return null
-        const previous = conversation.suggestMessages?.slice() ?? []
-        const messages = await readSelectedConversationLatestTail(persistentRuntime, 10, signal)
-        const total = persistentRuntime.getActiveConversationViewportSource()?.snapshot().totalMessages
-        if (!total || !messages.length || !isSelectedConversationTarget(target)) return null
-        const start = total - messages.length
-        return {
-            messages,
-            async writeSuggestions(suggestions: readonly string[], isCurrent: () => boolean) {
-                // A save can advance the overlay before publishing the replacement viewport.
-                const pendingRevision = () => {
-                    const authority = persistentRuntime.captureSelectedConversationAuthority()
-                    return authority?.overlay && authority.overlay.revision !== authority.storeRevision
-                }
-                let waitedForSave = false
-                while (true) {
-                    if (!isCurrent() || !isSelectedConversationTarget(target)) return false
-                    const snapshot = persistentRuntime.getActiveConversationViewportSource()?.snapshot()
-                    if (snapshot?.totalMessages !== total) return false
-                    if (!pendingRevision()) {
-                        if (messages.every((_, index) => snapshot.rowAt(start + index))) break
-                        try {
-                            await readSelectedConversationLatestTail(persistentRuntime, 10, signal)
-                        } catch (error) {
-                            if (!(error instanceof SelectedConversationTailStaleError) || !pendingRevision()) throw error
-                        }
-                        if (!pendingRevision()) break
-                    }
-                    if (waitedForSave || !isCurrent() || !isSelectedConversationTarget(target)) return false
-                    waitedForSave = true
-                    await persistentRuntime.flushPendingDataLocally('write-auto-suggestions')
-                }
-                if (!isCurrent() || !isSelectedConversationTarget(target)) return false
-                return updateSelectedConversationMetadata('write-auto-suggestions', ({ character, conversation, session }) => {
-                    if (!isCurrent() || character.chaId !== target.characterId || conversation.id !== target.conversationId ||
-                        !isEqual(conversation.suggestMessages ?? [], previous)) return false
-                    const latest = persistentRuntime.getActiveConversationViewportSource()?.snapshot()
-                    if (latest?.totalMessages !== total) return false
-                    const authority = persistentRuntime.captureSelectedConversationAuthority()
-                    if (authority && (authority.totalMessages !== total || authority.storeRevision !== latest.storeRevision ||
-                        authority.overlay?.revision !== latest.storeRevision)) return false
-                    if (!messages.every((message, index) => isEqual(latest.rowAt(start + index)?.message, message))) return false
-                    writeConversationSuggestions(conversation, session, suggestions)
-                    return true
-                })
-            },
-        }
-    }
-
     async function selectAlternateGreeting(direction: -1 | 1): Promise<void> {
         try {
-            await updateSelectedConversationMetadata('select-alternate-greeting', ({ character, conversation, session }) => {
+            await runSelectedConversationOperation('select-alternate-greeting', (context) => {
+                const { character, conversation, session } = context.requireCurrent()
+
                 moveAlternateGreeting(
                     conversation,
                     session,
                     character.alternateGreetings.length,
                     direction,
                 )
-                return true
+                context.requireCurrent()
             })
         } catch (error) {
             alertError(error)
@@ -1910,7 +1786,13 @@
                                 ? msg.replace(/ +\(.+?\) *$| - [^"'*]*?$/, '')
                                 : msg)}
                     {send}
-                    {readSuggestionRequest}
+                    readLatestMessages={(signal) =>
+                        readSelectedConversationLatestTail(
+                            persistentRuntime,
+                            10,
+                            signal,
+                        )}
+                    writeSuggestions={writeSelectedConversationSuggestions}
                     getNavigationGeneration={() =>
                         persistentRuntime.getNavigationGeneration()}
                 />

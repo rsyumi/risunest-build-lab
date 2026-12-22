@@ -64,7 +64,7 @@ type Profile = {
     middleOut?: boolean
     routing?: { order: string[]; only: string[]; ignore: string[] }
     bound?: boolean
-    template?: 'chatml' | 'jinja'
+    decline?: 'openrouter-instruct-prompt'
 }
 
 const profiles: Profile[] = [
@@ -73,8 +73,7 @@ const profiles: Profile[] = [
     { id: 'auto-stream', model: 'openrouter/auto', streaming: true },
     { id: 'bound-stop', model: 'anthropic/claude-sonnet-4', streaming: true, stopped: true, bound: true,
         routing: { order: [], only: ['anthropic'], ignore: [] } },
-    { id: 'instruct-buffered', model: selectedModel, bound: true, template: 'chatml' },
-    { id: 'instruct-jinja-stream', model: selectedModel, streaming: true, template: 'jinja' },
+    { id: 'instruct-fallback', model: selectedModel, bound: true, decline: 'openrouter-instruct-prompt' },
     { id: 'free-buffered', model: 'risu/free' },
     { id: 'glm5-tokenizer-buffered', model: selectedModel, customTokenizer: 'glm5' },
 ]
@@ -147,11 +146,7 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
                 forceReplaceUrl: 'https://synthetic-proxy.invalid/v1/chat/completions',
                 mainPrompt: 'Synthetic OpenRouter {{metadata::modelname}} / {{metadata::modelinternalid}}.',
                 temperature: 37, top_p: 0.72, top_k: 31, frequencyPenalty: 13, PresensePenalty: -20,
-                useInstructPrompt: !!profile.template,
-                ...(profile.template ? { instructChatTemplate: profile.template } : {}),
-                ...(profile.template === 'jinja' ? {
-                    JinjaTemplate: '{% for m in messages %}[{{ m.role }}]{{ m.content }}{% endfor %}{% if add_generation_prompt %}[assistant]{% endif %}',
-                } : {}),
+                useInstructPrompt: profile.decline === 'openrouter-instruct-prompt',
             },
             conversation: profile.bound ? { promptPresetId: boundPreset } : {},
             messages: (base.messages as Message[]).map(row => row.data === 'First answer.'
@@ -257,15 +252,8 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
         expect(body.route, id).toBe(profile.fallback ? 'fallback' : undefined)
         const provider = Object.fromEntries(Object.entries(profile.routing ?? {}).filter(([, values]) => values.length))
         expect(body.provider, id).toEqual(Object.keys(provider).length ? provider : undefined)
-        if (profile.template) {
-            expect(presets.at(-1), id).toMatchObject({ useInstructPrompt: true, instructChatTemplate: profile.template })
-            // The empty NewChat system turn survives in the prompt but is omitted from the messages array.
-            expect(body.prompt, id).toContain(profile.template === 'jinja'
-                ? '[system][assistant]Synthetic greeting.'
-                : '<|im_start|>system\n<|im_end|>\n<|im_start|>assistant\nSynthetic greeting.')
-            expect(body.prompt, id).toMatch(/Synthetic OpenRouter .*Synthetic greeting\..*First question\..*First answer\..*Second question\./s)
-            expect(body.prompt, id).toMatch(profile.template === 'jinja' ? /\[assistant\]$/ : /<\|im_start\|>assistant\n$/)
-            expect(body.prompt, id).not.toContain('[Start a new chat]')
+        if (profile.decline === 'openrouter-instruct-prompt') {
+            expect(body.prompt, id).toContain('Second question.')
             expect(body, id).not.toHaveProperty('messages')
         } else {
             expect(body.messages, id).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'assistant', content: 'First answer.' })]))
@@ -284,7 +272,7 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
             timeWithinSend: true, chatIdIsGenerationId: true,
         })
         cases.push({ id, database: { root: records.root, presets, character: records.character },
-            effectivePresetId, catalog: catalogRequests[0], requests, output, stopped: profile.stopped ?? false })
+            effectivePresetId, catalog: catalogRequests[0], requests, output, stopped: profile.stopped ?? false, decline: profile.decline })
     }
     // Only the profile that names the GLM5 tokenizer counts with its model.
     expect(tokenizerLoads).toEqual(['glm5-tokenizer-buffered'])

@@ -2,7 +2,6 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PersistentDataRuntime } from '../persistentDataRuntime'
-import type { SyncBindingState } from './bindingFlow'
 
 const h = vi.hoisted(() => ({
     invoke: vi.fn(),
@@ -35,15 +34,12 @@ vi.mock('../persistentDataRuntime.svelte', () => ({
 import type { Chat, Database, character } from '../database.svelte'
 import { IndexedDbPersistentDataStore } from '../indexedDbPersistentDataStore'
 import { capturePersistentRoot, createPersistentDataRuntime, type PersistentDataRuntimeStateAdapter } from '../persistentDataRuntime'
-import { readCurrentRevision, type PersistentRevisionLease } from '../persistentDataStore'
-import { nativeReceiveEvidence, nativeReceiveIpc } from '../nativeReceive.testSupport'
 import { SqlitePersistentDataStore } from '../sqlitePersistentDataStore'
 
 let production: typeof import('./serverSyncProduction')
 let workingCopy: Database
 let runtimeStore: IndexedDbPersistentDataStore
-let binding: SyncBindingState
-let nextAck: () => Promise<unknown>
+const binding = { target: { kind: 'server', connectionId: 'server' }, targetAuthority: '4', selectionEpoch: 'persisted', libraryId: 'library', progress: null }
 const pulls = () => h.invoke.mock.calls.filter(([command]) => command === 'server_sync_lww_pull').length
 const pushes = () => h.invoke.mock.calls.filter(([command]) => command === 'server_sync_lww_push').length
 // A local change is sent after the scheduler's quiet period.
@@ -61,7 +57,7 @@ function conversation(messages: number): Chat {
 }
 
 async function createRuntime() {
-    const database = { username: 'Runtime fixture', botPresets: [], characters: [{ type: 'character', chaId: 'char-a', name: 'Alpha', chatPage: 0, chats: [conversation(10_000)] } as unknown as character] } as unknown as Database
+    const database = { username: 'Runtime fixture', characters: [{ type: 'character', chaId: 'char-a', name: 'Alpha', chatPage: 0, chats: [conversation(10_000)] } as unknown as character] } as unknown as Database
     workingCopy = structuredClone(database)
     const store = new IndexedDbPersistentDataStore(`server-sync-runtime-${crypto.randomUUID()}`, indexedDB, IDBKeyRange)
     await store.open()
@@ -69,12 +65,11 @@ async function createRuntime() {
     runtimeStore = store
     const sqlite = new SqlitePersistentDataStore()
     Object.assign(store, {
-        nativeReceive: sqlite.nativeReceive,
-        readNativeReceiveEvidence: async (lease: PersistentRevisionLease) => nativeReceiveEvidence(lease.revision, binding.targetAuthority),
         lwwStageReceive: sqlite.lwwStageReceive.bind(sqlite),
+        lwwApplyReceive: sqlite.lwwApplyReceive.bind(sqlite),
+        lwwFinishReceive: sqlite.lwwFinishReceive.bind(sqlite),
     })
     const state: PersistentDataRuntimeStateAdapter = {
-        captureWorkingSetDatabase: () => workingCopy,
         captureRoot: () => capturePersistentRoot(workingCopy),
         captureSelectedCharacter: () => workingCopy.characters[0] ?? null,
         captureCharacter: id => workingCopy.characters.find(value => value.chaId === id) ?? null,
@@ -104,19 +99,14 @@ async function edit(name: string) {
 
 beforeEach(async () => {
     vi.resetModules(); h.invoke.mockReset(); h.events.clear(); h.applyError = undefined; h.receivedChange = undefined
-    binding = { target: { kind: 'server', connectionId: 'server' }, targetAuthority: '4', selectionEpoch: 'persisted', libraryId: 'library', progress: null }
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
-    const receive = nativeReceiveIpc({
-        revision: () => readCurrentRevision(runtimeStore),
-        firstFence: [],
-        outcome: source => source.mode === 'stored' && source.header.bindingAuthority !== binding.targetAuthority ? 'superseded' : 'processed',
-        stageStored: async () => {
+    h.invoke.mockImplementation(async (command: string) => {
+        if (command === 'pds_lww_binding_state') return structuredClone(binding)
+        if (command === 'server_sync_status') return { configured: true, writerId: 'writer', bindingAuthority: binding.targetAuthority, libraryId: 'library', deviceId: 'device' }
+        if (command === 'server_sync_lww_pull') return { bindingAuthority: binding.targetAuthority, requestId: `pull-${pulls()}`, incomingKeys: h.receivedChange === undefined ? [] : [notesKey], receivedUnits: h.receivedChange === undefined ? 0 : 1, more: false, progress: {kind: 'server', cursor: '0'}, hasBodyReferences: false, hasRepresentativeReferences: false }
+        if (command === 'server_sync_lww_apply_receive') {
             // Native errors cross the IPC boundary as plain objects.
             if (h.applyError) throw h.applyError
-        },
-        apply: async source => {
-            if (source.mode === 'drain' || source.header.bindingAuthority !== binding.targetAuthority) return { revision: await readCurrentRevision(runtimeStore), affectedKeys: [], heldKeys: [], deferredKeys: [] }
-            if (source.mode !== 'stored') throw new Error('Expected a stored page')
             if (h.receivedChange !== undefined) {
                 const value = h.receivedChange
                 h.receivedChange = undefined
@@ -124,27 +114,6 @@ beforeEach(async () => {
                 return { revision: committed.revision, affectedKeys: [notesKey], heldKeys: [], deferredKeys: [] }
             }
             return { revision: h.runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
-        },
-    })
-    const descriptor = () => ({ bindingAuthority: binding.targetAuthority, requestId: `pull-${pulls()}`, incomingKeys: h.receivedChange === undefined ? [] : [notesKey], receivedUnits: h.receivedChange === undefined ? 0 : 1, more: false, progress: {kind: 'server', cursor: '0'}, hasBodyReferences: false, hasRepresentativeReferences: false })
-    let offered: ReturnType<typeof descriptor> | undefined
-    let pendingAck: { resolve: (args: unknown) => void, reject: (error: unknown) => void } | undefined
-    nextAck = () => new Promise<unknown>((resolve, reject) => { pendingAck = { resolve, reject } })
-    h.invoke.mockImplementation(async (command: string, args) => {
-        if (command === 'pds_lww_binding_state') return structuredClone(binding)
-        if (command === 'server_sync_status') return { configured: true, writerId: 'writer', bindingAuthority: binding.targetAuthority, libraryId: 'library', deviceId: 'device' }
-        if (command === 'server_sync_lww_pull') return offered ??= descriptor()
-        if (command === 'server_sync_lww_stage_receive' || command === 'pds_lww_finish_receive' || command.startsWith('pds_native_receive_')) return receive(command, args)
-        if (command === 'server_sync_lww_ack') {
-            try {
-                if (!offered || args.request.requestId !== offered.requestId) throw new Error('Unexpected server page')
-                receive.ack(args.capability)
-                offered = undefined
-                pendingAck?.resolve(args)
-            } catch (error) {
-                pendingAck?.reject(error)
-                throw error
-            } finally { pendingAck = undefined }
         }
         return null
     })
@@ -155,8 +124,8 @@ beforeEach(async () => {
 afterEach(() => { vi.useRealTimers(); production?.disposeNativeSyncBindings() })
 
 it('pulls when the bound library opens, and not again for local saves that renew the open conversation', async () => {
-    await Promise.all([nextAck(), production.installServerSyncProduction()])
-    expect(h.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(true)
+    await production.installServerSyncProduction()
+    await vi.waitFor(() => expect(h.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(true))
     await settle()
     const opened = pulls()
     expect(opened).toBeGreaterThan(0)
@@ -177,146 +146,8 @@ it('stops on a local validation failure from the native store and ignores remote
     expect(pulls()).toBe(stopped)
 })
 
-it('retries the exact delivered page after an interrupted transport ACK without applying the change twice', async () => {
-    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
-    await production.installServerSyncProduction()
-    const before = h.runtime.revision
-    const invoke = h.invoke.getMockImplementation()!
-    const offline = { code: 'server-unreachable', retryable: true, status: 503 }
-    let interrupted = true
-    h.invoke.mockImplementation(async (command, args) => {
-        if (interrupted && command === 'server_sync_lww_ack') { interrupted = false; throw offline }
-        return invoke(command, args)
-    })
-    h.receivedChange = 'remote'
-    await expect(production.receiveAvailableServerChanges()).rejects.toBe(offline)
-    expect(h.runtime.revision).toBe(before + 1)
-    const delivered = h.invoke.mock.calls.find(([command]) => command === 'server_sync_lww_ack')![1]
-    expect(delivered).toMatchObject({ request: { bindingAuthority: '4', requestId: 'pull-1' }, capability: { mode: 'stored' } })
-    h.invoke.mockClear()
-    await production.receiveAvailableServerChanges()
-    expect(h.invoke).toHaveBeenCalledWith('server_sync_lww_ack', delivered)
-    expect(h.runtime.revision).toBe(before + 1)
-})
-
-function interruptStoredAdvance(failure: unknown) {
-    const invoke = h.invoke.getMockImplementation()!
-    let activeNonce: string | undefined
-    let interrupted = false
-    h.invoke.mockImplementation(async (command, args) => {
-        if (command === 'pds_native_receive_advance' && args.request.capability.mode === 'stored' && !interrupted) {
-            if (activeNonce) {
-                interrupted = true
-                throw failure
-            }
-            activeNonce = args.request.capability.nonce
-        }
-        return invoke(command, args)
-    })
-    return () => activeNonce
-}
-
-it.each([
-    { code: 'server-response-error', status: 429 },
-    { code: 'storage-io', status: 503 },
-    { code: 'metadata-storage', status: 503 },
-    { code: 'storage-unavailable', status: 503 },
-])('defers a partially received page through a custody outage ($code) until the same page resumes', async response => {
-    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
-    await production.installServerSyncProduction()
-    const failure = { ...response, retryable: true }
-    const nonce = interruptStoredAdvance(failure)
-    const before = h.runtime.revision
-    h.receivedChange = 'retained remote notes'
-    await expect(production.receiveAvailableServerChanges()).rejects.toMatchObject(failure)
-    expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
-    h.applyError = failure
-    await h.runtime.drainLwwDeferred()
-    expect(h.runtime.revision).toBe(before)
-    expect(h.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
-
-    h.applyError = undefined
-    await production.receiveAvailableServerChanges()
-    expect(h.invoke).toHaveBeenCalledWith('server_sync_lww_ack', {
-        request: { bindingAuthority: '4', requestId: 'pull-1' }, capability: expect.objectContaining({ nonce: nonce() }),
-    })
-    expect(h.runtime.revision).toBe(before + 1)
-    expect(workingCopy.characters[0]).toMatchObject({ notes: 'retained remote notes' })
-})
-
-it('reconciles a transient local storage failure during advance without waiting for the server', async () => {
-    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
-    await production.installServerSyncProduction()
-    interruptStoredAdvance({ code: 'local-storage', status: 503, retryable: true })
-    h.receivedChange = 'recovered after local failure'
-    await expect(production.receiveAvailableServerChanges()).resolves.toBeUndefined()
-    expect(workingCopy.characters[0]).toMatchObject({ notes: 'recovered after local failure' })
-})
-
-async function startRevokedReceive(registrationChanged = false) {
-    const invoke = h.invoke.getMockImplementation()!
-    let activeNonce: string | undefined
-    let registration = false
-    let renewed = false
-    h.invoke.mockImplementation(async (command, args) => {
-        if (command === 'server_sync_configure') registration = true
-        if (command === 'server_sync_lww_inspect') return {
-            inspectionId: 'new-credential', targetId: 'server', libraryId: binding.libraryId, empty: false,
-            previouslyBoundLibrary: true, registrationChanged, serverRestored: false,
-        }
-        if (command === 'server_sync_lww_activate' && registration) renewed = true
-        if (command === 'pds_lww_switch_target' && args.request.target.kind === 'none') {
-            binding = { target: { kind: 'none' }, targetAuthority: '5', selectionEpoch: 'disconnected', libraryId: null, progress: null }
-            return structuredClone(binding)
-        }
-        if (command === 'pds_native_receive_advance' && args.request.capability.mode === 'stored' && !renewed && binding.target.kind === 'server') {
-            if (activeNonce) throw { code: 'invalid-device-token', status: 401, retryable: false }
-            activeNonce = args.request.capability.nonce
-        }
-        return invoke(command, args)
-    })
-    h.receivedChange = 'retained remote notes'
-    await production.installServerSyncProduction()
-    const controller = production.getServerSyncController()
-    await vi.waitFor(() => expect(controller.snapshot()).toMatchObject({ paused: true, error: 'invalid-device-token' }))
-    expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
-    expect(h.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
-    return { controller, activeNonce }
-}
-
-it('resumes a revoked receive after reauthorizing the same registration without switching the library', async () => {
-    const { controller, activeNonce } = await startRevokedReceive()
-    const [ack] = await Promise.all([
-        nextAck(),
-        production.connectServerSync({ endpoint: 'https://synthetic.invalid', libraryId: 'library', deviceId: 'device', token: 'renewed' }).then(() => {
-            expect(controller.snapshot()).toMatchObject({ paused: false, blockedCode: '' })
-        }),
-    ])
-    expect(ack).toEqual({
-        request: { bindingAuthority: '4', requestId: 'pull-1' }, capability: expect.objectContaining({ nonce: activeNonce }),
-    })
-    expect(h.invoke).toHaveBeenCalledWith('server_sync_lww_ack', ack)
-    expect(workingCopy.characters[0]).toMatchObject({ notes: 'retained remote notes' })
-    expect(h.invoke.mock.calls.some(([command]) => command === 'pds_lww_switch_target')).toBe(false)
-})
-
-it('settles the revoked receive on explicit disconnect without applying or acknowledging its remaining page', async () => {
-    const { controller } = await startRevokedReceive(true)
-    await expect(production.connectServerSync({ endpoint: 'https://synthetic.invalid', libraryId: 'library', deviceId: 'replacement', token: 'new' }))
-        .rejects.toMatchObject({ code: 'server-disconnect-required' })
-    expect(controller.snapshot().status.bound).toBe(true)
-    expect(h.invoke.mock.calls.some(([command]) => ['server_sync_lww_prepare_fresh_writer', 'pds_lww_switch_target'].includes(command))).toBe(false)
-    await production.disconnectServerSync()
-    expect(controller.snapshot().status.bound).toBe(false)
-    expect(await h.runtime.store.nativeReceive!.recover()).toEqual([])
-    expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
-    expect(workingCopy.characters[0]).not.toMatchObject({ notes: 'retained remote notes' })
-    expect(h.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
-})
-
 it.each([
     [{ code: 'store-error', message: 'database is locked' }, 'local-storage'],
-    [{ code: 'library-operation-busy', retryable: true, status: 409 }, 'library-operation-busy'],
     [{ code: 'server-unreachable', retryable: true, status: 503 }, 'server-unreachable'],
 ])('keeps sync active after a retryable stored receive failure %j', async (failure, error) => {
     h.applyError = { ...failure, receiveNotApplied: true }

@@ -59,7 +59,6 @@ impl<'a> ObservedSink<'a> {
 }
 #[async_trait]
 impl OutputSink for ObservedSink<'_> {
-    fn stream_opened(&mut self) { self.inner.stream_opened(); }
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.inner.stream_ready_at() }
     fn stream_ready(&self) -> Option<StreamReady> { self.inner.stream_ready() }
 

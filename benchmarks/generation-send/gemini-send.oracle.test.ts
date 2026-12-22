@@ -383,10 +383,9 @@ it('captures real Vertex Send with OAuth, reuse, expiry and failures on loopback
     let previous: { token: string; expires: number } | undefined
     const { fixture, dispose } = await startFixture()
     try {
-        for (const id of ['regional-mint', 'reuse', 'expired', 'stored', 'missing', 'mint-error', 'exhausted', 'exhausted-retries', 'image-preset']) {
+        for (const id of ['regional-mint', 'reuse', 'expired', 'stored', 'missing', 'mint-error', 'exhausted', 'exhausted-retries']) {
             const label = `vertex-${id}`
             const streaming = id === 'reuse'
-            const imagePreset = id === 'image-preset'
             const exhausted = id.startsWith('exhausted')
             const internalID = streaming ? 'gemini-3-flash-preview' : 'gemini-2.5-flash'
             const aiModel = `${internalID}-vertex`
@@ -403,12 +402,11 @@ it('captures real Vertex Send with OAuth, reuse, expiry and failures on loopback
                     google: { projectId, accessToken: '' }, googleClaudeTokenizing: false,
                     vertexClientEmail: email, vertexPrivateKey: id === 'missing' ? '' : key,
                     vertexRegion: id === 'stored' ? 'global' : region, vertexAccessToken: seed, vertexAccessTokenExpires: expires,
-                    usePlainFetch: true, useStreaming: streaming || imagePreset, streamingDisplayOptimizationMode: 'off',
+                    usePlainFetch: true, useStreaming: streaming, streamingDisplayOptimizationMode: 'off',
                     requestRetrys: id === 'exhausted' ? 0 : 1, antiServerOverloads: exhausted,
                 },
                 preset: {
                     aiModel, proxyKey: '', forceReplaceUrl: '',
-                    ...(imagePreset && { outputImageModal: true }),
                     mainPrompt: 'Synthetic Vertex {{metadata::modelname}} / {{metadata::modelinternalid}}.',
                 },
             }), label, () => {
@@ -416,7 +414,6 @@ it('captures real Vertex Send with OAuth, reuse, expiry and failures on loopback
                 for (const activate of startup.roots.splice(0)) activate()
             })
             const effective = getDatabase()
-            if (imagePreset) expect(effective.outputImageModal && effective.useStreaming, id).toBe(true)
             expect(getModelInfo(effective.aiModel, effective), id).toMatchObject({
                 id: aiModel, internalID, format: LLMFormat.VertexAIGemini, provider: LLMProvider.VertexAI,
             })
@@ -468,11 +465,6 @@ it('captures real Vertex Send with OAuth, reuse, expiry and failures on loopback
                 alerts.unsubscribe()
             }
             const requests = exchange.capture(id)
-            if (imagePreset) {
-                const generation = requests.at(-1)
-                const body = generation && 'body' in generation ? JSON.parse(generation.body) : null
-                expect(body?.generation_config?.responseModalities, id).toEqual(['TEXT', 'IMAGE'])
-            }
             const saved = (await storedConversation()).message
             const failed = id === 'missing' || id === 'mint-error' || exhausted
             const output = failed ? null : outputObservation(saved.at(-1), started, Date.now())
@@ -493,7 +485,7 @@ it('captures real Vertex Send with OAuth, reuse, expiry and failures on loopback
                     timeWithinSend: true, chatIdIsGenerationId: true })
                 const db = getDatabase()
                 expect(db.vertexAccessToken === token, id).toBe(true)
-                if (id === 'regional-mint' || id === 'expired' || imagePreset) {
+                if (id === 'regional-mint' || id === 'expired') {
                     expect(db.vertexAccessTokenExpires, id).toBeGreaterThanOrEqual(started + 3_500_000)
                     expect(db.vertexAccessTokenExpires, id).toBeLessThanOrEqual(Date.now() + 3_500_000)
                     previous = { token: db.vertexAccessToken, expires: db.vertexAccessTokenExpires }

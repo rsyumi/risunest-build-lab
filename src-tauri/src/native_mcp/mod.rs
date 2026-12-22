@@ -13,9 +13,6 @@ pub(crate) use actor::Reply;
 use actor::{Actor, Msg, StartCall};
 use http::Http;
 use page::{PageBatch, PageQueue};
-pub(crate) use page::PageRequest;
-use crate::native_services::http::NativeHttp;
-use risunest_services::tools::{Builtin, Server};
 use risunest_ir::{rng::OsEntropy, Budget, Limits, Text};
 use risunest_services::mcp::Client;
 use serde::Serialize;
@@ -55,27 +52,11 @@ struct Instance {
 struct Pending {
     instance: u64,
     approval: u64,
-    waiters: Vec<StdioWaiter>,
+    waiters: Vec<oneshot::Sender<Opened>>,
 }
-
-#[cfg(desktop)]
-struct StdioWaiter {
-    reply: oneshot::Sender<Opened>,
-    cancel: Option<Arc<AtomicBool>>,
-}
-
-#[cfg(desktop)]
-impl StdioWaiter {
-    fn active(&self) -> bool {
-        !self.reply.is_closed() && self.cancel.as_ref().is_none_or(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
-    }
-}
-
-pub(crate) type GoogleClient = Arc<tokio::sync::Mutex<Option<Server>>>;
 
 #[derive(Default)]
 struct Registry {
-    google: Option<GoogleClient>,
     /// Every selected entry of any kind, in the order it was first selected.
     order: Vec<String>,
     /// A process is published in `live` only after the handshake.
@@ -122,7 +103,6 @@ pub(crate) struct McpOwner {
     connect: Arc<Connector>,
     #[cfg(desktop)]
     launch: Arc<stdio::Launcher>,
-    pub(crate) google_http: NativeHttp,
     limits: Limits,
 }
 
@@ -142,31 +122,9 @@ impl McpOwner {
     fn with_connector(connect: Arc<Connector>, limits: Limits) -> Self {
         Self {
             registry: Arc::default(), page: Arc::default(), connect, limits,
-            google_http: NativeHttp::default(),
             #[cfg(desktop)]
             launch: Arc::new(stdio::spawn),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_google_http(mut self, http: NativeHttp) -> Self {
-        self.google_http = http;
-        self
-    }
-
-    pub(crate) fn google_client(&self) -> GoogleClient {
-        self.registry().google.get_or_insert_with(GoogleClient::default).clone()
-    }
-
-    pub(crate) fn current_google(&self, client: &GoogleClient) -> bool {
-        self.registry().google.as_ref().is_some_and(|current| Arc::ptr_eq(current, client))
-    }
-
-    /// Check the client and queue its request under the same lock as a page reset.
-    pub(crate) fn ask_google(&self, client: &GoogleClient, request: PageRequest) -> Option<(u64, oneshot::Receiver<Option<String>>)> {
-        let registry = self.registry();
-        if !Arc::ptr_eq(registry.google.as_ref()?, client) { return None; }
-        Some(self.page.ask_identified(request))
     }
 
     fn registry(&self) -> MutexGuard<'_, Registry> { lock(&self.registry) }
@@ -281,7 +239,6 @@ impl McpOwner {
     /// (with its client), and the call-only entries last.
     pub(crate) fn order(&self, selected: &[String], call_only: &[String]) -> Vec<String> {
         let mut registry = self.registry();
-        if !selected.iter().any(|entry| entry == Builtin::GoogleSearch.url()) { registry.google = None; }
         registry.order.retain(|entry| selected.contains(entry));
         for entry in selected {
             if !registry.order.contains(entry) { registry.order.push(entry.clone()); }
@@ -308,7 +265,6 @@ impl McpOwner {
     /// A page start: every client is dropped with its requests, and every request to the page with it.
     pub(crate) fn reset(&self) {
         let mut registry = self.registry();
-        registry.google = None;
         registry.order.clear();
         registry.live.clear();
         #[cfg(desktop)]
@@ -359,8 +315,8 @@ fn stdio_config(entry: &str) -> Option<stdio::Config> {
 }
 
 impl McpOwner {
-    pub(crate) async fn ensure_stdio(&self, entry: &str, cancel: Arc<AtomicBool>) -> Result<bool, &'static str> {
-        match Box::pin(self.wait_stdio(entry, None, Some(cancel))).await {
+    pub(crate) async fn ensure_stdio(&self, entry: &str) -> Result<bool, &'static str> {
+        match Box::pin(self.open_stdio(entry, None)).await {
             Opened::Opened { .. } => Ok(true),
             #[cfg(desktop)]
             Opened::Denied => Ok(false),
@@ -369,61 +325,40 @@ impl McpOwner {
         }
     }
 
-    async fn open_stdio(&self, entry: &str, consumer: Option<Uuid>) -> Opened {
-        self.wait_stdio(entry, consumer, None).await
-    }
-
     #[cfg(mobile)]
-    async fn wait_stdio(&self, _entry: &str, _consumer: Option<Uuid>, _cancel: Option<Arc<AtomicBool>>) -> Opened {
+    async fn open_stdio(&self, _entry: &str, _consumer: Option<Uuid>) -> Opened {
         Opened::Failed { message: STDIO_FAILED }
     }
 
     /// A page may have waited on another client while Send deselected this entry.
     #[cfg(desktop)]
-    async fn wait_stdio(&self, entry: &str, consumer: Option<Uuid>, cancel: Option<Arc<AtomicBool>>) -> Opened {
+    async fn open_stdio(&self, entry: &str, consumer: Option<Uuid>) -> Opened {
         let failed = Opened::Failed { message: STDIO_FAILED };
         let Some(config) = stdio_config(entry) else {
             return Opened::Failed { message: "Failed to initialize stdio MCP: Error: Invalid MCP command or arguments" };
         };
         let (reply, result) = oneshot::channel();
-        let waiter = StdioWaiter { reply, cancel };
-        let (instance, start) = {
+        let start = {
             let mut registry = self.registry();
-            if !waiter.active() || consumer.is_some_and(|consumer| !self.page.current(consumer)) { return failed; }
+            if consumer.is_some_and(|consumer| !self.page.current(consumer)) { return failed; }
             if !registry.order.iter().any(|key| key == entry) { return failed; }
             if let Some(&instance) = registry.live.get(entry) { return Opened::Opened { instance }; }
-            self.prune_stdio_waiters(&mut registry, entry);
             if let Some(pending) = registry.starting.get_mut(entry) {
-                pending.waiters.push(waiter);
-                (pending.instance, None)
+                pending.waiters.push(reply);
+                None
             } else {
                 let Some((approval, answer)) = self.page.approve(entry, consumer) else { return failed };
                 registry.last_instance += 1;
                 let instance = registry.last_instance;
-                registry.starting.insert(entry.to_owned(), Pending { instance, approval, waiters: vec![waiter] });
-                (instance, Some(answer))
+                registry.starting.insert(entry.to_owned(), Pending { instance, approval, waiters: vec![reply] });
+                Some((instance, answer))
             }
         };
-        let mut wait = StdioWait { owner: self, entry, result };
-        if let Some(answer) = start {
-            // The first waiter can leave while a page or another Send still needs this registration.
-            let (owner, entry) = (self.clone(), entry.to_owned());
-            tauri::async_runtime::spawn(async move {
-                let mut registration = Registration { owner: &owner, entry: &entry, instance, result: None };
-                registration.result = Some(registration.initialize(config, answer).await);
-            });
+        if let Some((instance, answer)) = start {
+            let mut registration = Registration { owner: self, entry, instance, result: None };
+            registration.result = Some(registration.initialize(config, answer).await);
         }
-        (&mut wait.result).await.unwrap_or(failed)
-    }
-
-    #[cfg(desktop)]
-    fn prune_stdio_waiters(&self, registry: &mut Registry, entry: &str) {
-        let Some(pending) = registry.starting.get_mut(entry) else { return };
-        pending.waiters.retain(StdioWaiter::active);
-        if !pending.waiters.is_empty() { return; }
-        let pending = registry.starting.remove(entry).unwrap();
-        self.page.cancel_approval(pending.approval);
-        if let Some(client) = forget(registry, pending.instance) { client.task.abort(); }
+        result.await.unwrap_or(failed)
     }
 
     /// Recheck the reservation and page together after entering the blocking pool. Neither lock is held
@@ -437,11 +372,8 @@ impl McpOwner {
         sender.try_send(Msg::Start { call: StartCall::Connect, reply }).map_err(|_| STDIO_FAILED)?;
         let mut registry = self.registry();
         let pending = registry.starting.get(&entry).filter(|start| start.instance == instance).ok_or(STDIO_FAILED)?;
-        let process = self.page.approved(pending.approval, || {
-            // Stop can win while the approved launch is queued in the blocking pool.
-            pending.waiters.iter().any(StdioWaiter::active).then(|| stdio::open(&config, &*self.launch, sender.downgrade()))
-        }).flatten().ok_or(STDIO_FAILED)?
-            .map_err(|error| match error.kind() {
+        let process = self.page.approved(pending.approval, || stdio::open(&config, &*self.launch, sender.downgrade()))
+            .ok_or(STDIO_FAILED)?.map_err(|error| match error.kind() {
                 std::io::ErrorKind::NotFound => "Failed to initialize stdio MCP: Error: Could not start MCP command. Check that the tool is installed and set env.PATH in this MCP configuration so RisuNest can find it. A command available in Terminal may not be available to a desktop launch.",
                 _ => "Failed to initialize stdio MCP: Error: Could not start MCP command.",
             })?;
@@ -457,21 +389,6 @@ impl McpOwner {
             entry, inbox: sender, connected: false, task, process: Some(stop), handshake: None,
         });
         Ok(answer)
-    }
-}
-
-#[cfg(desktop)]
-struct StdioWait<'a> {
-    owner: &'a McpOwner,
-    entry: &'a str,
-    result: oneshot::Receiver<Opened>,
-}
-
-#[cfg(desktop)]
-impl Drop for StdioWait<'_> {
-    fn drop(&mut self) {
-        self.result.close();
-        self.owner.prune_stdio_waiters(&mut self.owner.registry(), self.entry);
     }
 }
 
@@ -521,7 +438,6 @@ impl Drop for Registration<'_> {
         let pending = registry.starting.remove(self.entry).unwrap();
         let result = match self.result.take().unwrap_or(Err(STDIO_FAILED)) {
             Ok(Some(handshake)) => self.owner.page.approved(pending.approval, || {
-                if !pending.waiters.iter().any(StdioWaiter::active) { return None; }
                 let client = registry.instances.get_mut(&self.instance)?;
                 client.connected = true;
                 client.handshake = Some(handshake);
@@ -536,9 +452,7 @@ impl Drop for Registration<'_> {
             if let Some(client) = forget(&mut registry, self.instance) { client.task.abort(); }
         }
         drop(registry);
-        for waiter in pending.waiters {
-            if waiter.active() { let _ = waiter.reply.send(result); }
-        }
+        for waiter in pending.waiters { let _ = waiter.send(result); }
     }
 }
 

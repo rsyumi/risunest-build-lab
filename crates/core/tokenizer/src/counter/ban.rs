@@ -2,8 +2,9 @@
 //! punctuation.
 //!
 //! TS caches the result in `localStorage` under [`cache_key`], a key that names neither the tokenizer nor the bias it
-//! started from, so a bias computed under one tokenizer is returned under every other. [`StrongBan`] accepts the
-//! cached entry for host replay. Native generation uses [`local_ids`] with the active prompt tokenizer.
+//! started from, so a bias computed under one tokenizer is returned under every other. The native form keeps the
+//! same entry in the owner's device-local store (per device, never synced): the owner reads it into
+//! [`StrongBan::start`] and writes [`BanResult::store`] back.
 
 use super::encode::Encoder;
 use risunest_ir::stage::{HostReply, StageError, Step};
@@ -34,42 +35,16 @@ pub struct BanResult {
 }
 
 struct Run {
-    inputs: BanInputs,
-    bias: Value,
-}
-
-struct BanInputs {
     characters: Vec<Text>,
     alternates: Vec<Text>,
+    bias: Value,
     // The next text to encode, as an index into the sequence `texts` describes.
     next: usize,
     // `unbanChars`: the first ID of each ban character, `None` where it encodes to nothing.
     unban: Vec<Option<f64>>,
 }
 
-impl BanInputs {
-    fn new(data: &Text, budget: &Budget) -> Result<Self, StageError> {
-        budget.work(data.len_units().saturating_mul(ALTERNATES))?;
-        let units: Vec<u16> = data.units().collect();
-        let (first, rest) = (&units[..1], &units[1..]);
-        let joined = |head: Vec<u16>| { let mut head = head; head.extend_from_slice(rest); head };
-        let alternates = vec![
-            data.copy(budget)?,
-            data.trim(budget)?,
-            Text::from_units(&map_case(&units, true), budget)?,
-            Text::from_units(&map_case(&units, false), budget)?,
-            Text::from_units(&joined(map_case(first, true)), budget)?,
-            Text::from_units(&joined(map_case(first, false)), budget)?,
-        ];
-        let mut characters = Vec::new();
-        for character in BAN_CHARACTERS.chars() {
-            let mut builder = TextBuilder::new(budget)?;
-            builder.character(character)?;
-            characters.push(builder.finish()?);
-        }
-        Ok(Self { characters, alternates, next: 0, unban: Vec::new() })
-    }
-
+impl Run {
     fn len(&self) -> usize { self.characters.len() * (2 + 2 * self.alternates.len()) }
     // The texts `runJavaScript` encodes in order: each ban character, then for each one the character itself and,
     // for each alternate, the alternate before and after it.
@@ -85,48 +60,21 @@ impl BanInputs {
         text.append(last)?;
         Ok(text)
     }
-    fn banned<T: Copy + Into<f64>>(&mut self, first: Option<T>, budget: &Budget) -> Result<Option<T>, StageError> {
+    fn record(&mut self, ids: Vec<f64>, budget: &Budget) -> Result<(), StageError> {
+        let first = ids.first().copied();
         let index = self.next;
         self.next += 1;
         if index < self.characters.len() {
-            self.unban.push(first.map(Into::into));
-            return Ok(None);
+            self.unban.push(first);
+            return Ok(());
         }
         // `encoded.length > 0 && !unbanChars.includes(encoded[0])`, where includes compares by SameValueZero.
-        let Some(id) = first else { return Ok(None) };
-        let id: f64 = id.into();
+        let Some(id) = first else { return Ok(()) };
         budget.work(self.unban.len())?;
-        if self.unban.iter().flatten().any(|unban| *unban == id || (unban.is_nan() && id.is_nan())) { return Ok(None); }
-        Ok(first)
-    }
-}
-
-impl Run {
-    fn record(&mut self, ids: Vec<f64>, budget: &Budget) -> Result<(), StageError> {
-        let Some(id) = self.inputs.banned(ids.first().copied(), budget)? else { return Ok(()) };
+        if self.unban.iter().flatten().any(|unban| *unban == id || (unban.is_nan() && id.is_nan())) { return Ok(()); }
         self.bias.define(num::number_to_text(id, budget)?, Value::Number(-100.0), budget)?;
         Ok(())
     }
-}
-
-/// First-token bans for a local, deterministic tokenizer. No plugin calls or cached bias maps.
-pub fn local_ids<E: From<StageError>>(
-    data: &Text, budget: &Budget, mut encode: impl FnMut(&Text) -> Result<Vec<u32>, E>,
-) -> Result<Vec<u32>, E> {
-    if data.len_units() == 0 { return Err(StageError::Invalid(Cow::Borrowed("strong-ban-text")).into()); }
-    let mut inputs = BanInputs::new(data, budget)?;
-    for i in (1..inputs.alternates.len()).rev() {
-        if inputs.alternates[..i].contains(&inputs.alternates[i]) { inputs.alternates.remove(i); }
-    }
-    let mut ids = Vec::new();
-    while inputs.next < inputs.len() {
-        let text = inputs.text(inputs.next, budget)?;
-        let first = encode(&text)?.first().copied();
-        if let Some(id) = inputs.banned(first, budget)? {
-            if !ids.contains(&id) { ids.push(id); }
-        }
-    }
-    Ok(ids)
 }
 
 /// One `strongBan(data, bias)` call over an [`Encoder`] for the active tokenizer. With a plugin tokenizer every text
@@ -155,7 +103,25 @@ impl StrongBan {
         // `data[0].toLocaleUpperCase()` throws a TypeError on the empty string.
         if data.len_units() == 0 { return Err(StageError::Invalid(Cow::Borrowed("strong-ban-text"))); }
         if !matches!(bias, Value::Object(_)) { return Err(StageError::Unsupported(Cow::Borrowed("strong-ban-bias"))); }
-        self.run = Some(Run { inputs: BanInputs::new(data, budget)?, bias });
+        let units: Vec<u16> = data.units().collect();
+        budget.work(units.len().saturating_mul(ALTERNATES))?;
+        let (first, rest) = (&units[..1], &units[1..]);
+        let joined = |head: Vec<u16>| { let mut head = head; head.extend_from_slice(rest); head };
+        let alternates = vec![
+            data.copy(budget)?,
+            data.trim(budget)?,
+            Text::from_units(&map_case(&units, true), budget)?,
+            Text::from_units(&map_case(&units, false), budget)?,
+            Text::from_units(&joined(map_case(first, true)), budget)?,
+            Text::from_units(&joined(map_case(first, false)), budget)?,
+        ];
+        let mut characters = Vec::new();
+        for character in BAN_CHARACTERS.chars() {
+            let mut builder = TextBuilder::new(budget)?;
+            builder.character(character)?;
+            characters.push(builder.finish()?);
+        }
+        self.run = Some(Run { characters, alternates, bias, next: 0, unban: Vec::new() });
         let step = self.advance(budget);
         self.settle(step)
     }
@@ -177,8 +143,8 @@ impl StrongBan {
 
     fn advance(&mut self, budget: &Budget) -> Result<Step<BanResult>, StageError> {
         let run = self.run.as_mut().expect("strong ban run");
-        while run.inputs.next < run.inputs.len() {
-            let text = run.inputs.text(run.inputs.next, budget)?;
+        while run.next < run.len() {
+            let text = run.text(run.next, budget)?;
             match self.encoder.encode(&text, budget)? {
                 Step::Done(ids) => run.record(ids, budget)?,
                 Step::NeedsHost(request) => return Ok(Step::NeedsHost(request)),

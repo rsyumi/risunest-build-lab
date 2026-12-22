@@ -1,10 +1,9 @@
 <script lang="ts">
-    import { CharConfigSubMenu, MobileGUIStack, MobileSideBar, selectedCharID } from "src/ts/stores.svelte";
+    import { MobileGUIStack, MobileSideBar, selectedCharID } from "src/ts/stores.svelte";
     import RealmMain from "../UI/Realm/RealmMain.svelte";
     import MobileCharacters from "./MobileCharacters.svelte";
     import ChatScreen from "../ChatScreens/ChatScreen.svelte";
     import CharConfig from "../SideBars/CharConfig.svelte";
-    import { canUseWindowedCharacterEditor } from "../SideBars/characterEditor";
     import SelectedConversationEditor from "../SideBars/SelectedConversationEditor.svelte";
     import { WrenchIcon } from "@lucide/svelte";
     import { language } from "src/lang";
@@ -55,9 +54,7 @@
             {#if $MobileSideBar === 1}
                 <SideChatList bind:chara={DBState.db.characters[$selectedCharID]} />
             {:else if $MobileSideBar === 2}
-                <SelectedConversationEditor
-                    allowWindowed={canUseWindowedCharacterEditor(DBState.db.characters[$selectedCharID], $CharConfigSubMenu)}
-                >
+                <SelectedConversationEditor>
                     <CharConfig />
                 </SelectedConversationEditor>
             {:else if $MobileSideBar === 3}

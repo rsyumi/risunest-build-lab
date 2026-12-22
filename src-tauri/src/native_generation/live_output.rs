@@ -1,17 +1,8 @@
-use super::preparation_effects::PreparedVariablePlan;
-use super::{scripts::EMOTION_HISTORY, tool_driver::ToolCallRecords};
-use crate::persistent_store::generation::{ClosingOutput, OutputInfo, StreamClosing};
+use crate::persistent_store::generation::{ClosingOutput, OutputInfo};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
-
-#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StreamEmotions {
-    pub(crate) count: u64,
-    pub(crate) names: Vec<String>,
-}
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -20,13 +11,11 @@ pub(crate) struct StreamUpdate {
     keep: usize,
     append: String,
     closed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) stream_emotions: Option<StreamEmotions>,
 }
 
 impl StreamUpdate {
     pub(super) fn closed() -> Self {
-        Self { sequence: 0.into(), keep: 0, append: String::new(), closed: true, stream_emotions: None }
+        Self { sequence: 0.into(), keep: 0, append: String::new(), closed: true }
     }
 }
 
@@ -35,7 +24,6 @@ struct Read {
     previous: Option<Arc<str>>,
     text: Option<Arc<str>>,
     closed: bool,
-    stream_emotions: Option<StreamEmotions>,
 }
 
 impl From<Read> for StreamUpdate {
@@ -48,53 +36,35 @@ impl From<Read> for StreamUpdate {
             bytes += after.len_utf8();
             keep += after.len_utf16();
         }
-        Self { sequence: read.sequence.into(), keep, append: text[bytes..].to_owned(), closed: read.closed,
-            stream_emotions: read.stream_emotions }
+        Self { sequence: read.sequence.into(), keep, append: text[bytes..].to_owned(), closed: read.closed }
     }
 }
 
 #[derive(Default)]
 pub(super) struct LiveState {
     pub(super) text: Option<Arc<str>>,
-    prepared_inlays: Option<Arc<[String]>>,
     frozen: bool,
     sequence: u64,
     delivered: (u64, Option<Arc<str>>),
-    stream_emotions: Option<StreamEmotions>,
-    last_pass_len: usize,
     reader: u64,
     // Reads waiting for text that is not there yet: the display demand that paces processing.
     waiting: usize,
 }
 
 impl LiveState {
-    fn record_emotions(&mut self, names: Vec<String>, terminal_repeat: bool) -> bool {
-        // Each pass fits in the history. Only an identical replay of the last pass at EOF is redundant.
-        let previous_len = std::mem::replace(&mut self.last_pass_len, names.len());
-        if names.is_empty() { return false; }
-        let history = self.stream_emotions.get_or_insert_default();
-        if terminal_repeat && previous_len == names.len() && history.names.ends_with(&names) { return false; }
-        history.count += names.len() as u64;
-        history.names.extend(names);
-        history.names.drain(..history.names.len().saturating_sub(EMOTION_HISTORY));
-        true
-    }
-
-    fn read(&mut self, have: Option<u64>, expired: bool, seen_emotions: Option<u64>) -> Option<Read> {
+    fn read(&mut self, have: Option<u64>, expired: bool) -> Option<Read> {
         let matches = have == Some(self.delivered.0);
-        let stream_emotions = self.stream_emotions.as_ref().filter(|events| seen_emotions.is_some_and(|seen| seen < events.count));
-        if matches && self.sequence == self.delivered.0 && stream_emotions.is_none() && !self.frozen && !expired { return None; }
+        if matches && self.sequence == self.delivered.0 && !self.frozen && !expired { return None; }
         let previous = if matches { self.delivered.1.clone() } else { None };
         let text = self.text.clone();
         self.delivered = (self.sequence, text.clone());
-        Some(Read { sequence: self.sequence, previous, text, closed: self.frozen, stream_emotions: stream_emotions.cloned() })
+        Some(Read { sequence: self.sequence, previous, text, closed: self.frozen })
     }
 }
 
 pub(super) struct LiveOutput {
     state: watch::Sender<LiveState>,
     info: OutputInfo,
-    tool_calls: Option<Arc<ToolCallRecords>>,
 }
 
 // Ends a waiting read's demand however the read ends, a dropped command included.
@@ -110,39 +80,16 @@ impl Drop for Waiting<'_> {
 }
 
 impl LiveOutput {
-    pub(super) fn new(info: OutputInfo, tool_calls: Option<Arc<ToolCallRecords>>, prepared_inlays: Option<Arc<[String]>>) -> Self {
-        Self { state: watch::Sender::new(LiveState { prepared_inlays, ..Default::default() }), info, tool_calls }
-    }
+    pub(super) fn new(info: OutputInfo) -> Self { Self { state: watch::Sender::default(), info } }
 
     pub(super) fn publish(&self, next: String) -> bool {
-        self.publish_with_emotions(next, Vec::new())
-    }
-
-    pub(super) fn publish_with_emotions(&self, next: String, names: Vec<String>) -> bool {
-        self.publish_pass(next, names, &[])
-    }
-
-    pub(super) fn prepared_inlays(&self) -> Option<Arc<[String]>> { self.state.borrow().prepared_inlays.clone() }
-
-    // A later listener can reuse an earlier avatar, even when EOF replays the last pass.
-    pub(super) fn publish_pass(&self, next: String, names: Vec<String>, inlays: &[String]) -> bool {
         let mut open = true;
         self.state.send_if_modified(|state| {
             if state.frozen {
                 open = false;
                 return false;
             }
-            let added = state.record_emotions(names, false);
-            let previous = state.prepared_inlays.as_deref().unwrap_or_default();
-            let changed = inlays.iter().any(|key| !previous.contains(key));
-            if changed {
-                let mut keys = previous.to_vec();
-                for key in inlays {
-                    if !keys.contains(key) { keys.push(key.clone()); }
-                }
-                state.prepared_inlays = Some(keys.into());
-            }
-            if !changed && state.text.as_deref() == Some(next.as_str()) { return added; }
+            if state.text.as_deref() == Some(next.as_str()) { return false; }
             state.text = Some(next.into());
             state.sequence += 1;
             true
@@ -150,43 +97,12 @@ impl LiveOutput {
         open
     }
 
-    // A commit can be acknowledged after the stream closed. Its events still belong to the final status.
-    pub(super) fn finish_emotions(&self, names: Vec<String>, terminal_repeat: bool) {
-        self.state.send_if_modified(|state| state.record_emotions(names, terminal_repeat));
-    }
-
-    // A lost acknowledgement must not publish the terminal pass to a live reader.
-    pub(super) fn provisional_emotions(&self, names: Vec<String>, terminal_repeat: bool) -> Option<StreamEmotions> {
-        let live = self.state.borrow();
-        let mut state = LiveState { stream_emotions: live.stream_emotions.clone(), last_pass_len: live.last_pass_len, ..Default::default() };
-        if state.record_emotions(names, terminal_repeat) { state.stream_emotions } else { None }
-    }
-
-    pub(super) fn emotions(&self) -> Option<StreamEmotions> { self.state.borrow().stream_emotions.clone() }
-
     pub(super) fn newest(&self) -> Option<Arc<str>> { self.state.borrow().text.clone() }
 
-    pub(super) fn delivered(&self, sequence: u64) -> Option<Arc<str>> {
-        let state = self.state.borrow();
-        if state.delivered.0 != sequence { return None; }
-        state.delivered.1.clone()
-    }
-
-    // Read records after the text so a published marker always has its record. Only store snapshots need this copy.
-    fn closing_output(&self, text: Arc<str>, prepared_inlays: Option<Arc<[String]>>,
-        calls: Vec<(String, serde_json::Value)>) -> ClosingOutput {
-        let mut info = self.info.clone();
-        if self.tool_calls.is_some() { info.tool_calls = calls; }
-        ClosingOutput { text, info, prepared_inlays }
-    }
-
-    pub(super) fn checkpoint_snapshot(&self) -> Option<(u64, ClosingOutput, Option<Arc<PreparedVariablePlan>>)> {
+    pub(super) fn checkpoint_snapshot(&self) -> Option<(u64, ClosingOutput)> {
         let state = self.state.borrow();
         if state.frozen { return None; }
-        let (sequence, text, inlays) = (state.sequence, state.text.clone()?, state.prepared_inlays.clone());
-        drop(state);
-        let (calls, variables) = self.tool_calls.as_ref().map(|records| records.effects()).unwrap_or_default();
-        Some((sequence, self.closing_output(text, inlays, calls), variables))
+        Some((state.sequence, ClosingOutput { text: state.text.clone()?, info: self.info.clone() }))
     }
 
     pub(super) async fn wait_for_publication(&self, after: u64) -> bool {
@@ -198,14 +114,14 @@ impl LiveOutput {
         let _ = self.state.subscribe().wait_for(|state| state.frozen).await;
     }
 
-    pub(super) async fn read(&self, have: Option<u64>, wait: Duration, seen_emotions: Option<u64>) -> StreamUpdate {
+    pub(super) async fn read(&self, have: Option<u64>, wait: Duration) -> StreamUpdate {
         let until = tokio::time::Instant::now() + wait;
         let mut changes = self.state.subscribe();
         let (mut reader, mut initial, mut baseline) = (0, None, None);
         self.state.send_modify(|state| {
             state.reader = state.reader.wrapping_add(1);
             reader = state.reader;
-            initial = state.read(have, wait.is_zero(), seen_emotions);
+            initial = state.read(have, wait.is_zero());
             if initial.is_none() {
                 baseline = state.delivered.1.clone();
                 state.waiting += 1;
@@ -218,11 +134,11 @@ impl LiveOutput {
             let mut result = None;
             self.state.send_if_modified(|state| {
                 result = if state.reader == reader {
-                    state.read(have, expired, seen_emotions)
+                    state.read(have, expired)
                 } else {
                     // The new reader owns delivery. Preserve the superseded reader's cursor and text.
                     Some(Read { sequence: have.expect("a waiter has a matching cursor"), previous: baseline.clone(),
-                        text: baseline.clone(), closed: state.frozen, stream_emotions: None })
+                        text: baseline.clone(), closed: state.frozen })
                 };
                 false
             });
@@ -269,16 +185,9 @@ impl LiveOutput {
         });
     }
 
-    pub(super) fn freeze(&self) -> StreamClosing {
+    pub(super) fn freeze(&self) -> Option<ClosingOutput> {
         self.close();
-        let text = self.newest();
-        let (tool_calls, variables) = self.tool_calls.as_ref().map(|records| records.effects()).unwrap_or_default();
-        match text {
-            Some(text) => StreamClosing {
-                output: Some(self.closing_output(text, self.prepared_inlays(), tool_calls)), tool_calls: Vec::new(), variables,
-            },
-            None => StreamClosing { output: None, tool_calls, variables },
-        }
+        self.newest().map(|text| ClosingOutput { text, info: self.info.clone() })
     }
 
     #[cfg(test)]
@@ -295,66 +204,13 @@ impl LiveOutput {
 mod tests {
     use super::*;
 
-    fn live_output() -> LiveOutput {
-        LiveOutput::new(OutputInfo { model: String::new(), input_tokens: 0.into(), output_tokens: 0.into(),
-            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() }, None, None)
-    }
-
-    #[test]
-    fn a_new_avatar_on_unchanged_text_updates_the_recoverable_partial() {
-        let output = live_output();
-        let text = "{{inlayed::face.png}}";
-        assert!(output.publish(text.into()));
-        let (before, _, _) = output.checkpoint_snapshot().unwrap();
-        let keys = [String::from("face.png")];
-        assert!(output.publish_pass(text.into(), Vec::new(), &keys));
-        let (after, partial, _) = output.checkpoint_snapshot().unwrap();
-        assert!(after > before);
-        assert_eq!(partial.prepared_inlays.as_deref(), Some(keys.as_slice()));
-        assert!(output.publish_pass("later".into(), Vec::new(), &keys));
-        assert_eq!(output.freeze().output.unwrap().prepared_inlays.as_deref(), Some(keys.as_slice()));
-    }
-
-    #[test]
-    fn a_late_commit_skips_only_an_identical_replay_of_the_last_preview() {
-        for (last, repeat, expected) in [
-            (vec!["Happy"], true, vec!["Happy", "Happy"]),
-            (vec!["Happy"], false, vec!["Happy", "Happy", "Happy"]),
-            (vec![], true, vec!["Happy", "Happy"]),
-            (vec!["Sad"], true, vec!["Happy", "Sad", "Happy"]),
-            (vec!["Sad", "Happy"], true, vec!["Happy", "Sad", "Happy", "Happy"]),
-        ] {
-            let output = live_output();
-            output.publish_with_emotions("a".into(), vec!["Happy".into()]);
-            output.publish_with_emotions("a".into(), last.iter().copied().map(String::from).collect());
-            output.close();
-            assert!(!output.publish_with_emotions("late".into(), vec!["Sad".into()]));
-            output.finish_emotions(vec!["Happy".into()], repeat);
-            let events = output.emotions().unwrap();
-            assert_eq!(events.count, expected.len() as u64, "last {last:?}, repeat {repeat}");
-            assert_eq!(events.names, expected, "last {last:?}, repeat {repeat}");
-        }
-    }
-
-    #[tokio::test]
-    async fn display_reads_only_the_last_delivered_snapshot() {
-        let output = live_output();
-        output.publish("first".into());
-        output.read(None, Duration::ZERO, None).await;
-        output.publish("second".into());
-        assert_eq!(output.delivered(1).as_deref(), Some("first"));
-        assert!(output.delivered(2).is_none());
-        output.read(Some(1), Duration::ZERO, None).await;
-        assert!(output.delivered(1).is_none());
-        assert_eq!(output.delivered(2).as_deref(), Some("second"));
-    }
-
     // A pending snapshot is due only while a read waits for it, so a read that ends before the paced time leaves it.
     #[tokio::test]
     async fn a_snapshot_is_due_only_while_a_read_waits_for_it() {
         tokio::time::pause();
-        let output = Arc::new(live_output());
-        let read = |wait| { let output = output.clone(); tokio::spawn(async move { output.read(Some(0), wait, None).await }) };
+        let output = Arc::new(LiveOutput::new(OutputInfo { model: String::new(), input_tokens: 0.into(), output_tokens: 0.into(),
+            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() }));
+        let read = |wait| { let output = output.clone(); tokio::spawn(async move { output.read(Some(0), wait).await }) };
         let short = read(Duration::from_millis(50));
         output.wait_for_reader(1).await;
         let paced = tokio::time::Instant::now() + Duration::from_millis(125);

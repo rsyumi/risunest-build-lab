@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { get } from 'svelte/store'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', async () => (await import('src/ts/globalApi.testSupport')).tauriCoreModule())
 
@@ -17,10 +16,7 @@ const toolError = [{ type: 'text', text: 'Error calling broken: {"code":-32601,"
 /** The page as the app starts it: in the WebView or not, with remote entries on the native client or not. */
 async function load({ tauri, gate }: { tauri: boolean, gate: boolean }) {
     vi.resetModules()
-    if (tauri) Object.defineProperty(window, '__TAURI_INTERNALS__', {
-        configurable: true,
-        value: { metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } } },
-    })
+    if (tauri) Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: {} })
     localStorage.setItem('risuNestNativeOllamaGeneration', gate ? 'true' : 'false')
     const markers = await import('src/ts/storage/deviceMarkers')
     markers.installDeviceMarkers(markers.createLocalDeviceMarkers(localStorage))
@@ -62,90 +58,6 @@ afterEach(() => {
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
     opened.length = 0
     localStorage.clear()
-})
-
-async function loadGooglePageStores() {
-    // Run Svelte effects only after Vite initializes the cyclic stores, parser and database imports.
-    vi.useFakeTimers({ toFake: ['queueMicrotask'] })
-    try {
-        const stores = await import('src/ts/stores.svelte')
-        await import('src/ts/alert')
-        vi.runAllTicks()
-        return stores
-    } finally {
-        vi.useRealTimers()
-    }
-}
-
-async function googlePage() {
-    const { invoke, native } = await load({ tauri: true, gate: true })
-    const { DBState, alertStore } = await loadGooglePageStores()
-    let deliver!: (batch: unknown) => void
-    const answers = new Map<number, unknown>()
-    invoke.mockImplementation(async (command, args) => {
-        if (command === 'native_mcp_page_next') return new Promise(resolve => { deliver = resolve })
-        if (command !== 'native_mcp_page_answer') throw new Error(command)
-        const { id, answer } = args as { id: number, answer: unknown }
-        answers.set(id, answer)
-    })
-    native.serveNativeMcpPage()
-    return {
-        db: DBState.db, alertStore,
-        async request(id: number, kind: string, fields: Record<string, unknown> = {}) {
-            deliver({ state: 'requests', through: id, requests: [{ id, kind, ...fields }] })
-            await vi.waitFor(() => expect(answers.has(id)).toBe(true))
-            return answers.get(id)
-        },
-        close() { deliver({ state: 'closed' }) },
-    }
-}
-
-describe('native MCP Google Search', () => {
-    let page: Awaited<ReturnType<typeof googlePage>>
-
-    beforeEach(async () => {
-        page = await googlePage()
-        return page.close
-    }, 30_000) // The first page imports the full app store graph through Vite.
-
-    it('reads and stores only the Google Search pair', async () => {
-        const { db, request } = page
-        db.risunestGoogleSearchApiKey = ' old '
-        db.risunestGoogleSearchEngineId = 'engine'
-        db.username = 'unchanged'
-        expect(await request(1, 'loadGoogleSearch')).toBe(JSON.stringify([' old ', 'engine']))
-        expect(await request(2, 'storeGoogleSearch', {
-            loadId: 1, key: 'next-key', engine: 'next-engine', username: 'ignored',
-        })).toBe('true')
-        expect(db.risunestGoogleSearchApiKey).toBe('next-key')
-        expect(db.risunestGoogleSearchEngineId).toBe('next-engine')
-        expect(db.username).toBe('unchanged')
-    })
-
-    it('preserves Google Search edits during a prompt', async () => {
-        const { db, request, alertStore } = page
-        expect(await request(1, 'loadGoogleSearch')).toBe('[null,null]')
-        const message = 'Please enter your Google Custom Search API Key:'
-        const input = request(2, 'prompt', { message })
-        await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: message }))
-        db.risunestGoogleSearchApiKey = 'edited'
-        alertStore.set({ type: 'none', msg: 'prompt-key' })
-        expect(await input).toBe('"prompt-key"')
-        expect(await request(3, 'storeGoogleSearch', { loadId: 1, key: 'prompt-key', engine: 'engine' })).toBeNull()
-        expect(db.risunestGoogleSearchApiKey).toBe('edited')
-        expect(db.risunestGoogleSearchEngineId).toBeUndefined()
-    })
-
-    it('protects malformed Google Search settings', async () => {
-        const { db, request } = page
-        Object.assign(db, { risunestGoogleSearchApiKey: { nested: 'unused' }, risunestGoogleSearchEngineId: 7 })
-        expect(await request(1, 'loadGoogleSearch')).toBe(JSON.stringify([{}, '7']))
-        db.risunestGoogleSearchEngineId = ''
-        expect(await request(2, 'loadGoogleSearch')).toBe('[{},""]')
-        expect(await request(3, 'storeGoogleSearch', { loadId: 2, key: 'fresh', engine: 'engine' })).toBe('false')
-        expect(db.risunestGoogleSearchApiKey).toEqual({ nested: 'unused' })
-        expect(db.risunestGoogleSearchEngineId).toBe('')
-    })
 })
 
 describe('native MCP forwarding', () => {

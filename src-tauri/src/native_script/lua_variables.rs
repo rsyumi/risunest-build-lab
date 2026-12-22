@@ -11,9 +11,6 @@ use crate::persistent_store::script_access::ScriptVariable;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BindingPolicy { AccessScope, DirectOperation }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum VariableRead { Script, Chat }
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ScopeKind { #[default] None, Edits, Operation }
 
@@ -62,11 +59,6 @@ impl PartialEq for RawOperation {
 }
 
 impl RawOperation {
-    pub(super) fn copy_effect(&self, budget: &Budget) -> Result<Effect, risunest_ir::Error> {
-        self.acknowledged_effect.lock().unwrap_or_else(|error| error.into_inner()).as_ref()
-            .ok_or(risunest_ir::Error::Invariant("lua-variable-effect"))?.copy(budget)
-    }
-
     pub(crate) fn take_effect(&self) -> Option<Effect> {
         self.acknowledged_effect.lock().unwrap_or_else(|error| error.into_inner()).take()
     }
@@ -293,16 +285,9 @@ impl RawVariables {
     }
 
     pub(crate) fn input(&self, key: &VariableValue, limits: ValueLimits, reader: &mut dyn VariableReader) -> Result<VariableValue, String> {
-        self.input_for(key, limits, reader, VariableRead::Script)
-    }
-
-    pub(super) fn input_for(&self, key: &VariableValue, limits: ValueLimits, reader: &mut dyn VariableReader,
-        scope: VariableRead) -> Result<VariableValue, String> {
-        if scope == VariableRead::Script {
-            if let Some(value) = self.local(key)? { return assigned_input(value, limits, &self.budget); }
-            if let Some(value) = self.pending(key)?.filter(|value| !matches!(value, Assigned::Undefined)) {
-                return assigned_input(value, limits, &self.budget);
-            }
+        if let Some(value) = self.local(key)? { return assigned_input(value, limits, &self.budget); }
+        if let Some(value) = self.pending(key)?.filter(|value| !matches!(value, Assigned::Undefined)) {
+            return assigned_input(value, limits, &self.budget);
         }
         let available = if self.policy == BindingPolicy::AccessScope { reader.defaults_available()? }
             else { reader.character_available()? };
@@ -310,18 +295,7 @@ impl RawVariables {
             return super::lua_view::variable_input(&Value::Text(Text::from_str("null", &self.budget).map_err(ir)?), limits, &self.budget);
         }
         let name = storage_key(key, &self.budget)?;
-        // Selection sees the flushed chat projection, including earlier activation writes.
-        let mut projected = None;
-        if scope == VariableRead::Chat {
-            for entry in self.entries.iter().rev() {
-                if self.names_equal(&name, &entry.name)? {
-                    projected = Some(&entry.operation.value);
-                    break;
-                }
-            }
-        }
-        let stored = match projected { Some(value) => Some(value), None => self.stored(&name)? };
-        let value = if let Some(value) = stored {
+        let value = if let Some(value) = self.stored(&name)? {
             match value {
                 Assigned::Null | Assigned::Undefined => return super::lua_view::variable_input(&reader.default(key.text_units())?, limits, &self.budget),
                 value => assigned_input(value, limits, &self.budget)?,
@@ -337,26 +311,10 @@ impl RawVariables {
         super::lua_view::variable_input(&Value::Text(text), limits, &self.budget)
     }
 
-    pub(super) fn chat_values(&self) -> impl Iterator<Item = (&Text, &Assigned)> {
-        self.stored.iter().map(|entry| (&entry.name, &entry.value))
-            .chain(self.entries.iter().map(|entry| (&entry.name, &entry.operation.value)))
-    }
-
-    pub(crate) fn prepare(&self, key: VariableValue, value: Assigned, force: bool,
-        read: impl FnMut(&Text) -> Result<Assigned, String>) -> Result<Option<PreparedVariable>, String> {
-        self.prepare_target(key, value, force, true, read)
-    }
-
-    /// Lore decorators write chat state independently of the trigger's local bindings.
-    pub(super) fn prepare_chat(&self, key: VariableValue, value: Assigned) -> Result<PreparedVariable, String> {
-        self.prepare_target(key, value, true, false, |_| Ok(Assigned::Undefined))?.ok_or_else(|| "lua-lore-write".into())
-    }
-
-    fn prepare_target(&self, key: VariableValue, mut value: Assigned, force: bool, use_locals: bool,
+    pub(crate) fn prepare(&self, key: VariableValue, mut value: Assigned, force: bool,
         mut read: impl FnMut(&Text) -> Result<Assigned, String>) -> Result<Option<PreparedVariable>, String> {
         if self.sealed { return Err("raw variable scope is sealed".into()); }
-        let local = if use_locals { self.local_index(&key)? } else { None };
-        let (target, name) = if let Some(index) = local {
+        let (target, name) = if let Some(index) = self.local_index(&key)? {
             if matches!(value, Assigned::Undefined | Assigned::Null) { value = Assigned::Text("null".into()); }
             if !force && self.strict_equal(&self.locals[index].value, &value)? { return Ok(None); }
             (Target::Local(index), self.locals[index].name.copy(&self.budget).map_err(ir)?)
