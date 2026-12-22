@@ -74,7 +74,6 @@ import { invoke } from '@tauri-apps/api/core'
 import ChatBody from '../../lib/ChatScreens/ChatBody.svelte'
 import { DBState, selIdState } from '../stores.svelte'
 import { createCbsHistoryAccess } from '../cbsHistoryAccess'
-import { reactiveCopy } from './nativeDisplayRoute.testSupport.svelte'
 import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection'
 import { pinnedDisplayHistory } from './displayHistory'
 import { ParseMarkdown, prepareNativeDisplaySource, resetAssetsCache, type simpleCharacterArgument } from './parser.svelte'
@@ -429,30 +428,20 @@ it('keeps the first live display result when a translation cache lookup misses',
     }
 })
 
-it.each(['a saved row', 'a streaming reply'])('shows inert source without repeating a failed live display pass of %s, and the next text after it', async (kind) => {
-    const { projection } = lastRow('<b>first</b>')
-    const { parserContext } = projection.context
-    parserContext.displayHistory = { ...parserContext.displayHistory!, pass: 'ordered' }
+it('shows inert source without repeating a failed live display pass', async () => {
     respond(command => command === 'render_display_start'
         ? { session: 4, step: { kind: 'scripts', text: 'first' } }
         : { declined: 'markdown-x' })
     vi.mocked(processScriptFull).mockRejectedValueOnce(new Error('lost display session'))
     const target = document.createElement('div')
-    const settled = vi.fn()
-    const props = reactiveCopy({
+    const mounted = mount(ChatBody, { target, props: {
         character, msgDisplay: '<b>first</b>', role: 'char', bodyRoot: target, modelShortName: '',
-        translated: false, translating: false, retranslate: false, onDisplaySettled: settled,
-        ...(kind === 'a streaming reply' && { idx: 7, parserProjection: projection }),
-    })
-    const mounted = mount(ChatBody, { target, props })
+        translated: false, translating: false, retranslate: false,
+    } })
     try {
         await vi.waitFor(() => expect(target.textContent).toBe('<b>first</b>'))
         expect(target.querySelector('b')).toBeNull()
         expect(commands().filter(name => name === 'render_display_start')).toEqual(['render_display_start'])
-        // The reply reads its next text only once this one is on screen.
-        await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce())
-        props.msgDisplay = 'first <i>second</i>'
-        await vi.waitFor(() => expect(target.querySelector('strong')?.textContent).toBe('scripted'))
     } finally {
         await unmount(mounted)
     }

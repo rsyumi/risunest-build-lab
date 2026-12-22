@@ -53,7 +53,6 @@ import { displayRecoveryTarget, isDisplayRecoveryMarked } from "../displayRecove
 import { openHistoryWindowCopy, writeHistoryWindowMessage, type HistoryWindowCopy } from "./historyWindowWrite";
 import type { GenerationScriptPosition } from "./generationOutputPhase";
 import { isConversationStop } from "./conversationStop";
-import { untilAborted } from "../abortSignals";
 
 export type ScriptMode = 'editinput'|'editoutput'|'editprocess'|'editdisplay'
 
@@ -645,8 +644,6 @@ async function runNativeDisplay(
     run: NativeDisplayRunner,
 ) {
     const live = run.history.pass !== 'detached'
-    // The conversation does not hold a streaming reply yet.
-    const streaming = options.captureContext?.transientReply === true
     // The conversation can change between complete and partly loaded while the pass waits.
     const current = () => {
         options.signal?.throwIfAborted()
@@ -661,7 +658,6 @@ async function runNativeDisplay(
     const plugins = live && !displayRecovery ? [...pluginV2.editdisplay] : []
     let pluginIndex = 0
     let compatibilityPin: ActiveConversationPin | undefined
-    let runningHook: Promise<string | null | undefined> | undefined
     const commit = (variables: NativeDisplayVariable[] = []) => {
         if (live && variables.length) setDisplayVariables(current(), variables)
     }
@@ -686,10 +682,7 @@ async function runNativeDisplay(
                 // A plugin hook can read chat variables without notice.
                 options.variableReads?.markUntracked()
                 const before = { ...chat.scriptstate }
-                runningHook = Promise.resolve(plugin(text))
-                // A hook that does not answer must not keep the finished reply from its own display.
-                const answer = await (streaming && options.signal ? untilAborted(runningHook, options.signal) : runningHook) ?? text
-                runningHook = undefined
+                const answer = await plugin(text) ?? text
                 const after = { ...current().chat.scriptstate }
                 const variables: [string, string | null][] = []
                 for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
@@ -708,17 +701,14 @@ async function runNativeDisplay(
         commit(result.variables)
         // Each @@inject targets this same row. Its final value is one edit.
         const injected = result.edits.at(-1)
-        if (live && injected && !streaming) await editDisplayRow(current(), run, injected.data, options)
+        if (live && injected) await editDisplayRow(current(), run, injected.data, options)
         for (const [name, image] of result.emotions) recordScriptEmotion(char.chaId, [name, image, Date.now()])
         const text = result.dynamicAssets
             ? await matchDynamicAssets(char, result.text, options.captureContext?.moduleAssets ?? getModuleAssets(), new Map(), options.signal)
             : result.text
         return { data: text, emoChanged: result.emotions.length > 0 }
     } finally {
-        const release = () => compatibilityPin?.release()
-        // The hook may still read the whole conversation.
-        if (runningHook) void runningHook.then(release, release)
-        else release()
+        compatibilityPin?.release()
     }
 }
 
