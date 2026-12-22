@@ -169,8 +169,8 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
     // The request worker takes the snapshot. Only fallback model IDs borrow its settings.
     let ids: Vec<_> = targets.as_slice().iter().map(|target| target.id.to_owned()).collect();
     let mut remaining = targets.zip(&ids).map(|(target, id)| {
-        let SendTarget { explicit, blocked_plugin, profile, bedrock, streaming, batch, gemini_image_output, multi_gen, .. } = target;
-        SendTarget { id, explicit, blocked_plugin, profile, bedrock, streaming, batch, gemini_image_output, multi_gen }
+        let SendTarget { explicit, blocked_plugin, profile, streaming, batch, gemini_image_output, multi_gen, .. } = target;
+        SendTarget { id, explicit, blocked_plugin, profile, streaming, batch, gemini_image_output, multi_gen }
     }).collect::<Vec<_>>().into_iter();
     let mut snapshot = Box::new(snapshot);
     let rendering = async {

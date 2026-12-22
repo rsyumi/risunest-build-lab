@@ -44,6 +44,7 @@ mod aux_request;
 mod emotion;
 mod emotion_logic;
 mod emotion_similarity;
+pub(crate) mod embedding_search;
 mod image_view;
 mod igp;
 mod gemini_images;

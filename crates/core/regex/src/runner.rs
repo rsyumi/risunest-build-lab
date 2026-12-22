@@ -914,7 +914,7 @@ impl<P: TextProcessor> Run<'_, P> {
                 let input = data.text(budget)?.copy(budget)?;
                 let edit = Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(input) });
                 // Later rules in the same operation read the edited chat through CBS.
-                if matches!(self.mode, ScriptMode::EditDisplay | ScriptMode::EditProcess) { self.processor.apply(&edit, budget)?; }
+                if self.mode != ScriptMode::EditInput { self.processor.apply(&edit, budget)?; }
                 self.state.effects.push(edit);
                 Ok(Outcome::Data(replaced))
             }
@@ -1418,9 +1418,10 @@ mod tests {
             chat_index, conditions: CbsConditions::default() };
         let one = |pattern: &str, out: &str, flag: &str| vec![plain(pattern, out, ScriptMode::EditOutput, flag, &budget)];
         let order = || (0..64).map(|index| plain("$", "x", ScriptMode::EditOutput, if index == 3 { "g<order x>" } else { "g" }, &budget)).collect::<Vec<_>>();
+        let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
         // `@@inject` declines when the configuration does not give the message count.
         let cases: [(&dyn Fn() -> Vec<CustomScript>, i64, &str); 3] = [
-            (&|| one("b", "@@inject", ""), 0, "@@inject"), (&|| one("a", "X", "gv"), -1, "unicode_sets"),
+            (&|| one("b", "@@inject", ""), 0, "@@inject"), (&|| one(&nested, "X", "g"), -1, "regex_nesting_depth"),
             (&order, -1, "script-order-nan")];
         for (scripts, chat_index, name) in cases {
             for (lua, hooks) in [(true, 0), (false, 1)] {

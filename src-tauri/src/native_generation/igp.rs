@@ -13,7 +13,6 @@ use super::{
 use risunest_ir::{
     chat::PromptMessage,
     chat_ml::parse_chat_ml,
-    provider::OutputShape,
     stage::{HostReply, StageError, SubRequest, TextContext},
     Budget, Text, Value as Ir,
 };
@@ -36,9 +35,6 @@ fn resolve(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, user_age
 
 pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
     if !enabled(db) { return Ok(()); }
-    if db["igpPrompt"].as_str().is_some_and(|prompt| cbs::uses_unavailable_registration(prompt, snapshot.host.as_ref())) {
-        return Err(unsupported("cbs"));
-    }
     resolve(snapshot, db, budget, "")?;
     Ok(())
 }
@@ -87,7 +83,7 @@ impl Request {
     pub(super) async fn send(mut self, limits: TransportLimits, budget: &Budget, cancel: &Cancellation) -> Option<String> {
         let context = AuxContext { limits, budget, user_name: &self.user_name, character_name: None, hypa_v3: false, plugin_port: None };
         match aux_request::run(&mut self.plan, &self.request, context, cancel).await {
-            Ok(HostReply::Llm(Ok(output))) if output.shape == OutputShape::Text && !cancel.is_cancelled() => output.texts.first().map(saved_text).filter(|text| !text.is_empty()),
+            Ok(HostReply::Llm(Ok(output))) if !cancel.is_cancelled() => output.texts.first().map(saved_text).filter(|text| !text.is_empty()),
             _ => None,
         }
     }

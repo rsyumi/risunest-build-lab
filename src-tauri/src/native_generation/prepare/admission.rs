@@ -69,6 +69,15 @@ pub(super) fn admit_response_prompts(snapshot: &PreparationSnapshot, issued: Opt
             profile::send_targets(issued)?;
             profile::send_targets(snapshot)?;
         }
+        for send in std::iter::once(snapshot).chain(issued) {
+            // A separate request target can use a different provider from the base tokenizer.
+            if let Some(base) = send.preset["aiModel"].as_str().filter(|id| profile::is_plugin_model(id)) {
+                if !send.host.as_ref().and_then(HostCapture::provider)
+                    .is_some_and(|provider| provider.matches_model(base, &send.preset, &send.root)) {
+                    return Err(unsupported("tokenizer"));
+                }
+            }
+        }
         // Check the resend before dispatch. Response snapshots can omit history or already contain a checkpoint.
         if issued.is_none() && snapshot.mode.is_ordinary() && !super::send_mode::can_start_reroll_round(snapshot) {
             return Err(unsupported("autoContinue.reroll"));
@@ -107,7 +116,7 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;
     if matches!(stage, AdmissionStage::Preview)
-        && targets.iter().any(|target| target.uses_responses(snapshot)) {
+        && targets.iter().any(|target| profile::uses_responses(target.id, &snapshot.preset, &snapshot.root)) {
         super::tool_entries::admit_model_tools(db)?;
     }
     let banned = BannedScripts::compile(db)?;
@@ -136,7 +145,7 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         let request_triggers = super::request_triggers::active(snapshot, evaluation);
         let llm_page = super::triggers::admit_llm(&trigger, snapshot, db, request_triggers, budget)?;
         if preview && llm_page { return Err(StageError::Unsupported("plugins".into())); }
-        if request_triggers { super::request_triggers::admit(snapshot, input, &trigger, budget)?; }
+        if request_triggers { super::request_triggers::admit(&trigger, budget)?; }
         let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?.or(additional_model(snapshot, db)?);
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
@@ -170,9 +179,7 @@ pub(super) fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, Preparati
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
-    super::service::admit_schema(snapshot, false)?;
-    Ok(admission)
+    admit_route(snapshot, AdmissionStage::Reservation)
 }
 
 pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {
@@ -197,7 +204,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let preparation_only_bans = targets.iter().all(|target| target.streaming || target.profile == Profile::NovelList || target.multi_gen);
     let ban_characterset = array(&db["banCharacterset"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
     names(snapshot, &db, &budget)?;
-    let (output_page, _, output_record_units) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
+    let (output_page, tokenize, output_record_units) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
     // Prompt and Body previews have no response to rewrite.
     let local_assets = matches!(stage, AdmissionStage::Reservation) && evaluation.dynamic_assets
         && super::trigger_similarity::model(snapshot, &db).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?
@@ -207,6 +214,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     if preview && lua.request { return Err(unsupported("lua-host:request")); }
     let local_lua = admit_lua_hosts(snapshot, &db, &lua, page_calls(snapshot))
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
+    if lua.tokens || tokenize { profile::script_tokenizer_provider(snapshot)?; }
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
     let (search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, preview, &budget)?;

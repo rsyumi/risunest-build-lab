@@ -624,6 +624,7 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Unsupported("page-calls".into())); }
         if needs.request && env.host.lua_request.is_none() { return Err(StageError::Unsupported("lua-host:request".into())); }
         if needs.similarity { search(true)?; }
+        if needs.tokens { super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?; }
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -663,7 +664,8 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             let sources = runner::lua_sources(&trigger, &first, budget)?;
             screen(&sources, first.manual_name.as_ref())?;
             let counter = if runner::reaches_tokenize(&trigger, &first, budget)? {
-                Counter::Counted(Box::new(prepare::script_counter(snapshot, budget).map_err(admission_error)?))
+                super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?;
+                Counter::Counted(Box::new(prepare::lua_counter(snapshot, budget).map_err(admission_error)?))
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;

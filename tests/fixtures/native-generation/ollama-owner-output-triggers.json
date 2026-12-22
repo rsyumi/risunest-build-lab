@@ -403,6 +403,20 @@
           ]}
         ]
       }
+    },
+    {
+      "id": "output-trigger-cbs-forms",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "content": "seed",
+      "output": "seed",
+      "conversation": {"scriptstate":{"$mood":"calm","$name":"picked"}},
+      "character": {
+        "triggerscript":[{"comment":"","type":"output","conditions":[{"type":"value","var":"{{getvar::mood}}","value":"calm","operator":"="}],"effect":[
+          {"type":"v2SetVar","operator":"=","var":"{{getvar::name}}","valueType":"value","value":"{{#if {{equal::{{getvar::mood}}::calm}}}}{{lastmessage}} for {{user}}{{/if}}","indent":0},
+          {"type":"v2SetVar","operator":"=","var":"rows","valueType":"value","value":"{{lastmessageid}} {{previouschatlog::{{lastmessageid}}}} {{previouschatlog::0}}","indent":0}
+        ]}]
+      }
     }
   ]
 }

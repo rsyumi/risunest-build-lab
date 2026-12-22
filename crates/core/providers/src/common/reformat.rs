@@ -27,7 +27,7 @@ impl MessageFormat {
     pub fn project(id: &Text, source: &dyn catalog::Source, budget: &Budget) -> Result<Self, BuildError> {
         let reader = Reader { source, budget };
         Ok(Self {
-            flags: catalog::model_flags(id, source)?,
+            flags: catalog::describe(id, source, budget)?.flags,
             content: reader.optional_text("systemContentReplacement")?,
             role: reader.role("systemRoleReplacement")?,
         })
