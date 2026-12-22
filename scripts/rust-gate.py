@@ -1,4 +1,4 @@
-import argparse, hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, threading, time, tomllib, urllib.request
+import argparse, hashlib, io, json, os, re, shutil, signal, subprocess, sys, tarfile, threading, time, tomllib, urllib.request
 from pathlib import Path
 
 SHA = re.compile(r'^[0-9a-f]{40}$')
@@ -8,6 +8,7 @@ LIBTEST_NAME = re.compile(r'^test (\S+) \.\.\. ')
 LIBTEST_FAILED = re.compile(r'^test (\S+) \.\.\. FAILED\s*$', re.M)
 LIBTEST_FAILURES = re.compile(r'^failures:\r?\n((?:    \S+\r?\n)+)', re.M)
 DEFAULT_TEST_SECONDS = 0.12
+TEST_STALL_SECONDS = 900
 CARGO_BINARY = re.compile(r'^\s+(?:Running|Doc-tests) ')
 WARNINGS = re.compile(r'^warning: .* generated (\d+) warnings?', re.M)
 COMPILE_ERROR = re.compile(r'^error(?:\[E\d+\])?: ', re.M)
@@ -42,19 +43,45 @@ def append(job, record):
     print(f"::{'notice' if record['ok'] else 'error'}::{record['label']}: {'pass' if record['ok'] else 'FAIL'} (exit {record['exit']}, {record['seconds']} s{', ' + counts if counts else ''})", flush=True)
 
 
-def stream(command, log, cwd=None, env=None, direct=False):
+def stop_tree(process):
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def stream(command, log, cwd=None, env=None, direct=False, stall=None):
     log.parent.mkdir(parents=True, exist_ok=True)
     if not direct:
         command = [shutil.which('bash') or 'bash', '-c', 'exec "$@"', 'gate', *command]
     environment = dict(os.environ if env is None else env)
     start = time.monotonic()
     with open(log, 'wb') as out:
-        process = subprocess.Popen(command, cwd=cwd, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        for line in process.stdout:
-            sys.stdout.buffer.write(line)
+        process = subprocess.Popen(command, cwd=cwd, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
+        last, stalled, done = [time.monotonic()], [], threading.Event()
+
+        def watch():
+            while not done.wait(min(5, stall)):
+                if time.monotonic() - last[0] >= stall:
+                    stalled.append(True)
+                    stop_tree(process)
+                    return
+
+        if stall:
+            threading.Thread(target=watch, daemon=True).start()
+        while chunk := process.stdout.read1(65536):
+            last[0] = time.monotonic()
+            sys.stdout.buffer.write(chunk)
             sys.stdout.flush()
-            out.write(line)
+            out.write(chunk)
         code = process.wait()
+        done.set()
+        if stalled:
+            message = f'\n[gate] stopped: no output for {stall} s\n'.encode()
+            sys.stdout.buffer.write(message)
+            sys.stdout.flush()
+            out.write(message)
+            code = code or 1
     return code, round(time.monotonic() - start), log.read_text(encoding='utf-8', errors='replace')
 
 
@@ -157,7 +184,7 @@ def command_exec(args):
     for item in args.env:
         key, value = item.split('=', 1)
         env[key] = value
-    code, seconds, text = stream(command, log, env=env, direct=args.direct)
+    code, seconds, text = stream(command, log, env=env, direct=args.direct, stall=TEST_STALL_SECONDS if args.kind == 'cargo' else None)
     counts, failures, ok, children = classify(args.kind, code, text, args.report, args.expect)
     append(args.job, dict(job=args.job, label=args.label, kind=args.kind, exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
     return 0 if ok else 1
@@ -310,7 +337,7 @@ def command_shard(args):
     cwd = None
     if args.keyring:
         command, cwd = keyring_run(command, env), '..'
-    code, seconds, text = stream(command, log, cwd=cwd, env=env, direct=True)
+    code, seconds, text = stream(command, log, cwd=cwd, env=env, direct=True, stall=TEST_STALL_SECONDS)
     counts, failures, ok, children = classify('cargo', code, text, expect=shard['count'])
     ok = ok and counts['suites'] == 1
     counts.update(listed=plan['listed'], listed_ignored=plan['ignored'], shards=len(plan['shards']), estimated_seconds=shard.get('seconds', 0))
@@ -321,7 +348,7 @@ def command_shard(args):
 def command_filter(args):
     plan, executable = place_executable(args.binary)
     log = logs_dir() / f'{args.job}-filter.log'
-    code, seconds, text = stream([str(executable), '--test-threads=1', *args.filters], log, env=test_environment(), direct=True)
+    code, seconds, text = stream([str(executable), '--test-threads=1', *args.filters], log, env=test_environment(), direct=True, stall=TEST_STALL_SECONDS)
     counts, failures, ok, children = classify('cargo', code, text)
     ok = ok and counts['suites'] == 1
     counts.update(listed=plan['listed'])
@@ -334,7 +361,7 @@ def command_comparators(args):
     status = 0
     for name in args.tests:
         log = logs_dir() / f'{args.job}-{slug(name.rsplit("::", 1)[-1])}.log'
-        code, seconds, text = stream([str(executable), '--ignored', '--exact', name, '--test-threads=1'], log, env=test_environment(), direct=True)
+        code, seconds, text = stream([str(executable), '--ignored', '--exact', name, '--test-threads=1'], log, env=test_environment(), direct=True, stall=TEST_STALL_SECONDS)
         counts, failures, ok, children = classify('cargo', code, text, expect=1)
         ok = ok and counts['passed'] == 1 and counts['ignored'] == 0
         append(args.job, dict(job=args.job, label=name.rsplit('::', 1)[-1], kind='comparator', exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
