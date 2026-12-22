@@ -216,7 +216,6 @@
             formated: chat,
             bias: {},
             tools: await (new RisuAccessClient()).getToolList(),
-            noMultiGen: true,
         }, 'otherAx');
         if(res.type === 'success') {
             pushDialogue({speaker: 'Iris', text: res.result});
