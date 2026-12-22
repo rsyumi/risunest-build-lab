@@ -5,8 +5,7 @@ import {
     planChatParserHistory,
     type ChatParserHistoryClassificationInput,
 } from './chatParserHistory'
-import { captureRevisionAdvance, collectLiveChatParserUnsafeDependencies, prepareNativeSources, readsDisplayHistoryNatively } from './selectedConversationLiveParserProjection'
-import { openDisplayHistory } from './parser/displayHistory'
+import { captureRevisionAdvance, collectLiveChatParserUnsafeDependencies } from './selectedConversationLiveParserProjection'
 import {
     getCurrentCharacter,
     getCurrentChat,
@@ -43,8 +42,6 @@ type DisplayRuntime = Pick<
 >
 interface LiveDisplayParserInputs extends ChatParserHistoryClassificationInput {
     requiresCompleteConversation?: boolean
-    /** The app core reads the messages that the display needs. */
-    nativeHistory?: boolean
     triggerStamp?: string | null
     variableStamp?: string | null
 }
@@ -79,17 +76,7 @@ export function captureLiveDisplayParserInputs(
     const moduleTriggers = getModuleTriggers()
     const triggers =
         [...(character.triggerscript ?? []), ...moduleTriggers]
-    const unsafeDependencies = collectLiveChatParserUnsafeDependencies({
-        triggers,
-        pluginV2EditDisplay: pluginV2.editdisplay.size > 0,
-        regexScripts: [
-            ...(database.presetRegex ?? []),
-            ...(character.customscript ?? []),
-            ...moduleRegex,
-        ],
-    })
     return {
-        nativeHistory: readsDisplayHistoryNatively(() => database, unsafeDependencies),
         source: [source, createLiveChatParserSource(database, character, moduleRegex)],
         indirections: createLiveChatParserIndirections(
             database,
@@ -116,7 +103,15 @@ export function captureLiveDisplayParserInputs(
             templateDefaultVariables: database.templateDefaultVariables,
             userName: getUserName(),
         }),
-        unsafeDependencies,
+        unsafeDependencies: collectLiveChatParserUnsafeDependencies({
+            triggers,
+            pluginV2EditDisplay: pluginV2.editdisplay.size > 0,
+            regexScripts: [
+                ...(database.presetRegex ?? []),
+                ...(character.customscript ?? []),
+                ...moduleRegex,
+            ],
+        }),
     }
 }
 
@@ -136,7 +131,7 @@ export function createLiveDisplayParserLeaseAcquirer(dependencies: {
         request.signal.throwIfAborted()
         const inputs = dependencies.classify(request.source, request.character)
         const classification = dependencies.prepare ? planChatParserHistory(inputs) : classifyChatParserHistory(inputs)
-        if (dependencies.prepare && !inputs.requiresCompleteConversation && (inputs.nativeHistory || !classification.requiresFullHistory)) {
+        if (dependencies.prepare && !inputs.requiresCompleteConversation && !classification.requiresFullHistory) {
             return dependencies.prepare(inputs, request.chatID ?? -1, request.signal,
                 request.parseFirst && typeof request.source === 'string' ? request.source : undefined, request.onStale)
         }
@@ -187,16 +182,13 @@ export const acquireLiveDisplayParserLease = createLiveDisplayParserLeaseAcquire
 
 async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInputs, chatID: number, signal: AbortSignal, firstPass?: string, onStale?: () => void): Promise<LiveDisplayParserLease> {
     const clone = rfdc()
-    const native = inputs.nativeHistory === true
-    // Only the page's own display scripts write to the records they are given.
-    const copy: <T>(value: T) => T = native ? (value) => value : clone
     const runtime = getPersistentDataRuntime()
     const target = runtime.captureSelectedConversationTarget()
     const original = getCurrentCharacter()
     const originalChat = getCurrentChat()
     if (!target || !original || !originalChat) throw new Error('Live display has no selected conversation')
-    const character = { ...copy({ ...original, chats: [] }), chats: [{ ...cloneConversationMetadata(originalChat), message: [] }], chatPage: 0 }
-    const database = { ...copy({ ...getDatabase(), characters: [] }), characters: [character] }
+    const character = { ...clone({ ...original, chats: [] }), chats: [{ ...cloneConversationMetadata(originalChat), message: [] }], chatPage: 0 }
+    const database = { ...clone({ ...getDatabase(), characters: [] }), characters: [character] }
     const chatVariables = Object.fromEntries([
         ...parseKeyValue(database.templateDefaultVariables ?? ''),
         ...parseKeyValue(character.defaultVariables ?? ''),
@@ -207,15 +199,14 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
         if (value && value !== 'null') globalChatVariables[key] = value
     }
     const context = {
-        presetRegex: database.presetRegex ?? [], moduleRegexScripts: copy(getModuleRegexScripts()),
-        moduleAssets: copy(getModuleAssets()), dynamicAssets: database.dynamicAssets,
+        presetRegex: database.presetRegex ?? [], moduleRegexScripts: clone(getModuleRegexScripts()),
+        moduleAssets: clone(getModuleAssets()), dynamicAssets: database.dynamicAssets,
         dynamicAssetsEditDisplay: database.dynamicAssetsEditDisplay,
         parserContext: { database, character, selectedCharID: 0, chatVariables, globalChatVariables,
-            userName: getUserName(), personaPrompt: getPersonaPrompt(), modules: copy(getModules()),
-            moduleLorebooks: copy(getModuleLorebooks()), currentTime: Date.now() },
+            userName: getUserName(), personaPrompt: getPersonaPrompt(), modules: clone(getModules()),
+            moduleLorebooks: clone(getModuleLorebooks()), currentTime: Date.now() },
     }
     let plan = planChatParserHistory(inputs)
-    if (native) plan = { ...plan, requiresFullHistory: false }
     const authority = runtime.captureSelectedConversationAuthority()
     let source = runtime.getActiveConversationViewportSource()
     let version = source?.snapshot().version
@@ -279,7 +270,7 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
         return { reader, release: async () => { await lease?.then((acquired) => acquired.release(), () => {}) } }
     }
     const prepareWindowed = async (plan: ReturnType<typeof planChatParserHistory>, index: number, reader: CbsHistoryReader) => {
-        const access = plan.requiresFullHistory && !native ? await prepareComplete(plan, index) : await prepareCbsHistory({
+        const access = plan.requiresFullHistory ? await prepareComplete(plan, index) : await prepareCbsHistory({
             characterId: target.characterId, conversationId: target.conversationId, dependencies: historyDependencies,
             totalMessages, chatID: index, plan, signal, assertCurrent, reader })
         for (const [row, message] of access.preparedRows()) preparedRows.set(row, message)
@@ -287,15 +278,12 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
     }
     let historyAccess: CbsHistoryAccess
     let parsedSource: string | undefined
-    // The app core parses a source that names more messages than the page holds, once the projection exists.
-    const parsesNatively = native && firstPass !== undefined
-        && planChatParserHistory({ source: firstPass, indirections: inputs.indirections }).requiresFullHistory
     const parseFirst = async () => {
-        if (firstPass === undefined || parsesNatively) return
+        if (firstPass === undefined) return
         const { risuChatParser } = await import('./parser/parser.svelte')
         parsedSource = risuChatParser(firstPass, { ...context.parserContext, db: database, chara: character, chatID, historyAccess })
         historyAccess.assertComplete()
-        if (!native) plan = planChatParserHistory({ ...inputs, source: [inputs.source, parsedSource] })
+        plan = planChatParserHistory({ ...inputs, source: [inputs.source, parsedSource] })
     }
     try {
         if (!isMetadataOnlySelectedConversation(originalChat)) {
@@ -321,7 +309,7 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
                 assertCurrent()
                 const plan = planChatParserHistory({ source: text, indirections: inputs.indirections,
                     unsafeDependencies: complete ? ['regex-reparse'] : [] })
-                if ((plan.requiresFullHistory && !native) || completeLease) return await prepareComplete(plan, index)
+                if (plan.requiresFullHistory || completeLease) return await prepareComplete(plan, index)
                 if (!isMetadataOnlySelectedConversation(originalChat)) return captureResidentCbsHistory(originalChat.message, plan, index, historyDependencies)
                 const windowed = createWindowedReader()
                 try {
@@ -337,22 +325,9 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
                 throw error
             }
         }
-        const displayHistory = native ? openDisplayHistory(runtime, target.characterId, target.conversationId, {
-            pass: inputs.unsafeDependencies?.length ? 'ordered' : 'live', dependencies: historyDependencies,
-            snapshot: () => source?.snapshot(), onStale: () => { if (!released && !signal.aborted) onStale?.() },
-        }) : undefined
-        const projection: BoundedLiveChatParserProjection = { kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
+        return { release, projection: { kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
             revision: target.storeRevision, totalMessages, chatID, projectedChatID: chatID, historyOffset: 0, messages: [],
-            parsedSource, context: { ...context, parserContext: { ...context.parserContext, historyAccess, prepareHistory, displayHistory } } }
-        if (!native) return { release, projection }
-        if (parsesNatively) {
-            const { prepareNativeDisplaySource } = await import('./parser/parser.svelte')
-            const { text } = await prepareNativeDisplaySource(projection, firstPass, true, signal)
-            return { release, projection: { ...projection, parsedSource: text } }
-        }
-        if (firstPass !== undefined) return { release, projection }
-        const [text] = [inputs.source].flat()
-        return { release, projection: await prepareNativeSources(projection, typeof text === 'string' ? text : undefined, inputs.indirections, signal) }
+            parsedSource, context: { ...context, parserContext: { ...context.parserContext, historyAccess, prepareHistory } } } }
     } catch (error) {
         if (!signal.aborted && (historyChanged() || revisionAdvanced())) queueMicrotask(() => {
             if (!signal.aborted) onStale?.()

@@ -8,8 +8,6 @@ import {
 } from './chatParserHistory'
 import { prepareCbsHistory } from './prepareCbsHistory'
 import type { CbsHistoryAccess } from './cbsHistoryAccess'
-import { pinnedDisplayHistory } from './parser/displayHistory'
-import { routesDisplayNatively } from './parser/nativeDisplayRouting'
 import rfdc from 'rfdc'
 
 const cloneScreenshotData = rfdc()
@@ -83,8 +81,6 @@ export interface ChatScreenshotRenderContext {
     historyStartIndex?: number
     firstParserMessageIndex?: number
     preparedDisplayText?: Record<number, { source: string; text: string }>
-    /** The custom HTML around a row, where its CBS needs messages outside the range. */
-    preparedLayout?: Record<number, { source: string; text: string }>
     settings: ChatScreenshotRenderSettings
 }
 
@@ -114,8 +110,6 @@ export interface ChatScreenshotRangeReader {
     readonly chatId: string
     readonly revision: DataRevision
     readonly totalTurns: number
-    /** The lease the app core can read the same revision through. */
-    readonly nativeLease?: string
     readRange(startIndex: number, limit: number, signal?: AbortSignal): Promise<Message[]>
     readCharacter?(characterId: string, signal?: AbortSignal): Promise<character | null>
 }
@@ -252,11 +246,9 @@ export async function createChatScreenshotJobFromDialogSnapshot(
     const parser = renderContext.parserContext
     const indirections = createLiveChatParserIndirections(parser.database, parser.character,
         parser.character.chats[parser.character.chatPage], parser.personaPrompt)
-    const native = reader.nativeLease !== undefined && routesDisplayNatively('')
     const planFor = (source: unknown) => planChatParserHistory({ source: [source,
         renderContext.settings.guiHTML, renderContext.assetStyle], indirections })
     let plan = planFor(selectedMessages)
-    if (native) plan = { ...plan, requiresFullHistory: false }
     let historyAccess: CbsHistoryAccess | undefined
     const prepare = () => prepareCbsHistory({
         characterId: snapshot.characterId, conversationId: snapshot.chatId,
@@ -279,11 +271,7 @@ export async function createChatScreenshotJobFromDialogSnapshot(
     })
     historyAccess = await prepare()
     const preparedDisplayText: NonNullable<ChatScreenshotRenderContext['preparedDisplayText']> = {}
-    if (native) {
-        parser.displayHistory = pinnedDisplayHistory({
-            revision: reader.revision, totalMessages: snapshot.totalTurns, edits: [], lease: reader.nativeLease,
-        })
-    } else if (parseFirstPass && !plan.requiresFullHistory && selectedMessages.some((message) => /\{\{|<(?:char|user|bot)>/i.test(message.data))) {
+    if (parseFirstPass && !plan.requiresFullHistory && selectedMessages.some((message) => /\{\{|<(?:char|user|bot)>/i.test(message.data))) {
         for (const [offset, message] of selectedMessages.entries()) {
             const chatID = selectionStartIndex + offset
             const context = renderContext.parserContext
@@ -313,7 +301,6 @@ export async function createChatScreenshotJobFromDialogSnapshot(
     await hydrateScreenshotSpeakerCharacters(reader, parserMessages, renderContext, signal)
     renderContext.parserContext.historyOffset = historyStart
     renderContext.parserContext.historyAccess = historyAccess
-    if (native) await prepareNativeRows(snapshot, renderContext, selectedMessages, selectionStartIndex, indirections, signal)
     const preparedRows = new Map(historyAccess.preparedRows())
     renderContext.parserContext.prepareHistory = async (source, chatID, complete) => {
         const access = await prepareCbsHistory({
@@ -347,36 +334,6 @@ export async function createChatScreenshotJobFromDialogSnapshot(
         messages: selectedMessages,
         renderContext,
     })
-}
-
-/** Runs the CBS that names messages outside the range in the app core. The rows parse the rest as they render. */
-async function prepareNativeRows(
-    snapshot: ChatScreenshotDialogSnapshot, renderContext: ChatScreenshotRenderContext, messages: Message[],
-    start: number, indirections: Readonly<Record<string, unknown>>, signal?: AbortSignal,
-): Promise<void> {
-    const { settings, parserContext, presetRegex, moduleRegexScripts, moduleAssets } = renderContext
-    const wholeHistory = (source: string | undefined) =>
-        !!source && planChatParserHistory({ source, indirections }).requiresFullHistory
-    const layout = settings.theme === 'customHTML' && wholeHistory(settings.guiHTML) ? settings.guiHTML : undefined
-    const preparedDisplayText: NonNullable<ChatScreenshotRenderContext['preparedDisplayText']> = {}
-    const preparedLayout: NonNullable<ChatScreenshotRenderContext['preparedLayout']> = {}
-    for (const [offset, message] of messages.entries()) {
-        const text = wholeHistory(message.data)
-        if (!text && !layout) continue
-        const { prepareNativeDisplaySource } = await import('./parser/parser.svelte')
-        const chatID = start + offset
-        const projection = {
-            kind: 'bounded' as const, characterId: snapshot.characterId, conversationId: snapshot.chatId, revision: snapshot.revision,
-            totalMessages: snapshot.totalTurns, chatID, projectedChatID: offset, historyOffset: start, messages,
-            context: { presetRegex, moduleRegexScripts, moduleAssets, dynamicAssets: settings.dynamicAssets,
-                dynamicAssetsEditDisplay: settings.dynamicAssetsEditDisplay, parserContext },
-        }
-        if (text) preparedDisplayText[chatID] = await prepareNativeDisplaySource(projection, message.data, false, signal)
-        if (layout) preparedLayout[chatID] = await prepareNativeDisplaySource(projection, layout, true, signal)
-        assertScreenshotNotAborted(signal)
-    }
-    renderContext.preparedDisplayText = preparedDisplayText
-    renderContext.preparedLayout = preparedLayout
 }
 
 async function hydrateScreenshotSpeakerCharacters(

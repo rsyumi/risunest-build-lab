@@ -9,12 +9,7 @@ import { sendChat } from "./index.svelte";
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from "./lorebook.svelte";
 import { runTrigger } from "./triggers";
 import { setSelectedChatVariable } from './selectedChatVariables'
-import {
-    getActiveConversationSession,
-    getPersistentNavigationGeneration,
-    getPersistentStorageAuthorityEpoch,
-} from '../storage/persistentDataRuntime.svelte'
-import type { ActiveConversationPin } from '../storage/activeConversationSession'
+import { getActiveConversationSession } from '../storage/persistentDataRuntime.svelte'
 import type { ConversationOperationContext } from './conversationOperationContext'
 import type { OutputScriptConversation } from './outputScriptConversation'
 import type { GenerationReservation } from './generationState'
@@ -25,7 +20,6 @@ import {
     captureConversationMutationTarget,
     cutConversationMessages,
     isConversationMutationTargetCurrent,
-    rebindConversationMutationTarget,
     refreshConversationMutationTarget,
     resetConversationWithMessage,
     retainConversationDeleteSlice,
@@ -41,7 +35,6 @@ export async function processMultiCommand(
     conversationOperation?: ConversationOperationContext,
     generation?: CommandGeneration,
     outputConversation?: OutputScriptConversation,
-    source?: 'composer',
 ) {
     let pipe = ''
     const splited:string[] = []
@@ -62,7 +55,7 @@ export async function processMultiCommand(
     for(let i = 0; i<splited.length; i++){
         if (generation?.signal.aborted) return pipe
         outputConversation?.requireActive()
-        const result = await processCommand(splited[i].trim(), pipe, conversationOperation, generation, outputConversation, source)
+        const result = await processCommand(splited[i].trim(), pipe, conversationOperation, generation, outputConversation)
         console.log(pipe)
         if(result === false){
             return false
@@ -81,7 +74,6 @@ async function processCommand(
     conversationOperation?: ConversationOperationContext,
     generation?: CommandGeneration,
     outputConversation?: OutputScriptConversation,
-    source?: 'composer',
 ): Promise<false | string> {
     const db = getDatabase()
     const selectedCharacterIndex = get(selectedCharID)
@@ -106,7 +98,7 @@ async function processCommand(
             getActiveConversationSession(),
         )
     }
-    const refreshMutationTarget = (rebind?: { characterId: string, conversationId: string | undefined }) => {
+    const refreshMutationTarget = () => {
         const currentDatabase = getDatabase()
         const currentIndex = get(selectedCharID)
         const character = currentDatabase.characters[currentIndex]
@@ -115,9 +107,7 @@ async function processCommand(
             character,
             character?.chats[character.chatPage],
             getActiveConversationSession(),
-        ) ?? (rebind && rebindConversationMutationTarget(
-            rebind, character, character?.chats[character.chatPage], getActiveConversationSession(),
-        ))
+        )
         if (!refreshedTarget) return false
         mutationTarget = refreshedTarget
         return true
@@ -228,40 +218,21 @@ async function processCommand(
                 clearMode = true
                 splited.shift()
             }
-            const composer = source === 'composer' && generation
-            const owner = composer && {
-                characterId: currentChar.chaId,
-                conversationId: currentChat.id,
-                navigation: getPersistentNavigationGeneration(),
-                authority: getPersistentStorageAuthorityEpoch(),
+            for(const e of splited){
+                if (generation?.signal.aborted) return pipe
+                if (!mutationTargetIsCurrent()) return false
+                const message = {
+                    role: 'user',
+                    data: e
+                } as const
+                if(clearMode) resetConversationWithMessage(getMutationTarget(), message)
+                else appendConversationMessage(getMutationTarget(), message)
+                if (!refreshMutationTarget()) return false
+                if (generation) await sendChat({ signal: generation.signal }, generation.reservation)
+                else await sendChat()
+                if (!refreshMutationTarget()) return false
             }
-            const ownerIsCurrent = () => !owner || (composer && composer.reservation.isCurrent() &&
-                getPersistentNavigationGeneration() === owner.navigation &&
-                getPersistentStorageAuthorityEpoch() === owner.authority)
-            let replacementPin: ActiveConversationPin | undefined
-            try {
-                for(const e of splited){
-                    if (generation?.signal.aborted) return pipe
-                    if (!ownerIsCurrent() || !mutationTargetIsCurrent()) return false
-                    const message = { role: 'user', data: e } as const
-                    if(clearMode) resetConversationWithMessage(getMutationTarget(), message)
-                    else appendConversationMessage(getMutationTarget(), message)
-                    if (!refreshMutationTarget()) return false
-                    const previousSession = mutationTarget.session
-                    const completed = generation ? await sendChat({
-                        signal: generation.signal,
-                        nativeIntent: composer ? 'ordinary' : undefined,
-                    }, generation.reservation) : await sendChat()
-                    if (!ownerIsCurrent() || !refreshMutationTarget(completed && owner ? owner : undefined)) return false
-                    if (mutationTarget.session !== previousSession) {
-                        replacementPin?.release()
-                        replacementPin = mutationTarget.session?.acquirePin('compatibility')
-                    }
-                }
-                return ''
-            } finally {
-                replacementPin?.release()
-            }
+            return ''
         }
         case 'setvar':{
             setSelectedChatVariable(namedArg['key'], arg)

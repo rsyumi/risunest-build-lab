@@ -1,16 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Chat } from 'src/ts/storage/database.svelte'
-import { ActiveConversationSession, type ActiveConversationMutationEvent } from 'src/ts/storage/activeConversationSession'
 
-const state = vi.hoisted(() => ({ chat: null as Chat | null, session: null as ActiveConversationSession | null }))
+const state = vi.hoisted(() => ({ chat: null as Chat | null }))
 
 vi.mock('src/ts/storage/database.svelte', () => ({
-    getCurrentCharacter: () => ({ chaId: 'character' }),
     getCurrentChat: () => state.chat,
     getDatabase: () => ({}),
-}))
-vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
-    peekActiveConversationSession: () => state.session,
 }))
 vi.mock('src/ts/stores.svelte', () => ({
     DBState: { db: {} },
@@ -22,7 +17,6 @@ vi.mock('src/ts/alert', () => ({
     alertError: vi.fn(), alertInput: vi.fn(), alertNormal: vi.fn(),
 }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
-vi.mock('src/ts/util', async () => (await import('src/ts/plugins/apiV3/v3Host.testSupport')).utilModule())
 vi.mock('./pluginmcp', () => ({ registeredCustomPluginMCPs: new Map() }))
 vi.mock('./mcplib', () => ({ MCPClient: class {} }))
 
@@ -40,30 +34,6 @@ const call = (id: string): toolCallData => ({
 describe('tool call records', () => {
     beforeEach(() => {
         state.chat = conversation()
-        state.session = null
-    })
-
-    it('records calls in order even if generation stops before publishing a reply', async () => {
-        const chat = state.chat!
-        chat.id = 'chat'
-        const events: ActiveConversationMutationEvent[] = []
-        const session = state.session = new ActiveConversationSession({
-            characterId: 'character', conversationId: chat.id, conversation: chat, storeRevision: 1,
-            onMutation: event => events.push(event),
-        })
-        const started = session.version
-        await encodeToolCall(call('first'))
-        await encodeToolCall(call('second'))
-        expect(events.map(event => event.conversation.toolCalls)).toEqual([
-            { first: call('first') }, { first: call('first'), second: call('second') },
-        ])
-        expect(session.canContinueGenerationFrom(started)).toBe(true)
-        expect(session.isContentUnchangedSince(started)).toBe(false)
-        expect(chat.message).toEqual([])
-        state.chat = { ...conversation(), id: chat.id }
-        await encodeToolCall(call('other'))
-        expect(Object.keys(chat.toolCalls!)).toEqual(['first', 'second'])
-        expect(Object.keys(state.chat.toolCalls!)).toEqual(['other'])
     })
 
     it('keeps the call on the conversation that references it', async () => {
