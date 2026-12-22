@@ -2103,7 +2103,7 @@ export class ActiveWorkingSet {
                       characterId,
                       currentTarget,
                       conversationIndex,
-                      metadata.totalMessages,
+                      currentTarget.message.length,
                       currentTarget.lastDate ??
                           currentTarget.message.at(-1)?.time ??
                           0,

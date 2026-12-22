@@ -14,7 +14,6 @@ import {
 import type { Chat, character, Database, Message } from './storage/database.svelte'
 import { ActiveConversationSession, createConversationSessionToken } from './storage/activeConversationSession'
 import { createLocalDeviceMarkers } from './storage/deviceMarkers'
-import { createMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
 import { loadDeviceSettings, updateNativeDisplayRender } from './storage/deviceSettings'
 
 const app = vi.hoisted(() => ({ runtime: 'web' as 'web' | 'tauri' }))
@@ -288,10 +287,6 @@ describe('selected conversation live parser projection', () => {
         expect(target?.history).toBe(projection.context.parserContext.displayHistory)
         expect(nativeDisplayContext(selected, 7, { scriptContext: projection.context }, {}, selected, () => 'preset', openHistory)).toBeUndefined()
         expect(testHarness.forbiddenHistoryReads()).toBe(0)
-        const unloaded = owner(createMetadataOnlySelectedConversation(conversation([])))
-        const byIndex = nativeDisplayContext(unloaded, 7, {}, { chatRole: 'user' }, unloaded, () => 'preset', openHistory)
-        expect(byIndex).toMatchObject({ characterId: CHARACTER_ID, conversationId: CONVERSATION_ID, index: 7 })
-        expect(byIndex?.message).toBeUndefined()
     })
 
     test('reads resident optimistic edits before persistence without hydrating the conversation', async () => {

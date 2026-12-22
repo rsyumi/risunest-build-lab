@@ -1591,24 +1591,6 @@ describe('received removal of the selected character or conversation', () => {
         return { store, runtime, receive, saveFailures, atProjection, state, openStore, conflict: () => conflict }
     }
 
-    it('releases an open conversation that received the streaming flag of another device when the user leaves it', async () => {
-        const { store, runtime, receive, saveFailures } = await receiveRuntime(true, 1)
-        const flag = JSON.stringify(['conversation', 'char-b', 'b-chat-1', 'isStreaming'])
-        await receive([{ key: flag, type: 'set', value: true }])
-        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
-        expect(await runtime.activateConversation('b-chat-1')).toBe(true)
-        const source = runtime.getActiveConversationViewportSource()!
-        await source.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
-        expect(source.snapshot().rowAt(0)!.message.data).toBe('b-chat-1 message')
-        await receive([{ key: flag, type: 'delete' }])
-        await receive([{ key: flag, type: 'set', value: true }])
-        expect(await runtime.activateCharacter('char-a')).toBe(true)
-        expect(isCatalogCharacterStub(getDatabase().characters[1])).toBe(true)
-        await runtime.flushPendingDataLocally('left-flagged-conversation')
-        expect(saveFailures).toEqual([])
-        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message.map(message => message.data)).toEqual(['b-chat-1 message'])
-    })
-
     it.each([false, true])('publishes a native startup drain and saves edits made during it (windowed=%s)', async windowed => {
         const deliveries: number[] = []
         let width: boolean

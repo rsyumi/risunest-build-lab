@@ -14,9 +14,6 @@ vi.mock('./plugins/plugins.svelte', () => ({ pluginV2: { providerOptions: new Ma
 vi.mock('./process/files/inlays', () => ({ supportsInlayImage: () => false }))
 vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule({}))
 vi.mock('./globalApi.svelte', () => ({ globalFetch: vi.fn() }))
-// `text/expandTexts.test.ts` counts the texts with CBS, which need the app's records.
-vi.mock('./text/expandTexts', () => ({}))
-vi.mock('./text/textService', () => ({}))
 vi.mock('./alert', () => ({ alertError: vi.fn(), alertNormal: vi.fn() }))
 
 import { LLMTokenizer } from './model/types'

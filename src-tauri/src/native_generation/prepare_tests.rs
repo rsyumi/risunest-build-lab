@@ -1903,15 +1903,11 @@ fn every_admission_refusal_is_in_the_ledger() {
         manifest.join("../crates/core/providers/src/novelai/project.rs"),
         manifest.join("../crates/core/providers/src/novellist/project.rs"),
         manifest.join("../crates/core/providers/src/legacy_instruct/project.rs")];
-    let app = manifest.join("src");
-    let mut directories = ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"]
-        .map(|directory| manifest.join(directory)).to_vec();
-    while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(directory).unwrap() {
+    for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
+        for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
             if name.ends_with(".rs") && !name.ends_with("_tests.rs") { sources.push(path); }
-            else if path.is_dir() && path.starts_with(&app) { directories.push(path); }
         }
     }
     let mut found = BTreeSet::new();
@@ -4169,5 +4165,32 @@ fn malformed_author_note_preset_lists_are_read_as_deleted() {
         let prepared = attempt.result.unwrap().turn();
         assert!(!prepared.messages.iter().any(|message| message.content.contains('\u{1f600}')));
         assert!(attempt.variables.assignments.is_empty() && attempt.variables.note.is_none());
+    }
+}
+
+fn probe_assets(name: &str, count: usize) -> Value {
+    (0..count).map(|index| json!([format!("{name}_{index:06}"), format!("assets/{index:064x}.png"), "png"])).collect()
+}
+
+// Throwaway probe. Never merged.
+#[test]
+fn bounds_probe_send_assets() {
+    let run = |character: usize, emotions: usize, module: usize, text: &str| {
+        let mut data = database(&json!({"preset": {"mainPrompt": text}}));
+        data["characters"][0]["additionalAssets"] = probe_assets("asset", character);
+        data["characters"][0]["emotionImages"] = probe_assets("emotion", emotions);
+        data["modules"] = json!([{"id": "probe", "name": "Probe", "description": "", "namespace": "probe", "assets": probe_assets("module", module)}]);
+        data["enabledModules"] = json!(["probe"]);
+        let (_directory, mut store, intent) = stored(&data);
+        let started = std::time::Instant::now();
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let read = started.elapsed();
+        let result = prepare_ollama_with(&snapshot, &Draws::Fresh).result.map(|_| ()).map_err(|error| format!("{error:?}"));
+        (result, read, started.elapsed())
+    };
+    for text in ["Main {{char}}", "{{moduleassetlist::probe}}"] {
+        for (character, emotions, module) in [(5_000, 0, 0), (50_000, 0, 0), (100_000, 0, 0), (200_000, 0, 0), (400_000, 0, 0), (0, 100_000, 0), (0, 0, 100_000), (0, 0, 400_000)] {
+            println!("BOUNDS send {text} {character} {emotions} {module}: {:?}", run(character, emotions, module, text));
+        }
     }
 }

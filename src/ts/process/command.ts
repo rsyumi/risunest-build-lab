@@ -7,7 +7,7 @@ import { sayTTS } from "./tts";
 import { risuChatParser } from "../parser/parser.svelte";
 import { sendChat } from "./index.svelte";
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from "./lorebook.svelte";
-import { runTriggerCommandInTypeScript } from "./interactionFallback";
+import { runTrigger } from "./triggers";
 import { setSelectedChatVariable } from './selectedChatVariables'
 import {
     getActiveConversationSession,
@@ -289,14 +289,26 @@ async function processCommand(
             return JSON.stringify(p)
         }
         case 'trigger':{
-            // A command of a running script writes through the conversation that script holds.
-            if (source === 'composer' && !conversationOperation && !outputConversation) {
-                const { runTriggerCommand } = await import('./nativeInteraction')
-                await runTriggerCommand(arg, generation)
-            } else {
-                await runTriggerCommandInTypeScript(arg, { conversationOperation, outputConversation, generation })
+            const currentChar = getCurrentCharacter()
+
+            if (conversationOperation && (
+                currentChar.chaId !== conversationOperation.characterId ||
+                getCurrentChat()?.id !== conversationOperation.conversationId
+            )) {
+                throw new ConversationSessionInactiveError()
             }
+            const triggerResult = await runTrigger(currentChar, 'manual', {
+                chat: outputConversation?.window?.read() ?? outputConversation?.access?.currentChat() ?? conversationOperation?.chat ?? getCurrentChat(),
+                manualName: arg,
+                conversationOperation: outputConversation ? undefined : conversationOperation,
+                outputConversation,
+                generation,
+            });
+
             if (generation?.signal.aborted) return pipe
+            if(triggerResult && !conversationOperation && !outputConversation){
+               setCurrentChat(triggerResult.chat);
+            }
             return
         }
         case '?':{
