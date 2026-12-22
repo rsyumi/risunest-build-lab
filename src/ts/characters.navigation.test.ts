@@ -495,8 +495,8 @@ describe('runtime chat identity', () => {
     it.each([false, true])('reports exhausted activation only when navigation is current (superseded: %s)', async (superseded) => {
         mocks.database.characters.push(createBlankChar())
         let attempts = 0
-        mocks.activateCharacter.mockImplementation(async () => {
-            mocks.navigationGeneration++
+        mocks.activateCharacter.mockImplementation(async (_id, options) => {
+            options.onNavigation(++mocks.navigationGeneration)
             if (++attempts === 2 && superseded) mocks.navigationGeneration++
             return false
         })
@@ -509,7 +509,7 @@ describe('runtime chat identity', () => {
     it.each([false, true])('reports internal activation retry exhaustion only while current (%s)', async (superseded) => {
         mocks.database.characters.push(createBlankChar())
         mocks.activateCharacter.mockImplementation(async (_id, options) => {
-            mocks.navigationGeneration += 4
+            for (let attempt = 0; attempt < 4; attempt++) options.onNavigation(++mocks.navigationGeneration)
             options.onRetryExhausted(mocks.navigationGeneration)
             if (superseded) mocks.navigationGeneration++
             return false
@@ -977,10 +977,15 @@ describe('character activation retry', () => {
     it('keeps the current destination when Realm deactivation fails', async () => {
         mocks.alertAddCharacter.mockResolvedValue('importFromRealm')
         mocks.deactivateActiveWorkingSet.mockResolvedValueOnce(false)
-
-        await addCharacter()
+        doingChat.set(true)
+        try {
+            await addCharacter()
+        } finally {
+            doingChat.set(false)
+        }
 
         expect(get(OpenRealmStore)).toBe(false)
+        expect(mocks.alertToast).toHaveBeenCalledWith(language.navigationBlockedWhileGenerating)
     })
 
     it('does not retry an activation superseded by newer character navigation', async () => {
@@ -1014,8 +1019,8 @@ describe('character activation retry', () => {
         const character = createBlankChar()
         mocks.database.characters.push(character)
         const results = [false, true]
-        mocks.activateCharacter.mockImplementation(async () => {
-            mocks.navigationGeneration++
+        mocks.activateCharacter.mockImplementation(async (_id, options) => {
+            options.onNavigation(++mocks.navigationGeneration)
             return results.shift() ?? false
         })
 
@@ -1025,11 +1030,29 @@ describe('character activation retry', () => {
         expect(mocks.activateCharacter).toHaveBeenCalledTimes(2)
     })
 
+    it('finishes a switch that the end of a reply interrupts after the character was read again', async () => {
+        mocks.database.characters.push(createBlankChar())
+        const results = [false, true]
+        mocks.activateCharacter.mockImplementation(async (_id, options) => {
+            for (let read = 0; read < 2; read++) options.onNavigation(++mocks.navigationGeneration)
+            const activated = results.shift()!
+            if (!activated) {
+                doingChat.set(true)
+                setTimeout(() => doingChat.set(false), 30)
+            }
+            return activated
+        })
+
+        await expect(changeChar(0)).resolves.toBe(true)
+        expect(results).toEqual([])
+        expect(mocks.alertToast).not.toHaveBeenCalled()
+    })
+
     it('gives up after exactly one retry', async () => {
         const character = createBlankChar()
         mocks.database.characters.push(character)
-        mocks.activateCharacter.mockImplementation(async () => {
-            mocks.navigationGeneration++
+        mocks.activateCharacter.mockImplementation(async (_id, options) => {
+            options.onNavigation(++mocks.navigationGeneration)
             return false
         })
 

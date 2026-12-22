@@ -109,7 +109,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
 fn request_bytes_match_the_typescript_requests() {
     let b = budget();
     assert!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines").is_empty());
-    assert_eq!(replay(0, false), (29, 1, 0, 0));
+    assert_eq!(replay(0, false), (35, 1, 0, 0));
 }
 
 #[test]

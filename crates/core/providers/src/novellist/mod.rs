@@ -95,7 +95,7 @@ fn format_to_ain(name: &[u16], content: &[u16]) -> Vec<Vec<u16>> {
 
 /// `stringlizeAINChat(formated, char, continued)`. Without `continued`, TS appends `+ "\n\n<char> 「"`, a unary plus
 /// that is always `NaN`.
-pub fn stringlize_ain_chat(formated: &[PromptMessage], char_name: &Text, user_name: &Text, continued: bool, budget: &Budget) -> Result<Text, Error> {
+pub fn stringlize_ain_chat(formated: &[PromptMessage], char_name: &Text, user_name: &Text, continued: bool, budget: &Budget) -> Result<Text, BuildError> {
     let mut lines: Vec<Vec<u16>> = Vec::new();
     for form in formated {
         budget.work(form.content.len_units().saturating_add(1))?;
@@ -104,15 +104,18 @@ pub fn stringlize_ain_chat(formated: &[PromptMessage], char_name: &Text, user_na
             lines.push(js::utf16("[\u{65b0}\u{3057}\u{3044}\u{30c1}\u{30e3}\u{30c3}\u{30c8}\u{306e}\u{59cb}\u{307e}\u{308a}]"));
             continue;
         }
-        let content = js::units(&form.content);
-        match form.role {
-            Role::System => lines.push(content),
-            Role::User => lines.extend(format_to_ain(&js::units(user_name), &content)),
-            Role::Assistant => lines.extend(format_to_ain(&js::units(form.name.as_ref().unwrap_or(char_name)), &content)),
-            Role::Function => match form.name.as_ref().filter(|name| name.len_units() != 0) {
-                Some(name) => lines.extend(format_to_ain(&js::units(name), &content)),
-                None => lines.push(content),
-            },
+        let speaker = match form.role {
+            Role::System => None,
+            Role::User => Some(user_name),
+            Role::Assistant => Some(form.name.as_ref().unwrap_or(char_name)),
+            Role::Function | Role::Other => form.name.as_ref().filter(|name| name.len_units() != 0),
+        };
+        match (speaker, js::content_of(form, budget)?) {
+            (Some(name), J::Str(content)) => lines.extend(format_to_ain(&js::units(name), &js::units(&content))),
+            (Some(_), content) => return Err(BuildError::Thrown(js::not_a_string(&content, "content", "replace", budget)?)),
+            // `join` leaves out what is nullish.
+            (None, J::Null | J::Undefined) => lines.push(Vec::new()),
+            (None, _) => lines.push(js::units(&form.content)),
         }
     }
     let mut output: Vec<u16> = Vec::new();
@@ -121,7 +124,7 @@ pub fn stringlize_ain_chat(formated: &[PromptMessage], char_name: &Text, user_na
         output.extend_from_slice(line);
     }
     output.extend(js::utf16(if continued { " \u{300c}" } else { "NaN" }));
-    js::from_units(&output, budget)
+    Ok(js::from_units(&output, budget)?)
 }
 
 /// Builds the request `requestNovelList` sends. The request is always buffered.

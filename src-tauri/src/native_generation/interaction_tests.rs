@@ -86,7 +86,7 @@ struct Page {
     twice: bool,
     /// The next commit names the revision before the current one.
     behind: Arc<AtomicBool>,
-    /// The native send that runs beside the press.
+    /// The native send that holds the conversation.
     sending: Arc<Mutex<Option<Owner>>>,
     /// Answers the `request` calls of scripts.
     requests: Option<lua_admission::LuaRequest>,
@@ -144,7 +144,11 @@ impl Page {
             reply = match reply {
                 InteractionReply::Pending | InteractionReply::Committed { end: None, .. } => self.status(None, Duration::from_secs(1)).await,
                 InteractionReply::Ready { .. } if self.left.load(Ordering::Acquire) => self.status(Some(Halt::Leave), Duration::ZERO).await,
-                InteractionReply::Ready { segment, .. } => {
+                InteractionReply::Ready { segment, reason } => {
+                    if reason.as_deref() == Some("protected-target") {
+                        let owner = self.sending.lock().unwrap().take().expect("a send holds the conversation");
+                        lock(&self.store).generation_finish(&owner, true).unwrap();
+                    }
                     let this = self.clone();
                     tokio::task::spawn_blocking(move || this.call(InteractionStep::Commit { segment }).unwrap()).await.unwrap()
                 }
@@ -431,21 +435,16 @@ async fn a_call_asked_again_after_a_lost_reply_stores_nothing_twice() {
     for id in ["trigger-chat-edits", "button-dialogs", "during-append"] { replayed(&oracle, id, |page| page.twice = true).await; }
 }
 
-/// A send that starts during a dialog goes on beside the press, and its commits move the revision.
+/// A send that starts during a dialog holds the conversation, and its commits move the revision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_press_is_stored_while_a_send_runs() {
+async fn a_refused_segment_is_stored_by_the_next_try() {
     let _documents = DOCUMENTS.read().await;
-    let sending = Arc::new(Mutex::new(None));
-    let replies = replayed(&Oracle::read(), "button-dialogs", |page| {
-        *page.during.lock().unwrap() = Some("send".into());
-        page.sending = Arc::clone(&sending);
-    }).await;
+    let replies = replayed(&Oracle::read(), "button-dialogs", |page| *page.during.lock().unwrap() = Some("send".into())).await;
     let refused: Vec<_> = replies.iter().filter_map(|reply| match reply {
         InteractionReply::Ready { reason: Some(reason), .. } => Some(reason.as_str()),
         _ => None,
     }).collect();
-    assert_eq!(refused, ["revision"]);
-    assert!(sending.lock().unwrap().is_some());
+    assert_eq!(refused, ["revision", "protected-target"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
