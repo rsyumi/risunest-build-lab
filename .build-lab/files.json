@@ -10641,8 +10641,8 @@
     {
       "path": "src/lib/ChatScreens/Chat.capturePresentation.test.ts",
       "mode": "100644",
-      "bytes": 107283,
-      "sha256": "99d1165150ee18820f59cd25424cf6eac1fbca2be214d0e51628793268820cb1"
+      "bytes": 107473,
+      "sha256": "06667d5cdb92b14d3eb247aecbedad84e431bc542ce6f1c9fc5c2dec429b29ef"
     },
     {
       "path": "src/lib/ChatScreens/Chat.messageButtons.test.ts",
@@ -10653,14 +10653,14 @@
     {
       "path": "src/lib/ChatScreens/Chat.svelte",
       "mode": "100644",
-      "bytes": 91301,
-      "sha256": "1ce4f4f445c2f35f6cace84a3ede4abf7fd1fd9433bc5d5bd6ede9993fa67408"
+      "bytes": 91260,
+      "sha256": "f9f840397afb208834913cd0cd9e5c41d91bf37b273bf29e6572db348734dcbb"
     },
     {
       "path": "src/lib/ChatScreens/Chat.windowedInteractions.test.ts",
       "mode": "100644",
-      "bytes": 30679,
-      "sha256": "f6c8a373b1844442fdaacc7384f718345948f07eb669a4cc326db3e061beb667"
+      "bytes": 25362,
+      "sha256": "661904f2e49fc4d2000600b657b42cdf4c7db5517cc029adf2c131658cc3f4b9"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.inlayLifecycle.test.ts",
@@ -10809,14 +10809,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 156602,
-      "sha256": "66a0af117a44c61e8e4f253689dd9f44932d80284674f26b8f933ba552edbf3b"
+      "bytes": 155954,
+      "sha256": "24d004dc27a951768bb26af11881c3c2ae65584843901253eb3b4d0da6573ed0"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 229524,
-      "sha256": "86dd0a102819b8aa655c9a81b9f3774beed99b87696acf489905264283e7e3a3"
+      "bytes": 227207,
+      "sha256": "3b53f068d577fe431ebc956fcb0c86f7c6671812a27f787b21a1fca171e743c4"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -10977,8 +10977,8 @@
     {
       "path": "src/lib/ChatScreens/chatInteractionApp.testSupport.ts",
       "mode": "100644",
-      "bytes": 6712,
-      "sha256": "157ff89997a86ce28c9c45daf95d1a4e931925dbeab8b883f8a0dbe761dff917"
+      "bytes": 6476,
+      "sha256": "024da8c9456b8fda35a189367d5c9895720a1e978fed0afc6be63b3a806d8f32"
     },
     {
       "path": "src/lib/ChatScreens/chatMountProbe.testSupport.ts",
@@ -11009,6 +11009,12 @@
       "mode": "100644",
       "bytes": 2735,
       "sha256": "daec465ae78da6c8624aedc8b7c68ca27199daf413f10ea9c4c7128024dca25f"
+    },
+    {
+      "path": "src/lib/ChatScreens/displayInject.integration.test.ts",
+      "mode": "100644",
+      "bytes": 4450,
+      "sha256": "dcfc76d16a127fca71caa80a146edf40c8f4a28b846298c5b0ccf31baaa1052e"
     },
     {
       "path": "src/lib/ChatScreens/test-fixtures/NavigationChatContentStub.svelte",
@@ -16585,6 +16591,12 @@
       "sha256": "8a2fe73082bf664056fb22ada9000b603e1bda28c21114d7d1a1158b61b99fac"
     },
     {
+      "path": "src/ts/process/displayRowEdits.ts",
+      "mode": "100644",
+      "bytes": 1279,
+      "sha256": "9ed17cb56b17777ba52274e4a3a3039bcf93b4d2fffb720a2dc8227c5568d462"
+    },
+    {
       "path": "src/ts/process/dynamicutils/pdf.ts",
       "mode": "100644",
       "bytes": 1966,
@@ -17745,14 +17757,14 @@
     {
       "path": "src/ts/process/scripts.test.ts",
       "mode": "100644",
-      "bytes": 72171,
-      "sha256": "84fbd1b1d14af9655e0153d7f9e9efa6e793e0c968f8fe3052062e3dc5ba8e47"
+      "bytes": 73001,
+      "sha256": "5451df696abe84ee816bc92cd23783c8f19a7ee6af2c95d18769a85a136cb6da"
     },
     {
       "path": "src/ts/process/scripts.ts",
       "mode": "100644",
-      "bytes": 51877,
-      "sha256": "7f5275f4c40c51f320348562e390d1a4a24fb303def202d4d00471c73f4af271"
+      "bytes": 52291,
+      "sha256": "9443786708b01be8e1dcae8b0e725b1a5a079165464cab7a82baba26e36c1e33"
     },
     {
       "path": "src/ts/process/selectedChatVariables.ts",
@@ -18153,14 +18165,14 @@
     {
       "path": "src/ts/selectedConversationOperations.test.ts",
       "mode": "100644",
-      "bytes": 37833,
-      "sha256": "ee5c00a51ab6699859646493287a7c0c191dac124d5371049659e792e2bebaaa"
+      "bytes": 33929,
+      "sha256": "92e5c248ad47d1add5097655da60f67016a76398775560c58d7654946b57186b"
     },
     {
       "path": "src/ts/selectedConversationOperations.ts",
       "mode": "100644",
-      "bytes": 19829,
-      "sha256": "99bef3f9482667ecaacb791464cac255a9bb5a776db938941eb97a5c59b99196"
+      "bytes": 18222,
+      "sha256": "16cdfdd5b6e7150e565f40307d0b29b15fd4cbc95513218c8675fc887459d639"
     },
     {
       "path": "src/ts/selectedConversationTail.test.ts",
@@ -18417,8 +18429,8 @@
     {
       "path": "src/ts/storage/activeWorkingSet.svelte.ts",
       "mode": "100644",
-      "bytes": 126788,
-      "sha256": "b4ee898614724dcdfff4ca18e01210706bff682dfb5bf2957a94e1b2dd81b99e"
+      "bytes": 125295,
+      "sha256": "e327a164dee913f6ad3f82959eacde67871e94aa32adf982533ae4e8534f67f1"
     },
     {
       "path": "src/ts/storage/androidBinaryCommitBridge.ts",
@@ -20253,8 +20265,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.ts",
       "mode": "100644",
-      "bytes": 328108,
-      "sha256": "b9555ec2fd5303a927f8c9a0690f50f9702e35bf5d595fb749b96df4b3f8c4ee"
+      "bytes": 327541,
+      "sha256": "95eaad0770048091be28693160369549f2a5a4d1853fdf560c8dd067880a79bf"
     },
     {
       "path": "src/ts/storage/saveCoordinator.windowed.test.ts",
@@ -20301,8 +20313,8 @@
     {
       "path": "src/ts/storage/selectedConversationLifecycle.test.ts",
       "mode": "100644",
-      "bytes": 93609,
-      "sha256": "6699f941bb33a73074d5042836f87b29831b74fb9dbdbc74b807fa58d77f1ac4"
+      "bytes": 85809,
+      "sha256": "dfd88eff7178df143430b81f4199a3b0f22f6394461fea10e1e2e13d2af5b905"
     },
     {
       "path": "src/ts/storage/selectedConversationLifecycle.ts",
@@ -21393,14 +21405,14 @@
     {
       "path": "src/ts/storage/windowedConversationOverlay.test.ts",
       "mode": "100644",
-      "bytes": 15594,
-      "sha256": "131e43ffadf29058a2f97bf426e8b262d346829467146422a2c4c492dcf3097e"
+      "bytes": 12027,
+      "sha256": "41bc3fdfaf895080d9127da6d33da56fe361c73f7d1b031e998ec23af526cb69"
     },
     {
       "path": "src/ts/storage/windowedConversationOverlay.ts",
       "mode": "100644",
-      "bytes": 42929,
-      "sha256": "cb785cfbc8841348a8913799d9a8b0c5330d83bf5a9d797d80b4a4c79882ecdf"
+      "bytes": 41118,
+      "sha256": "383f0c758610e3878627f4f8aa58c0c0c2554a31f81a45934791a654027c553f"
     },
     {
       "path": "src/ts/storage/windowedNavigation.integration.test.ts",
