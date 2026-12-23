@@ -40,7 +40,8 @@ fn name(known: &mut Vec<String>, given: usize, id: &str) -> String {
 async fn sends_over_an_unfinished_reroll_match_the_typescript_oracle() {
     let (definitions, oracle) = reroll_records();
     let first = &oracle["cases"][0]["result"];
-    // TypeScript would replace the output that anchors the original here, and lose either the new text or the original.
+    // Continue replaces the output that anchors the original here. TypeScript loses the original of the malformed record
+    // and moves the anchor of the edited partial. Native refuses both before it sends anything.
     let refused = ["continue-no-response-count", "continue-edited-partial"];
     // TypeScript records these replies in a record it cannot settle, so a later recovery drops the paid reply.
     let kept = ["send-no-response-count", "send-no-response-count-auto", "send-long-attempt", "continue-no-output"];
@@ -66,7 +67,8 @@ async fn sends_over_an_unfinished_reroll_match_the_typescript_oracle() {
             assert!(server.requests().is_empty(), "{id}");
             assert_eq!((harness.conversation(), harness.store.revision().unwrap()), (before, revision), "{id}");
             if id == "continue-edited-partial" {
-                assert_eq!((&result["returned"], &rounds[0]["rows"][1]["data"]), (&json!(false), &json!("Edited partial")), "{id}");
+                assert_eq!((&result["returned"], &rounds[0]["rows"][1]["data"], &rounds[0]["recovered"][1]["id"]),
+                    (&json!(true), &json!("Edited partial More."), &json!("original")), "{id}");
             } else {
                 assert!(!rounds[0]["recoveredUntracked"].as_array().unwrap().iter().any(|row| row["id"] == "original"), "{id}");
             }

@@ -39,10 +39,19 @@ pub fn repeats_back(entry: &PlanEntry, chat_index: i64) -> bool {
     (starts_with(&entry.replacement, "@@repeat_back") || entry.has_action("repeat_back")) && chat_index != -1
 }
 
-/// Whether an entry reads or writes the conversation, so that its result is not kept for the same text.
-pub fn uses_conversation(entry: &PlanEntry) -> bool {
-    ["inject", "repeat_back"].iter().any(|action| entry.has_action(action)
-        || entry.replacement.strip_prefix(&[64, 64]).is_some_and(|rest| starts_with(rest, action)))
+/// Whether an entry reads or writes something the cache key does not hold, so that its result is not kept for the same
+/// text. Any macro of a replacement can read a variable or a message, except the draws, which keep their first value.
+pub fn runs_again(entry: &PlanEntry) -> bool {
+    let out = &entry.replacement;
+    let reads = out.windows(2).enumerate().any(|(at, pair)| pair == [123, 123] && {
+        // The name as the parser looks it up.
+        let name: String = char::decode_utf16(out[at + 2..].iter().copied()).map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .take_while(|unit| !matches!(unit, ':' | '{' | '}')).filter(|unit| !unit.is_whitespace() && !matches!(unit, '_' | '-'))
+            .collect::<String>().to_lowercase();
+        !["random", "roll", "dice", "randint"].contains(&name.as_str())
+    });
+    reads || ["inject", "repeat_back"].iter().any(|action| entry.has_action(action)
+        || out.strip_prefix(&[64, 64]).is_some_and(|rest| starts_with(rest, action)))
 }
 
 /// `script.out.substring(6).trim()`.
