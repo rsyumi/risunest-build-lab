@@ -35,21 +35,12 @@ pub(super) fn admit_tool(budget: &Budget) -> Result<Operation, Failure> {
     Operation::admit(operation_slots(), budget.clone(), Cancellation::new())
 }
 
-/// The limits of the HTTP requests a Send makes besides its provider request: embeddings and token counts.
+/// The limits of the HTTP requests a Send makes besides its provider request.
 pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
-    const RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-    const DECODED_BYTES: usize = 2 * RESPONSE_BYTES;
-    let smaller = |bytes: u64, most: usize| bytes.min(most as u64);
     http::Limits {
         url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
-        response_bytes: transport.max_buffered_bytes.min(RESPONSE_BYTES), decode_owned: DECODED_BYTES * 3,
-        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum,
-        decode: super::ollama_decode::DecodeLimits {
-            max_encoded_bytes: smaller(transport.decode.max_encoded_bytes, RESPONSE_BYTES),
-            max_layer_decoded_bytes: smaller(transport.decode.max_layer_decoded_bytes, DECODED_BYTES),
-            max_total_decoded_bytes: smaller(transport.decode.max_total_decoded_bytes, DECODED_BYTES),
-            ..transport.decode
-        },
+        response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
+        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
     }
 }
 
@@ -676,7 +667,7 @@ pub(super) async fn trigger_wait(milliseconds: u32, cancel: &Cancellation, budge
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
-    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_notice));
+    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_limits).unwrap_or_default());
     let stage = if resources.preview { AdmissionStage::Preview { body: !resources.prompt_only } } else { AdmissionStage::Owned };
     // Boxed, because each caller up to the send's task would hold this state inline and copy it on its stack.
     let completion = Box::pin(drive(Work::Build(snapshot, stage, resources.cache.clone(), emotions.clone()), resources)).await;
@@ -976,7 +967,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let run = move || {
                             let models = host.as_ref().map(|host| ModelHost { host, port: plugin_port.as_deref(), lost: lost.as_deref() });
                             let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(), models,
-                                page: port.as_ref(), page_gone: false, request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport,
+                                page: port.as_ref(), request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport,
                                 redraw: redraw.as_ref() };
                             let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
                                 &mut |call| services.serve(call));

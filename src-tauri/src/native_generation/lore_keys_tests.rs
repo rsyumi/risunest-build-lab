@@ -1,6 +1,7 @@
 //! Regular expression keys of lorebook entries.
 
 use super::*;
+use super::super::stuck_pattern;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_past_a_native_limit_matches_nothing_for_the_send() {
@@ -11,10 +12,10 @@ async fn a_key_past_a_native_limit_matches_nothing_for_the_send() {
     let mut harness = output_harness(&server.origin, &json!({
         "root":{"loreBookDepth":10,"loreBookToken":1000},
         "character":{"loreSettings":{"recursiveScanning":false},"lowLevelAccess":true,
-            "globalLore":[entry(&nested, "Nested entry."), entry("/(a+)+b/", "Backtracking entry."), entry(&format!("{nested},/a!/"), "Kept entry.")],
+            "globalLore":[entry(&nested, "Nested entry."), entry(&format!("/{}/", stuck_pattern()), "Backtracking entry."), entry(&format!("{nested},/a!/"), "Kept entry.")],
             "triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":
                 "onStart = async(function(id) setChatVar(id, 'active', json.encode(loadLoreBooks(id))) end)"}]}]},
-        "messages":[{"role":"user","chatId":"first","data":format!("{}!", "a".repeat(40))}]
+        "messages":[{"role":"user","chatId":"first","data":format!("{}!", "a".repeat(3000))}]
     }));
     let notices = Arc::new(AtomicUsize::new(0));
     let seen = notices.clone();

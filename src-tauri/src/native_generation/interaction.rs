@@ -102,6 +102,9 @@ pub(crate) struct End {
     pub stopped: bool,
     /// A script reached the time limit.
     pub timed_out: bool,
+    /// A pattern of the trigger went past a limit and was left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub regex_timed_out: bool,
     /// The text TypeScript throws. The writes TypeScript keeps are stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -420,8 +423,7 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
                 delete_count: range.delete_count as i64, messages: range.rows }));
         } else {
             let lease = store.acquire_revision(revision)?.lease;
-            let whole = !run.rows.iter().any(generation::is_partial);
-            let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), whole, &lease);
+            let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), &lease);
             store.release_revision(&lease)?;
             match current? {
                 Ok(current) => match follow(&run.rows, result, &current) {
@@ -508,19 +510,15 @@ fn follow(started: &[Value], result: &[Value], current: &[Value]) -> Option<(BTr
         }
         if row != current[found] { edits.insert(found as i64, row); }
     }
-    let mut appended = result[started.len()..].to_vec();
-    for row in &mut appended {
-        let place = row["chatId"].as_str().and_then(|id| now.get(id).copied().flatten());
-        if let Some(fields) = row.as_object_mut() { generation::move_partial_row(fields, |_| place); }
-    }
-    let splices = (!appended.is_empty()).then(|| Splice { start: current.len() as i64, delete_count: 0, messages: appended });
+    let appended = &result[started.len()..];
+    let splices = (!appended.is_empty()).then(|| Splice { start: current.len() as i64, delete_count: 0, messages: appended.to_vec() });
     Some((edits, splices.into_iter().collect()))
 }
 
-/// Every row at a leased revision, or the name of the limit they exceed. TypeScript loads the whole conversation too,
-/// whatever its length. `whole` as `generation_read_rows` takes it.
-fn read_rows(store: &PersistentStore, target: &Target, total: usize, whole: bool, lease: &str) -> StoreResult<Result<Vec<Value>, &'static str>> {
-    match store.generation_read_rows(&target.character_id, &target.conversation_id, lease, 0..total, whole, MAX_HISTORY_BYTES) {
+/// The complete rows at a leased revision, or the name of the limit they exceed. TypeScript loads the whole conversation
+/// too, whatever its length.
+fn read_rows(store: &PersistentStore, target: &Target, total: usize, lease: &str) -> StoreResult<Result<Vec<Value>, &'static str>> {
+    match store.generation_message_range(&target.character_id, &target.conversation_id, lease, 0..total, MAX_HISTORY_BYTES) {
         Err(failure) if failure == generation::invalid("history-limit") => Ok(Err("history-limit")),
         rows => rows.map(Ok),
     }
@@ -573,7 +571,7 @@ struct Handler { trigger: usize, code: Text, low_level: bool }
 struct Listeners { codes: Vec<(Text, bool)>, text: String }
 
 enum Work {
-    Trigger { request: TriggerRequest, run: Box<ManualRun>, cut: DependencyCut, input: Option<Listeners> },
+    Trigger { request: TriggerRequest, run: Box<ManualRun>, regex_stopped: Arc<AtomicBool>, cut: DependencyCut, input: Option<Listeners> },
     Batch { handlers: Vec<Handler>, entry: &'static str, data: Vec<String> },
 }
 
@@ -631,6 +629,7 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
         let needs = lua_admission::press_interactions(sources, name);
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Invalid("page-calls".into())); }
+        super::lua_models::admit(&needs.models, snapshot).map_err(admission_error)?;
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -683,14 +682,16 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
-            let run = TriggerRun::new(trigger, text, counter, triggers::Patterns::new(None), runtime.rng.clone(), RandomIds(OsEntropy))
+            let patterns = triggers::Patterns::new(None);
+            let regex_stopped = patterns.stopped();
+            let run = TriggerRun::new(trigger, text, counter, patterns, runtime.rng.clone(), RandomIds(OsEntropy))
                 .with_lua().with_records().with_llm().with_page_calls();
             let run = if searches {
                 let search: Box<dyn SimilaritySearch + Send> = Box::new(Search::capture(&env.db, runtime.cut.clone(),
                     env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
                 run.with_similarity(search)
             } else { run };
-            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), cut: runtime.cut.clone(), input: listeners }, records, ran });
+            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), regex_stopped, cut: runtime.cut.clone(), input: listeners }, records, ran });
         }
     };
     let ran = matches!(&work, Work::Batch { handlers, .. } if !handlers.is_empty());
@@ -767,13 +768,16 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T { tokio::runti
 impl Thread {
     fn drive(&mut self, program: Program) -> Outcome {
         let Program { work, mut records, ran } = program;
-        let mut text = None;
+        let (mut text, mut regex_stopped) = (None, Arc::default());
         let verdict = match work {
-            Work::Trigger { request, run, cut, input } => match self.trigger(request, *run, cut, &mut records)
-                .and_then(|()| input.map(|input| self.listen(input, &mut records)).transpose()) {
-                Ok(edited) => { text = edited; Verdict::Whole(None) }
-                Err(error) => Verdict::WithoutMessages(error),
-            },
+            Work::Trigger { request, run, regex_stopped: stopped, cut, input } => {
+                regex_stopped = stopped;
+                match self.trigger(request, *run, cut, &mut records)
+                    .and_then(|()| input.map(|input| self.listen(input, &mut records)).transpose()) {
+                    Ok(edited) => { text = edited; Verdict::Whole(None) }
+                    Err(error) => Verdict::WithoutMessages(error),
+                }
+            }
             Work::Batch { handlers, entry, data } => match self.batch(&handlers, entry, &data, &mut records) {
                 Ok(()) => Verdict::Whole(None),
                 Err(StageError::Host(message)) => Verdict::Whole(Some(String::from_utf16_lossy(&message))),
@@ -784,7 +788,8 @@ impl Thread {
         let sends = if stopped { Vec::new() } else { std::mem::take(&mut self.sends) };
         // TypeScript has sent these by now, so a failure no longer gives the run back.
         self.ledger.acted |= !sends.is_empty();
-        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire), text,
+        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire),
+            regex_timed_out: regex_stopped.load(Ordering::Relaxed), text,
             listener_error: self.listener_error.lock().unwrap_or_else(PoisonError::into_inner).clone(), ..End::default() };
         let whole = match verdict {
             Verdict::Whole(error) => { end.error = error; true }
@@ -855,7 +860,6 @@ impl Thread {
         match reply.value {
             Ir::Text(text) => Ok(lossy(&text)),
             Ir::Undefined | Ir::Null => Ok(input.text),
-            // TypeScript's send ends with an error too. Sending the text as typed could ask a model what the script refused.
             _ => Err(invalid("lua-edit-result")),
         }
     }
@@ -948,7 +952,7 @@ impl Thread {
         });
         let env = &*env;
         let services = Services { snapshot: &env.snapshot, budget, cancel: env.operation.cancel(), request: env.host.lua_request.as_ref(),
-            page: Some(&env.page), page_gone: false, embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None,
+            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None,
             models: Some(ModelHost { host: &env.host, port: Some(env.port.as_ref()), lost: None }) };
         let mut handed = Vec::new();
         lua_admission::answer_press(call, &env.snapshot, records, listeners, budget, notice, &mut |call| {
@@ -1267,14 +1271,13 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
 /// The records of the conversation at a leased revision, or the name they decline with.
 fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, revision: i64, fence: &MessageFence, preset: &str, host: HostCapture)
     -> StoreResult<Result<PreparationSnapshot, &'static str>> {
-    let root = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
+    let root = store.read_root(Some(lease))?.value;
     let Some(stored) = store.read_preset(preset, Some(lease))? else { return Ok(Err("preset")) };
     let character = store.read_character(&target.character_id, Some(lease))?.ok_or_else(|| error("missing-character"))?.value;
     let metadata = store.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
         .ok_or_else(|| error("missing-conversation"))?.value;
     let total = usize::try_from(fence.count).map_err(|_| error("history-gap"))?;
-    let whole = prepare::names_stored_rows([&root, &stored.value, &character, &metadata.conversation]);
-    let messages = match read_rows(store, target, total, whole, lease)? { Ok(rows) => rows, Err(name) => return Ok(Err(name)) };
+    let messages = match read_rows(store, target, total, lease)? { Ok(rows) => rows, Err(name) => return Ok(Err(name)) };
     Ok(Ok(PreparationSnapshot {
         history: StoredHistory { revision, character, conversation: metadata.conversation, messages, window: None },
         hypa_v3_window: None, root, preset: stored.value, mode: SendMode::Ordinary, streaming: None, defer_streaming_display: None,
