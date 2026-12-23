@@ -85,7 +85,7 @@ fn stamp(time: u64) -> Stamp {
         writer_id: "00000000-0000-4000-8000-000000000001".into(),
     }
 }
-pub(super) fn receive(
+fn receive(
     store: &mut PersistentStore,
     id: &str,
     changes: Vec<Change>,
@@ -116,7 +116,7 @@ pub(super) fn receive(
     store.lww_finish_receive(&header).unwrap();
     result
 }
-pub(super) fn change(parts: &[&str], time: u64, value: Value) -> Change {
+fn change(parts: &[&str], time: u64, value: Value) -> Change {
     Change {
         key: UnitKey::new(parts).unwrap(),
         stamp: stamp(time),
