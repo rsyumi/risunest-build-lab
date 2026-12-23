@@ -19,6 +19,7 @@ vi.mock('src/ts/stores.svelte', async () => {
 vi.mock('src/lib/UI/DeferredMarkdown.svelte', async () => ({ default: (await import('./SuggestionLabel.test.svelte')).default }))
 
 import { language } from 'src/lang'
+import { beginGenerationEndRun, noteGenerationStarted } from 'src/ts/process/generationEnd'
 import { DBState, selectedCharID } from 'src/ts/stores.svelte'
 import { deferred } from 'src/ts/storage/saveCoordinator.testSupport'
 import Suggestion from './Suggestion.svelte'
@@ -35,8 +36,8 @@ function open(...characters: ReturnType<typeof character>[]) {
     DBState.db = { characters, autoSuggestPrompt: '', subModel: 'synthetic', translator: 'google', autoTranslate: true } as never
     selectedCharID.set(0)
     mounted = mount(Suggestion, { target: document.body, props: {
-        send: () => {}, messageInput: () => {}, getNavigationGeneration: () => 1,
-        readSuggestionRequest: async () => ({ messages: [{ role: 'user', data: 'Tide?' }], writeSuggestions }),
+        send: () => {}, messageInput: () => {}, writeSuggestions, getNavigationGeneration: () => 1,
+        readLatestMessages: async () => [{ role: 'user', data: 'Tide?' }],
     } })
     flushSync()
 }
@@ -77,4 +78,23 @@ test('keeps the translations of the suggestions now shown', async () => {
     await Promise.resolve()
     flushSync()
     expect(labels()).toEqual(['two fr'])
+})
+
+test('asks again only when the reply that finished belongs to the open chat', async () => {
+    mocks.requestChatData.mockResolvedValue({ type: 'success', result: '- new' })
+    writeSuggestions.mockResolvedValue(true)
+    open(character('first', ['former']), character('second'))
+    const finish = async (id: string) => {
+        const target = { characterId: id, conversationId: id + '-chat' }
+        const run = beginGenerationEndRun(target)
+        await run.capture(async () => noteGenerationStarted(target))
+        run.finish('completed')
+        flushSync()
+    }
+    await finish('second')
+    expect(loading()).toBe(false)
+    await finish('first')
+    expect(loading()).toBe(true)
+    await vi.waitFor(() => expect(writeSuggestions).toHaveBeenCalledExactlyOnceWith(['new']))
+    expect(mocks.requestChatData).toHaveBeenCalledOnce()
 })

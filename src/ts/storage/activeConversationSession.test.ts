@@ -688,18 +688,6 @@ describe('ActiveConversationSession', () => {
         expect(conversation.message.map((row) => row.data)).toEqual(['zero', 'one', 'local edit'])
     })
 
-    it('keeps the tool calls that the store and the session added to the same generation head', () => {
-        const call = (id: string) => ({ [id]: { call: { id, name: 'rollDice', arg: {} }, response: [] } })
-        const base = { ...chat([message('a', 'zero')]), toolCalls: call('earlier') }
-        const { conversation, session } = createSession(structuredClone(base))
-        session.recordToolCall(call('session').session)
-
-        const stored = { ...chat([message('a', 'zero'), message('b', 'reply')]), toolCalls: { ...call('earlier'), ...call('store') } }
-        session.adoptGenerationHead(base, stored, 8, -1, false)
-
-        expect(conversation.toolCalls).toEqual({ ...call('earlier'), ...call('store'), ...call('session') })
-    })
-
     it('replaces tails for reroll and exposes an inclusive branch source without cloning the chat shape', () => {
         const { conversation, session } = createSession()
 

@@ -6,7 +6,7 @@ use risunest_sync_wire::{descriptor::try_visit_reference_tree, unit::UnitValue};
 use rusqlite::OptionalExtension;
 
 impl Change {
-    pub(crate) fn has_body_references(&self) -> bool {
+    pub(super) fn has_body_references(&self) -> bool {
         match &self.value {
             UnitValue::Inline { .. } => matches!(self.key.components()[0].as_str(), "asset" | "inlay"),
             UnitValue::Object { descriptor, .. } => !dependencies_are_controls(&self.key, descriptor)
@@ -29,20 +29,15 @@ impl PersistentStore {
         ).optional()?;
         if let Some(body) = body {
             let page: StageReceive = serde_json::from_str(&body)?;
-            if !self.server_receive_media_is_local(&page)? { return Ok(Some(page.header.request_id)); }
+            let cas = PayloadCas::new(self.repository_root())?;
+            for change in &page.changes {
+                if !self.server_change_media_is_local(&cas, change)? { return Ok(Some(page.header.request_id)); }
+            }
         }
         Ok(None)
     }
 
-    pub(crate) fn server_receive_media_is_local(&self, page: &StageReceive) -> StoreResult<bool> {
-        let cas = PayloadCas::new(self.repository_root())?;
-        for change in &page.changes {
-            if !self.server_change_media_is_local(&cas, change)? { return Ok(false); }
-        }
-        Ok(true)
-    }
-
-    pub(in crate::persistent_store) fn server_change_media_is_local(&self, cas: &PayloadCas, change: &Change) -> StoreResult<bool> {
+    fn server_change_media_is_local(&self, cas: &PayloadCas, change: &Change) -> StoreResult<bool> {
         let parts = change.key.components();
         let kind = parts[0].as_str();
         match &change.value {
