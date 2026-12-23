@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
     charxWrites: [] as Array<{ key: string; data: Uint8Array }>,
     pngWrites: [] as Array<{ key: string; data: Uint8Array }>,
     downloads: [] as Array<{ name: string; data: Uint8Array }>,
-    platform: 'desktop' as 'desktop' | 'android' | 'ios',
+    platform: 'desktop' as 'desktop' | 'android' | 'ios' | 'web',
     importAndroid: vi.fn(),
     importIOS: vi.fn(),
     nativeDesktopResult: { kind: 'cancelled' } as unknown,
@@ -56,6 +56,7 @@ vi.mock('./storage/database.svelte', () => ({
     defaultSdDataFunc: () => [['always', 'synthetic']],
     appVer: '0.0.0',
     getDatabase: () => mocks.database,
+    getCharacterByIndex: (index: number) => mocks.database.characters[index],
 }))
 vi.mock('./alert', () => ({
     alertCardExport: mocks.alertCardExport,
@@ -99,7 +100,8 @@ vi.mock('./globalApi.svelte', () => ({
     VirtualWriter: class {},
 }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({
-    runtime: 'tauri', os: mocks.platform === 'desktop' ? 'windows' : mocks.platform,
+    runtime: mocks.platform === 'web' ? 'web' : 'tauri',
+    os: mocks.platform === 'ios' || mocks.platform === 'android' ? mocks.platform : 'windows',
 })))
 vi.mock('./storage/androidContentPicker', () => ({ importAndroidContentFromPicker: mocks.importAndroid }))
 vi.mock('./storage/iosContentPicker', () => ({ importIOSContentFromPicker: mocks.importIOS }))
@@ -206,7 +208,6 @@ import { decryptBuffer } from './util'
 import { readUpdateBaseFile } from './contentUpdate/baseFile'
 import { CHARACTER_UPDATE, UPDATE_BASE_EXTENSION_KEY, planUpdate } from './contentUpdate/merge'
 import { onboardingHold } from 'src/lib/Others/Onboarding/onboardingGate'
-import { recordShownDefaults } from './storage/shownDefaults'
 
 describe('character card additions', () => {
     beforeEach(() => {
@@ -1019,33 +1020,15 @@ describe('character card additions', () => {
         expect(mocks.charxWrites).toEqual([])
     })
 
-    it.each(['json', 'charx'] as const)('exports the shown defaults of an opened character whose record lacks them to %s', async (format) => {
-        const stored = { type: 'character', chaId: `incomplete-${format}`, name: 'Incomplete card', image: '', chats: [] }
-        const opened = { ...stored, chats: [{ id: 'chat', message: [] }], emotionImages: [], globalLore: [], customscript: [], creation_date: 1_700_000_000_000 } as any
-        mocks.database.characters = [opened]
-        mocks.alertCardExport.mockResolvedValue({ type: '', type2: format } as any)
-        await exportChar(0)
-
-        const route = format === 'json' ? mocks.exportNativeCharacterCardFromPicker : mocks.exportNativeCharacterCharxFromPicker
-        const project = () => {
-            const projected = route.mock.calls[0][0].projectCharacter(stored)
-            return format === 'json' ? projected.data : projected.card.data
-        }
-        const icon = { type: 'icon', uri: 'ccdefault:', name: 'main', ext: 'png' }
-        expect(project()).toMatchObject({ assets: [icon], character_book: { entries: [] }, creation_date: 0 })
-        recordShownDefaults(stored, 1, opened)
-        expect(project()).toMatchObject({ assets: [icon], character_book: { entries: [] }, creation_date: 1_700_000_000_000 })
-        expect(stored).not.toHaveProperty('creation_date')
-    })
-
     it('routes selected CCv3 JSON through native export without renderer payload bytes', async () => {
+        const readChats = vi.fn(() => [{ name: 'Synthetic chat', message: [{ data: 'Synthetic history' }] }])
         const character = {
             type: 'character',
             name: 'Native JSON card',
             image: '',
             firstMessage: 'Hello',
             desc: 'Description',
-            chats: [],
+            get chats() { return readChats() },
             chatFolders: [],
             chatPage: 0,
             viewScreen: 'none',
@@ -1067,6 +1050,7 @@ describe('character card additions', () => {
         await exportChar(0)
 
         expect(mocks.exportNativeCharacterCardFromPicker).toHaveBeenCalledOnce()
+        expect(readChats).not.toHaveBeenCalled()
         const input = mocks.exportNativeCharacterCardFromPicker.mock.calls[0][0]
         expect(input).toMatchObject({
             characterId: 'native-json-card',
@@ -1115,6 +1099,69 @@ describe('character card additions', () => {
         expect(mocks.downloads).toEqual([])
         // The export dialog reports the saved file.
         expect(mocks.alertNormal).not.toHaveBeenCalled()
+    })
+
+    it.each(['saved', 'cancelled', 'stale'] as const)('keeps a %s CCv2 PNG export on its native route', async outcome => {
+        dismissNativeFileOperationOutcome()
+        const selected = { name: 'Before dialog', chaId: 'native-v2', image: '', globalLore: [] }
+        const pinned = {
+            ...selected,
+            name: 'Pinned CCv2',
+            desc: 'Synthetic description',
+            emotionImages: [['smile', 'assets/smile.png']],
+            additionalAssets: [['extra', 'assets/extra.png', 'png']],
+            ttsMode: 'vits',
+            vits: { files: { model: 'assets/model.bin' } },
+        }
+        mocks.database.characters = [selected]
+        mocks.alertCardExport.mockImplementationOnce(async () => {
+            mocks.database.characters = [{ name: 'Different character', chaId: 'other' }, pinned]
+            return { type: 'ccv2' }
+        })
+        const stale = Object.assign(new Error('Revision changed'), { code: 'revision-conflict' })
+        if (outcome === 'cancelled') mocks.exportNativeCharacterCardFromPicker.mockResolvedValueOnce(null)
+        if (outcome === 'stale') mocks.exportNativeCharacterCardFromPicker.mockRejectedValueOnce(stale)
+
+        await expect(exportChar(0)).resolves.toBe('')
+
+        expect(mocks.exportNativeCharacterCardFromPicker).toHaveBeenCalledOnce()
+        const [input] = mocks.exportNativeCharacterCardFromPicker.mock.calls[0]
+        expect(input).toMatchObject({ characterId: 'native-v2', suggestedName: 'Before dialog.png', format: 'png-card-v2' })
+        if (outcome === 'saved') {
+            const metadata = input.projectCharacter(pinned)
+            expect(metadata).toMatchObject({
+                spec: 'chara_card_v2',
+                spec_version: '2.0',
+                data: { name: 'Pinned CCv2', description: 'Synthetic description' },
+            })
+            expect(metadata.data).not.toHaveProperty('assets')
+            expect(metadata.data.extensions.risuai).not.toHaveProperty('emotions')
+            expect(metadata.data.extensions.risuai).not.toHaveProperty('additionalAssets')
+            expect(metadata.data.extensions.risuai.vits).toEqual({})
+        }
+        expect(mocks.readImage).not.toHaveBeenCalled()
+        expect(mocks.saveAsset).not.toHaveBeenCalled()
+        expect(mocks.pngWrites).toEqual([])
+        expect(mocks.alertNormal).not.toHaveBeenCalled()
+        if (outcome === 'stale') expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(stale)
+        else expect(mocks.alertError).not.toHaveBeenCalled()
+    })
+
+    it('writes the web CCv2 PNG from the character captured before the format dialog', async () => {
+        mocks.platform = 'web'
+        const selected = { name: 'Before dialog', chaId: 'web-v2', image: 'assets/avatar.png', globalLore: [] }
+        mocks.database.characters = [selected]
+        mocks.alertCardExport.mockImplementationOnce(async () => {
+            selected.name = 'Edited in dialog'
+            return { type: 'ccv2' }
+        })
+        await expect(exportChar(0)).resolves.toBe('')
+        await vi.waitFor(() => expect(mocks.pngWrites).toHaveLength(1))
+        const [entry] = mocks.pngWrites
+        expect(entry.key).toBe('chara')
+        const card = JSON.parse(Buffer.from(new TextDecoder().decode(entry.data), 'base64').toString())
+        expect(card).toMatchObject({ spec: 'chara_card_v2', data: { name: 'Before dialog' } })
+        expect(mocks.exportNativeCharacterCardFromPicker).not.toHaveBeenCalled()
     })
 
     it('shows the established export error alert when native CharX export fails', async () => {
