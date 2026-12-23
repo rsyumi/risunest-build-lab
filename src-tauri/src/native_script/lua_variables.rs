@@ -92,8 +92,6 @@ pub(crate) struct RawEntry {
     effect: Effect,
     retained_bytes: usize,
     logical_bytes: usize,
-    /// The store has held another value than the scope began with.
-    outdated: bool,
     _durable: Option<Charge>,
 }
 
@@ -416,7 +414,7 @@ impl RawVariables {
         }).saturating_add(name.len_units().saturating_mul(2)).saturating_add(64);
         Ok(Some(PreparedVariable { target, entry: RawEntry { operation: RawOperation { key, value, local,
             acknowledged_effect: Arc::new(Mutex::new(Some(acknowledged_effect))), _held: held }, name, stored_name,
-            storage_key, projected_name, normalized_key, durable, durable_error, effect, retained_bytes, logical_bytes, outdated: false, _durable: durable_charge } }))
+            storage_key, projected_name, normalized_key, durable, durable_error, effect, retained_bytes, logical_bytes, _durable: durable_charge } }))
     }
 
     pub(crate) fn publish(&mut self, prepared: PreparedVariable) {
@@ -427,21 +425,13 @@ impl RawVariables {
                 local._held = Some(prepared.entry.operation._held.clone());
                 local.write = Some(prepared.entry);
             }
-            Target::Entry(Some(index)) => {
-                let outdated = self.entries[index].outdated;
-                self.entries[index] = RawEntry { outdated, ..prepared.entry };
-            }
+            Target::Entry(Some(index)) => self.entries[index] = prepared.entry,
             Target::Entry(None) => self.entries.push(prepared.entry),
         }
     }
 
     /// Drops the stored writes of `name`, which another writer has replaced.
     pub(super) fn forget(&mut self, name: &Text) { self.entries.retain(|entry| entry.name != *name); }
-
-    /// Keeps the writes of `name` even where they go back to the value of the beginning, which the store no longer holds.
-    pub(super) fn outdate(&mut self, name: &Text) {
-        for entry in self.entries.iter_mut().filter(|entry| entry.name == *name) { entry.outdated = true; }
-    }
 
     pub(crate) fn seed_local(&mut self, name: Text, value: Assigned) -> Result<(), String> {
         let bytes = match &value { Assigned::Text(text) => text.capacity(), _ => 0 };
@@ -471,7 +461,7 @@ impl RawVariables {
 
     pub(crate) fn select(&self, finish: VariableFinish, matches: impl FnMut(&RawEntry) -> bool) -> Vec<bool> {
         let filtered = self.filter_original(finish);
-        self.unchanged(matches).into_iter().zip(&self.entries).map(|(unchanged, entry)| !filtered || entry.outdated || !unchanged).collect()
+        self.unchanged(matches).into_iter().map(|unchanged| !filtered || !unchanged).collect()
     }
 
     fn unchanged_json(&self, metadata: &Json) -> Vec<bool> {

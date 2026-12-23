@@ -1,7 +1,7 @@
 //! Edits of stored messages that a reply commits.
 
 use super::*;
-use crate::native_generation::{cbs::PluginCapture, host_port::HostPort, inputs::SendMode};
+use crate::native_generation::inputs::SendMode;
 use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
 use futures::FutureExt;
 use risunest_sync_wire::unit::UnitValue;
@@ -65,22 +65,7 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     let mut harness = output_harness(origin, &json!({"second":case["second"],"root":root,"preset":preset,"character":character,
         "conversation":case["conversation"],"messages":messages}));
     if case["continue"] == true { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
-    let host = harness.intent.host.as_mut().unwrap();
-    if case["within"] == "plugin" { host.plugins = Some(PluginCapture { settled: true, edit_output: 1, ..Default::default() }); }
-    host.page_calls |= case["within"] == "dialog";
     harness
-}
-
-// Answers the plugin or the dialog of a case, whose first call takes until somebody has changed the fields.
-async fn answer_page(case: &Value, store: &mut PersistentStore, port: &HostPort) {
-    use super::plugin_editoutput::{answer, next_call};
-    let (consumer, mut delivered) = (uuid::Uuid::new_v4(), None);
-    for at in 0..case["replies"][0]["multiline"].as_array().map_or(1, Vec::len) {
-        let (id, call) = next_call(port, consumer, &mut delivered).await;
-        if at == 0 { crate::native_generation::interaction::tests::assign(store, &case["during"]); }
-        let text = call["text"].as_str().map_or_else(|| "Edited.".into(), |text| format!("{text} Edited."));
-        delivered = answer(port, consumer, id, &json!({"ok":true,"value":text}).to_string()).await;
-    }
 }
 
 async fn ready(harness: &mut Harness, server: &loopback::Server) -> ReadyOllama {
@@ -164,21 +149,8 @@ async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
     replay_case(id, &case, &expected, None).await
 }
 
-/// The case as the page leaves the conversation when it asks for another candidate of the last answer.
-fn begin_reroll(case: &Value) -> Value {
-    let mut case = case.clone();
-    let messages = case["messages"].as_array_mut().unwrap();
-    let original = messages.pop().unwrap();
-    let (start, anchor) = (messages.len(), messages.last().unwrap()["chatId"].clone());
-    case["conversation"] = json!({"rerollRecovery":{"attemptId":"synthetic-reroll","phase":"generating","startIndex":start,"anchorId":anchor,
-        "original":[original],"responseCount":1,"outputs":{}}});
-    case
-}
-
 async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<usize>) -> (Harness, Ticket, OwnerExecution) {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let rerolls = case["reroll"] == true;
-    let case = &if rerolls { begin_reroll(case) } else { case.clone() };
     let mut replies = tape(case);
     let during = !case["during"].is_null();
     // What waits is a trigger or listener before the request or one of the reply.
@@ -193,7 +165,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     harness.intent.history_window = window.map(|_| crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
     let mut next = if std::mem::take(&mut starting) {
         let ticket = harness.reserve();
-        if rerolls { harness.store.generation_bind_reroll(&ticket, "live").unwrap(); }
         let (told, mut updates) = tokio::sync::mpsc::unbounded_channel();
         harness.host = harness.host.with_hypa_progress(Arc::new(move |update| { let _ = told.send(update); }));
         let reserved = harness.store.revision().unwrap();
@@ -212,13 +183,7 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     assert_eq!(record["preparation"]["window"]["start"].as_u64(), window.map(|start| start as u64), "{id}");
     let (ticket, execution) = loop {
         let ticket = next.ticket().clone();
-        let port = case["within"].is_string().then(Arc::<HostPort>::default);
-        if let Some(port) = &port { next.attach_host_port(|| Some(port.clone())); }
         let task = harness.execute(next);
-        if let Some(port) = &port {
-            replying = false;
-            answer_page(case, &mut harness.store, port).await;
-        }
         if let Some(release) = pressed.take() {
             use crate::native_generation::interaction::{tests::press, InteractionReply};
             server.seen().await;
@@ -241,10 +206,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
             break (ticket, execution);
         }
     };
-    if rerolls {
-        let finished = harness.store.generation_finish_reroll(&ticket, generation::RerollAction::Commit, "live").unwrap();
-        assert!(matches!(finished, generation::RerollDisposition::Projected(_)), "{id}: {finished:?}, {:?}", execution.diagnostic);
-    }
     assert_eq!(stored(&harness, case), recorded_state(expected), "{id}: {:?}", execution.diagnostic);
     let requests = wire(&server);
     assert_eq!(requests.len(), expected["requests"], "{id}");
@@ -283,11 +244,6 @@ async fn failing(ids: &[&'static str], differs: impl Fn(&str, &mut Value)) -> Ve
 
 // A lorebook that the send and another writer changed keeps the entries of both. TypeScript drops one side.
 fn keeps_both_lorebooks(id: &str, expected: &mut Value) {
-    if id == "output-wait-listener-lore" {
-        let (_, own) = recorded("output-wait-lore-own");
-        let own = own["records"]["localLore"].as_array().unwrap()[1..].to_vec();
-        expected["records"]["localLore"].as_array_mut().unwrap().extend(own);
-    }
     if !id.ends_with("-wait-lore-own") { return; }
     let (_, pressed) = recorded(&id.replace("-own", "-pressed"));
     let theirs = pressed["records"]["localLore"].as_array().unwrap().iter().find(|entry| entry["comment"] == "Theirs").unwrap().clone();
@@ -315,10 +271,8 @@ async fn a_waiting_start_trigger_goes_on_with_what_others_stored() {
         "start-wait-message-pause", "start-wait-script", "start-wait-script-message", "start-wait-toggle", "start-wait-fields", "start-wait-fields-over",
         "start-wait-fields-own", "start-wait-own-script", "start-wait-script-fields", "start-wait-lore-pressed", "start-wait-lore-own", "start-wait-lore-lacking",
         "start-wait-note-pressed", "start-wait-moved-twice", "start-wait-own-cut", "start-wait-moved",
-        "start-wait-moved-front", "start-wait-continue", "start-wait-listener", "start-wait-listener-fields", "start-wait-listener-twice", "start-wait-fields-extended",
-        "start-wait-script-extended", "start-reroll-added", "start-reroll-added-before", "start-reroll-added-after", "start-reroll-added-edit",
-        "start-reroll-asked-away", "start-reroll-taken-back", "start-reroll-listener", "start-reroll-listener-after", "start-reroll-listener-char",
-        "start-reroll-listener-asked-away"], |id, expected| {
+        "start-wait-moved-front", "start-wait-continue", "start-wait-listener", "start-wait-listener-fields", "start-wait-fields-extended",
+        "start-wait-script-extended"], |id, expected| {
         keeps_both_lorebooks(id, expected);
         makes_the_cut(id, expected);
         // The macros of a script read the trigger's own description until another writer changes the stored one.
@@ -342,8 +296,6 @@ async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
         "output-wait-lore-pressed", "output-wait-lore-own", "output-wait-lore-lacking", "output-wait-lore-failed", "output-wait-note-pressed",
         "output-wait-moved", "output-wait-moved-front", "output-wait-moved-twice", "output-wait-own-cut", "output-wait-continue",
         "output-wait-listener", "output-wait-listener-choices", "output-wait-listener-continue", "output-wait-listener-silent",
-        "output-wait-listener-fields", "output-wait-listener-fields-choices", "output-wait-listener-lore", "output-wait-listener-persona",
-        "output-wait-plugin-fields", "output-wait-plugin-choices", "output-wait-plugin-stream", "output-wait-dialog-stream",
         "output-wait-fields-extended", "output-wait-script-extended"], |id, expected| {
         keeps_both_lorebooks(id, expected);
         makes_the_cut(id, expected);
@@ -357,19 +309,6 @@ async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
             "output-wait-lore-pressed", "output-wait-lore-own", "output-wait-note-pressed", "output-wait-moved", "output-wait-moved-front",
             "output-wait-moved-twice", "output-wait-continue"].contains(&id) { expected["returned"] = json!(true); }
     }).await;
-    assert!(failed.is_empty(), "{failed:?}");
-}
-
-// TypeScript measures every write against what the wait stored.
-#[tokio::test]
-async fn a_run_that_puts_the_earlier_values_back_after_a_wait_leaves_them_stored() {
-    let failed = failing(&["start-back-script", "start-back-script-twice", "start-back-script-again", "start-back-script-failed",
-        "start-back-listener", "start-back-listener-twice", "start-back-listener-again", "start-back-listener-failed",
-        "start-back-trigger", "start-back-trigger-twice", "start-back-late", "start-reroll-back",
-        "output-back-script", "output-back-script-twice", "output-back-script-again", "output-back-script-failed",
-        "output-back-listener", "output-back-listener-twice", "output-back-listener-again", "output-back-listener-failed",
-        "output-back-trigger", "output-back-trigger-twice", "output-back-listener-choices", "output-back-listener-stream",
-        "output-back-script-stream", "output-back-script-continue", "output-back-late"], |_, _| {}).await;
     assert!(failed.is_empty(), "{failed:?}");
 }
 

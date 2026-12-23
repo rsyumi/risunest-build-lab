@@ -68,8 +68,8 @@ type Action =
     | { kind: 'command'; name: string }
     /** An ordinary text sent from the composer. */
     | { kind: 'input'; text: string }
-/** Fields of the chat, the character and the selected persona, and chat variables, and what changes a moment later. */
-type Fields = { chat?: RecordValue; character?: RecordValue; persona?: string; variables?: Record<string, string>; then?: Fields }
+/** Fields of the chat, the character and the selected persona, and chat variables. */
+type Fields = { chat?: RecordValue; character?: RecordValue; persona?: string; variables?: Record<string, string> }
 type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'variable-twice' | 'toggle' | 'leave' | 'stop' | Fields
     /** The user starts another script or trigger of the card, which is the other writer. */
     | { press: Action }
@@ -289,8 +289,6 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
             if (during === 'variable-twice') {
                 setTimeout(() => runtime.getActiveConversationSession()!.updateChatVariables(new Map([['shared', 'again']])), 300)
             }
-            const later = typeof during === 'object' && 'then' in during && during.then
-            if (later) setTimeout(() => change(runtime, later, stop), 300)
             during = undefined
         }
         const waiting = entry.later && setInterval(() => {

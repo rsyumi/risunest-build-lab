@@ -452,7 +452,6 @@ impl Response {
         use super::lua_admission::Served;
         let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
         let active = super::owner::OutputLua::begin(cancel);
-        let listener = matches!(request, HostRequest::Lua { mode: LuaMode::Script(_), .. });
         // A page that is gone before the call answers nothing. One that goes during it ends the scripts.
         let page_gone = page.is_some_and(|port| !port.page_available());
         let page = page.filter(|_| !page_gone);
@@ -474,7 +473,7 @@ impl Response {
                 }
                 LuaCall::Reread { edits, lore } => return match output.as_mut().map(|wait| (wait.run)(LuaWait::Read { edits, lore })) {
                     Some(Err(error)) => Served::Failed(error),
-                    read => Served::Now(LuaAnswer::Stored { effects: read.and_then(Result::ok).unwrap_or_default(), cloned: !listener }),
+                    read => Served::Now(LuaAnswer::Stored { effects: read.and_then(Result::ok).unwrap_or_default(), cloned: true }),
                 },
                 call => call,
             };
@@ -892,9 +891,6 @@ impl Response {
                         transient: row.as_ref().zip(stream.as_ref().map(|pass| pass.previous)),
                         ..ScriptProgress::default()
                     }, Some(&mut writes.saved), |_, effect| stage.apply_committed_variable(&effect, budget))?;
-                    // A handler can take as long as a model request.
-                    reads.listen(&stage, snapshot, &mut writes, true, budget).map_err(stage_error)?;
-                    listener_history.moved |= reads.hear(&mut stage, &mut records, budget).map_err(stage_error)?;
                     let next = stage.resume(reply, budget);
                     // The run ends at the reply it could not use, so a failed step names the plugin's cause.
                     if next.is_err() { plugin_failure = failure; }
@@ -902,20 +898,17 @@ impl Response {
                 }
                 mut request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } => {
                     let reply = if let Some(pass) = &mut stream {
-                        let mut reply = stream_lua::terminal(self, request, snapshot, &mut records, module_lua.as_slice(),
-                            pass.previous, pass.replay.take(), budget, hosts).map_err(stage_error)?;
-                        reads.end_stream(&stage, snapshot, &mut writes, &mut reply, budget).map_err(stage_error)?;
-                        reply
+                        stream_lua::terminal(self, request, snapshot, &mut records, module_lua.as_slice(),
+                            pass.previous, pass.replay.take(), budget, hosts).map_err(stage_error)?
                     } else {
                         let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                         listener_history.prepare(&stage, &mut records, snapshot, view, budget).map_err(stage_error)?;
-                        reads.show(view, budget).map_err(stage_error)?;
                         let commit = commit_listener.as_deref_mut().ok_or_else(invalid_effects)?;
                         let mut failure = None;
                         let mut wait = |wait: LuaWait| {
                             let released = match wait {
                                 LuaWait::Write(released) => released,
-                                LuaWait::Read { lore, .. } => return reads.listen(&stage, snapshot, &mut writes, lore, budget),
+                                LuaWait::Read { .. } => return reads.listen(snapshot, &mut writes, budget),
                             };
                             writes.lua_wait = true;
                             // The batch is still running. Its full journal reaches the stage only on return.
@@ -932,7 +925,7 @@ impl Response {
                         response.map_err(stage_error)?.0
                     };
                     if let Some((Some(port), _)) = hosts { inlays.borrow_mut().extend(port.take_prepared_inlays()); }
-                    listener_history.moved |= reads.hear(&mut stage, &mut records, budget).map_err(stage_error)?;
+                    listener_history.moved |= reads.hear(&mut stage, budget).map_err(stage_error)?;
                     listener_passes -= 1;
                     let next = if stream.is_some() { stage.resume_stream_edit(reply, budget) }
                         else { stage.resume_buffered_edit_with_records(reply, budget) };
@@ -948,7 +941,6 @@ impl Response {
                         reads.seeded(&mut output_records, budget).map_err(stage_error)?;
                     }
                     let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
-                    reads.show(view, budget).map_err(stage_error)?;
                     let mut failure = None;
                     let mut wait = |wait: LuaWait| {
                         let released = match wait {
@@ -1251,7 +1243,7 @@ fn invalid_effects() -> Refusal {
 #[derive(Default)]
 struct ListenerHistory {
     seen: usize,
-    /// Another writer changed the variables or a field.
+    /// Another writer changed the variables.
     moved: bool,
     edits: std::collections::BTreeMap<usize, usize>,
 }
