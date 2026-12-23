@@ -241,6 +241,39 @@ const inline = [
         assert.deepEqual([again.length, last((await s.conversation('second', 'second-c')).message).data], [1, last(message).data])
         return { path: request.path, stored: last(message).data.replace(/::[^}]+/, '::id'), shown, again }
     }],
+    ['9.10 a picture in a second variant and in a continued reply', async s => {
+        await s.at('second', 'second-c')
+        const before = (await s.conversation('second', 'second-c')).message, mark = s.mark()
+        const answered = async (label, press) => {
+            const from = s.main().length
+            s.plans.push({ parts: [`${label} of a harbour.`], picture: true })
+            await press()
+            await s.request(from)
+            await s.shown(label)
+            await s.idle()
+            const { message } = await s.stored('second', 'second-c', value => value.length === before.length && last(value).data.endsWith(`${label} of a harbour.`), label)
+            return last(message).data
+        }
+        const variant = await answered('PICTUREREROLL', () => s.press(before.length - 1, '.button-icon-reroll'))
+        assert.match(variant, /^\{\{inlayeddata::[^{}]+\}\}\s+PICTUREREROLL of a harbour\.$/)
+        const continued = await answered('PICTURECONTINUED', () => s.menu('Continue Response'))
+        assert.ok(continued.startsWith(variant), 'the first part stays')
+        assert.match(continued.slice(variant.length), /^\s*\{\{inlayeddata::[^{}]+\}\}\s+PICTURECONTINUED of a harbour\.$/)
+        const shown = await until(async () => { const images = await pictured(s); return images.filter(({ width }) => width > 0).length === 2 && images }, 'both pictures')
+        await s.ranOnRoute(mark)
+        return { continued: continued.replace(/::[^}]+/g, '::id'), shown }
+    }],
+    ['9.11 a picture in the reply to a translation', async s => {
+        await s.at('second', 'second-c')
+        const from = s.main().length
+        s.plans.push({ parts: ['PICTURETRANSLATION of a harbour.'], picture: true })
+        const { message } = await s.conversation('second', 'second-c')
+        await s.press(message.length - 1, '.button-icon-translate')
+        const request = await s.request(from)
+        await s.shown('PICTURETRANSLATION')
+        const shown = await until(async () => { const images = await pictured(s); return images.some(({ width }) => width > 0) && images }, 'the picture')
+        return { path: request.path, shown }
+    }],
 ]
 
 const phone = [
@@ -283,6 +316,6 @@ export const androidGroups = groups => [
     ...groups.map(group => ({ ...group, checks: group.checks.filter(([id]) => !desktopOnly.test(id)) })).filter(({ checks }) => checks.length),
     { id: 'android', short: true, checks: android },
     { id: 'tls', short: true, options: () => ({ preset: { forceReplaceUrl: `https://localhost:${securePort}/v1/chat/completions` } }), checks: encrypted },
-    { id: 'inline', short: true, options: origin => ({ root: { useStreaming: false }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/v1beta/` } }), checks: inline },
+    { id: 'inline', short: true, options: origin => ({ root: { useStreaming: false, translator: 'ko' }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/v1beta/` } }), checks: inline },
     { id: 'phone', short: true, display: 'phone', checks: phone },
 ]
