@@ -2,24 +2,25 @@
 //! conversation of the page after each wait.
 
 use super::PreparationSnapshot;
-use crate::native_generation::{lua_admission::Served, preparation_effects::{read_record, saved_text, stored, RecordUnit}, prepare,
+use crate::native_generation::{lua_admission::Served, preparation_effects::{read_record, saved_text, selected_persona_id, stored, PreparedRecord, RecordUnit}, prepare,
     wait_reads::{global_variables, globals, ir, put_note, put_record, variable, FieldReads, FieldsRead, Globals, OwnEdits, OwnFields, StoreWaits,
         StoredNote}};
 use crate::native_script::cloned_field;
 use crate::native_script::lua_thread::{HostAnswer, HostCall};
-use crate::persistent_store::{generation::{KeptVariables, MessagesRead, Waited, WaitedMessages}, script_access::ScriptVariable};
+use crate::persistent_store::{generation::{KeptWrites, MessagesRead, Waited, WaitedMessages}, script_access::ScriptVariable};
 use risunest_ir::stage::{Effect, HostReply, LuaView, PageCall, StageError};
 use risunest_ir::{Budget, Text};
 use risunest_prompt::machine::TriggerWait;
 use serde_json::{Map, Value};
-use std::{collections::{HashMap, HashSet}, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
-/// Stores variables, or nothing when the store takes no commit for now. The next wait or the end of the send stores them then.
-pub(in crate::native_generation) type KeepVariables = Arc<dyn Fn(&[(String, ScriptVariable)]) -> Option<KeptVariables> + Send + Sync>;
+/// Stores variables and records, or nothing when the store takes no commit for now. The next wait or the end of the send
+/// stores them then.
+pub(in crate::native_generation) type KeepWrites = Arc<dyn Fn(&[(String, ScriptVariable)], &[PreparedRecord]) -> Option<KeptWrites> + Send + Sync>;
 
 /// The store as a waiting start trigger uses it. Both calls block.
 #[derive(Clone)]
-pub(in crate::native_generation) struct StartStore { pub keep: KeepVariables, pub read: StoreWaits }
+pub(in crate::native_generation) struct StartStore { pub keep: KeepWrites, pub read: StoreWaits }
 
 pub(super) struct StartWaits {
     store: StartStore,
@@ -33,6 +34,8 @@ pub(super) struct StartWaits {
     whole: Option<bool>,
     /// The writes a script handed over for its next wait.
     handed: Vec<Effect>,
+    /// The script is a listener of the request, which reads the stored character. A trigger has its own copy.
+    listener: bool,
     /// The last stored value of each variable the running script handed over. The script's reply repeats those writes.
     published: HashMap<String, Option<Value>>,
     /// Every variable the send wrote is in the store.
@@ -62,12 +65,27 @@ fn assignment(effect: &Effect) -> Option<(String, Option<Value>)> {
     match effect { Effect::ChatVariable { name, value } => Some((format!("${}", saved_text(name)), stored(value))), _ => None }
 }
 
+/// The field of the character or persona that `effect` writes. The note and the lorebook of the chat stay with the trigger.
+fn record(effect: &Effect, persona: Option<&str>) -> Option<(RecordUnit, Option<Value>)> {
+    match effect {
+        Effect::CharacterField { field, value } => Some((RecordUnit::of(field.as_unicode()?, None)?, Some(Value::String(saved_text(value))))),
+        Effect::CharacterValue { field, value } => Some((RecordUnit::of(field.as_unicode()?, None)?, stored(value))),
+        Effect::PersonaPrompt { value } => Some((RecordUnit::of("personaPrompt", persona)?, stored(value))),
+        _ => None,
+    }
+}
+
+/// The value of a record as the send last read or stored it.
+fn known(records: &[(RecordUnit, Option<Value>)], unit: &RecordUnit, snapshot: &PreparationSnapshot) -> Option<Value> {
+    records.iter().rev().find(|(saved, _)| saved == unit).map_or_else(|| read_record(snapshot, unit).cloned(), |(_, value)| value.clone())
+}
+
 impl StartWaits {
     pub(super) fn new(store: StartStore, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Self, StageError> {
         let conversation = &snapshot.history.conversation;
         Ok(Self { store, fields: FieldReads::new(snapshot, budget)?, revision: snapshot.history.revision, variables: conversation["scriptstate"].as_object().cloned().unwrap_or_default(),
             globals: globals(snapshot.root.get("globalChatVariables").cloned(), conversation.get("GLGlobalVariables").cloned()),
-            messages: None, whole: None, handed: Vec::new(), published: HashMap::new(), stored: false, unread: Vec::new(), unread_globals: false,
+            messages: None, whole: None, handed: Vec::new(), listener: false, published: HashMap::new(), stored: false, unread: Vec::new(), unread_globals: false,
             edits: None, own: OwnFields::default(), changed: Vec::new(), note: None, records: Vec::new(), rows: None, late: Vec::new(),
             persona: None, moved: false, outdated: false })
     }
@@ -75,8 +93,8 @@ impl StartWaits {
     /// Takes over how the trigger waits.
     pub(super) fn begin(&mut self, wait: TriggerWait) { (self.edits, self.own) = (wait.edits, OwnFields { note: wait.note, lore: wait.lore }); }
 
-    /// Stores the variables among `effects`. Returns whether the store holds them.
-    pub(super) fn keep(&mut self, effects: &[Effect]) -> bool {
+    /// Stores the variables and records among `effects`. Returns whether the store holds them.
+    pub(super) fn keep(&mut self, effects: &[Effect], snapshot: &PreparationSnapshot) -> bool {
         let (mut variables, mut places) = (Vec::<(String, ScriptVariable)>::new(), HashMap::new());
         for (key, value) in effects.iter().filter_map(assignment) {
             let value = value.map_or(ScriptVariable::Undefined, ScriptVariable::Value);
@@ -86,10 +104,21 @@ impl StartWaits {
                 None => { places.insert(key, variables.len()); variables.push((name, value)); }
             }
         }
-        if variables.is_empty() { return false; }
-        let Some(kept) = (self.store.keep)(&variables) else { return false };
+        let persona = selected_persona_id(&snapshot.root, &snapshot.history.conversation);
+        let mut records = Vec::<PreparedRecord>::new();
+        for (unit, value) in effects.iter().filter_map(|effect| record(effect, persona)) {
+            match records.iter_mut().find(|record| record.unit == unit) {
+                Some(record) => record.value = value,
+                None => { let original = known(&self.records, &unit, snapshot); records.push(PreparedRecord { unit, value, original }); }
+            }
+        }
+        records.retain(|record| record.value != record.original);
+        if variables.is_empty() && records.is_empty() { return false; }
+        let Some(kept) = (self.store.keep)(&variables, &records) else { return false };
         // Another commit in between is still to be read.
         if kept.before == self.revision { self.revision = kept.after; }
+        self.records.extend(records.into_iter().map(|record| (record.unit, record.value)));
+        if variables.is_empty() { return true; }
         for (name, value) in variables {
             match value {
                 ScriptVariable::Value(value) => { self.variables.insert(format!("${name}"), value); }
@@ -107,10 +136,15 @@ impl StartWaits {
         let held = self.edits.take();
         let edits = held.as_ref().map(|held| OwnEdits { held: held.iter().collect(), script: script.iter().collect() });
         let whole = &mut self.whole;
-        // Another list would not have the places of every edit.
-        let wanted = edits.as_ref().filter(|edits| edits.follow()).map(|_| WaitedMessages { start: offset, known: self.messages.clone(),
-            whole: *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
-                &snapshot.history.conversation])) });
+        let wanted = match &edits {
+            Some(edits) if edits.follow() => Some(WaitedMessages { start: offset, known: self.messages.clone(),
+                whole: *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
+                    &snapshot.history.conversation])) }),
+            // Another list would not have the places of every edit.
+            Some(_) => None,
+            // The trigger has ended, and a listener waits.
+            None => Some(WaitedMessages::none()),
+        };
         let Some(Waited { conversation_id, revision, scriptstate, globals: [shared, own], note, note_presets, records, messages }) =
             (self.store.read)(self.revision, wanted.as_ref(), self.fields.fences()) else {
             self.edits = held;
@@ -137,10 +171,8 @@ impl StartWaits {
             (self.globals, self.unread_globals) = (globals, true);
         }
         let own = OwnFields { lore: self.own.lore || !lore, ..self.own };
-        let saved = &self.records;
-        let known = |unit: &RecordUnit| saved.iter().rev().find(|(saved, _)| saved == unit)
-            .map_or_else(|| read_record(snapshot, unit).cloned(), |(_, value)| value.clone());
-        let changes = self.fields.take(&conversation_id, FieldsRead { note, presets: note_presets, records }, own, known, budget)?;
+        let changes = self.fields.take(&conversation_id, FieldsRead { note, presets: note_presets, records }, own,
+            |unit| known(&self.records, unit, snapshot), budget)?;
         for effect in &changes.effects { self.changed.push(effect.copy(budget)?); }
         effects.extend(changes.effects);
         self.records.extend(changes.records);
@@ -193,8 +225,8 @@ impl StartWaits {
     /// What the macros of the scripts after the trigger read from then on.
     pub(super) fn late(&mut self) -> Vec<Effect> { std::mem::take(&mut self.late) }
 
-    /// Takes what the trigger wrote before it calls a script. The script's first wait stores it.
-    pub(super) fn call(&mut self, variables: Vec<Effect>) { self.handed = variables; }
+    /// Takes what the send wrote before it calls a script. The script's first wait stores it.
+    pub(super) fn call(&mut self, writes: Vec<Effect>, listener: bool) { (self.handed, self.listener) = (writes, listener); }
 
     /// Lets a script read the stored variables and persona, which its records can be older than, before the writes in `view`.
     pub(super) fn show(&self, view: &mut LuaView, budget: &Budget) -> Result<(), StageError> {
@@ -211,7 +243,7 @@ impl StartWaits {
         answer: impl FnOnce(HostCall) -> Served<'a>) -> Served<'a> {
         let call = match call {
             HostCall::Reread { edits, lore } => return match self.read(&edits, lore, snapshot, budget) {
-                Ok(effects) => Served::Now(HostAnswer::Stored { effects, cloned: true }),
+                Ok(effects) => Served::Now(HostAnswer::Stored { effects, cloned: !self.listener }),
                 Err(error) => Served::Failed(error),
             },
             HostCall::OutputWait(inner, effects) => {
@@ -222,19 +254,19 @@ impl StartWaits {
         };
         if !matches!(call, Some(HostCall::Page(PageCall::Normal(_) | PageCall::Error(_)) | HostCall::Tokens(_) | HostCall::Redraw(_))) {
             let handed = std::mem::take(&mut self.handed);
-            if self.keep(&handed) { self.published.extend(handed.iter().filter_map(assignment)); } else { self.handed = handed; }
+            if self.keep(&handed, snapshot) { self.published.extend(handed.iter().filter_map(assignment)); } else { self.handed = handed; }
         }
         match call { Some(call) => answer(call), None => Served::Now(HostAnswer::Elapsed) }
     }
 
-    /// Leaves in the reply of a script what the store does not hold yet. The trigger reads the rest as stored.
+    /// Leaves in the reply of a script what the store does not hold yet. The trigger first reads what the store holds of the
+    /// variables that the script stored, since it drops a write of the value it has.
     pub(super) fn finish(&mut self, reply: &mut HostReply) {
         self.handed.clear();
         let published = std::mem::take(&mut self.published);
         let HostReply::Lua(reply) = reply else { return };
         let last: HashMap<_, _> = reply.effects.iter().filter_map(assignment).collect();
-        let held: HashSet<_> = published.into_iter().filter(|(key, value)| last.get(key) == Some(value)).map(|(key, _)| key).collect();
-        reply.effects.retain(|effect| !assignment(effect).is_some_and(|(key, _)| held.contains(&key)));
-        self.unread.extend(held);
+        reply.effects.retain(|effect| !assignment(effect).is_some_and(|(key, _)| published.get(&key).is_some_and(|value| last.get(&key) == Some(value))));
+        self.unread.extend(published.into_keys());
     }
 }

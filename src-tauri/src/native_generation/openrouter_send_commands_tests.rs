@@ -1,7 +1,7 @@
 use super::{
     finish, journal, loopback, phase, Harness, Phase, RegistryLimits, Reply,
     openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply},
-    owner, page_host, service, setup_database, wait_for_live_text, ReadyPreparation,
+    owner, service, setup_database, wait_for_live_text, ReadyPreparation,
 };
 use crate::persistent_store::generation::preparation_tests::{database, openrouter_catalog};
 use serde_json::{json, Value};
@@ -119,7 +119,6 @@ async fn live_openrouter_send_matches_fresh_typescript_oracle() {
         database["characters"] = json!([db["character"]]);
         let mut harness = setup_database(database);
         harness.intent.effective_preset_id = case["effectivePresetId"].as_str().unwrap().into();
-        harness.intent.host = Some(page_host());
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
         let expected_requests = case["requests"].as_array().unwrap();

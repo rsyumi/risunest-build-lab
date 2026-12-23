@@ -362,6 +362,7 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         setChatVar(id, "seen", value)
         if value ~= "A" then
             local edit = alertInput(id, value):await()
+            setChatVar(id, "answered", value)
             if edit ~= "" then setChat(id, 0, edit) end
         end
         return value .. "-Lua"
@@ -383,13 +384,15 @@ async fn interrupt_lua_choices(lose_ack: bool) {
     let task = harness.execute(ready);
     let consumer = uuid::Uuid::new_v4();
     let id = open_choice_dialog(&port, consumer, "B").await;
-    assert_eq!(harness.conversation()["scriptstate"]["$seen"], "A");
+    // What the listener wrote before its dialog is stored, and what it writes after it once it ends.
+    assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":"B"}));
     let before = harness.messages();
     assert_eq!(before[2]["data"], "A-Lua");
     assert!(before[2].get("responseVariants").is_none());
     let revision = harness.store.revision().unwrap();
 
-    if lose_ack { harness.faults(vec![Some(Fault::LoseAcknowledgement)]); }
+    // The first access is the read after the dialog.
+    if lose_ack { harness.faults(vec![None, Some(Fault::LoseAcknowledgement)]); }
     let edit = if lose_ack { "" } else { "Edited by B" };
     let result = answer(&port, consumer, id, &json!({"ok":true,"value":edit}).to_string()).await;
     assert!(result.is_none());
@@ -400,7 +403,7 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         }
     } else {
         open_choice_dialog(&port, consumer, "C").await;
-        assert_eq!(harness.conversation()["scriptstate"]["$seen"], "B");
+        assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":"C","$answered":"B"}));
         assert_eq!(harness.messages()[0]["data"], edit);
         port.exchange(uuid::Uuid::new_v4(), false, None, None, Duration::ZERO).await.unwrap();
         finish(task).await
@@ -410,16 +413,17 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         assert_eq!(phase(&execution), Phase::Failed);
         assert_eq!(evidence.failure, failure("store", Some("listener-commit"), Some("output")));
     } else {
-        assert_eq!((phase(&execution), evidence.cancel_decision), (Phase::Failed, None));
-        assert_eq!(evidence.failure, failure("plugin", Some("lost"), Some("output")));
+        assert_eq!((phase(&execution), evidence.cancel_decision), (Phase::Cancelled, None));
+        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().terminal,
+            Some(generation::TerminalDecision::Cancelled { reason: CancelReason::Authority }));
     }
-    assert_eq!(harness.conversation()["scriptstate"]["$seen"], "B");
+    assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":if lose_ack { "B" } else { "C" },"$answered":"B"}));
     let mut expected = before;
     if !lose_ack { expected[0]["data"] = json!(edit); }
     assert_eq!(harness.messages(), expected);
     let OutputState::Committed(saved) = evidence.output else { panic!("missing first choice") };
     assert_eq!(saved.source_sequence, 1);
-    assert_eq!(saved.receipt_revision, revision + 1);
+    assert_eq!(saved.receipt_revision, revision + if lose_ack { 1 } else { 2 });
     assert_eq!(harness.store.revision().unwrap(), saved.receipt_revision);
     assert_eq!(execution.output, Some(saved));
     assert_eq!(server.requests().len(), 1);

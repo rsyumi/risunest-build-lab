@@ -1,4 +1,4 @@
-use super::{assert_labeled_output_row, finish, journal, loopback, owner, page_host, phase, service, setup_database, text_fixture, wait_for_live_text,
+use super::{assert_labeled_output_row, finish, journal, loopback, owner, phase, service, setup_database, text_fixture, wait_for_live_text,
     Harness, Phase, PreparationError, ReadyPreparation, Reply};
 use crate::native_generation::memory_http::OPENAI_MEMORY_LOOPBACK;
 use crate::native_generation::operation::FollowUp;
@@ -67,7 +67,6 @@ async fn live_gemini_send_matches_fresh_typescript_oracle() {
         database["characters"] = json!([db["character"]]);
         let mut harness = setup_database(database);
         harness.host = harness.host.clone().with_inlay_writer(app.handle().clone());
-        harness.intent.host = Some(page_host());
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
         let expected_requests = result["requests"].as_array().unwrap();

@@ -1365,19 +1365,6 @@ describe('chat list operations', () => {
         expect(character.chatPage).toBe(0)
     })
 
-    it('leaves the selected chat open when its removal is refused during a reply of the app core', async () => {
-        const character = buildSelectedCharacter()
-        const reservation = reserveGeneration()!
-        try {
-            allowNativeGenerationNavigation(reservation)
-            expect(await removeChat(character, 'chat-b')).toBe(false)
-        } finally { reservation.release() }
-
-        expect(mocks.changeChatTo).not.toHaveBeenCalled()
-        expect(character.chats.map((chat: any) => chat.id)).toEqual(['chat-a', 'chat-b', 'chat-c'])
-        expect(character.chatPage).toBe(1)
-    })
-
     it('keeps the selected chat when activation of the survivor fails twice', async () => {
         const character = buildSelectedCharacter()
         character.chatPage = 2

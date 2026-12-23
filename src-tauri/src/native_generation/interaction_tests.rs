@@ -235,6 +235,10 @@ impl Page {
             ended(&beside(&self.store, action(&during["press"])).await);
         } else {
             change(&mut lock(&self.store), &during);
+            if during["then"].is_object() {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                change(&mut lock(&self.store), &during["then"]);
+            }
         }
     }
 
@@ -487,6 +491,8 @@ async fn every_press_does_what_the_typescript_press_did() {
             different.push(format!("{id} {reply:?}"));
             continue;
         };
+        // The page shows it once the run has ended.
+        if let Some(message) = &end.listener_error { events.push(json!({ "kind": "dialog", "type": "error", "msg": format!("Lua (editInput)\n{message}") })); }
         let actual = json!({ "redraw": redrawn(end), "outcome": outcome(end), "events": events, "rows": rows(&saved, &before), "scriptstate": saved["scriptstate"], "note": saved["note"],
             "notePreset": saved["authorNotePreset"], "localLore": saved["localLore"], "records": records });
         let mut result = result.clone();
