@@ -235,7 +235,7 @@ impl BufferedOutput {
     fn output_runner(&mut self, trigger: TriggerInput, text: ScopedText, counter: impl TokenCounter + Send + 'static)
         -> Box<dyn TriggerRunner + Send> {
         let run = TriggerRun::new(trigger, text, counter, Patterns::new(self.limits.clone()), self.runtime.rng.clone(), RandomIds(OsEntropy))
-            .for_buffered_output(self.input.history_start.is_none()).with_records();
+            .for_buffered_output(self.input.history_start.is_none()).with_records().with_loop_pauses();
         let run = if self.lua_seed.is_some() { run.with_lua() } else { run };
         let run = if self.host.as_ref().is_some_and(|host| host.page_calls) { run.with_page_calls() } else { run };
         let run = if self.models { run.with_llm() } else { run };
@@ -373,7 +373,8 @@ pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text:
     let run = TriggerRun::new(input, text, counter, Patterns::new(limits), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm()
         .with_refresh_sink(refresh);
     let run = match search { Some(search) => run.with_similarity(search), None => run };
-    let run = if page_calls { run.with_page_calls() } else { run };
+    // Without a page nobody can change what a loop waits for.
+    let run = if page_calls { run.with_page_calls().with_loop_pauses() } else { run };
     Box::new(StartTrigger { run })
 }
 
@@ -394,6 +395,9 @@ impl<R: TriggerRunner> TriggerRunner for StartTrigger<R> {
         self.run.apply(effect, budget).map_err(route_error)
     }
     fn take_effects(&mut self) -> Vec<Effect> { self.run.take_effects() }
+    fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> { self.run.observe(effect, budget).map_err(route_error) }
+    fn pauses_loop(&self) -> bool { self.run.pauses_loop() }
+    fn held(&self) -> Vec<&Effect> { self.run.held() }
 }
 
 // A CBS refusal of the scoped processor, a tokenizer guard and a failure of the Lua host are refusals. The owner wires

@@ -819,10 +819,11 @@ impl BudgetOwner {
     }
 }
 
-/// The trigger seam stand-in: records the conversation it was built over, delivers `prefix` before one host request,
-/// then finishes with `suffix`.
+/// The trigger seam stand-in: records the conversation it was built over, delivers `prefix`, with `desc` as the description
+/// it writes, before one host request, then finishes with `suffix`.
 #[derive(Default)]
-struct Triggers { decline: Option<&'static str>, run_error: Option<&'static str>, built: Arc<Mutex<Vec<String>>>, suffix: Option<String> }
+struct Triggers { decline: Option<&'static str>, run_error: Option<&'static str>, built: Arc<Mutex<Vec<String>>>, desc: Option<&'static str>,
+    suffix: Option<String> }
 
 struct FakeRunner { prefix: Vec<Effect>, suffix: Option<String>, run_error: Option<&'static str>, requested: Option<TriggerRequest> }
 
@@ -832,9 +833,14 @@ impl OutputTriggers for Triggers {
     }
     fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError> {
         self.built.lock().unwrap().push(json(conversation, budget));
-        let prefix = vec![Effect::ChatVariable { name: text("seen", budget), value: Value::Text(text("yes", budget)) }];
+        let mut prefix = vec![Effect::ChatVariable { name: text("seen", budget), value: Value::Text(text("yes", budget)) }];
+        prefix.extend(self.desc.map(|desc| description(desc, budget)));
         Ok(Box::new(FakeRunner { prefix, suffix: self.suffix.clone(), run_error: self.run_error, requested: None }))
     }
+}
+
+fn description(desc: &str, budget: &Budget) -> Effect {
+    Effect::CharacterValue { field: text("desc", budget), value: Value::Text(text(desc, budget)) }
 }
 
 fn output(effects: Vec<Effect>, budget: &Budget) -> TriggerOutput {
@@ -880,6 +886,23 @@ fn the_output_trigger_runs_over_the_parsed_conversation() {
     assert_eq!(string(&applied.result), "Hi{{setvar::mood::happy}} Synthetic character.");
     let stored = json(stage.conversation(), &budget);
     assert!(stored.contains(r#""data":"Triggered.""#) && stored.contains(r#""$seen":"yes""#), "{stored}");
+}
+
+#[test]
+fn a_description_others_store_after_the_one_of_the_output_trigger_is_the_last_one() {
+    let budget = budget();
+    let entry = entry(OUTPUT_TRIGGER, ONE, PLAIN, 0, &budget);
+    for (own, delivered) in [(Some("Mine."), vec!["Mine.", "Theirs."]), (None, vec![])] {
+        let mut stage = stage(&entry, |_| {}, Some(Box::new(Triggers { desc: own, ..Triggers::default() })), &budget);
+        assert!(matches!(stage.start(&budget), Ok(Step::NeedsHost(_))));
+        stage.observe(&description("Theirs.", &budget), &budget).unwrap();
+        let effects = stage.take_effects();
+        let written: Vec<_> = effects.iter().filter_map(|effect| match effect {
+            ResponseEffect::Conversation(Effect::CharacterValue { value: Value::Text(value), .. }) => Some(string(value)),
+            _ => None,
+        }).collect();
+        assert_eq!(written, delivered);
+    }
 }
 
 #[test]

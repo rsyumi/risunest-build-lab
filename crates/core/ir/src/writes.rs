@@ -9,6 +9,21 @@ use std::ops::Deref;
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum Name { Variable(Vec<u16>), Chat(Vec<u16>), Character(Vec<u16>), Persona }
 
+impl Name {
+    fn of(effect: &Effect) -> Option<Self> {
+        Some(match effect {
+            Effect::ChatVariable { name, .. } => Self::Variable(name.units().collect()),
+            Effect::ChatField { field, .. } => Self::Chat(field.units().collect()),
+            Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } => Self::Character(field.units().collect()),
+            Effect::PersonaPrompt { .. } => Self::Persona,
+            Effect::GlobalVariables { .. } | Effect::Message(_) => return None,
+        })
+    }
+}
+
+/// Whether both write the same variable or field, or the persona prompt.
+pub fn same_name(left: &Effect, right: &Effect) -> bool { Name::of(left).is_some_and(|name| Name::of(right) == Some(name)) }
+
 /// Where the last write of each thing stands in a list.
 #[derive(Debug, Default)]
 pub struct Places {
@@ -28,25 +43,26 @@ fn stands<K: Eq + Hash>(places: &mut HashMap<K, usize>, key: K, next: usize) -> 
 impl Places {
     /// Where the write that `effect` replaces stands. Without one, `effect` stands at `next` from now on.
     pub fn replaced(&mut self, effect: &Effect, next: usize) -> Option<usize> {
-        let name = match effect {
+        match effect {
             // Such a write changes what the variables or the message edits before it left.
             Effect::ChatField { field, .. } if field.equals_ascii(b"scriptstate") || field.equals_ascii(b"message") => {
                 *self = Self::default();
                 return None;
             }
-            Effect::ChatVariable { name, .. } => Name::Variable(name.units().collect()),
-            Effect::ChatField { field, .. } => Name::Chat(field.units().collect()),
-            Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } => Name::Character(field.units().collect()),
-            Effect::PersonaPrompt { .. } => Name::Persona,
-            Effect::GlobalVariables { .. } => return None,
-            Effect::Message(edit) => return self.message(edit, next),
-        };
-        stands(&mut self.names, name, next)
+            Effect::Message(edit) => self.message(edit, next),
+            effect => stands(&mut self.names, Name::of(effect)?, next),
+        }
     }
 
     /// [`Places::replaced`] for a chat variable that is not an [`Effect`] yet.
     pub fn variable(&mut self, name: &[u16], next: usize) -> Option<usize> {
         stands(&mut self.names, Name::Variable(name.to_vec()), next)
+    }
+
+    /// The next write of a message or of the message list stands on its own.
+    pub fn forget_messages(&mut self) {
+        self.rows.clear();
+        self.list = None;
     }
 
     /// The next write of the variable stands on its own.
@@ -101,6 +117,12 @@ impl Writes {
         let (taken, kept) = self.take().into_iter().partition(taken);
         self.extend::<Vec<_>>(kept);
         taken
+    }
+
+    /// Puts `edits` in the place of the message edits.
+    pub fn set_messages(&mut self, edits: Vec<Effect>) {
+        self.take_if(|effect| matches!(effect, Effect::Message(_)));
+        self.extend(edits);
     }
 }
 

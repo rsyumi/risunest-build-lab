@@ -152,10 +152,10 @@ impl AssetSearch {
         let mut finish = |step, retrieval: &mut dyn Retrieval| {
             let result = futures::executor::block_on(drive(step, |reply| retrieval.resume(reply, budget), &self.operation,
                 self.transport, self.port.as_deref(), &mut executor));
-            match result {
-                Err(StageError::Cancelled) if !self.operation.cancel().is_cancelled() => Err(super::owner_response::page_lost()),
-                result => result,
+            if matches!(result, Err(StageError::Cancelled)) && !self.operation.cancel().is_cancelled() {
+                super::owner::output_authority_lost(self.operation.cancel());
             }
+            result
         };
         if !self.prepared {
             let documents = names.iter().map(|text| text.copy(budget)).collect::<Result<Vec<_>, _>>()?;
