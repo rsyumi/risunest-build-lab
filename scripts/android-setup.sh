@@ -42,9 +42,12 @@ rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
 rustup default "$RUST_TOOLCHAIN"
 rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android x86_64-linux-android
 if [ "$want" = emulator ]; then
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq libpulse0 libnss3 libxcursor1 libxdamage1 libxcomposite1 libxi6 libxtst6 libasound2t64 libxkbfile1 libgl1 > /dev/null
   echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
   sudo udevadm control --reload-rules
   sudo udevadm trigger --name-match=kvm
   "$home/emulator/emulator" -accel-check || true
+  ! ldd "$home/emulator/qemu/linux-x86_64/qemu-system-x86_64" | grep "not found" | grep -v "lib64\|libQt\|libc++"
 fi
 df -h / | tail -1
