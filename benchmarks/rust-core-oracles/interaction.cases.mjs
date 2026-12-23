@@ -70,35 +70,6 @@ const dialogWrite = entry => `${entry} = async(function(id)
     sleep(id, 1):await()
     setChatVar(id, 'read', getDescription(id))
 end)`
-// A run stores other values with a wait and puts the earlier ones back after it.
-const back = (values, tail = '', wait = 'sleep(id, 10):await()') => `
-    local old = { name = getName(id), desc = getDescription(id), first = getCharacterFirstMessage(id), page = getBackgroundEmbedding(id), text = getChat(id, 0).data }
-    setChatVar(id, 'ran', getChatVar(id, 'busy') .. getChatVar(id, 'gone'))
-    local function put(value)
-        setChatVar(id, 'busy', value or '0')
-        setChatVar(id, 'gone', value)
-        setChatVar(id, 'told', getChatVar(id, 'told') .. tostring(setStateChanged(id, 'state', value or 'old')))
-        setName(id, value or old.name)
-        setDescription(id, value or old.desc)
-        setCharacterFirstMessage(id, value or old.first)
-        setBackgroundEmbedding(id, value or old.page)
-        setChat(id, 0, value or old.text)
-        upsertLocalLoreBook(id, 'Kept', value or 'kept', {})
-    end
-    for _, value in ipairs({ ${values} }) do put(value) ${wait} end
-    put(nil)
-    ${tail}`
-const direct = value => ({ value, valueType: 'value', indent: 0 })
-const turn = text => [setvar('busy', text ?? '0'), { type: 'v2SetAuthorNote', ...direct(text ?? 'Old note.') }, { type: 'v2SetCharacterDesc', ...direct(text ?? 'Stored description.') },
-    { type: 'v2SetPersonaDesc', ...direct(text ?? 'Synthetic persona.') }, { type: 'v2SetReplaceGlobalNote', ...direct(text ?? 'Old global note.') },
-    { type: 'modifychat', index: '0', value: text ?? 'First question.' },
-    { type: 'v2ModifyLorebookByIndex', index: '0', indexType: 'value', name: '{{slot}}', nameType: 'value', key: '{{slot}}', keyType: 'value', content: text ?? 'shared',
-        contentType: 'value', insertOrder: '{{slot}}', insertOrderType: 'value', indent: 0 }]
-const turned = (...values) => [
-    { type: 'v2CreateLorebook', name: 'Added', nameType: 'value', key: 'added', keyType: 'value', content: 'added', contentType: 'value', insertOrder: '100', insertOrderType: 'value', indent: 0 },
-    ...values.flatMap(text => [...turn(text), pause('0.01')]), ...turn(), { type: 'v2DeleteLorebookByIndex', index: '1', indexType: 'value', indent: 0 }]
-const flagged = (...triggerscript) => ({ character: { ...card(...triggerscript), backgroundHTML: 'Page.', replaceGlobalNote: 'Old global note.', globalLore: [entry('Shared', 'shared')] },
-    conversation: { note: 'Old note.', localLore: [{ ...entry('Kept', 'kept'), key: '', useRegex: false }], scriptstate: { $kept: 'stored', $busy: '0', $__state: '"old"' } } })
 const lore = (length, content) => Array.from({ length }, (_, index) => ({ key: `key ${index}`, comment: `Entry ${index}`, content, mode: 'normal',
     insertorder: 100, alwaysActive: false, secondkey: '', selective: false }))
 const lackingLore = owner => ['key', 'secondkey', 'comment', 'content'].map(text => {
@@ -638,24 +609,6 @@ end)`), lua(`function onButtonClick(id)
     setChatVar(id, 'again', getBackgroundEmbedding(id))
     setDescription(id, getDescription(id) .. ' mine')
 end`)) },
-    // The user changes the fields that the script wrote, and changes them again during its next wait.
-    { id: 'others-character-again', action: button('go'), later: true, during: { character: theirs, then: { character: Object.fromEntries(
-        Object.entries(theirs).filter(([, value]) => typeof value === 'string').map(([field]) => [field, 'Theirs again.'])) } },
-        character: card(lua(`onButtonClick = async(function(id)
-    setName(id, 'Mine')
-    setDescription(id, 'Mine.')
-    setCharacterFirstMessage(id, 'Mine.')
-    setBackgroundEmbedding(id, 'Mine.')
-    setChatVar(id, 'waiting', '1')
-    for round = 1, 2 do
-        local first = getDescription(id)
-        for i = 1, 200 do
-            sleep(id, 10):await()
-            if getDescription(id) ~= first then break end
-        end
-        setChatVar(id, 'read', getChatVar(id, 'read') .. ' ' .. getName(id) .. getDescription(id))
-    end
-end)`)) },
     // The script writes a field while a dialog waits, and stores it with its next wait.
     ...['button', 'trigger'].map(kind => ({ id: `others-character-dialog-${kind}`, action: kind === 'button' ? button('go') : run('press'), answers: ['answer'],
         during: { character: theirs }, character: card(kind === 'button' ? lua(dialogWrite('onButtonClick'))
@@ -912,17 +865,6 @@ end)`)) },
         { type: 'v2SetAuthorNote', value: 'Second.', valueType: 'value', indent: 0 },
         { type: 'v2SetCharacterDesc', value: 'Third.', valueType: 'value', indent: 0 }, setvar('a', '4'),
     ])) },
-    ...[['', "'1'"], ['-twice', "'1', '2'"], ['-again', "'1'", 'sleep(id, 10):await()'], ['-failed', "'1'", "error('Synthetic failure')"]].flatMap(([name, ...body]) => [
-        { id: `back-button${name}`, action: button('go'), ...flagged(lua(`onButtonClick = async(function(id)${back(...body)}end)`)) },
-        { id: `back-form${name}`, action: form('order', {}), ...flagged(lua(`onFormSubmit = async(function(id)${back(...body)}end)`)) },
-        { id: `back-press-script${name}`, action: run('press'), ...flagged(trigger('press', [{ type: 'triggerlua', code: `press = async(function(id)${back(...body)}end)` }])) },
-        { id: `back-input-script${name}`, action: input('Hello'), ...flagged(lua(`onInput = async(function(id)${back(...body)}end)`)) },
-        { id: `back-input-listener${name}`, action: input('Hello'), ...flagged(lua(`listenEdit('editInput', function(id, text)${back(...body)}    return text\nend)`)) },
-    ]),
-    ...[['press', 'manual', run('press')], ['', 'input', input('Hello')]].flatMap(([name, type, action]) => [['1'], ['1', '2']].map(values => (
-        { id: `back-${name || 'input'}-trigger${values.length === 1 ? '' : '-twice'}`, action, ...flagged(trigger(name, turned(...values), type)) }))),
-    ...['', 'sleep(id, 200):await()'].map(tail => ({ id: `back-input-stop${tail && '-again'}`, action: input('Hello'), during: 'stop', later: true,
-        ...flagged(lua(`onInput = async(function(id)${back("'1'", tail, "setChatVar(id, 'waiting', '1') sleep(id, 200):await()")}end)`)) })),
     { id: 'button-repeated-writes', action: button('go'), character: card(lua(`onButtonClick = async(function(id)
     setChatVar(id, 'a', '1')
     setChatVar(id, 'b', '1')

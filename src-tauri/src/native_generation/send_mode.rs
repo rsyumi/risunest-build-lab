@@ -82,13 +82,13 @@ pub(crate) fn awaits_first_reroll_output(recovery: &Value) -> bool {
 /// The store supplies the exact final row and the stored row that it replaces, and takes both mutations under its output receipt.
 pub(crate) fn track_reroll(recovery: &mut Value, written: Option<&Value>, row: &Value, index: usize) -> Option<()> {
     let id = row["chatId"].as_str()?;
-    let mut output = None;
+    let mut output = Some(row.clone());
     if let Some(predecessor) = written.and_then(|written| written["chatId"].as_str()) {
         let outputs = recovery["outputs"].as_object_mut()?;
         let recorded = if predecessor == id { outputs.get(id).cloned() } else { outputs.shift_remove(predecessor) };
         // A row that goes on from an edited one holds that edit. The record keeps the row from before the edit, so a
-        // recovery does not take the new row for its own.
-        output = recorded.filter(|recorded| Some(recorded) != written);
+        // recovery does not take the new row for its own. A row that the attempt did not store has no record either.
+        if recorded.as_ref() != written { output = recorded; }
         if recovery["firstOutput"]["id"].as_str() == Some(predecessor) { recovery["firstOutput"]["id"] = id.into(); }
     }
     let start = recovery["startIndex"].as_f64()?;
@@ -102,6 +102,7 @@ pub(crate) fn track_reroll(recovery: &mut Value, written: Option<&Value>, row: &
         }
         recovery["startIndex"] = number(placement.start_index);
     }
-    recovery["outputs"].as_object_mut()?.insert(id.to_owned(), output.unwrap_or_else(|| row.clone()));
+    let outputs = recovery["outputs"].as_object_mut()?;
+    if let Some(output) = output { outputs.insert(id.to_owned(), output); }
     Some(())
 }

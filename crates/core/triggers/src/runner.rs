@@ -447,7 +447,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 if self.buffered_output && self.lua && self.records {
                     // Draining must be infallible, even after cancellation. Only take_effects confirms delivery.
                     stored.publishing.clear();
-                    for effect in self.effects.writes.iter().filter(|effect| output_record(effect)) {
+                    for effect in self.effects.writes.iter().filter(|effect| output_record(effect, self.keep_failed_variables)) {
                         stored.publishing.push(effect.copy(budget)?);
                     }
                 }
@@ -877,7 +877,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     fn held(&self) -> Vec<&Effect> { self.effects.writes.iter().collect() }
 
     /// Release record writes before the host can interrupt the trigger. Chat variables wait for a dialog,
-    /// image or timer, while the local lorebook stays in the chat draft until the trigger ends.
+    /// image or timer, while a windowed local lorebook stays in the chat draft until success.
     fn take_effects(&mut self) -> Vec<Effect> {
         match self.phase {
             Phase::Host { .. } if !self.buffered_output => self.effects.writes.take_if(|effect| !matches!(effect, Effect::Message(_))),
@@ -885,12 +885,13 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 if let Some(run) = &mut self.running {
                     run.stored.published.extend(run.stored.publishing.drain(..));
                 }
-                self.effects.writes.take_if(|effect| output_record(effect)
+                let whole = self.keep_failed_variables;
+                self.effects.writes.take_if(|effect| output_record(effect, whole)
                     || flush_variables && matches!(effect, Effect::ChatVariable { .. }))
             }
             Phase::Failed => {
                 let mut effects = self.effects.writes.take();
-                effects.retain(|effect| output_record(effect)
+                effects.retain(|effect| output_record(effect, self.keep_failed_variables)
                     || self.keep_failed_variables && !matches!(effect, Effect::Message(_)));
                 effects
             }
@@ -899,8 +900,9 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     }
 }
 
-fn output_record(effect: &Effect) -> bool {
+fn output_record(effect: &Effect, whole: bool) -> bool {
     matches!(effect, Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. })
+        || whole && matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"localLore"))
 }
 
 fn copy_text(text: Option<&Text>, budget: &Budget) -> Result<Option<Text>, StageError> {
