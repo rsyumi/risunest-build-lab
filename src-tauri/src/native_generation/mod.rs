@@ -1,5 +1,6 @@
 pub(crate) mod operation;
 pub(crate) mod inputs;
+pub(crate) mod root_defaults;
 pub(crate) mod host_port;
 mod inlay_read;
 pub(crate) mod send_mode;
@@ -23,6 +24,9 @@ mod memory;
 pub(crate) mod paid_memory;
 mod triggers;
 pub(crate) use lore::KeyPatterns;
+/// A pattern whose search keeps ways back for 2,000 groups at every `a`, more than a search may hold for 3,000 of them.
+#[cfg(test)]
+pub(crate) fn stuck_pattern() -> String { format!("(?:{}a)*[b-z]", "()".repeat(2000)) }
 pub(crate) use triggers::Patterns;
 pub(crate) mod request_triggers;
 pub(crate) mod interaction;

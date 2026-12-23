@@ -2,6 +2,8 @@ import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusa
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { openGenerationRequestPhase } from './generationRequestPhase'
+import { activeRerollConversations, openRerollTail, recoverInterruptedReroll } from '../durableReroll'
+import { rerollRows, withOwnRerollWrites } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
@@ -114,7 +116,7 @@ import { notifyIOSGenerationComplete } from "../iosNative";
 import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform";
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
-import { getDeviceSettings } from '../storage/deviceSettings'
+import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
 import type { NativeRerollAttempt } from '../durableReroll'
 import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
 import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
@@ -394,6 +396,9 @@ function sameConversationTarget(
         && left.navigationGeneration === right.navigationGeneration
 }
 
+/** Sends whose answer is not in the chat yet. It joins the chat as it is then, or reports itself that it has no place. */
+const waitingAnswers = new WeakSet<AbortSignal>()
+
 /**
  * Loads the newest part of the selected conversation for one generation and
  * returns a controller that writes it back by absolute position, whether the
@@ -416,6 +421,12 @@ function createGenerationHistoryController(
             ? { owner: currentOwner, conversation: current }
             : null
     }
+    const loadedConversation = () => {
+        const current = isTargetCurrent() ? currentConversation() : null
+        return current && getActiveConversationSession()?.matchesConversation(current.owner.chaId, current.conversation)
+            ? current.conversation
+            : null
+    }
     const environment: HistoryWindowControllerEnvironment = {
         captureWindowed: (windowChat, absoluteStartIndex) => {
             const current = captureSelectedConversationTarget()
@@ -423,18 +434,17 @@ function createGenerationHistoryController(
             return captureWindowedConversationMutationController(current, windowChat, absoluteStartIndex)
         },
         captureSession: () => {
-            const current = isTargetCurrent() ? currentConversation() : null
-            const session = getActiveConversationSession()
-            if (requireUnchangedContent && current && session?.matchesConversation(current.owner.chaId, current.conversation)) {
+            const conversation = loadedConversation()
+            if (!conversation) return null
+            if (requireUnchangedContent) {
                 const fields = ['role', 'data', 'saying', 'chatId', 'name', 'disabled', 'isComment'] as const
-                if (current.conversation.message.length !== start + chat.message.length
+                if (conversation.message.length !== start + chat.message.length
                     || chat.message.some((message, index) => fields.some((field) =>
-                        !Object.is(message[field], current.conversation.message[start + index]?.[field])))) return null
+                        !Object.is(message[field], conversation.message[start + index]?.[field])))) return null
             }
-            return current && session?.matchesConversation(current.owner.chaId, current.conversation)
-                ? { session, conversation: current.conversation }
-                : null
+            return { session: getActiveConversationSession()!, conversation }
         },
+        loadedConversation,
         getCurrentSession: getActiveConversationSession,
         readLiveMetadata: () => {
             const current = currentConversation()
@@ -444,7 +454,7 @@ function createGenerationHistoryController(
             if (!isTargetCurrent() || signal.aborted) return
             const output = getGenerationOutputPhase(target)
             if (output) output.loseOutput()
-            else alertError(language.generationConversationChanged)
+            else if (!waitingAnswers.has(signal)) alertError(language.generationConversationChanged)
         },
     }
     return createHistoryWindowController(environment, chat, start, initial)
@@ -683,6 +693,7 @@ export async function openSelectedHistoryWindow(options: {
         const lease = await acquireCompleteConversation('history-window-command', captureSelectedConversationTarget())
             .catch((error) => { throw failure(error) })
         try {
+            if (!isTargetCurrent()) throw failure()
             const result = await step()
             const current = isTargetCurrent() ? captureSelectedConversationTarget() : null
             // Stop ends the step, but it must not turn the reload into an error.
@@ -707,6 +718,43 @@ export async function openSelectedHistoryWindow(options: {
             controller.release()
         },
     }
+}
+
+/**
+ * A reroll that no longer runs ends before a send as it does when its chat opens.
+ * Returns false when the conversation could not be written.
+ */
+async function settleInterruptedReroll(
+    signal: AbortSignal | undefined, onCommitted: ConversationCommitObserver | undefined,
+): Promise<boolean> {
+    const selected = () => {
+        const character = DBState.db.characters[get(selectedCharID)]
+        return character?.chats[character.chatPage]
+    }
+    const recovery = selected()?.rerollRecovery
+    if (!recovery) return true
+    const target = captureSelectedConversationTarget()
+    if (target && getHistoryWindowMemoryMode(true) !== null) {
+        const window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart, signal }), recovery)
+        if (!window) return false
+        try {
+            if (window.chat.id !== target.conversationId) return false
+            recoverInterruptedReroll(window.chat, window.controller)
+        } finally {
+            window.release()
+        }
+    } else {
+        const lease = target && await acquireCompleteConversation('recover-reroll', target)
+        try {
+            const chat = selected()
+            const session = lease?.session ?? null
+            if (chat) reportConversationWrite(session, onCommitted, () => recoverInterruptedReroll(chat, session))
+        } finally {
+            lease?.release()
+        }
+    }
+    await flushPendingData('recover-reroll')
+    return true
 }
 
 function hasObservableHistoryTokenizer(): boolean {
@@ -923,7 +971,7 @@ function checkPluginModel(db: Database, blockPlugins: boolean) {
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
-    if (!isTauri) return 'unavailable'
+    if (!isTauri || !getNativeOllamaGeneration()) return 'unavailable'
     if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
     return 'native'
 }
@@ -1067,7 +1115,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
         const current = () => {
-            if (!documentCurrent || !canFollowUp()) return false
+            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
             const db = DBState.db
             const character = db.characters[get(selectedCharID)]
             const chat = character?.chats[character.chatPage]
@@ -1447,6 +1495,13 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         if (nativeReroll?.page?.departure.aborted || (reservation.origin === 'plugin-v3' && !isTargetCurrent())) return false
         lifecycle.enterDiagnosticPhase('history-materialization')
+        if (lifecycle.reroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
+            if (!await settleInterruptedReroll(arg.signal, arg.onConversationCommit)) {
+                if (lifecycle.isTargetCurrent() && !arg.signal?.aborted) alertError(language.chatConversationActionFailed)
+                return false
+            }
+            lifecycle.reroll = false
+        }
         const initialTarget = captureSelectedConversationTarget()
         const mayUseBoundedHistory = (DBState.db.hypaV3 || getHistoryWindowMemoryMode(arg.historyLimit) !== null)
             && initialTarget !== null
@@ -1631,6 +1686,8 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         if (start === -1) return chat
         let end = parsed.length
         while (parsed[end - 1] === messages[end - 1]) end--
+        const { rerollRecovery } = chat
+        if (rerollRecovery) Object.assign(chat, withOwnRerollWrites({ rerollRecovery }, messages, parsed))
         if (!controller.applyRange(start, end - start, parsed.slice(start, end), end - start === 1 ? 'edit' : 'replace-range')) {
             throw new PersistentMutationFencedError()
         }
@@ -3357,6 +3414,11 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         noteGenerationMessage(lifecycle.generationTarget, generationId)
         if (arg.continue) noteGenerationMessage(lifecycle.generationTarget, requestSourceMessages.at(-1)?.chatId)
     }
+    const continuedMessageId = arg.continue ? requestSourceMessages.at(-1)?.chatId : undefined
+    const holdsContinuedMessage = (chat: Chat) => continuedMessageId !== undefined
+        && chat.message.filter(message => message.chatId === continuedMessageId).length === 1
+    const requestWindowIds = new Set(boundedChat?.message.map(message => message.chatId))
+    const requestRerollRows = JSON.stringify(rerollRows(requestSourceConversation))
     let requestSourceSession = getActiveConversationSession()
     let requestSourceSessionVersion = requestSourceSession?.version
     let requestSourceLost = false
@@ -3379,6 +3441,77 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                   requestSourceSession.canContinueGenerationFrom(requestSourceSessionVersion!) &&
                   requestSourceSession.materializeCompatibilityArray() ===
                       requestSourceConversation.message))
+    const bindRequestSource = (lease: CompleteConversationLease, target: NonNullable<ReturnType<typeof captureSelectedConversationTarget>>) => {
+        conversationResources.unbindWindowedController?.()
+        conversationResources.unbindWindowedController = null
+        conversationResources.windowedController?.release()
+        conversationResources.windowedController = null
+        conversationResources.completeLease?.release()
+        conversationResources.completeLease = lease
+        nowChatroom = DBState.db.characters[selectedChar]
+        currentChar = nowChatroom
+        currentChat = nowChatroom.chats[selectedChat]
+        if (historyWindow) {
+            // Another writer promotes storage, but output scripts keep the admitted window, also when rows before it came or went.
+            const first = currentChat.message.findIndex(message => message.chatId && requestWindowIds.has(message.chatId))
+            const start = first >= 0 ? first : Math.min(historyWindow.start, currentChat.message.length)
+            const chat = { ...cloneConversationMetadata(currentChat), message: safeStructuredClone(currentChat.message.slice(start)) } as Chat
+            attachHistoryWindow(chat, start)
+            const initial = captureSessionHistoryWindowController(
+                { session: lease.session, conversation: currentChat }, getActiveConversationSession, chat, start,
+            )
+            if (!initial) return
+            const controller = createGenerationHistoryController(target, chat, start, initial, lifecycle.isTargetCurrent, abortSignal)
+            historyWindow = { ...historyWindow, start, chat, controller, shell: null }
+            boundedChat = chat
+            conversationResources.windowedController = controller
+            const unbind = bindWindowedGenerationController(chat, controller)
+            const unregister = registerActiveHistoryWindow({
+                characterId: target.characterId, conversationId: target.conversationId, shell: null, controller,
+            })
+            conversationResources.unbindWindowedController = () => { unregister(); unbind() }
+        } else {
+            boundedChat = null
+        }
+        requestSourceConversation = boundedChat ?? currentChat
+        requestSourceShell = currentChat
+        requestSourceMessages = currentChat.message
+        requestSourceSession = lease.session
+        requestSourceSessionVersion = lease.session.version
+    }
+    const isRequestSourceReady = () => getActiveConversationSession() === requestSourceSession && isRequestSourceCurrent()
+    /** Takes the conversation as another writer left it, so that a waiting answer joins it. */
+    const followRequestSource = async (): Promise<boolean> => {
+        const target = captureSelectedConversationTarget()
+        const isTargetCurrent = () => !abortSignal.aborted && lifecycle.isTargetCurrent()
+        if (!isTargetCurrent() || target?.characterId !== requestSourceCharacterId
+            || target.conversationId !== requestSourceConversation.id) return false
+        requestSourceLost = false
+        const controller = conversationResources.windowedController
+        if (getActiveConversationSession() || !controller?.isOwnerCurrent?.() || !await controller.refreshWindow?.() || !hasAnswerPlace()) {
+            let lease: CompleteConversationLease
+            try {
+                lease = await acquireCompleteConversation('generation-answer', target)
+            } catch (error) {
+                if (error instanceof SelectedConversationPromotionStaleError) return false
+                throw error
+            }
+            if (!isTargetCurrent()) {
+                lease.release()
+                return false
+            }
+            bindRequestSource(lease, target)
+        }
+        return isRequestSourceCurrent()
+    }
+    const hasAnswerPlace = () => {
+        const chat = boundedChat ?? currentChat
+        // A reroll replaces everything after its anchor, so a message added there must not join the candidate.
+        // Without one row that marks its start, nothing tells which messages belong to it.
+        const rows = rerollRows(chat)
+        if (rows === null || JSON.stringify(rows) !== requestRerollRows) return false
+        return !arg.continue || holdsContinuedMessage(chat)
+    }
     const closeRequestPhase = openGenerationRequestPhase({
         characterId: requestSourceCharacterId,
         conversationId: requestSourceConversation.id ?? '',
@@ -3440,45 +3573,12 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                 lease.release()
                 return
             }
-            conversationResources.unbindWindowedController?.()
-            conversationResources.unbindWindowedController = null
-            conversationResources.windowedController?.release()
-            conversationResources.windowedController = null
-            conversationResources.completeLease?.release()
-            conversationResources.completeLease = lease
-            nowChatroom = DBState.db.characters[selectedChar]
-            currentChar = nowChatroom
-            currentChat = nowChatroom.chats[selectedChat]
-            if (historyWindow) {
-                // The public write promotes storage, but output scripts keep the admitted absolute window.
-                const start = Math.min(historyWindow.start, currentChat.message.length)
-                const chat = { ...cloneConversationMetadata(currentChat), message: safeStructuredClone(currentChat.message.slice(start)) } as Chat
-                attachHistoryWindow(chat, start)
-                const initial = captureSessionHistoryWindowController(
-                    { session: lease.session, conversation: currentChat }, getActiveConversationSession, chat, start,
-                )
-                if (!initial) return
-                const controller = createGenerationHistoryController(target, chat, start, initial, lifecycle.isTargetCurrent, abortSignal)
-                historyWindow = { ...historyWindow, start, chat, controller, shell: null }
-                boundedChat = chat
-                conversationResources.windowedController = controller
-                const unbind = bindWindowedGenerationController(chat, controller)
-                const unregister = registerActiveHistoryWindow({
-                    characterId: target.characterId, conversationId: target.conversationId, shell: null, controller,
-                })
-                conversationResources.unbindWindowedController = () => { unregister(); unbind() }
-            } else {
-                boundedChat = null
-            }
-            requestSourceConversation = boundedChat ?? currentChat
-            requestSourceShell = currentChat
-            requestSourceMessages = currentChat.message
-            requestSourceSession = lease.session
-            requestSourceSessionVersion = lease.session.version
+            bindRequestSource(lease, target)
         },
     })
     let req: Awaited<ReturnType<typeof requestChatData>>
     lifecycle.enterDiagnosticPhase('awaiting-provider')
+    waitingAnswers.add(abortSignal)
     try {
         req = await requestChatData({
             blockPlugins,
@@ -3506,11 +3606,16 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
     } finally {
         await closeRequestPhase()
     }
-    const requestSourceCurrent = isRequestSourceCurrent()
+    const requestSourceCurrent = isRequestSourceReady()
+        || !arg.previewPrompt && await followRequestSource() && hasAnswerPlace()
     lifecycle.finishDiagnosticPhase(abortSignal.aborted ? 'aborted'
         : !requestSourceCurrent ? 'stale' : req.type === 'fail' ? 'failed' : 'ok')
     if(!requestSourceCurrent){
         lifecycle.diagnosticOutcome = 'stale'
+        if (!abortSignal.aborted && !arg.previewPrompt) {
+            if (req.type === 'fail') throwError(req.result)
+            else alertError(language.generationConversationChanged)
+        }
         return false
     }
 
@@ -3546,11 +3651,19 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         lifecycle.onProgress?.(3)
     }
     
+    // The next send opens its own window. A change of the chat during that send is no loss of this answer.
+    const releaseHistoryWindow = () => {
+        conversationResources.unbindWindowedController?.()
+        conversationResources.windowedController?.release()
+    }
+
     const responseApplication = await applyGenerationResponse({
         diagnostics: lifecycle.diagnostics,
         response: req,
         abortSignal,
         continueGeneration: arg.continue === true,
+        continueMessageId: continuedMessageId !== (boundedChat ?? currentChat).message.at(-1)?.chatId
+            && holdsContinuedMessage(boundedChat ?? currentChat) ? continuedMessageId : undefined,
         sayingCharacterId: currentChar.chaId,
         ownerCharacterId: requestSourceCharacterId,
         generationId,
@@ -3562,9 +3675,18 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         ttsAutoSpeech: () => DBState.db.ttsAutoSpeech,
         operation: {
             getCurrentSession: getActiveConversationSession,
-            prepareOutputPosition: historyWindow?.controller.refreshWindow,
+            // The window can be another one after prepareAppend.
+            prepareOutputPosition: historyWindow?.controller.refreshWindow
+                && ((absoluteIndex) => historyWindow!.controller.refreshWindow!(absoluteIndex)),
             onLostOutput: () => alertError(language.generationConversationChanged),
-            onConversationCommit: arg.onConversationCommit,
+            prepareAppend: async () => isRequestSourceReady() || await followRequestSource() && hasAnswerPlace(),
+            onConversationCommit: (commit) => {
+                // What the response's own scripts write is no change of another writer.
+                if (requestSourceSession && commit.follows(requestSourceSession, requestSourceSessionVersion!, requestSourceConversation)) {
+                    requestSourceSessionVersion = requestSourceSession.version
+                }
+                arg.onConversationCommit?.(commit)
+            },
             getTargetChat: () => boundedChat
                 ?? DBState.db.characters[selectedChar]?.chats[selectedChat],
             isOwnerCurrent: () =>
@@ -3644,9 +3766,10 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         checkpoint: {
             savePath: () => lifecycle.savePath(),
             capturesImmutableCharacters,
-            flush: () => flushPendingDataLocallyForCheckpoint('generation-checkpoint'),
+            flush: (untilSettled) => flushPendingDataLocallyForCheckpoint('generation-checkpoint', untilSettled),
         },
     })
+    waitingAnswers.delete(abortSignal)
     if (!responseApplication) {
         lifecycle.diagnosticOutcome = abortSignal.aborted ? 'aborted' : req.type === 'fail' ? 'failed' : 'stale'
         return false
@@ -3688,6 +3811,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         lifecycle.responseCompleted = false
         if (abortSignal.aborted || !lifecycle.isTargetCurrent() || !reservation.isCurrent()
             || (arg.autoContinueTarget && !nextTarget)) return false
+        releaseHistoryWindow()
         lifecycle.responseCompleted = await sendChat({
             chatAdditonalTokens: arg.chatAdditonalTokens,
             continue: true,
@@ -3757,6 +3881,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
 
         await acknowledgeCompletedGeneration()
         await responseApplication.release()
+        releaseHistoryWindow()
         return await sendChat({
             signal: abortSignal,
             followUpIsCurrent: arg.followUpIsCurrent,

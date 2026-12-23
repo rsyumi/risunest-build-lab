@@ -84,6 +84,9 @@ pub enum Effect {
     /// `v2SetPersonaDesc`: the prompt TS stores in the selected persona and in the root `personaPrompt`. A producer emits
     /// it only when the selected persona exists.
     PersonaPrompt { value: Value },
+    /// The library's `globalChatVariables` and the chat's own `GLGlobalVariables`, which others stored while a run waited.
+    /// No stage returns it: the owner gives it to the run, which reads both from then on.
+    GlobalVariables { shared: Value, own: Value },
 }
 
 /// One edit of the selected chat's `message` array. Indices count over the whole conversation, loaded or not, as the
@@ -138,6 +141,7 @@ impl Effect {
             Self::CharacterField { field, value } => Self::CharacterField { field: field.copy(budget)?, value: value.copy(budget)? },
             Self::CharacterValue { field, value } => Self::CharacterValue { field: field.copy(budget)?, value: copy_value(value, 0, budget)? },
             Self::PersonaPrompt { value } => Self::PersonaPrompt { value: copy_value(value, 0, budget)? },
+            Self::GlobalVariables { shared, own } => Self::GlobalVariables { shared: copy_value(shared, 0, budget)?, own: copy_value(own, 0, budget)? },
         })
     }
 }
@@ -277,6 +281,10 @@ pub enum HostRequest {
     /// The plugin provider's `tokenizerFunc`.
     PluginTokenizer { text: Text },
     Llm(SubRequest),
+    /// Requests the host may run at the same time, started in this order within the limits of their setting. The reply is
+    /// the one to the first request, and [`Self::LlmNext`] asks for the reply to each following one.
+    LlmBatch(Vec<SubRequest>),
+    LlmNext,
     /// DistilBART's `runSummarizer(text)`. The host returns the unmodified summary as `HostReply::Value(Value::Text(_))`
     /// or the stringified inference error as `HostReply::Failed`.
     LocalSummary { text: Text },
@@ -357,7 +365,7 @@ impl HostRequest {
             Self::Lua { .. } => HostKind::Lua,
             Self::PluginHook { .. } => HostKind::PluginHook,
             Self::PluginTokenizer { .. } => HostKind::PluginTokenizer,
-            Self::Llm(_) => HostKind::Llm,
+            Self::Llm(_) | Self::LlmBatch(_) | Self::LlmNext => HostKind::Llm,
             Self::LocalSummary { .. } | Self::LocalChat { .. } => HostKind::LocalSummary,
             Self::Embed(_) => HostKind::Embed,
             Self::Conversation(_) => HostKind::Conversation,
@@ -514,7 +522,14 @@ pub struct PatternMatch {
 pub trait Pattern {
     /// `RegExp.prototype.exec` with `lastIndex` set to `last_index`, which the caller keeps. Only a global or sticky
     /// pattern takes one other than 0.
-    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError>;
+    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
+        budget.work(input.len_units())?;
+        let _charge = budget.reserve_owned(input.len_units().saturating_mul(2))?;
+        self.exec_units(&input.units().collect::<Vec<_>>(), last_index, budget)
+    }
+    /// [`Self::exec`] over the UTF-16 units of the text, for a caller that steps through one text. The searches from
+    /// index 0 on count as one operation.
+    fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError>;
     /// Named groups as `(name, group index)` in pattern order.
     fn group_names(&self) -> &[(Text, usize)];
 }
@@ -787,6 +802,7 @@ mod tests {
             Effect::Message(MessageEdit::Replace { messages }) => format!("replace {}", value(messages)),
             Effect::CharacterValue { field, value: item } => format!("character-value {} {}", units(field), value(item)),
             Effect::PersonaPrompt { value: item } => format!("persona-prompt {}", value(item)),
+            Effect::GlobalVariables { shared, own } => format!("globals {} {}", value(shared), value(own)),
         }
     }
 
@@ -811,6 +827,7 @@ mod tests {
             Effect::Message(MessageEdit::Replace { messages: json(r#"[{"role":"user","data":"y","chatId":"id-3"}]"#) }),
             Effect::CharacterValue { field: text("globalLore"), value: json(r#"[["k","v",true],{"0":"o","comment":"c"}]"#) },
             Effect::PersonaPrompt { value: Value::Number(5.0) },
+            Effect::GlobalVariables { shared: json(r#"{"toggle_a":"1"}"#), own: json(r#"{"toggle_a":"0"}"#) },
         ];
         for original in &effects { assert_eq!(effect(&original.copy(&budget).unwrap()), effect(original)); }
     }

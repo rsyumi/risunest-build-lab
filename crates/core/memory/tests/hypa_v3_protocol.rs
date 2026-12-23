@@ -82,6 +82,29 @@ fn window_plan_falls_back_to_the_marker_for_empty_or_malformed_summaries() {
 }
 
 #[test]
+fn window_plan_goes_on_after_a_summary_of_the_greeting() {
+    use risunest_memory::hypa_v3::HistoryWindowMemos;
+    let b = budget();
+    let id = |name: &str| Value::Text(text(name, &b));
+    let plan = |marker: Option<usize>, summaries: Vec<Value>, preserve| {
+        let mut metadata = HistoryWindowMemos::default();
+        if let Some(index) = marker { metadata.reset(index); }
+        for (index, id) in ["first", "second", "third"].into_iter().enumerate() { metadata.push(index + 4, id.into()); }
+        let plan = metadata.plan(Some(&stored(summaries, &b)), preserve, &b).unwrap();
+        (plan.extend_to, plan.greeting)
+    };
+    let greeting = || summary(vec![Value::Null, id("first")], &b);
+    let second = || summary(vec![id("second")], &b);
+    assert_eq!(plan(None, vec![greeting()], false), (Some(4), true));
+    assert_eq!(plan(None, vec![greeting(), second()], false), (Some(5), true));
+    assert_eq!(plan(None, vec![summary(vec![Value::Null], &b)], false), (Some(0), true));
+    // After a marker the prompt has no greeting, so cleanup removes that summary and keeps the next.
+    assert_eq!(plan(Some(3), vec![greeting()], false), (Some(3), false));
+    assert_eq!(plan(Some(3), vec![greeting(), second()], false), (Some(5), false));
+    assert_eq!(plan(Some(3), vec![greeting()], true), (Some(4), false));
+}
+
+#[test]
 fn summary_boundary_rejects_ambiguous_prelude_memos_even_before_a_valid_summary() {
     use risunest_memory::hypa_v3::HistoryWindowMemos;
     let b = budget();
@@ -536,12 +559,15 @@ const REGEX_SEPARATORS: [(&str, &str); 8] = [
 
 #[test]
 fn summary_separator_patterns_prepare_the_expected_chunks() {
-    let extra = [
-        (r"\n+", " Dawn \n Noon\n\n\nDusk ", ["Dawn", "Noon", "Dusk"]),
-        (r"(?=Scene)", "Scene 1Scene 2Scene 3", ["Scene 1", "Scene 2", "Scene 3"]),
-        ("[", "Dawn\nMist\n\nNoon\n\nDusk", ["Dawn\nMist", "Noon", "Dusk"]),
+    // A search of the last one passes a limit.
+    let (stuck, long) = (format!("(?:{}a)*[b-z]", "()".repeat(2000)), "a".repeat(3000));
+    let extra: [(&str, &str, &[&str]); 4] = [
+        (r"\n+", " Dawn \n Noon\n\n\nDusk ", &["Dawn", "Noon", "Dusk"]),
+        (r"(?=Scene)", "Scene 1Scene 2Scene 3", &["Scene 1", "Scene 2", "Scene 3"]),
+        ("[", "Dawn\nMist\n\nNoon\n\nDusk", &["Dawn\nMist", "Noon", "Dusk"]),
+        (stuck.as_str(), long.as_str(), &[long.as_str()]),
     ];
-    for (separator, source, expected) in extra.into_iter().chain(REGEX_SEPARATORS.map(|(pattern, s)| (pattern, s, ["I", "II", "III"]))) {
+    for (separator, source, expected) in extra.into_iter().chain(REGEX_SEPARATORS.map(|(pattern, s)| (pattern, s, &["I", "II", "III"] as &[&str]))) {
         let b = budget();
         let mut settings = config(&b);
         settings.summary_chunk_separator = text(separator, &b);
@@ -694,6 +720,7 @@ fn experimental_window_keeps_offscreen_memos_and_resumes_after_the_last_survivin
     settings.similar_memory_ratio = 0.0;
     settings.prepared = Some(HypaV3PreparedHistory::Window {
         effective_memos: ["earlier", "a", "b", "c", "d", "e", "f"].iter().map(|id| text(id, &b)).collect(),
+        greeting: false,
     });
     let mut stage = build(settings, Some(saved), false, &Log::default());
     let mut input = history(&b);

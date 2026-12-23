@@ -411,7 +411,7 @@ pub(crate) fn hypa_v3_boundary_sources(snapshot: &PreparationSnapshot) -> Result
         .map(|name| &db[name]);
     let character = ["systemPrompt", "desc", "personality", "scenario", "replaceGlobalNote", "exampleMessage",
         "postHistoryInstructions", "firstMessage", "alternateGreetings", "depth_prompt", "bias"].map(|name| &snapshot.history.character[name]);
-    let provider = super::cbs::PluginProvider::current_name(&snapshot.preset, &snapshot.root);
+    let provider = super::cbs::PluginProvider::current_name(&snapshot.preset);
     let sources = (settings, provider, character, chat, bound.map(|persona| &persona["personaPrompt"]));
     let bytes = serde_json::to_vec(&sources).map_err(|_| PreparationError::Invalid("history-window-hypa".into()))?;
     Ok(risunest_sync_wire::hash(&bytes))
@@ -426,7 +426,7 @@ pub(crate) fn plan_hypa_v3_boundary(
     let Ok(Some((start, memo))) = memos.summary_boundary(&data, settings.preserve_orphaned_memory, settings.query_chat_count, &budget)
         else { return Ok(None) };
     let boundary_memo = Some(memo.to_owned());
-    Ok(Some((start, PreparedHypaV3Window { boundary_memo, effective_memos: memos.into_effective_memos() })))
+    Ok(Some((start, PreparedHypaV3Window { boundary_memo, greeting: true, effective_memos: memos.into_effective_memos() })))
 }
 
 pub(crate) fn history_window_selector(
@@ -526,12 +526,6 @@ pub(super) fn cancel_before_reply(store: &mut PersistentStore, ticket: &Ticket) 
     let scope = owner::scope(store)?;
     let Some((presence, closing)) = owner::signal_before_reply(&scope, ticket) else { return Ok(None) };
     finish_cancel(store, &scope, ticket, CancelReason::User, presence, closing).map(Some)
-}
-
-/// Cancels a send whose request has not left. The decision comes first, because the signal would stop a request that has.
-pub(super) fn cancel_before_dispatch(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Option<Status>> {
-    if !store.generation_cancel_unsent(ticket, reason)? { return Ok(None); }
-    cancel_generation_for(store, ticket, reason).map(Some)
 }
 
 fn finish_cancel(store: &mut PersistentStore, scope: &str, ticket: &Ticket, reason: CancelReason,

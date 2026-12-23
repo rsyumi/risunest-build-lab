@@ -26,6 +26,8 @@ async fn open(request: &StreamRequest, limits: TransportLimits, context: &Transp
     let config = WebSocketConfig::default()
         .max_message_size(Some(limits.max_line_bytes))
         .max_frame_size(Some(limits.max_line_bytes));
+    #[cfg(test)]
+    crate::platform_tls::loopback::assert_local(&url);
     // The browser opens this socket directly. Neither HTTP body interceptors nor the buffered headers apply.
     let dial = tokio_tungstenite::connect_async_tls_with_config(url.as_str(), Some(config), false, Some(connector));
     tokio::select! { biased;
@@ -50,11 +52,13 @@ async fn stream(mut socket: Socket, body: String, limits: TransportLimits, conte
     }
 
     let mut latest = Text::from_str("", budget).map_err(at)?;
+    let mut latest_bytes = 0;
     let mut seen = false;
     let mut ready: Option<transport::StreamReady> = None;
-    let mut remaining = limits.decode.max_total_decoded_bytes;
+    let mut remaining = limits.max_stream_bytes;
     let malformed = || http::diagnostic("decode", Stage::StreamJson, Some("stream-reply"), None, None);
     let result = loop {
+        transport::next_read(budget)?;
         let frame = tokio::select! { biased;
             _ = context.cancel.cancelled() => return Err(Failure::Cancelled),
             _ = async { match &mut ready { Some(wait) => wait.await, None => std::future::pending().await } } => {
@@ -72,14 +76,15 @@ async fn stream(mut socket: Socket, body: String, limits: TransportLimits, conte
                 break Err(http::diagnostic("network", Stage::Body, Some("stream-closed"), None, None)),
             _ => break Err(malformed()),
         };
-        remaining = remaining.checked_sub(message.len() as u64).ok_or(Failure::Limit("total-decoded-bytes"))?;
+        let Some(rest) = remaining.checked_sub(message.len() as u64) else { break Err(Failure::Limit("total-decoded-bytes")) };
+        remaining = rest;
         match read_stream_event(message.as_str(), budget) {
             Ok(StreamEvent::Text(delta)) => {
+                let (bytes, units) = transport::joined_size(&latest, latest_bytes, Some(&delta), budget)?;
+                if units >= limits.max_output_value_units { break Err(Failure::Limit("output-value-units")); }
+                if bytes > limits.max_output_bytes { break Err(Failure::Limit("formatted-output-bytes")); }
                 latest.append(&delta).map_err(at)?;
-                if latest.len_units() >= limits.max_output_value_units { return Err(Failure::Limit("output-value-units")); }
-                if latest.utf8_accounting_len(budget).map_err(at)? > limits.max_output_bytes {
-                    return Err(Failure::Limit("formatted-output-bytes"));
-                }
+                latest_bytes = bytes;
                 delivery.stream_updated();
                 seen = true;
                 ready = delivery.stream_ready();

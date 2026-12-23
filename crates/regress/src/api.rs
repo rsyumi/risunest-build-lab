@@ -597,6 +597,8 @@ impl Regex {
         let cr = &self.cr;
         let intervals: usize = cr.brackets.iter().map(|bracket| core::mem::size_of_val(bracket.cps.intervals())).sum();
         let names: usize = cr.group_names.iter().map(|name| name.len() + core::mem::size_of::<Box<str>>()).sum();
+        #[cfg(all(feature = "std", feature = "utf16"))]
+        let names = names + cr.hints.heap_size();
         cr.insns.capacity() * core::mem::size_of::<crate::insn::Insn>()
             + cr.brackets.capacity() * core::mem::size_of::<crate::types::BracketContents>() + intervals + names
     }

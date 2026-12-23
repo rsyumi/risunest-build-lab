@@ -14,21 +14,20 @@ import { acquireCurrentRevisionWithRetry, releasePersistentRevisionLease } from 
 import { hasNativePersistentRevisionLease, nativePersistentRevisionLease } from '../storage/nativePersistentExport'
 import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
-    nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCancelUnsent, nativeGenerationCaptureWitness,
-    nativeGenerationProof, nativeGenerationFailureMessage, retryNativeEnd, retryNativeGenerationRead, observeNativeGenerationStatus,
-    nativeGenerationPreview, nativeGenerationHostExchange, isUnknownNativeGenerationTicket, nativeGenerationEmotion,
+    nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
+    nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
+    nativeGenerationPreview, nativeGenerationHostExchange, isUnknownNativeGenerationTicket, nativeGenerationEmotion, stalledRecoveryMessage,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease, type NativeGenerationFailure,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
-import { serveNativeMcpPage } from './mcp/nativeMcp'
+import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
-import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
+import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { interruptedMessage, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
 import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
@@ -54,8 +53,11 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     if (category === 'type' && stage === 'request' && (field === 'header-name' || field === 'header-value')) {
         return language.risuNest.nativeGeneration.requestHeader
     }
+    // The provider had begun to answer, so no setting or content of the chat is at fault.
+    const limited = category === 'limit' || field === 'lua-host-limit'
+    if (limited && (stage === 'body' || stage === 'output')) return language.risuNest.nativeGeneration.replyLimit
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return unsupportedReplyMessage(field)
+        return language.risuNest.nativeGeneration.unsupported
     }
     return null
 }
@@ -78,9 +80,9 @@ function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure'
         if (status.failure.category === 'interrupted' && status.failure.field === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
         const unsupported = unsupportedMessage(status.failure.category, status.failure.field, status.failure.stage)
         if (unsupported !== null) return unsupported
-        return interruptedMessage(`${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`)
+        return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
     }
-    return interruptedMessage(status.preparationError?.kind ?? status.phase)
+    return `Native generation ${status.preparationError?.kind ?? status.phase}`
 }
 // Replies the TS route cannot read as a `fail` result: it throws, or it has no such reply.
 const rejectedProviderDetails = new Set(['unsupported-reply', 'unexpected-tool-use', 'stream-reply', 'stream-content-type'])
@@ -141,12 +143,11 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
     const { runtime, target, authorityEpoch } = options
     const current = () => runtime.getStorageAuthorityEpoch() === authorityEpoch
     const cancel = (reason: 'user' | 'lifecycle' | 'authority') => {
-        void retryNativeEnd(() => nativeGenerationCancel(ticket, reason)).catch(error => console.error(error))
+        void nativeGenerationCancel(ticket, reason).catch(error => console.error(error))
     }
     const stop = () => cancel('user')
     let hidden = false
-    let host: ReturnType<typeof startNativeEmotionHost> | undefined
-    let hostFailure: { error: unknown } | undefined
+    let host: ReturnType<typeof startNativePluginHost> | undefined
     const hide = () => { hidden = true; host?.stop(); cancel('lifecycle') }
     let result: ViewResult
     window.addEventListener('pagehide', hide, { once: true })
@@ -164,18 +165,10 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
         const reply = nativeGenerationEmotion(ticket, names)
         if (start) {
             host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local ? undefined : plugins)
-            void host.finished.catch(error => {
-                hostFailure = { error }
-                cancel('authority')
-            })
+            void host.finished.catch(() => cancel('authority'))
         }
         result = await reply
-        if (hidden || !current()) return
-        if (result.cancelled) {
-            // Stop, or a chat the user left, needs no notice.
-            return hostFailure && !signal?.aborted && options.isPreparationTargetCurrent()
-                ? lostExchangeMessage(hostFailure.error) : undefined
-        }
+        if (result.cancelled || hidden || !current()) return
         if (result.name !== undefined) {
             const images = await readEmotionImages(runtime, target.characterId)
             if (hidden || !current()) return
@@ -330,7 +323,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
     let chatOutputSampled = false
-    const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
+    const reportedLuaNotices = new Set<string>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
     let viewPlugins: typeof preparingProviders
@@ -394,24 +387,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         inferenceHost = undefined
         window.removeEventListener('pagehide', loseInference)
     }
-    // Cancels a send that has no reply to keep yet. The page can be behind the dispatch, so the core decides.
-    const cancelUnsent = async () => {
-        if (status?.dispatch === 'issued') return false
-        const current = await retryNativeEnd(() => nativeGenerationCancelUnsent(ticket!))
-        if (current.dispatch === 'issued') return false
-        cancelReason = 'authority'
-        cancellation = Promise.resolve(current)
-        stopWatchingBans()
-        closeProgress()
-        return true
-    }
     const loseInference = () => {
         const host = inferenceHost
         stopInference()
-        void host?.release().catch(async error => {
-            // Native would wait for this page's model before it sends the request.
-            if (!pageLost && !isUnknownNativeGenerationTicket(error)) await cancelUnsent()
-        }).catch(() => {})
+        void host?.release().catch(() => {})
     }
     signal?.addEventListener('abort', abort, { once: true })
     window.addEventListener('pagehide', losePage, { once: true })
@@ -480,10 +459,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ['onOutput', current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
         ] as const
         for (const [phase, notice, message] of notices) {
-            if (!notice || reportedLuaNotices.has(phase)) continue
-            reportedLuaNotices.add(phase)
+            // The error of a phase can follow its time limit.
+            const report = notice && `${phase}:${notice.kind}`
+            if (!report || reportedLuaNotices.has(report)) continue
+            reportedLuaNotices.add(report)
             try {
-                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: message })
+                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
                 else if (regexTimeout) combineTimeouts = true
                 else noticeScriptTimeout(false)
             } catch (error) { console.error(error) }
@@ -538,30 +519,17 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     }
     let consumedChoices = 0
     let primary: { message: string; messageId: string; continuedIndex?: number } | undefined
-    // An edit can cancel this ticket before either the page or the host sees the cancellation.
+    // The end of the page can cancel this ticket before the host sees the cancellation.
     const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
         entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
         && entry.characterId === target.characterId && entry.conversationId === target.conversationId
         && entry.state === 'holding' && !entry.cancelled)
     let hostFailure: { error: unknown } | undefined
-    // A closed page, an edit or a change of chat ends the host too, and the user already knows of those.
-    let left = false
-    const noteHostFailure = (error: unknown) => {
-        if (pageLost || !ownsOutput() || error instanceof PersistentMutationFencedError) left = true
-        else {
-            // A reply that needed nothing more from this page completes without a notice.
-            console.error(error)
-            hostFailure = { error }
-        }
-    }
     const endWithHost = (host: ReturnType<typeof startNativePluginHost>) => {
-        void host.finished.catch(async error => {
-            noteHostFailure(error)
-            // A release cannot cost a reply, so an answer that never came leads there too.
-            if (await cancelUnsent().catch(() => false)) return
-            // The provider is paid, so the core goes on without this page. The next document serves the reply of a closing
-            // one, unless it was stopped.
-            if (!pageLost || cancellation) await host.release()
+        void host.finished.catch(error => {
+            // A closed page, an edit or a change of chat ends the host too, and the user already knows of those.
+            if (!pageLost && ownsOutput() && !(error instanceof PersistentMutationFencedError)) hostFailure = { error }
+            return cancel('authority')
         }).catch(() => {})
     }
     const avatarTarget = {
@@ -602,11 +570,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
         await adopt(committed)
         const { row, continuedIndex } = await readOutput(current)
-        if (!row) throw new PersistentMutationFencedError()
+        // Another writer took the row or changed its text. Native ends the send as stale at its next step.
+        if (!row) return
         const hash = new Sha256()
         hash.update(row.data)
         const digest = Array.from(hash.digestSync(), byte => byte.toString(16).padStart(2, '0')).join('')
-        if (digest !== outputHash) throw new PersistentMutationFencedError()
+        if (digest !== outputHash) return
         assertAuthority()
         hostSignal.throwIfAborted()
         signal?.throwIfAborted()
@@ -647,6 +616,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const settle = (final: NativeGenerationStatus) => {
         if (final.rerollPending) options.onRerollOwner?.(ticket)
         return runtime.settleNativeGeneration(final)
+    }
+    // Native could not store what this send left, so only its own conversation waits for the next process.
+    const leaveStalled = (stalled: NativeGenerationStatus) => {
+        runtime.followStalledNativeGeneration(stalled)
+        options.onRerollOwner?.(ticket)
+        return { completed: false as const, error: stalledRecoveryMessage() }
     }
     try {
         // The reply could not be stored either, so end the send before its request.
@@ -711,6 +686,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ticket = reservation.ticket
             options.onRerollOwner?.(undefined)
             servePageCalls = reservation.pageCalls === true
+            // Even a Send with no tools replaces the previous page selection.
+            if (pageStdio.size && !signal?.aborted) {
+                const stops = await Promise.allSettled(Array.from(pageStdio.keys(), releasePageStdio))
+                if (stops.some(stop => stop.status === 'rejected')) throw new Error('Failed to stop stdio MCP')
+            }
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             runtime.installNativeGenerationGuard(ticket, target, nativeGenerationPreparationGuardKeys(target, reservation.recordKeys))
@@ -758,10 +738,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     }, preparationSignal)
                     inferenceHost = preparationHost
                     window.addEventListener('pagehide', loseInference, { once: true })
-                    void preparationHost.finished.catch(error => {
-                        if (inferenceHost !== preparationHost) return
-                        noteHostFailure(error)
-                        loseInference()
+                    void preparationHost.finished.catch(() => {
+                        if (inferenceHost === preparationHost) loseInference()
                     })
                 }
             }
@@ -806,7 +784,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             finally { pin?.release() }
         }
         if (!status) status = await readStatus()
-        while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
+        while (status.dispatch !== 'issued' && !terminal(status) && !status.recovering) status = await readStatus()
         const preparation = stopBans()
         if (preparation && !preparationOnlyBans && !cancellation && awaitingReply(status)) {
             unwatchBans = await preparation.watchBuffered(() => onBanEdit())
@@ -823,6 +801,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         openRequestPhase?.()
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status, receiveStreamEmotions)
+        if (status.recovering) return leaveStalled(status)
         if (!pluginHost && (providerPins || serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal, {
@@ -837,7 +816,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const outputPin = session?.isActive && session.characterId === target.characterId
             && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
         try {
-            while (!terminal(status)) {
+            while (!terminal(status) && !status.recovering) {
                 // A trigger can wait on the page while the same first choice gains a newer receipt.
                 if (status.phase === 'running' && status.dispatch === 'issued' && !status.pendingCommit
                     && status.output === 'committed' && status.checkpoint === '1' && status.committedRevision !== null
@@ -855,6 +834,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
             }
         } finally { outputPin?.release() }
+        if (status.recovering) return leaveStalled(status)
         stopInference()
         if (status.emotionPending) {
             const owner = ticket
@@ -882,11 +862,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         // Without a reply, TS ends a send whose output trigger removed the last message in silence.
         if (status.phase === 'stale' && status.output === 'emptyChoices') return { completed: false }
-        // The core only knows that a step of this page got no answer. The page knows why, or that the user left.
-        if (status.phase === 'failed' && (status.failure?.field === 'lost' || status.failure?.field === 'renderer')
-            && (hostFailure || left || pageLost)) {
-            return hostFailure && !signal?.aborted ? { completed: false, error: lostExchangeMessage(hostFailure.error) } : { completed: false }
-        }
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
         const info = status.phase === 'failed' ? status.errorInfo : undefined
         if (!signal?.aborted && (status.phase === 'stale'
@@ -901,12 +876,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
         }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
-        if (status.phase === 'cancelled' && !signal?.aborted && !options.rerollDeparture?.aborted) {
-            if (hostFailure) return { completed: false, error: lostExchangeMessage(hostFailure.error) }
-            // Native gave the reply up by itself, such as when it held this page for gone.
-            if (status.cancelDecision === 'authority' && !left && !pageLost && options.isPreparationTargetCurrent()) {
-                return { completed: false, error: failureMessage({ phase: 'interrupted', failure: null, preparationError: null }) }
-            }
+        if (hostFailure && status.phase === 'cancelled' && !signal?.aborted && !options.rerollDeparture?.aborted) {
+            const { error } = hostFailure
+            const detail = error && typeof error === 'object' && 'message' in error ? error.message : error
+            return { completed: false, error: `${failureMessage({ phase: 'interrupted', failure: null, preparationError: null })}: ${detail}` }
         }
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
         if (status.output === 'emptyChoices') {
@@ -941,6 +914,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket, messageId: tail?.chatId, data: tail?.data ?? '' } }),
             ...(!primary && speech && { speech }) }
     } catch (error) {
+        if (ticket && status?.pendingCommit && hasAuthority()) {
+            // Native may give the commit up only after this failure.
+            try { status = await receiveStatus(await nativeGenerationStatus(ticket)) } catch {}
+            if (status.recovering) return leaveStalled(status)
+        }
         if (ticket && (!status || !terminal(status))) {
             // This failure tears down the pumps that a live script can still need after Stop.
             const abandoningHost = (servePageCalls && !!executing) || !!inferenceHost
@@ -960,6 +938,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
+            // The page is free, so only a send that an ended process left can still hold the conversation.
+            if (error.message === 'native-generation:target-active') throw new Error(stalledRecoveryMessage())
             if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
                 const code = error.message.slice('native-generation:'.length)
                 const message = reservationFailureMessage(code)

@@ -5,6 +5,7 @@ use super::lua_edit::copy_value;
 use super::lua_variables::{assigned_from_ir, matches_ir, matches_json, BindingPolicy,
     RawOperation, RawVariables, ScopeKind, VariableFinish, VariableRead, VariableReader};
 use super::lua_values::{project_rows, HistoryText, Rows};
+use crate::asset_lists::{AssetList, AssetLists, AssetOwner};
 use crate::native_generation::{lua_lore::LoreRng, request_triggers::{RequestView, ViewRecords}};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::chat::MessageRole;
@@ -26,6 +27,7 @@ pub(crate) struct ConversationSnapshot {
     pub messages: Vec<Json>,
     pub history_start: usize,
     pub root: Json,
+    /// The `lorebook` of each selected module.
     pub module_lore: Arc<[Value]>,
     pub lore_rng: LoreRng,
     /// The stored texts a model call renders with the conversation when it is made.
@@ -63,7 +65,7 @@ impl From<String> for Assigned { fn from(value: String) -> Self { Self::Text(val
 impl Assigned {
     pub(super) fn argument(argument: Option<&Scalar>) -> Self {
         match argument {
-            None => Self::Undefined,
+            None | Some(Scalar::Other) => Self::Undefined,
             Some(Scalar::Nil) => Self::Null,
             Some(Scalar::Boolean(value)) => Self::Bool(*value),
             Some(Scalar::Number(value)) => Self::Number(*value),
@@ -255,7 +257,10 @@ pub(super) trait Conversation {
     fn set_record_field(&self, _record: &str, _field: &str, _value: Value, _effect: &Effect) -> Result<(), String> { Err("lua-view-record".into()) }
     fn refresh_persona_history(&self, _processor: &PersonaProcessor, _budget: &Budget) -> Result<(), String> { Ok(()) }
     fn has_processor(&self) -> bool { false }
-    fn module_lore(&self) -> &[Value] { &[] }
+    /// Passes the lorebook entries of the chat, the character and the modules to `visit`.
+    fn visit_lore(&self, _budget: &Budget, _visit: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
+        Err("lua-host-capability:getLoreBooksMain".into())
+    }
     fn model_texts(&self) -> &[Text] { &[] }
     /// The stored conversation as the request triggers of a model call read it: with the variables and records written
     /// so far, and without message edits, which are stored when the script ends.
@@ -271,6 +276,11 @@ pub(super) trait Conversation {
     }
     fn expand_cbs(&self, _input: &Text, _budget: &Budget) -> Result<Text, String> { Err("lua-host-capability:cbs".into()) }
     fn persona_description(&self, _budget: &Budget) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
+    /// Whether the call edited messages, which other writers' changes then no longer reach.
+    fn edits_messages(&self) -> bool { true }
+    /// Reads what another writer stored while the script waited: a chat variable, the global variables, or the whole
+    /// message list.
+    fn observe(&self, _stored: &Effect) -> Result<(), String> { Err("lua-view-observe".into()) }
     /// The clock and zone of `os.time` and `os.date`, which the CBS of the call reads too.
     fn date(&self, _read: DateRead) -> Option<f64> { None }
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String>;
@@ -398,6 +408,8 @@ struct State {
     live: Option<OwnedVec<(Text,Option<Assigned>)>>,
     /// The persona prompt a trigger stored in the root and the selected persona (`v2SetPersonaDesc`).
     persona: Option<Value>,
+    /// The root's `globalChatVariables` once another writer changed them.
+    globals: Option<Value>,
 }
 
 enum StoredVariable<'a> { Missing, Value(&'a Value), Json(&'a Json) }
@@ -410,6 +422,8 @@ pub(super) struct Overlay<P = PersonaProcessor> {
     processor: Option<P>,
     processor_generation: Cell<u64>,
     record_writes: bool,
+    /// The lists the snapshot refers to.
+    lists: Option<AssetLists>,
 }
 
 // An edit batch moves between engine threads only between listeners. At that point the batch owns the
@@ -419,7 +433,7 @@ pub(super) type OwnedOverlay = Overlay<Box<dyn ScopedTextProcessor + Send>>;
 impl<P> Overlay<P> {
     fn map_processor<T>(self, processor: Option<T>) -> Overlay<T> {
         Overlay { snapshot: self.snapshot, budget: self.budget, state: self.state, processor,
-            processor_generation: self.processor_generation, record_writes: self.record_writes }
+            processor_generation: self.processor_generation, record_writes: self.record_writes, lists: self.lists }
     }
 }
 
@@ -465,7 +479,7 @@ impl Overlay {
     /// Replays `view` over `snapshot` in list order: within each kind of effect that is the order the send made them.
     pub(super) fn new(snapshot: Arc<ConversationSnapshot>, view: &LuaView, trigger: bool, budget: &Budget) -> Result<Self, String> {
         let overlay = Self { snapshot, budget: RefCell::new(budget.clone()), state: RefCell::new(State::default()), processor: None,
-            processor_generation: Cell::new(0), record_writes: false };
+            processor_generation: Cell::new(0), record_writes: false, lists: None };
         {
             let mut state = overlay.state.borrow_mut();
             for effect in &view.effects {
@@ -546,6 +560,11 @@ impl Overlay {
     /// Takes Lua's character and local lorebook writes, as a send's preparation stores them.
     pub(super) fn with_record_writes(mut self) -> Self {
         self.record_writes = true;
+        self
+    }
+
+    pub(super) fn with_lists(mut self, lists: AssetLists) -> Self {
+        self.lists = Some(lists);
         self
     }
 
@@ -961,9 +980,40 @@ fn root_field<'a>(snapshot: &'a ConversationSnapshot, persona: Option<&Value>, f
     Ok(Some(Cow::Owned(Json::Array(personas))))
 }
 
-struct OverlayRecords<'a> { snapshot: &'a ConversationSnapshot, state: &'a State, budget: &'a Budget }
+struct OverlayRecords<'a> { snapshot: &'a ConversationSnapshot, state: &'a State, lists: Option<&'a AssetLists>, budget: &'a Budget }
+
+// The entries of the lorebook that the stored `value` refers to.
+fn stored_lorebook(lists: Option<&AssetLists>, value: Option<&Json>) -> Result<Option<Arc<AssetList>>, String> {
+    let (Some(lists), Some(value)) = (lists, value) else { return Ok(None) };
+    lists.lorebook(value).map_err(lore_error)
+}
+
+fn lore_error(error: StageError) -> String { format!("lua-lore: {error:?}") }
 
 impl OverlayRecords<'_> {
+    fn visit_lorebook(&self, record: &str, field: &str, visit: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
+        let (changes, stored) = match record {
+            "character" => (&self.state.character_fields, &self.snapshot.character),
+            _ => (&self.state.chat_fields, &self.snapshot.conversation),
+        };
+        if let Some((_, value)) = changes.iter().find(|(name, _)| name == field) { return value.stored_list().iter().try_for_each(visit); }
+        let stored = stored.get(field);
+        if let Some(list) = stored_lorebook(self.lists, stored)? { return list.values().map_err(lore_error)?.iter().try_for_each(visit); }
+        for entry in stored.and_then(Json::as_array).into_iter().flatten() { visit(&ir_value(entry, self.budget)?)?; }
+        Ok(())
+    }
+
+    fn visit_module_lore(&self, visit: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
+        for lorebook in self.snapshot.module_lore.iter() {
+            let owner = match self.lists { Some(_) => AssetOwner::of(Some(lorebook), self.budget).map_err(lore_error)?, None => None };
+            match owner.zip(self.lists) {
+                Some((owner, lists)) => lists.list(owner).and_then(|list| list.values()).map_err(lore_error)?.iter().try_for_each(&mut *visit)?,
+                None => lorebook.stored_list().iter().try_for_each(&mut *visit)?,
+            }
+        }
+        Ok(())
+    }
+
     fn project(&self, record: &str, fields: &[&str]) -> Result<Value, String> {
         let mut projected = Value::Object(OwnedVec::new(self.budget).map_err(ir_error)?);
         for field in fields {
@@ -977,7 +1027,7 @@ impl OverlayRecords<'_> {
     fn lore(&self) -> Result<LoreInput, String> {
         let budget = self.budget;
         let root = self.project("root", &["username", "templateDefaultVariables", "loreBookDepth", "loreBookToken"])?;
-        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables"])?;
+        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables", "firstMsgIndex"])?;
         let mut chat = self.project("conversation", &["localLore", "fmIndex"])?;
         let mut variables = match self.field("conversation", "scriptstate")? {
             Some(value @ Value::Object(_)) => value,
@@ -995,9 +1045,7 @@ impl OverlayRecords<'_> {
         chat.define(Text::from_str("scriptstate", budget).map_err(ir_error)?, variables, budget).map_err(ir_error)?;
         let error = |error: StageError| format!("lua-lore: {error:?}");
         let mut input = LoreInput::from_records(&root, &character, &chat, budget).map_err(error)?;
-        for entry in self.snapshot.module_lore.iter() {
-            input.entries.push(LoreEntry::from_value(entry, budget).map_err(error)?).map_err(ir_error)?;
-        }
+        self.visit_module_lore(&mut |entry| input.entries.push(LoreEntry::from_value(entry, budget).map_err(error)?).map_err(ir_error))?;
         Ok(input)
     }
 }
@@ -1034,13 +1082,21 @@ impl RecordValues for OverlayRecords<'_> {
         let (changes, record) = match record {
             "character" => (&self.state.character_fields, &self.snapshot.character),
             "conversation" => (&self.state.chat_fields, &self.snapshot.conversation),
-            "root" => return root_field(self.snapshot, self.state.persona.as_ref(), field)?
-                .map(|value| ir_value(value.as_ref(), self.budget)).transpose(),
+            "root" => {
+                if let Some(globals) = self.state.globals.as_ref().filter(|_| field == "globalChatVariables") {
+                    return copy_value(globals, self.budget).map(Some).map_err(ir_error);
+                }
+                return root_field(self.snapshot, self.state.persona.as_ref(), field)?
+                    .map(|value| ir_value(value.as_ref(), self.budget)).transpose();
+            }
             _ => return Err("lua-view-record".into()),
         };
         match changes.iter().find(|(name, _)| name == field) {
             Some((_, value)) => copy_value(value, self.budget).map(Some).map_err(ir_error),
-            None => record.get(field).map(|value| ir_value(value, self.budget)).transpose(),
+            None => match stored_lorebook(self.lists, record.get(field))? {
+                Some(list) => json::parse_json(list.json(), self.budget).map(Some).map_err(ir_error),
+                None => record.get(field).map(|value| ir_value(value, self.budget)).transpose(),
+            },
         }
     }
 }
@@ -1128,13 +1184,16 @@ impl Conversation for Overlay {
         };
         match changes.iter().find(|(name, _)| name == field) {
             Some((_, value)) => stored(value),
-            None => Ok(record.get(field).cloned()),
+            None => match stored_lorebook(self.lists.as_ref(), record.get(field))? {
+                Some(list) => serde_json::from_str(list.json()).map(Some).map_err(|_| "lua-view-record".into()),
+                None => Ok(record.get(field).cloned()),
+            },
         }
     }
 
     fn read_records(&self, budget: &Budget, read: &mut dyn FnMut(&dyn RecordValues) -> Result<(), String>) -> Result<(), String> {
         let state = self.state.borrow();
-        read(&OverlayRecords { snapshot: &self.snapshot, state: &state, budget })
+        read(&OverlayRecords { snapshot: &self.snapshot, state: &state, lists: self.lists.as_ref(), budget })
     }
 
     fn writes_records(&self) -> bool { self.record_writes }
@@ -1179,7 +1238,13 @@ impl Conversation for Overlay {
 
     fn has_processor(&self) -> bool { self.processor.is_some() }
 
-    fn module_lore(&self) -> &[Value] { &self.snapshot.module_lore }
+    fn visit_lore(&self, budget: &Budget, visit: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
+        let state = self.state.borrow();
+        let records = OverlayRecords { snapshot: &self.snapshot, state: &state, lists: self.lists.as_ref(), budget };
+        records.visit_lorebook("conversation", "localLore", visit)?;
+        records.visit_lorebook("character", "globalLore", visit)?;
+        records.visit_module_lore(visit)
+    }
 
     fn model_texts(&self) -> &[Text] { &self.snapshot.model_texts }
 
@@ -1203,7 +1268,7 @@ impl Conversation for Overlay {
 
     fn lore_input(&self, budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> {
         let state = self.state.borrow();
-        let records = OverlayRecords { snapshot: &self.snapshot, state: &state, budget };
+        let records = OverlayRecords { snapshot: &self.snapshot, state: &state, lists: self.lists.as_ref(), budget };
         let mut input = records.lore()?;
         let total = self.snapshot.history_start + self.len(&state);
         input.history_start = lore_start(&input, total, budget)?.max(self.snapshot.history_start);
@@ -1258,6 +1323,35 @@ impl Conversation for Overlay {
 
     fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> {
         process_persona(self, budget)
+    }
+
+    fn edits_messages(&self) -> bool { self.state.borrow().rows.is_some() }
+
+    fn observe(&self, stored: &Effect) -> Result<(), String> {
+        let mut state = self.state.borrow_mut();
+        match stored {
+            Effect::ChatVariable { name, value } => {
+                let value = copy_value(value, &self.budget()).map_err(ir_error)?;
+                state.raw.as_mut().ok_or("variable scope missing")?.forget(name);
+                upsert(&mut state.stored, stored_name(name), value);
+                Ok(())
+            }
+            Effect::Message(edit @ MessageEdit::Replace { .. }) if state.rows.is_none() => {
+                self.apply(&mut state, edit)?;
+                let rows = state.rows.take().ok_or("lua-view-rows")?;
+                state.committed_rows = Some((rows, state.rows_charge.take().ok_or("lua-view-rows")?));
+                Ok(())
+            }
+            Effect::GlobalVariables { shared, own } => {
+                state.globals = Some(copy_value(shared, &self.budget()).map_err(ir_error)?);
+                upsert(&mut state.chat_fields, "GLGlobalVariables".into(), copy_value(own, &self.budget()).map_err(ir_error)?);
+                match &self.processor {
+                    Some(processor) => processor.borrow_mut().apply(stored, &self.budget()).map_err(|error| format!("lua-cbs: {error:?}")),
+                    None => Ok(()),
+                }
+            }
+            _ => Err("lua-view-observe".into()),
+        }
     }
 
     fn date(&self, read: DateRead) -> Option<f64> {

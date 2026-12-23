@@ -21,10 +21,9 @@
 
 use crate::cache::{PatternCache, PatternLimits, ResultCache, ResultLimits};
 use crate::directives::{self, Directive, MoveMatch};
-use crate::engine::{regress_engine, CompileError, CompiledPattern, DEFAULT_MATCH_LIMITS};
+use crate::engine::{regress_engine, CompileError, CompiledPattern, MatchLimits, DEFAULT_MATCH_LIMITS};
 use crate::replacement::UnitMatch;
 use crate::script::{self, ascii, has_cbs_syntax, has_cbs_syntax_str, mode_name, CustomScript, Held, PlanEntry, Units16};
-use regex_compat_experimental::js::MatchLimits;
 use risunest_ir::budget::Budget;
 use risunest_ir::profile::EngineClass;
 use risunest_ir::stage::{
@@ -143,6 +142,8 @@ pub struct RunReport {
     pub skipped: Vec<SkippedRule>,
     /// [`ScriptRunnerConfig::skip_declined`] left something out.
     pub declined: bool,
+    /// A text kept its CBS because that went past a limit.
+    pub cbs_limited: bool,
 }
 
 struct Pending {
@@ -186,7 +187,7 @@ struct KeyPart {
 
 /// The execution plan and cache key parts of one mode, kept while the scripts are unchanged like
 /// `getRegexExecutionPlan`'s plan cache.
-struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart>, uses_conversation: bool }
+struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart>, runs_again: bool }
 
 impl ModePlan {
     fn build(scripts: &[CustomScript], mode: ScriptMode, budget: &Budget) -> Result<Self, StageError> {
@@ -203,8 +204,8 @@ impl ModePlan {
             after_chat.push(if script.able_flag { 49 } else { 48 });
             KeyPart { cbs_pattern: cbs.then(|| script.pattern.units().collect()), before_chat, after_chat }
         }).collect();
-        let uses_conversation = entries.iter().any(directives::uses_conversation);
-        Ok(Self { entries, key, uses_conversation })
+        let runs_again = entries.iter().any(directives::runs_again);
+        Ok(Self { entries, key, runs_again })
     }
 }
 
@@ -269,7 +270,8 @@ enum Source { Text(Text), Other, Failed(Vec<u16>) }
 
 type DisplayTrigger<P> = fn(&mut P, &Text, &Budget) -> Result<Option<Text>, StageError>;
 
-/// The rules a limit stopped, shared by the runs of one send: they stay out of its later rows or stream updates.
+/// The rules and trigger patterns a limit stopped, shared by the runs of one send or by every display: they stay out of
+/// the later rows, stream updates and searches.
 #[derive(Default)]
 pub struct OutputLimits {
     skipped: OnceLock<Mutex<Vec<OutputRule>>>,
@@ -281,22 +283,47 @@ pub struct OutputLimits {
 struct OutputRule {
     pattern: Vec<u16>,
     flags: String,
-    replacement: Vec<u16>,
+    /// `None` for a pattern that no script holds.
+    replacement: Option<Vec<u16>>,
     actions: Vec<Vec<u16>>,
 }
+
+/// The rules that [`OutputLimits`] keeps, as many as the page's `RegexTimeoutMemory`.
+const MAX_SKIPPED: usize = 128;
 
 impl OutputLimits {
     pub fn new(notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Self { Self { notice, ..Self::default() } }
 
+    fn holds(&self, find: impl FnMut(&OutputRule) -> bool) -> bool {
+        self.skipped.get().is_some_and(|rules| rules.lock().unwrap().iter().any(find))
+    }
+
+    fn push(&self, rule: OutputRule) {
+        let mut rules = self.skipped.get_or_init(Mutex::default).lock().unwrap();
+        if rules.len() == MAX_SKIPPED { rules.remove(0); }
+        rules.push(rule);
+        drop(rules);
+        self.tell();
+    }
+
     fn skipped(&self, entry: &PlanEntry) -> bool {
-        self.skipped.get().is_some_and(|rules| rules.lock().unwrap().iter().any(|rule|
-            rule.pattern == entry.pattern && rule.flags == entry.flags && rule.replacement == entry.replacement && rule.actions == entry.actions))
+        self.holds(|rule| rule.pattern == entry.pattern && rule.flags == entry.flags
+            && rule.replacement.as_ref() == Some(&entry.replacement) && rule.actions == entry.actions)
     }
 
     fn record(&self, entry: &PlanEntry) {
-        self.skipped.get_or_init(Mutex::default).lock().unwrap().push(OutputRule { pattern: entry.pattern.clone(),
-            flags: entry.flags.clone(), replacement: entry.replacement.clone(), actions: entry.actions.clone() });
-        self.tell();
+        self.push(OutputRule { pattern: entry.pattern.clone(), flags: entry.flags.clone(),
+            replacement: Some(entry.replacement.clone()), actions: entry.actions.clone() });
+    }
+
+    /// Whether [`Self::record_pattern`] was given this pattern.
+    pub fn skips_pattern(&self, pattern: &[u16], flags: &str) -> bool {
+        self.holds(|rule| rule.replacement.is_none() && rule.pattern == pattern && rule.flags == flags)
+    }
+
+    /// Leaves out a pattern that no script holds.
+    pub fn record_pattern(&self, pattern: &[u16], flags: &str) {
+        self.push(OutputRule { pattern: pattern.to_vec(), flags: flags.to_owned(), replacement: None, actions: Vec::new() });
     }
 
     /// Gives the notice, once for these limits.
@@ -440,7 +467,7 @@ impl<P: TextProcessor> Runner<P> {
         let Self { config, processor, cache, patterns, report, plans, .. } = self;
         let config: &ScriptRunnerConfig = config;
         let has_scripts = !recovery && !config.scripts.is_empty();
-        let empty = ModePlan { entries: Vec::new(), key: Vec::new(), uses_conversation: false };
+        let empty = ModePlan { entries: Vec::new(), key: Vec::new(), runs_again: false };
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
         let state = RunState { context, prompt_index, effects, emotion_changed: false, repeated: false, messages, stale };
         let mut run = Run { config, processor, patterns, report, budget, mode, state, output_limits: self.output_limits.as_deref() };
@@ -454,7 +481,7 @@ impl<P: TextProcessor> Runner<P> {
         if let Some(key) = &key {
             if let Some(hit) = cache.get(&key.data) {
                 // What such a rule reads or writes can have changed since.
-                if plan.uses_conversation { run.state.repeated = true; } else {
+                if plan.runs_again { run.state.repeated = true; } else {
                     let text = Text::from_units(hit, budget)?;
                     run.report.cache_hit = true;
                     return Ok(Step::Done(ScriptOutput { text, emotion_changed: false, effects: run.state.effects }));
@@ -575,8 +602,9 @@ impl<P: TextProcessor> ScriptRunner for Runner<P> {
                 };
                 match value {
                     Value::Text(text) => pending.data = text,
-                    Value::Undefined | Value::Null => {}
-                    _ => return Err(invalid("lua-edit-result")),
+                    Value::Number(_) => pending.data = value.to_text(budget)?,
+                    // A listener that returns anything else leaves the reply as it was.
+                    _ => {}
                 }
                 for effect in effects { self.absorb(&mut pending, effect, budget)?; }
                 self.next_hook(pending, 0, budget)
@@ -747,6 +775,7 @@ impl<P: TextProcessor> Run<'_, P> {
             Err(error) if preserve_unserved && unserved(&error) => {
                 self.budget.work(1)?;
                 self.report.declined |= self.config.skip_declined;
+                self.report.cbs_limited |= matches!(error, StageError::Limit(_));
                 return Ok(data);
             }
             Err(error) => return Err(error),
@@ -1612,6 +1641,21 @@ mod tests {
         assert_eq!(refused.processor().mark.calls, 0);
     }
 
+    /// The reply a user paid for stays when a listener returns something that is no text.
+    #[test]
+    fn a_listener_result_that_is_no_text_leaves_the_reply() {
+        let budget = budget();
+        for (value, expected) in [(Value::Bool(false), "reply"), (Value::Array(risunest_ir::OwnedVec::new(&budget).unwrap()), "reply"), (Value::Number(2.5), "2.5")] {
+            let mut config = ScriptRunnerConfig::new(Vec::new());
+            config.lua_listeners = true;
+            let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
+            let run = ScriptRequest { chat_index: 0, ..request(ScriptMode::EditOutput, "reply", &budget) };
+            assert!(matches!(runner.run(run, &budget), Ok(Step::NeedsHost(HostRequest::Lua { .. }))));
+            let lua = HostReply::Lua(LuaReply { value, effects: Vec::new(), stop_sending: false });
+            assert_eq!(lossy(&finish(runner.resume(lua, &budget)).text), expected);
+        }
+    }
+
     #[test]
     fn repeat_back_reads_the_source_from_the_host() {
         let budget = budget();
@@ -1690,10 +1734,10 @@ mod tests {
     fn a_search_limit_skips_its_rule_and_later_rules_run() {
         let budget = budget();
         let scripts = vec![plain("(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget), plain("!", "?", ScriptMode::EditOutput, "", &budget),
-            plain("(a|b)*c", "Y", ScriptMode::EditOutput, "", &budget)];
+            plain("(a|b)*[c-z]", "Y", ScriptMode::EditOutput, "", &budget)];
         let mut config = ScriptRunnerConfig::new(scripts);
-        // Allocation is charged cumulatively as the backtrack stack grows; the first rule stays shallow and runs out of work.
-        config.match_limits = MatchLimits { work_units: 100_000, allocation_bytes: 1 << 20, lookaround_depth: 16 };
+        // The first rule tries every way to divide a short run; the third keeps an entry for every character.
+        config.match_limits = MatchLimits { work_units: 100_000, allocation_bytes: 1 << 16, ..DEFAULT_MATCH_LIMITS };
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
         let input = format!("{}{}", catastrophic(), "ab".repeat(2000));
         let output = finish(runner.run(request(ScriptMode::EditOutput, &input, &budget), &budget));
@@ -1924,6 +1968,40 @@ mod tests {
         let scripts = (0..70).map(|index| plain("$", "x", ScriptMode::EditOutput, if index == 3 { "g<order x>" } else { "g" }, &budget)).collect();
         let mut runner = Runner::new(ScriptRunnerConfig::new(scripts), NoCbs, ResultLimits::NORMAL);
         assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "a", &budget), &budget)).text), format!("a{}", "x".repeat(70)));
+    }
+
+    /// The value of every macro, which a listener changes between two runs.
+    struct Changing(&'static str);
+    impl TextProcessor for Changing {
+        fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+            let text = lossy(input);
+            let shown = match (text.find("{{"), text.rfind("}}")) {
+                (Some(start), Some(end)) => format!("{}{}{}", &text[..start], self.0, &text[end + 2..]),
+                _ => text,
+            };
+            Ok(TextOutput { text: Text::from_str(&shown, budget)?, effects: Vec::new() })
+        }
+        fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
+    }
+
+    #[test]
+    fn a_rule_that_can_read_the_conversation_runs_again_for_the_same_text() {
+        let budget = budget();
+        let text = |value: &str| Text::from_str(value, &budget).unwrap();
+        for (out, second) in [("{{getvar::x}}", "a2"), ("{{random::{{getvar::x}}}}", "a2"), ("{{rollp::6}}", "a2"),
+            ("{{random::1::2}}", "a1"), ("{{random}}", "a1"), ("{{ Rand_int::1::2}}", "a1")] {
+            let mut config = ScriptRunnerConfig::new(vec![plain("b", out, ScriptMode::EditOutput, "", &budget),
+                plain("a", "@@emo happy", ScriptMode::EditOutput, "", &budget)]);
+            config.emotions = Some(vec![(text("happy"), text("happy.png"))]);
+            let mut runner = Runner::new(config, Changing("1"), ResultLimits::NORMAL);
+            let mut runs = Vec::new();
+            for value in ["1", "2"] {
+                runner.processor().0 = value;
+                let output = finish(runner.run(request(ScriptMode::EditOutput, "ab", &budget), &budget));
+                runs.push((lossy(&output.text), runner.report().emotions.len()));
+            }
+            assert_eq!(runs, [("a1".into(), 1), (second.into(), 0)], "{out}");
+        }
     }
 
     #[test]

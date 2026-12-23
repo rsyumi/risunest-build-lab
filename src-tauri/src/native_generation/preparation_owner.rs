@@ -19,6 +19,9 @@ use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
 use tokio::{sync::Semaphore, task::JoinHandle, time::Instant};
 
+mod summary_batch;
+use summary_batch::SummaryBatch;
+
 fn operation_slots() -> Arc<Semaphore> {
     static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(64))).clone()
@@ -32,12 +35,21 @@ pub(super) fn admit_tool(budget: &Budget) -> Result<Operation, Failure> {
     Operation::admit(operation_slots(), budget.clone(), Cancellation::new())
 }
 
-/// The limits of the HTTP requests a Send makes besides its provider request.
+/// The limits of the HTTP requests a Send makes besides its provider request: embeddings and token counts.
 pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
+    const RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+    const DECODED_BYTES: usize = 2 * RESPONSE_BYTES;
+    let smaller = |bytes: u64, most: usize| bytes.min(most as u64);
     http::Limits {
         url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
-        response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
-        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
+        response_bytes: transport.max_buffered_bytes.min(RESPONSE_BYTES), decode_owned: DECODED_BYTES * 3,
+        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum,
+        decode: super::ollama_decode::DecodeLimits {
+            max_encoded_bytes: smaller(transport.decode.max_encoded_bytes, RESPONSE_BYTES),
+            max_layer_decoded_bytes: smaller(transport.decode.max_layer_decoded_bytes, DECODED_BYTES),
+            max_total_decoded_bytes: smaller(transport.decode.max_total_decoded_bytes, DECODED_BYTES),
+            ..transport.decode
+        },
     }
 }
 
@@ -409,6 +421,24 @@ impl Completion {
     }
 }
 
+/// Ends once the page that started the send is gone, which can happen before owner registration or while the provider has
+/// yet to answer.
+async fn page_closed(page: Option<(aux_request::BanUpdates, Arc<AtomicBool>)>) {
+    let Some((mut updates, reset)) = page else { return std::future::pending().await };
+    let closed = async { while updates.changed().await.is_ok() {} };
+    tokio::pin!(closed);
+    // The supervisor closes the channel to wake a stalled call. Check the flag before polling a faster retry.
+    std::future::poll_fn(|cx| {
+        if reset.load(std::sync::atomic::Ordering::Acquire) { std::task::Poll::Ready(()) }
+        else { std::future::Future::poll(closed.as_mut(), cx) }
+    }).await
+}
+
+/// A summary enabled after reservation must not wait on a main-only pump.
+fn serves_summaries(snapshot: &PreparationSnapshot, preview: bool) -> bool {
+    snapshot.host.as_ref().is_some_and(|host| host.page_calls || host.has_edit_process() || (preview && host.needs_aux_exchange()))
+}
+
 async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, schema: Option<&mut RequestSchema>, transport: TransportLimits,
     operation: &Operation, stop: Option<&Cancellation>, v3_queued: Option<(usize, &mut HypaQueue)>, plugin_port: Option<&HostPort>, host: Option<&OwnerHost>,
     page_lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
@@ -423,16 +453,8 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     let page = host.and_then(|host| host.ban_updates.as_ref());
     let reset = || page.is_some_and(|(_, reset)| reset.load(std::sync::atomic::Ordering::Acquire));
     let updates = page.map(|(receiver, _)| receiver);
-    // A page can disappear before owner registration or while the provider has yet to answer.
-    let closed = async {
-        let Some(mut receiver) = updates.cloned() else { return std::future::pending::<()>().await };
-        while receiver.changed().await.is_ok() {}
-    };
-    tokio::pin!(closed);
-    // The supervisor closes the channel to wake a stalled call. Check the flag before polling a faster retry.
-    let mut page_closed = std::future::poll_fn(|cx| {
-        if reset() { std::task::Poll::Ready(()) } else { std::future::Future::poll(closed.as_mut(), cx) }
-    });
+    let page_closed = page_closed(page.cloned());
+    tokio::pin!(page_closed);
     let hypa_v3 = v3_queued.is_some();
     if let (Some(rate), Some((queued, queue))) = (config.rate.as_mut(), v3_queued) {
         tokio::select! { biased;
@@ -654,7 +676,7 @@ pub(super) async fn trigger_wait(milliseconds: u32, cancel: &Cancellation, budge
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
-    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_notice));
+    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_limits).unwrap_or_default());
     let stage = if resources.preview { AdmissionStage::Preview { body: !resources.prompt_only } } else { AdmissionStage::Owned };
     // Boxed, because each caller up to the send's task would hold this state inline and copy it on its stack.
     let completion = Box::pin(drive(Work::Build(snapshot, stage, resources.cache.clone(), emotions.clone()), resources)).await;
@@ -699,6 +721,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
     let mut context = None;
     let mut hypa_queue = HypaQueue::default();
     let mut embedding_rate = None;
+    let mut summaries: Option<SummaryBatch> = None;
     // Subrequests render before the preparation writes have been collected into a record plan.
     let mut renamed = None;
     let mut abandonment = Abandonment { operation: resources.operation.clone(), armed: true };
@@ -749,6 +772,9 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
         }
         if !matches!(&progress, CoreYield::NeedsHost { core, .. } if core.queued_hypa_v3().is_some()) {
             hypa_queue.close();
+        }
+        if !matches!(&progress, CoreYield::NeedsHost { request: HostRequest::LlmNext, .. }) {
+            if let Some(batch) = summaries.take() { resources.memory = batch.close().await; }
         }
         match progress {
             CoreYield::Done(mut raw) => {
@@ -865,16 +891,36 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             }
                         }
                     }
+                    request @ (HostRequest::LlmBatch(_) | HostRequest::LlmNext) if resources.host.is_some()
+                        && core.waiting_on_hypa_v3_summary() && context.is_some() => {
+                        let (snapshot, names) = context.as_ref().unwrap();
+                        let batch = match (request, summaries.take()) {
+                            (HostRequest::LlmBatch(requests), _) => SummaryBatch::new(requests, core.request_view().writes, snapshot, &mut resources),
+                            (_, Some(batch)) => Ok(batch),
+                            _ => Err(StageError::Invalid("summary-batch".into()).into()),
+                        };
+                        let mut batch = match batch {
+                            Ok(batch) => batch,
+                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                        };
+                        match batch.next(&mut resources, snapshot, names, renamed.as_deref(), &mut hypa_queue).await {
+                            Ok(reply) => {
+                                summaries = Some(batch);
+                                work = Work::Resume { core, reply };
+                            }
+                            Err(error) => {
+                                batch.close().await;
+                                return Completion::failed(error, FailureState::Core(core), resources);
+                            }
+                        }
+                    }
                     HostRequest::Llm(request) if resources.host.is_none() && resources.memory.is_some()
                         || resources.host.is_some() && core.waiting_on_summary() && context.is_some() => {
                         let summary_port = if let Some((snapshot, names)) = context.as_ref() {
                             if let Err(error) = resources.capture_summary(snapshot, names, renamed.as_deref(), core.request_view()) {
                                 return Completion::failed(error, FailureState::Core(core), resources);
                             }
-                            // A summary enabled after reservation must not wait on a main-only pump.
-                            resources.plugin_port.as_deref().filter(|_| snapshot.host.as_ref().is_some_and(|host| {
-                                host.page_calls || host.has_edit_process() || (resources.preview && host.needs_aux_exchange())
-                            }))
+                            resources.plugin_port.as_deref().filter(|_| serves_summaries(snapshot, resources.preview))
                         } else { None };
                         let v3_queued = core.waiting_on_hypa_v3_summary().then(|| core.queued_hypa_v3().unwrap_or_default());
                         let stop = resources.stop.as_ref().filter(|_| v3_queued.is_some() || resources.host.is_none());
@@ -930,7 +976,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let run = move || {
                             let models = host.as_ref().map(|host| ModelHost { host, port: plugin_port.as_deref(), lost: lost.as_deref() });
                             let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(), models,
-                                page: port.as_ref(), request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport,
+                                page: port.as_ref(), page_gone: false, request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport,
                                 redraw: redraw.as_ref() };
                             let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
                                 &mut |call| services.serve(call));

@@ -399,6 +399,8 @@ impl DecoderOwner {
         Ok(Self { pipeline: None, budget: Some(budget), _reserve: reserve })
     }
     pub(crate) fn start(&mut self, source: Box<dyn ChunkSource>, gzip: bool, limits: Limits) -> Result<(), Failure> {
+        // The work counts for one response. A library of lorebook entries needs thousands of them.
+        self.budget.as_mut().expect("decoder owner budget").restart_interval().map_err(DecodeError::from).map_err(decode_failure)?;
         let budget = self.source_budget().clone();
         self.pipeline = Some(Pipeline::native_plugin(source, gzip, limits.decode, budget).map_err(decode_failure)?);
         Ok(())
@@ -474,18 +476,6 @@ tokio::task_local! {
     pub(super) static OPENAI_MEMORY_LOOPBACK: url::Url;
 }
 
-/// A test reaches only this machine and names that no server answers.
-#[cfg(test)]
-pub(super) fn assert_local(url: &url::Url) {
-    let local = match url.host() {
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        Some(url::Host::Domain(name)) => !name.contains('.') || [".invalid", ".test", ".localhost"].iter().any(|end| name.ends_with(end)),
-        None => true,
-    };
-    assert!(local, "a test sends its requests to a loopback origin, not to {:?}", url.host_str());
-}
-
 #[cfg(test)]
 fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Error> {
     let loopback = OPENAI_MEMORY_LOOPBACK.try_with(Clone::clone).ok();
@@ -501,7 +491,7 @@ fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Er
             .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).build()
             .map(|client| (loopback, client));
     }
-    assert_local(&url);
+    crate::platform_tls::loopback::assert_local(&url);
     plugin_client().map(|client| (url, client))
 }
 

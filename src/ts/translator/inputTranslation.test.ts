@@ -14,8 +14,6 @@ vi.mock('../storage/database.svelte', () => ({
 vi.mock('../globalApi.svelte', async importOriginal => ({ ...await importOriginal<typeof import('../globalApi.svelte')>(), globalFetch: f.fetch }))
 vi.mock('../process/request/request', async importOriginal => ({ ...await importOriginal<typeof import('../process/request/request')>(), requestChatData: f.request }))
 vi.mock('../alert', async importOriginal => ({ ...await importOriginal<typeof import('../alert')>(), alertError: f.alert }))
-// The page's own requests, also with the WebView and native clients of Tauri.
-vi.mock('./nativeTranslation', async importOriginal => ({ ...await importOriginal<typeof import('./nativeTranslation')>(), nativeTranslationRoute: () => false }))
 vi.mock('localforage', async () => (await import('../plugins/localforage.testSupport')).localforageModule(new Map()))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => (
     f.tauri ? { runtime: 'tauri', os: 'ios' } : { runtime: 'web', os: 'windows' }

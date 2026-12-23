@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/memory-hypa-v3.oracle.test.ts",
-  "fixtureSha256": "c9c02bee124c1c0a9e7c82cb6acffab196de17d3a848e0faf142935d574fd2e5",
+  "fixtureSha256": "c3fb9df74c52db1c4dac950d40f9250d52858a730e57ae700280f303ce276b4d",
   "tsSourceSha256": {
     "src/ts/process/memory/hypav3.ts": "b5166ebd919729c021dd27c678006f6cd90292edefbb3eb07d92f6e741afc083",
     "src/ts/process/memory/taskRateLimiter.ts": "1072d6c461f092b97d54e1e7577c839221a52bf8adac4d8f94148b25afa4785a",
@@ -10,12 +10,12 @@
     "src/ts/process/memory/hypamemoryv2.ts": "65a631ee9aced61c14dac939ac205b455eee108296fa30de56177c688c8924d4",
     "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74",
     "src/ts/tokenizer.ts": "fa5312595090067a8dab61b73b621a7c2f82fb6503b932ea84f6766ac3f99bf0",
-    "src/ts/plugins/plugins.svelte.ts": "8395f941007a18e8ed7f81e257a6ca151a230f7ee71aa50c1a4371a0bf1837b7",
+    "src/ts/plugins/plugins.svelte.ts": "53497209abf7c7547b50f7d5eddce2407708cae0b05e6271c8b974a3d836c997",
     "src/ts/parser/chatML.ts": "8884951f29b61aff0e773804958b19f326ee9e69f39c46c195fad88fc187260d",
     "src/ts/util/inlayTokens.ts": "928ab49951feea2ee544c53d6b590272791c9c12b032b7c9edf723b913ccca59",
     "src/ts/runtimePerformanceProfile.ts": "c78f4d0c12dcd0c0feddf54dcb689f56804885d3325b7ee56da684d515a50f50",
     "src/ts/storage/database.svelte.ts": "5b84609183591a6a2fe58710f95912b43695f6b5fa64f484401245ca8b30ed1b",
-    "benchmarks/rust-core-oracles/memory-hypa-v3.oracle.test.ts": "d53c9ce022a0df80172fbfd6ba3ccba1366124d9d11170c357130178a845c764"
+    "benchmarks/rust-core-oracles/memory-hypa-v3.oracle.test.ts": "df8211c805c4a35e4b4aed8025ba06f0dc54a7fddb05bfc3e93749acfa90775f"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -20414,6 +20414,1300 @@
                   "$undefined": true
                 },
                 "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-concurrent-answers-reversed",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 45,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nThird.\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "First.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Second.",
+                      "chatMemos": [
+                        "c1"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Third.",
+                      "chatMemos": [
+                        "c2"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"First.\",\"chatMemos\":[\"c0\"],\"isImportant\":false,\"tags\":[]},{\"text\":\"Second.\",\"chatMemos\":[\"c1\"],\"isImportant\":false,\"tags\":[]},{\"text\":\"Third.\",\"chatMemos\":[\"c2\"],\"isImportant\":false,\"tags\":[]}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[2],\"lastSimilarSummaries\":[],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "First."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Second."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 2"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Third."
+                }
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Third.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Second.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nThird.\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-concurrent-queue-moves-past-the-first",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 45,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nThird.\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "First.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Second.",
+                      "chatMemos": [
+                        "c1"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Third.",
+                      "chatMemos": [
+                        "c2"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      2
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"First.\",\"chatMemos\":[\"c0\"],\"isImportant\":false,\"tags\":[]},{\"text\":\"Second.\",\"chatMemos\":[\"c1\"],\"isImportant\":false,\"tags\":[]},{\"text\":\"Third.\",\"chatMemos\":[\"c2\"],\"isImportant\":false,\"tags\":[]}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[2],\"lastSimilarSummaries\":[],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "First."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Second."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 2"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Third."
+                }
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Third.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Second.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nThird.\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-concurrent-failure-in-the-middle",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 50,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  }
+                ],
+                "error": "[HypaV3] Summarization failed: Error: synthetic failure",
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Kept.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ]
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Kept.\",\"chatMemos\":[\"c0\"],\"isImportant\":false,\"tags\":[]}]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Kept."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "fail",
+                  "result": "synthetic failure"
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 2"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Lost."
+                }
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-concurrent-failure-cancels-queue",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 50,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  }
+                ],
+                "error": "[HypaV3] Summarization failed: Error: synthetic failure",
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Kept.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ]
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Kept.\",\"chatMemos\":[\"c0\"],\"isImportant\":false,\"tags\":[]}]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Kept."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "failure": {
+                  "name": "Error",
+                  "message": "synthetic failure"
+                }
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-concurrent-first-failure-loses-later",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 50,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  }
+                ],
+                "error": "[HypaV3] Summarization failed: Error: Empty summary after removing thoughts content",
+                "memory": {
+                  "summaries": []
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "<Thoughts>hidden</Thoughts>"
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Lost."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 2"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Lost too."
+                }
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-concurrent-abort-keeps-the-answered",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 50,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  }
+                ],
+                "error": "[HypaV3] Summarization failed: AbortError: signal is aborted without reason",
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Kept.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ]
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Kept.\",\"chatMemos\":[\"c0\"],\"isImportant\":false,\"tags\":[]}]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "present",
+                "reply": {
+                  "type": "success",
+                  "result": "Kept."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "present",
+                "aborted": true,
+                "reply": {
+                  "type": "fail",
+                  "result": "Aborted"
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 2"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "present",
+                "aborted": true,
+                "reply": {
+                  "type": "fail",
+                  "result": "Aborted"
+                }
               }
             ],
             "random": []

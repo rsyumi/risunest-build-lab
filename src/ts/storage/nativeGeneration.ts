@@ -26,6 +26,8 @@ export interface NativeGenerationFinishRerollRequest {
 export type NativeGenerationFinishRerollResult =
     | { kind: 'pending' }
     | { kind: 'released' }
+    /** The page's own answer for a send that native could not settle. The candidate stays as it is until native does. */
+    | { kind: 'stalled' }
     | { kind: 'projected'; revision: number; characterId: string; conversationId: string; affectedUnitKeys: string[] }
     | { kind: 'retained'; revision: number; characterId: string; conversationId: string; affectedUnitKeys: string[] }
 
@@ -215,6 +217,8 @@ export interface NativeGenerationStatus {
     checkpoint: NativeGenerationDecimal
     committedRevision: number | null
     pendingCommit: boolean
+    /** Nothing runs for this send any more, and native still has to store what it left. */
+    recovering?: true
     /** The candidate decision is separate from the output commit. */
     rerollPending?: true
     /** Only the active list identifies an abandoned renderer. */
@@ -249,11 +253,11 @@ export interface NativeGenerationStatus {
     }
     diagnosticsAvailable: boolean
     /** A transient notice for the Send that issued the ticket. */
-    luaRequestNotice?: { kind: 'error' | 'timeout' }
+    luaRequestNotice?: NativeLuaNotice
     /** A transient editOutput notice for the Send that processed the reply. */
-    luaOutputNotice?: { kind: 'error' | 'timeout' }
+    luaOutputNotice?: NativeLuaNotice
     /** A transient onOutput notice for the Send that processed the reply. */
-    luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
+    luaOutputTriggerNotice?: NativeLuaNotice
     /** A transient timeout for output rules skipped during this Send. */
     regexTimeoutNotice?: boolean
     /** The `@@emo` names the committed reply's output scripts matched, in order (at most the last five). */
@@ -263,7 +267,7 @@ export interface NativeGenerationStatus {
     emotionPending?: true
     imageView?: true
     emotionLocalEmbedding?: true
-    /** The `alertError` texts of the Send's tool rounds, in order. */
+    /** The `alertError` texts of the Send's tool rounds and of its failed start and named triggers, in order. */
     toolAlerts?: string[]
     /** What scripts asked to draw again: how often, and each message index once, the latest last. `null` is every message. */
     redraw?: { count: number; rows: (number | string | null)[] }
@@ -271,11 +275,18 @@ export interface NativeGenerationStatus {
     speech?: { text: string; streamed: boolean }[]
 }
 
+/** `message` is the script's error with its line. */
+export type NativeLuaNotice = { readonly kind: 'error'; readonly message: string } | { readonly kind: 'timeout' }
+
+type ObservedLuaNotice = Pick<NativeLuaNotice, 'kind'>
+
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
-    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId'
-    | 'luaRequestNotice' | 'luaOutputNotice' | 'luaOutputTriggerNotice' | 'regexTimeoutNotice'>
-    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & { toolAlerts?: number; redraw?: number }
+    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId' | 'regexTimeoutNotice' | 'recovering'>
+    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & {
+        toolAlerts?: number; redraw?: number
+        luaRequestNotice?: ObservedLuaNotice; luaOutputNotice?: ObservedLuaNotice; luaOutputTriggerNotice?: ObservedLuaNotice
+    }
 
 export function observeNativeGenerationStatus(status: NativeGenerationStatus): NativeGenerationStatusObservation {
     return {
@@ -285,10 +296,11 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
         ...(status.toolAlerts?.length && { toolAlerts: status.toolAlerts.length }),
         ...(status.redraw && { redraw: status.redraw.count }),
-        ...(status.luaRequestNotice && { luaRequestNotice: status.luaRequestNotice }),
-        ...(status.luaOutputNotice && { luaOutputNotice: status.luaOutputNotice }),
-        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: status.luaOutputTriggerNotice }),
+        ...(status.luaRequestNotice && { luaRequestNotice: { kind: status.luaRequestNotice.kind } }),
+        ...(status.luaOutputNotice && { luaOutputNotice: { kind: status.luaOutputNotice.kind } }),
+        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: { kind: status.luaOutputTriggerNotice.kind } }),
         ...(status.regexTimeoutNotice && { regexTimeoutNotice: true }),
+        ...(status.recovering && { recovering: true }),
         ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
     }
 }
@@ -325,7 +337,8 @@ export interface NativeGenerationWitness {
 export interface NativeGenerationProof {
     ticket: NativeGenerationTicket
     revision: number
-    at: 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
+    /** `preparing` before the request is sent. */
+    at: 'preparing' | 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
     /** JSON-encoded unit keys, the encoding the unit projection consumes. */
     affectedUnitKeys: string[]
     outputRecordKeys?: string[]
@@ -360,8 +373,6 @@ export async function nativeGenerationHostExchange(request: {
     banCharacterset?: string[]
     releaseBanUpdates?: true
     emotion?: true
-    /** Stops the reply from waiting for this page's plugins. `idle` says that it still could have. */
-    releasePlugins?: true
 }): Promise<NativeHostExchange> {
     requireTauri()
     const { ticket, consumer, serve, holding, answer, waitMs, preparation, releasePreparation, banCharacterset, releaseBanUpdates } = request
@@ -372,7 +383,6 @@ export async function nativeGenerationHostExchange(request: {
         ...(releasePreparation && { releasePreparation }),
         ...(banCharacterset && { banCharacterset }),
         ...(releaseBanUpdates && { releaseBanUpdates }),
-        ...(request.releasePlugins && { releasePlugins: true }),
     })
 }
 
@@ -443,18 +453,6 @@ export async function retryNativeGenerationRead<T>(read: () => Promise<T>, signa
     }
 }
 
-// What stopped the earlier tries needs time to pass.
-const END_RETRY_MS = 1_000
-
-/** Repeats a call that ends native's wait for this page. When it is lost, only a reload ends the wait. */
-export async function retryNativeEnd<T>(end: () => Promise<T>): Promise<T> {
-    try { return await retryNativeGenerationRead(end) } catch (error) {
-        if (isUnknownNativeGenerationTicket(error)) throw error
-        await new Promise(resolve => setTimeout(resolve, END_RETRY_MS))
-        return retryNativeGenerationRead(end)
-    }
-}
-
 export async function nativeGenerationPresetChain(
     chain: string, presets: { id?: string; name?: string }[],
 ): Promise<{ id: string | null; missing: string | null }> {
@@ -483,10 +481,14 @@ export type NativeGenerationPreview = (
     | { stopped: true }
     | { failure: NativeGenerationFailure }
     | { unsupported: string }
-) & { processEmotions?: string[] }
+) & { processEmotions?: string[]; scripts?: NativePreviewScripts }
+
+/** The error texts of the scripts that failed in a preview, and whether one reached the time limit. */
+export interface NativePreviewScripts { errors?: string[]; timedOut?: true }
 
 /** A nonblank edited candidate stays on the initiating page until the command confirms it. */
-export type NativeGenerationPreviewReply = NativeGenerationPreview | { bodyHandled: true; processEmotions?: never }
+export type NativeGenerationPreviewReply = NativeGenerationPreview
+    | { bodyHandled: true; processEmotions?: never; scripts?: NativePreviewScripts }
 
 /** Prepares the send a reservation would make, without a ticket or a store write. */
 export async function nativeGenerationPreview(request: NativeGenerationPreviewRequest): Promise<NativeGenerationPreviewReply> {
@@ -526,12 +528,6 @@ export async function nativeGenerationCancel(
 ): Promise<NativeGenerationStatus> {
     requireTauri()
     return invoke<NativeGenerationStatus>('native_generation_cancel', { ticket, reason, ...(beforeReply && { beforeReply }) })
-}
-
-/** Cancels a send whose request has not left. One that has goes on, and the answer says `issued`. */
-export async function nativeGenerationCancelUnsent(ticket: NativeGenerationTicket): Promise<NativeGenerationStatus> {
-    requireTauri()
-    return invoke<NativeGenerationStatus>('native_generation_cancel', { ticket, reason: 'authority', beforeDispatch: true })
 }
 
 /** Resolves after a phase or dispatch change, or once the wait (capped at 25 s) ends. */
@@ -624,6 +620,12 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     return `${prefix}${failure.sdkMessage}`.trim()
 }
 
+/** Refuses input in a conversation whose last send could not be settled after its process ended. */
+export function stalledRecoveryMessage(): string {
+    const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
+    return `${title}: ${codeIntentQuarantinedHelp}`
+}
+
 export function isUnknownNativeGenerationTicket(error: unknown): error is { code: 'validation'; message: string } {
     return error !== null && typeof error === 'object'
         && 'code' in error && error.code === 'validation'
@@ -637,8 +639,6 @@ export function createNativeGenerationPort(
     reportError?: (message: string) => void,
 ): NativeGenerationPort {
     const observed = new Map<string, string>()
-    // Whether the handoff of a restored ticket failed, which shows its own notice. A handoff ends once its ticket has settled.
-    const lostHosts = new Map<string, Promise<boolean>>()
     const key = (ticket: NativeGenerationTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
     const remember = (status: NativeGenerationStatus) => {
         const id = key(status.ticket)
@@ -657,20 +657,13 @@ export function createNativeGenerationPort(
         }
     }
     return {
-        handoffRestoredHost: handoffRestoredHost && ((ticket, signal, onProviderStart) => {
-            const handoff = handoffRestoredHost(ticket, signal, onProviderStart)
-            lostHosts.set(key(ticket), handoff.then(() => false, () => true))
-            return handoff
-        }),
+        handoffRestoredHost,
         reportRestoredToolAlert: reportError,
         reportRestoredHostFailure: reportError && ((status: NativeGenerationRouteStatus & { failure?: NativeGenerationFailure | null }) => {
             const failure = status.failure
             if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost') return
             const message = nativeGenerationFailureMessage(failure)
-            if (!message) return
-            const lost = lostHosts.get(key(status.ticket))
-            if (!lost) return reportError(message)
-            void lost.then(reported => { if (!reported) reportError(message) })
+            if (message) reportError(message)
         }),
         async active() {
             const statuses = await result(nativeGenerationActive())
