@@ -7,7 +7,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, settled, PreparedRecord, PreparedVariablePlan, RecordUnit};
-use follow::{reroll_read, Joined, RerollRows, StreamPlace};
+use follow::{Joined, RerollRows, StreamPlace};
 use merge::MessageEdits;
 use reply_edits::ReplyPlace;
 use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
@@ -744,6 +744,9 @@ struct Preparation {
     // The wrapper removes the old reply before admission. Pin the attempt that owns the replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll_attempt: Option<String>,
+    // An output trigger of the attempt put the message there that this Continue goes on from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    continues_added: bool,
     // The record of an unfinished reroll that this send leaves alone. Pin it, so a changed record still stops the send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     untracked_reroll: Option<String>,
@@ -1893,8 +1896,9 @@ fn same_generation_target(left: &Target, right: &Target) -> bool {
         && left.library_identity == right.library_identity && left.binding_authority == right.binding_authority
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reroll_mutation(db: &Connection, record: &Record, conversation: &mut Value, keys: &SendEffectKeys, message: &mut Value, index: i64,
-    written: Option<&Value>) -> StoreResult<UnitMutation> {
+    written: Option<&Value>, edited: Option<(i64, &[Value])>) -> StoreResult<UnitMutation> {
     let absolute_index = usize::try_from(index).map_err(|_| invalid("reroll-recovery"))?;
     // Recovery compares the row with its saved copy. The LWW unit stores nested keys in canonical order.
     let canonical = risunest_sync_wire::payload_value::encode(message).map_err(super::lww::error)?;
@@ -1902,7 +1906,7 @@ fn reroll_mutation(db: &Connection, record: &Record, conversation: &mut Value, k
     let recovery = &mut conversation["rerollRecovery"];
     // Another writer can have moved the place since the attempt recorded it.
     if send_mode::awaits_first_reroll_output(recovery) {
-        if let Some(start) = reroll::reroll_start(db, record, recovery, index)? { recovery["startIndex"] = Value::from(start); }
+        if let Some(start) = reroll::reroll_start(db, record, recovery, index, edited)? { recovery["startIndex"] = Value::from(start); }
     }
     send_mode::track_reroll(recovery, written, message, absolute_index).ok_or_else(|| invalid("reroll-recovery"))?;
     Ok(UnitMutation::Set { key: keys.reroll_recovery.clone(), value: std::mem::take(recovery) })
@@ -2616,8 +2620,9 @@ impl PersistentStore {
         }
     }
 
+    /// The message the Continue takes, and whether an output trigger of the reroll put it there.
     fn generation_follow_up_parent(&mut self, ticket: &Ticket, intent: &OllamaIntent,
-        snapshot: &PreparationSnapshot, fence: &Fence) -> StoreResult<String> {
+        snapshot: &PreparationSnapshot, fence: &Fence) -> StoreResult<(String, bool)> {
         let refused = || invalid("auto-continue-parent");
         let parent = self.generation_record(ticket)?;
         let parent = self.generation_followed(&parent)?.ok_or_else(refused)?;
@@ -2643,14 +2648,16 @@ impl PersistentStore {
             || !matches!(self.generation_output_receipt(&parent, *sequence, output_hash)?, ReceiptCheck::Verified(_)) {
             return Err(refused());
         }
-        tail.map(str::to_owned).ok_or_else(refused)
+        let tail = tail.ok_or_else(refused)?;
+        Ok((tail.to_owned(), parent.reply_place.as_ref().is_some_and(|place| place.added.iter().any(|id| id == tail))))
     }
 
     /// Reserves with at most `max_bytes` of stored history.
     pub(crate) fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_bytes: usize)
         -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
         let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_bytes).map_err(history_error)?;
-        let continued_message_id = parent_ticket.map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?;
+        let (continued_message_id, continues_added) = parent_ticket
+            .map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?.unzip();
         let reroll = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?;
         let (reroll_attempt, untracked_reroll) = match reroll {
             Some(RerollUse::Tracked(attempt)) => (Some(attempt.to_owned()), None),
@@ -2672,6 +2679,7 @@ impl PersistentStore {
         }).collect::<StoreResult<Vec<_>>>();
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, tail_id, reroll_rows: None, reroll_attempt, untracked_reroll,
+            continues_added: continues_added == Some(true),
             window: snapshot.history.window,
             follow_up_claimed: false, reroll_document: None, plugin_stream_opened: false,
             hypa_v3_window, streaming: admission.streaming, anthropic_batch: batching,
@@ -4144,7 +4152,7 @@ impl PersistentStore {
             let index = output_index(&previous);
             let id = previous.preparation.as_ref().and_then(|value| value.continued_message_id.as_deref());
             if previous.joined.is_none() && index != previous.fence.count - 1 || id != tail["chatId"].as_str()
-                || !send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], &tail) {
+                || !previous.rerolls(&snapshot.conversation["rerollRecovery"], &tail) {
                 return Ok(None);
             }
             // Preserve the caller's exact intent before canonicalizing the row and adding the native mirror.
@@ -4153,7 +4161,7 @@ impl PersistentStore {
                 else { return Err(invalid("request-patch")); };
             let next = messages.get_mut(at).ok_or_else(|| invalid("request-patch"))?;
             let keys = send_effect_unit_keys(&previous.target)?;
-            let recovery = reroll_mutation(db, &previous, &mut snapshot.conversation, &keys, next, index, Some(&tail))?;
+            let recovery = reroll_mutation(db, &previous, &mut snapshot.conversation, &keys, next, index, Some(&tail), None)?;
             commit.unit_mutations.get_or_insert_with(Vec::new).push(recovery);
             units.insert(ListenerUnit::Reroll);
             Ok(Some((units, Some(request_digest), graph_changed)))
@@ -4594,7 +4602,7 @@ impl PersistentStore {
                 if continues(&previous) && may_stream && actual.is_none()
                     || pinned.is_some_and(|id| actual != Some(id) || retry_of.is_none() && previous.joined.is_none() && index != previous.initial_count - 1)
                     || (continues(&previous) && previous.preparation.as_ref().is_some_and(|p| p.reroll_attempt.is_some())
-                        && !row.as_ref().is_some_and(|row| send_mode::tracks_reroll_output(&current.conversation["rerollRecovery"], row))) {
+                        && !row.as_ref().is_some_and(|row| previous.rerolls(&current.conversation["rerollRecovery"], row))) {
                     return Ok(DispatchClaim::Refused(self.generation_stale(&owner.ticket, &previous)?));
                 }
                 if let Some(inspect) = inspect { inspect(&current.character); }

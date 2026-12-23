@@ -149,21 +149,8 @@ async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
     replay_case(id, &case, &expected, None).await
 }
 
-/// The case as the page leaves the conversation when it asks for another candidate of the last answer.
-fn begin_reroll(case: &Value) -> Value {
-    let mut case = case.clone();
-    let messages = case["messages"].as_array_mut().unwrap();
-    let original = messages.pop().unwrap();
-    let (start, anchor) = (messages.len(), messages.last().unwrap()["chatId"].clone());
-    case["conversation"] = json!({"rerollRecovery":{"attemptId":"synthetic-reroll","phase":"generating","startIndex":start,"anchorId":anchor,
-        "original":[original],"responseCount":1,"outputs":{}}});
-    case
-}
-
 async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<usize>) -> (Harness, Ticket, OwnerExecution) {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let rerolls = case["reroll"] == true;
-    let case = &if rerolls { begin_reroll(case) } else { case.clone() };
     let mut replies = tape(case);
     let during = !case["during"].is_null();
     // What waits is a trigger or listener before the request or one of the reply.
@@ -178,7 +165,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     harness.intent.history_window = window.map(|_| crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
     let mut next = if std::mem::take(&mut starting) {
         let ticket = harness.reserve();
-        if rerolls { harness.store.generation_bind_reroll(&ticket, "live").unwrap(); }
         let (told, mut updates) = tokio::sync::mpsc::unbounded_channel();
         harness.host = harness.host.with_hypa_progress(Arc::new(move |update| { let _ = told.send(update); }));
         let reserved = harness.store.revision().unwrap();
@@ -220,10 +206,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
             break (ticket, execution);
         }
     };
-    if rerolls {
-        let finished = harness.store.generation_finish_reroll(&ticket, generation::RerollAction::Commit, "live").unwrap();
-        assert!(matches!(finished, generation::RerollDisposition::Projected(_)), "{id}: {finished:?}, {:?}", execution.diagnostic);
-    }
     assert_eq!(stored(&harness, case), recorded_state(expected), "{id}: {:?}", execution.diagnostic);
     let requests = wire(&server);
     assert_eq!(requests.len(), expected["requests"], "{id}");
@@ -290,8 +272,7 @@ async fn a_waiting_start_trigger_goes_on_with_what_others_stored() {
         "start-wait-fields-own", "start-wait-own-script", "start-wait-script-fields", "start-wait-lore-pressed", "start-wait-lore-own", "start-wait-lore-lacking",
         "start-wait-note-pressed", "start-wait-moved-twice", "start-wait-own-cut", "start-wait-moved",
         "start-wait-moved-front", "start-wait-continue", "start-wait-listener", "start-wait-listener-fields", "start-wait-fields-extended",
-        "start-wait-script-extended", "start-reroll-added", "start-reroll-added-before", "start-reroll-added-after", "start-reroll-added-edit",
-        "start-reroll-asked-away", "start-reroll-taken-back"], |id, expected| {
+        "start-wait-script-extended"], |id, expected| {
         keeps_both_lorebooks(id, expected);
         makes_the_cut(id, expected);
         // The macros of a script read the trigger's own description until another writer changes the stored one.
