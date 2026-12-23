@@ -3,16 +3,15 @@
 //! answers host requests.
 #![allow(dead_code)]
 
-use risunest_cbs_experimental::cbs::processor::{Calculator, Character, Chat, Database, Processor, Snapshot, Source};
+use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
 use risunest_ir::budget::{Budget, Error, Limits, OwnedVec};
 use risunest_ir::json::parse_json;
 use risunest_ir::num::number_to_text;
 use risunest_ir::rng::{Rng, Tape};
 use risunest_ir::stage::{
-    EmbedRequest, Effect, HostReply, HostRequest, ScopedTextProcessor, StageError, Step, TextContext, TextOutput, TextProcessor, TextScope,
-    TriggerCbsVariables, TriggerMode, TriggerOutput, TriggerRequest, TriggerRunner,
+    EmbedRequest, Effect, HostReply, HostRequest, StageError, Step, TriggerCbsVariables, TriggerMode, TriggerOutput, TriggerRequest,
+    TriggerRunner,
 };
-use risunest_ir::clock::LocalDate;
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_records::modules::{ModuleSources, SelectedModules};
@@ -32,14 +31,9 @@ pub const EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-c
 pub const ROUTE_CASES: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/triggers/route-declines.cases.json");
 pub const ROUTE_EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/triggers/route-declines.expected.json");
 
-pub fn budget() -> Budget { budget_with(1 << 40) }
-
-/// The budget of one oracle case. Its work limit is far above what a case needs, so a run that never ends fails there.
-pub fn case_budget() -> Budget { budget_with(1 << 24) }
-
-fn budget_with(max_work: usize) -> Budget {
+pub fn budget() -> Budget {
     Budget::new(Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 24, max_text_units: 1 << 22, max_values: 1 << 22,
-        max_depth: 64, max_work }, Arc::new(AtomicBool::new(false))).unwrap()
+        max_depth: 64, max_work: 1 << 40 }, Arc::new(AtomicBool::new(false))).unwrap()
 }
 
 pub fn units(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
@@ -236,7 +230,7 @@ pub fn copy(value: &Value, budget: &Budget) -> Value {
 }
 
 /// The `risuChatParser` reads of the selected character and chat in `database`.
-pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged {
+pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Processor<SharedTape> {
     let character = character(database, budget);
     let chat = conversation(character, budget);
     let text = |value: &Value, key: &str| text_field(value, key, budget).map(|text| units(&text));
@@ -246,8 +240,8 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged 
         if key.first() != Some(&u16::from(b'$')) || matches!(value, Value::Null | Value::Undefined) { continue; }
         variables.insert(key[1..].to_vec(), units(&string(&value.to_text(budget).unwrap())));
     }
-    let binding = risunest_records::author_note::Binding::from_records(database, chat, budget).unwrap();
-    let note = risunest_records::author_note::resolve(binding.as_ref(), field(chat, "note", budget), budget).unwrap()
+    let author_note_binding = risunest_records::author_note::Binding::from_records(database, chat, budget).unwrap();
+    let note = risunest_records::author_note::resolve(author_note_binding.as_ref(), field(chat, "note", budget), budget).unwrap()
         .map(|note| copy(note, budget));
     let first_message_index = match field(chat, "fmIndex", budget) { Some(Value::Number(index)) => *index, _ => -1.0 };
     let messages = field(chat, "message", budget).and_then(Value::array).unwrap_or(&[]).iter().map(|row| copy(row, budget)).collect();
@@ -281,6 +275,7 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged 
                 id: text(chat, "id"),
                 first_message_index,
                 note,
+                author_note_binding,
                 variables,
                 messages,
                 local_variables: strings(chat, "GLGlobalVariables"),
@@ -295,55 +290,15 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged 
         ..Database::default()
     };
     let user = text(database, "username").unwrap_or_default();
-    Logged { inner: Processor::new(Snapshot { user, source: Source::Database(Box::new(snapshot)), ..Snapshot::default() }, tape), log: None }
+    Processor::new(Snapshot { user, source: Source::Database(Box::new(snapshot)), ..Snapshot::default() }, tape)
 }
 
-/// Every write a run's CBS reads, in order. The owner gets only the last of the writes to one place.
-#[derive(Clone, Default)]
-pub struct WriteLog(Arc<Mutex<Vec<Effect>>>);
-
-impl WriteLog {
-    pub fn take(&self) -> Vec<Effect> { std::mem::take(&mut *self.0.lock().unwrap()) }
-}
-
-/// Without a log no copy of a write counts for the run's budget.
-pub struct Logged { inner: Processor<SharedTape>, log: Option<WriteLog> }
-
-impl TextProcessor for Logged {
-    fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> { self.inner.process(input, context, budget) }
-    fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        if let Some(log) = &self.log { log.0.lock().unwrap().push(effect.copy(budget)?); }
-        self.inner.apply(effect, budget)
-    }
-}
-
-impl ScopedTextProcessor for Logged {
-    fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
-        self.inner.process_scoped(input, context, scope, budget)
-    }
-    fn local_date(&self) -> Option<&dyn LocalDate> { self.inner.local_date() }
-}
-
-impl Calculator for Logged {
-    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> { self.inner.calc_string(expression, budget) }
-}
-
-pub type Run = TriggerRun<Logged, Counter, JsPatternEngine, SharedTape, CountingIds>;
+pub type Run = TriggerRun<Processor<SharedTape>, Counter, JsPatternEngine, SharedTape, CountingIds>;
 
 /// A run whose owner answers every host request the stage makes: plugin tokenizer counts, model requests, searches and
 /// page calls.
 pub fn runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: &Budget) -> Run {
-    runner_with(database, input, tape, None, budget)
-}
-
-pub fn logged_runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: &Budget) -> (Run, WriteLog) {
-    let log = WriteLog::default();
-    (runner_with(database, input, tape, Some(log.clone()), budget), log)
-}
-
-fn runner_with(database: &Value, input: TriggerInput, tape: &SharedTape, log: Option<WriteLog>, budget: &Budget) -> Run {
-    let processor = Logged { log, ..processor(database, tape.clone(), budget) };
-    TriggerRun::new(input, processor, Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
+    TriggerRun::new(input, processor(database, tape.clone(), budget), Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
         JsPatternEngine::default(), tape.clone(), CountingIds(0)).with_similarity(Box::new(ReversedSimilarity::default())).with_llm()
         .with_records().with_page_calls()
 }

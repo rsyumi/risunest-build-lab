@@ -146,9 +146,16 @@ function stageCharxAssets(card: Card) {
     return staged
 }
 
+/** Only an open character is exported, and opening completes a record without `additionalData`. */
+function opened<T>(stored: T): T {
+    const character = structuredClone(stored) as T & { additionalData?: unknown }
+    character.additionalData ??= { tag: [], creator: '', character_version: '' }
+    return character
+}
+
 async function chain(entry: Chain, projectCharx: CharxProjector): Promise<unknown> {
     vi.spyOn(Date, 'now').mockReturnValue(entry.now)
-    const character = structuredClone(entry.character)
+    const character = opened(entry.character)
     if (entry.via === 'png-v3') {
         // The native PNG import stages each `chara-ext-asset_:<n>` chunk under the token `<n>`.
         const chunks = await exportPngV3(character)
@@ -190,13 +197,13 @@ async function run(entry: CardCase, projectCharx: CharxProjector): Promise<unkno
             }
             case 'export': {
                 vi.spyOn(Date, 'now').mockReturnValue(entry.now)
-                return { ok: JSON.stringify(createBaseV3(structuredClone(entry.character) as Character)) }
+                return { ok: JSON.stringify(createBaseV3(opened(entry.character) as Character)) }
             }
             case 'export-v2':
-                return { ok: JSON.stringify(await exportV2(structuredClone(entry.character))) }
+                return { ok: JSON.stringify(await exportV2(opened(entry.character))) }
             case 'charx': {
                 vi.spyOn(Date, 'now').mockReturnValue(entry.now)
-                return { ok: JSON.stringify(projectCharx(structuredClone(entry.character))) }
+                return { ok: JSON.stringify(projectCharx(opened(entry.character))) }
             }
             case 'roundtrip': {
                 const character = await mapPreparedNativeCharacterCard(input(entry))

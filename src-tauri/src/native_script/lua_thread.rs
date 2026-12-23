@@ -1,15 +1,14 @@
 //! Each Lua engine stays on its own pinned worker. Other engines can run while it waits for its owner.
-use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, OwnerCalls, Records, PANICKED};
+use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, Records, PANICKED};
 use super::lua_view::{Conversation, Overlay, OwnedOverlay};
-pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, LIMITS, NestedCall, RequestListenerNotice, RequestListenerNoticeSink, handler_error};
-pub(crate) use super::lua_model_call::{ModelCall, ModelMessage, ModelReplyForm, AUXILIARY_MODES};
+pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
-pub(crate) use super::lua_edit::{Gate, HOST_API, OWNER_API, RECORD_WRITE_API, REDRAW_API, WRAPPER};
+pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, RECORD_WRITE_API, REDRAW_API, WRAPPER};
 #[cfg(test)]
 pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
-pub(crate) use super::lua_view::ConversationSnapshot;
+pub(crate) use super::lua_view::{history_projection, ConversationSnapshot};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaDeadline, LuaTrigger};
 use risunest_ir::{Budget, Value};
 use risunest_native_lua_experimental::{Cancellation, Limits};
@@ -53,8 +52,6 @@ pub(crate) struct LuaJob {
     pub interactions: bool,
     /// Buffered output listeners publish character writes at a wait. Output triggers also publish chat writes.
     pub output_waits: bool,
-    /// The owner answers [`HostCall::Reread`] after each of those waits.
-    pub reread: bool,
     /// Drops when the request ends, before the thread sends its response.
     pub calls: Option<HostCalls>,
 }
@@ -283,8 +280,7 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
             }
         }
     }
-    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, interactions, output_waits,
-        reread, calls } = turn.job;
+    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, interactions, output_waits, calls } = turn.job;
     let processor = processor.map(|processor| Rc::new(RefCell::new(processor)));
     let records = match &processor {
         _ if record_writes => Records::Preparation(&snapshot, processor.as_ref()),
@@ -292,7 +288,7 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
         None => Records::Snapshot(&snapshot),
     };
     let context = Context { owner: &owner, triggers: &triggers, records, cancellation: shutdown, budget: &budget };
-    host.calls = calls.map(|calls| OwnerCalls { calls, interactions, reread });
+    host.calls = calls.map(|calls| (calls, interactions));
     let response = answer_with_notice(host, request, context, request_listener_notice.as_ref(), output_waits).map_err(LuaFailure::from_edit);
     host.calls = None;
     ControlFlow::Break(response)
@@ -320,9 +316,9 @@ fn listener(host: &mut LuaHost, mode: EditMode, index: Option<i64>, mut turn: Bo
     let source: Rc<dyn Conversation> = overlay.clone();
     let batch = Batch { owner: &job.owner, mode, content: std::mem::replace(payload, Value::Undefined), index,
         triggers: &job.triggers[turn.index..=turn.index], source: &source, cancellation: shutdown, budget: &job.budget };
-    host.calls = job.calls.take().map(|calls| OwnerCalls { calls, interactions: job.interactions, reread: job.reread });
+    host.calls = job.calls.take().map(|calls| (calls, job.interactions));
     let status = host.run_listeners(&batch, job.request_listener_notice.as_ref(), job.output_waits, &mut turn.listeners);
-    job.calls = host.calls.take().map(|owner| owner.calls);
+    job.calls = host.calls.take().map(|(calls, _)| calls);
     turn.index += 1;
     if !matches!(status, Ok(None)) || turn.index == job.triggers.len() {
         let result = turn.listeners.finish(batch.content, status);
@@ -398,7 +394,7 @@ mod tests {
     fn job(code: &str, deadline: LuaDeadline, budget: &Budget) -> LuaJob {
         LuaJob { request: request(code, deadline, budget), owner: "char-b".into(), triggers: Vec::new(),
             snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None,
-            record_writes: false, interactions: false, output_waits: false, reread: false, calls: None }
+            record_writes: false, interactions: false, output_waits: false, calls: None }
     }
 
     fn config() -> LuaThreadConfig { LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: 4 } }
@@ -441,21 +437,19 @@ mod tests {
         config.deadlines.listener = Duration::from_millis(250);
         let thread = LuaThread::spawn(config).unwrap();
         let budget = budget();
-        let error = |message: &str| Some(RequestListenerNotice::Error { message: format!("[string \"...\"]:2: {message}") });
         for (registration, mode) in [
             ("editRequest", LuaMode::EditRequest), ("editOutput", LuaMode::Script(ScriptMode::EditOutput)),
             ("editInput", LuaMode::Script(ScriptMode::EditInput)),
         ] {
             let continuation = format!("listenEdit('{registration}', function(id, value) return value .. '+' end)");
             for (ending, notice, expected) in [
-                (Some("error('Synthetic handler error')"), error("Synthetic handler error"), "original+"),
-                (Some("error('lua-host:alertInput')"), error("lua-host:alertInput"), "original+"),
+                (Some("error('Synthetic handler error')"), Some(RequestListenerNotice::Error), "original+"),
                 (Some("while true do end"), Some(RequestListenerNotice::Timeout), "original+"),
                 (Some("return nil"), None, "original+"),
                 (None, None, "original"),
             ] {
                 let code = match ending {
-                    Some(ending) => format!("listenEdit('{registration}', function(id) setChatVar(id, 'before', 'kept')\n{ending} end)"),
+                    Some(ending) => format!("listenEdit('{registration}', function(id) setChatVar(id, 'before', 'kept') {ending} end)"),
                     None => "error('Synthetic initialization error')".to_owned(),
                 };
                 let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -466,7 +460,7 @@ mod tests {
                     owner: "listener-notice".into(), triggers: vec![code, continuation.clone()],
                     snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(),
                     request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))),
-                    record_writes: false, interactions: false, output_waits: false, reread: false, calls: None,
+                    record_writes: false, interactions: false, output_waits: false, calls: None,
                 };
                 let reply = response_once(thread.submit(job).ok().unwrap());
                 assert_eq!(text(&reply), Some(expected), "{registration}: {reply:?}");
@@ -481,66 +475,25 @@ mod tests {
     }
 
     #[test]
-    fn a_listener_result_that_is_not_json_raises_an_error_and_stays_for_the_next_card() {
-        let thread = LuaThread::spawn(config()).unwrap();
-        let budget = budget();
-        let code = "callListenMain = function() return 'not json' end";
-        let (sender, notices) = mpsc::channel();
-        let mut job = job(code, LuaDeadline::Listener, &budget);
-        job.request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest,
-            payload: Value::Text(Text::from_str("original", &budget).unwrap()), view: LuaView::default() };
-        job.triggers = vec![code.into(), "listenEdit('editRequest', function(id, value) return value .. '+' end)".into()];
-        job.request_listener_notice = Some(Arc::new(move |notice| sender.send(notice).unwrap()));
-        assert_eq!(text(&response_once(thread.submit(job).ok().unwrap())), Some("not json+"));
-        assert_eq!(notices.try_iter().collect::<Vec<_>>(),
-            [RequestListenerNotice::Error { message: "SyntaxError: The listener result is not valid JSON".into() }]);
-    }
-
-    #[test]
-    fn a_notice_bounds_the_error_and_leaves_out_a_key() {
-        let thread = LuaThread::spawn(config()).unwrap();
-        let budget = budget();
-        let key = "sk-synthetic0123456789";
-        // The key crosses the end of the shown text.
-        let code = format!("listenEdit('editRequest', function() error(string.rep('. ', 985) .. '{key}' .. string.rep(' .', 5000)) end)");
-        let (sender, notices) = mpsc::channel();
-        let mut job = job(&code, LuaDeadline::Listener, &budget);
-        job.request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest,
-            payload: Value::Text(Text::from_str("original", &budget).unwrap()), view: LuaView::default() };
-        job.triggers = vec![code];
-        job.request_listener_notice = Some(Arc::new(move |notice| sender.send(notice).unwrap()));
-        assert_eq!(text(&response_once(thread.submit(job).ok().unwrap())), Some("original"));
-        let Ok(RequestListenerNotice::Error { message }) = notices.try_recv() else { panic!("no error notice") };
-        assert!(!message.contains("synthetic0") && message.contains(". *** . ."), "{message}");
-        assert!(message.starts_with("[string \"...\"]:1: . . "), "{message}");
-        assert_eq!(message.chars().count(), 2000);
-    }
-
-    #[test]
     fn trigger_handler_notices_keep_reached_writes_and_distinguish_initialization_errors() {
         let mut config = config();
         config.deadlines.listener = Duration::from_millis(250);
         let thread = LuaThread::spawn(config).unwrap();
         let budget = budget();
-        let line = |message: &str| format!("[string \"...\"]:2: {message}");
-        let error = |message: &str| Some(RequestListenerNotice::Error { message: line(message) });
-        // A trigger without a notice of its own is named by what it ran.
-        let named = |name: &str, message: &str| Some(RequestListenerNotice::Trigger { name: name.into(), message: line(message) });
         for (entry, trigger_mode, ending, expected_notice) in [
-            ("output", TriggerMode::Output, Some("error('Synthetic handler error')"), error("Synthetic handler error")),
+            ("output", TriggerMode::Output, Some("error('Synthetic handler error')"), Some(RequestListenerNotice::Error)),
             ("output", TriggerMode::Output, Some("while true do end"), Some(RequestListenerNotice::Timeout)),
             ("output", TriggerMode::Output, Some("return nil"), None),
             ("output", TriggerMode::Output, None, None),
-            ("input", TriggerMode::Input, Some("error('Synthetic input error')"), error("Synthetic input error")),
+            ("input", TriggerMode::Input, Some("error('Synthetic input error')"), Some(RequestListenerNotice::Error)),
             ("input", TriggerMode::Input, Some("while true do end"), Some(RequestListenerNotice::Timeout)),
             ("input", TriggerMode::Input, None, None),
-            ("nested", TriggerMode::Manual, Some("error('Synthetic nested error')"), named("nested", "Synthetic nested error")),
-            ("start", TriggerMode::Start, Some("error('Synthetic start error')"), named("start", "Synthetic start error")),
-            ("start", TriggerMode::Start, Some("while true do end"), Some(RequestListenerNotice::Timeout)),
+            ("nested", TriggerMode::Manual, Some("error('Synthetic nested error')"), Some(RequestListenerNotice::Error)),
+            ("start", TriggerMode::Start, Some("error('Synthetic start error')"), None),
         ] {
             let function = match entry { "output" => "onOutput", "input" => "onInput", "start" => "onStart", _ => entry };
             let code = match ending {
-                Some(ending) => format!("function {function}(id) setChatVar(id, 'first', 'one') setChatVar(id, 'second', 'two')\n{ending} end"),
+                Some(ending) => format!("function {function}(id) setChatVar(id, 'first', 'one') setChatVar(id, 'second', 'two') {ending} end"),
                 None => "error('Synthetic initialization error')".to_owned(),
             };
             let mut job = job(&code, LuaDeadline::Listener, &budget);

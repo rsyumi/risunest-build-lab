@@ -30,7 +30,7 @@ pub(crate) trait VariableReader {
 pub(crate) fn string_key(key: &str, budget: &Budget) -> Result<VariableValue, String> {
     let held = Arc::new(budget.reserve_owned(key.len().saturating_mul(4).saturating_add(128)).map_err(ir)?);
     Ok(VariableValue::scalar(risunest_native_lua_experimental::Scalar::String(key.to_owned()),
-        super::lua_edit::LIMITS.values).retain(held))
+        risunest_native_lua_experimental::Limits::default().values).retain(held))
 }
 
 pub(crate) fn assigned_input(value: &Assigned, limits: ValueLimits, budget: &Budget) -> Result<VariableValue, String> {
@@ -69,12 +69,6 @@ impl RawOperation {
 
     pub(crate) fn take_effect(&self) -> Option<Effect> {
         self.acknowledged_effect.lock().unwrap_or_else(|error| error.into_inner()).take()
-    }
-
-    /// Whether the write is of the chat variable `name` and still has its effect.
-    pub(super) fn writes(&self, name: &Text) -> bool {
-        !self.local && matches!(&*self.acknowledged_effect.lock().unwrap_or_else(|error| error.into_inner()),
-            Some(Effect::ChatVariable { name: written, .. }) if written == name)
     }
 }
 
@@ -430,9 +424,6 @@ impl RawVariables {
         }
     }
 
-    /// Drops the stored writes of `name`, which another writer has replaced.
-    pub(super) fn forget(&mut self, name: &Text) { self.entries.retain(|entry| entry.name != *name); }
-
     pub(crate) fn seed_local(&mut self, name: Text, value: Assigned) -> Result<(), String> {
         let bytes = match &value { Assigned::Text(text) => text.capacity(), _ => 0 };
         let held = Arc::new(self.budget.reserve_owned(bytes.saturating_add(4 * std::mem::size_of::<Local>())).map_err(ir)?);
@@ -532,12 +523,6 @@ impl RawVariables {
     }
 
     pub(crate) fn entries(&self) -> &[RawEntry] { &self.entries }
-    /// The chat variables written so far, in order.
-    pub(crate) fn writes(&self, budget: &Budget) -> Result<Vec<Effect>, risunest_ir::Error> {
-        let effect = |name: &Text, value: &Assigned| Ok(Effect::ChatVariable { name: name.copy(budget)?, value: value.value(budget)? });
-        self.stored.iter().map(|stored| effect(&stored.name, &stored.value))
-            .chain(self.entries.iter().map(|entry| effect(&entry.name, &entry.operation.value))).collect()
-    }
     pub(crate) fn pending_string(&self, key: &str) -> Result<Option<&RawEntry>, String> {
         for entry in &self.entries {
             let units = if self.policy == BindingPolicy::AccessScope { entry.operation.key.text_units() }

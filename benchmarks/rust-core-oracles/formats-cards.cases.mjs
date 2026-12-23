@@ -321,7 +321,7 @@ charx('charx-no-global-lore', { name: 'x' }, { decline: 'globalLore' })
 charx('charx-proto-key', { name: 'x', globalLore: [], extentions: protoObject }, { decline: 'protoKey' })
 
 // Exported cards fed back into import. A character with only the usual fields exports `toggles: ''`,
-// `character_version: 'undefined'`, `vits: {}`, `group_only_greetings: []` and lore without `risu_activationPercent`.
+// `character_version: ''`, `vits: {}`, `group_only_greetings: []` and lore without `risu_activationPercent`.
 const plainCharacter = {
     name: 'Chain Character', desc: 'Chain description', firstMessage: 'Chain greeting', personality: 'steady',
     globalLore: [lore(), lore({ key: 'second, third', selective: true, secondkey: 'x, y', extentions: { custom: 'kept' }, comment: 'Second lore' })],

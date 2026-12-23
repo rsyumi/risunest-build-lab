@@ -387,7 +387,6 @@ export const languageGerman = {
     "errors": {
         urlOpenFailed: "Die URL konnte nicht geöffnet werden.",
         "toomuchtoken": "Fehler: Die Anfrage überschreitet die maximal zulässige Tokenzahl.",
-        chatTooLong: "Die Nachricht konnte nicht gesendet werden, weil dieser Chat zu lang ist. Löschen Sie ältere Nachrichten oder versuchen Sie es in einem neuen Chat erneut.",
         "unknownModel": "Fehler: Unbekanntes Modell ausgewählt",
         "httpError": "Fehler: Es ist ein Fehler bei der Anfrage aufgetreten:",
         unexpectedToolUse: "Das Modell hat ein nicht bereitgestelltes Tool angefordert.",

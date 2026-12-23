@@ -13,8 +13,8 @@ pub(crate) mod tests;
 pub(crate) use actor::Reply;
 use actor::{Actor, Links, Msg, StartCall};
 use http::Http;
-use page::PageBatch;
-pub(crate) use page::{PageQueue, PageRequest};
+use page::{PageBatch, PageQueue};
+pub(crate) use page::PageRequest;
 pub(crate) use servers::{error_text, tool_names, Admission, McpServer};
 use servers::{Health, Timing, TIMING};
 use crate::native_services::http::NativeHttp;
@@ -53,7 +53,6 @@ struct Instance {
     logins: usize,
     /// Whether the client has a session, so that its next call needs no handshake.
     session: Arc<AtomicBool>,
-    closed: Arc<AtomicBool>,
     #[cfg(desktop)]
     process: Option<stdio::Stop>,
     #[cfg(desktop)]
@@ -179,16 +178,6 @@ impl McpOwner {
         Some(self.page.ask_identified(request))
     }
 
-    /// The app's owner, whose page also runs the Hugging Face models of native requests.
-    pub(crate) fn for_app() -> Self {
-        let owner = Self::default();
-        crate::native_generation::page_model::initialize(&owner);
-        owner
-    }
-
-    /// The requests this owner's page serves.
-    pub(crate) fn page(&self) -> Arc<PageQueue> { self.page.clone() }
-
     fn registry(&self) -> MutexGuard<'_, Registry> { lock(&self.registry) }
 
     /// The client of `entry`: the one it has, else a new one for `url`. `None` where the native client declines the
@@ -214,13 +203,11 @@ impl McpOwner {
             if let Some(registry) = exit.upgrade() { forget(&mut lock(&registry), instance); }
         });
         let session = Arc::new(AtomicBool::new(false));
-        let links = self.links(Arc::new(http), &session);
-        let closed = links.closed.clone();
-        let actor = Actor::new(client, budget, entry.to_owned(), inbox, sender.downgrade(), links, on_exit);
+        let actor = Actor::new(client, budget, entry.to_owned(), inbox, sender.downgrade(), self.links(Arc::new(http), &session), on_exit);
         let task = tauri::async_runtime::spawn(actor.run());
         registry.live.insert(entry.to_owned(), instance);
         registry.instances.insert(instance, Instance {
-            entry: entry.to_owned(), inbox: sender, connected: false, logins: 0, session, closed, task,
+            entry: entry.to_owned(), inbox: sender, connected: false, logins: 0, session, task,
             #[cfg(desktop)]
             process: None,
             #[cfg(desktop)]
@@ -230,7 +217,7 @@ impl McpOwner {
     }
 
     fn links(&self, http: Arc<Result<Http, String>>, session: &Arc<AtomicBool>) -> Links {
-        Links { http, page: self.page.clone(), login: self.login.clone(), session: session.clone(), closed: Arc::default() }
+        Links { http, page: self.page.clone(), login: self.login.clone(), session: session.clone() }
     }
 
     /// Only a call that never reached the client's inbox can safely be submitted again.
@@ -364,8 +351,6 @@ impl McpOwner {
 
 impl Instance {
     fn close(self) {
-        // A login that waits for its turn must see this before the next answer of the user gives it one.
-        self.closed.store(true, Ordering::Release);
         #[cfg(desktop)]
         if self.process.is_some() {
             self.task.abort();
@@ -488,11 +473,10 @@ impl McpOwner {
         });
         let session = Arc::new(AtomicBool::new(false));
         let links = self.links(Arc::new(Err(String::new())), &session);
-        let closed = links.closed.clone();
         let actor = Actor::new(client, budget, String::new(), inbox, sender.downgrade(), links, on_exit).with_stdio(process);
         let task = tauri::async_runtime::spawn(actor.run());
         registry.instances.insert(instance, Instance {
-            entry, inbox: sender, connected: false, logins: 0, session, closed, task, process: Some(stop), handshake: None,
+            entry, inbox: sender, connected: false, logins: 0, session, task, process: Some(stop), handshake: None,
         });
         Ok(answer)
     }

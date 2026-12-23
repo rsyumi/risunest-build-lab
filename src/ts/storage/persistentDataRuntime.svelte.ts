@@ -81,6 +81,7 @@ import type { PersistentPresetMutation } from './saveCoordinator'
 import type { PresetBodyScope } from './presetMutationScope'
 import type { PersistentReplacementOptions } from './saveCoordinator'
 import { workingSetResidency } from './workingSetResidency'
+import { restoreShownDefaults } from './shownDefaults'
 import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
 import {
     notifyPluginStorageAuthorityReplacement,
@@ -114,8 +115,9 @@ export { createPersistentDataRuntime } from './persistentDataRuntime'
 type CompleteCharacter = character
 
 /// Every character the runtime installs takes its streaming state from this
-/// document's generations, and lorebook text in the shape its readers expect.
-function prepareResidentCharacter(character: { globalLore?: loreBook[], chats: Chat[] }): void {
+/// document's generations, and defaults and lorebook text in the shape its readers expect.
+function prepareResidentCharacter(character: CompleteCharacter): void {
+    if (!isWorkingSetCharacterStub(character)) restoreShownDefaults(character)
     fillLorebookText(character.globalLore)
     for (const chat of character.chats) {
         restoreStreamingConversationState(chat)
@@ -155,6 +157,10 @@ export function createProductionStateAdapter(options: {
         presets: () => capturePersistentPresets(getDatabase()),
         character: readSelectedCharacter,
     })
+    const restoreResidentDefaults = (id: string) => {
+        const resident = getDatabase().characters.find((candidate) => candidate.chaId === id)
+        if (resident && !isWorkingSetCharacterStub(resident)) restoreShownDefaults(resident)
+    }
     return {
         canonicalCapture,
         beforeCapture: flushPersistentIdentityEdits,
@@ -312,6 +318,7 @@ export function createProductionStateAdapter(options: {
             const target = productionRuntime?.captureSelectedConversationTarget()
             const session = productionRuntime?.getActiveConversationSession()
             publishPersistentConversationReplacementToWorkingSet(getDatabase(), result)
+            restoreResidentDefaults(result.characterId)
             if (target && session)
                 productionRuntime?.refreshSelectedConversationAfterReplacement(target, session)
         },

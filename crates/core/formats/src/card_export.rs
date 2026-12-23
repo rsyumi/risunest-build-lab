@@ -166,8 +166,10 @@ fn create_base(character: &Value, v3: Option<&dyn Clock>, budget: &Budget) -> Re
         put("character_book", book)?;
         put("tags", or_array(read("tags")?)?)?;
         put("creator", or_text(additional_field("creator")?, "")?)?;
-        // `` `${char.additionalData?.character_version}` || '' ``: an absent version is the text `undefined`.
-        put("character_version", Value::Text(string(additional_field("character_version")?, budget)?))?;
+        // `` `${char.additionalData?.character_version}` || '' ``: an absent version is the text `undefined`. A record
+        // without `additionalData` has an empty version while its character is open.
+        put("character_version", if nullish(additional) { text("", budget)? }
+            else { Value::Text(string(additional_field("character_version")?, budget)?) })?;
         put("extensions", card_extensions)?;
         if let (Some(clock), Some(assets)) = (v3, assets) {
             put("group_only_greetings", empty_array(budget)?)?;
@@ -198,8 +200,8 @@ fn create_base(character: &Value, v3: Option<&dyn Clock>, budget: &Budget) -> Re
     Ok(card)
 }
 
-/// `data.assets` of a CCv3 card: the stored `ccAssets`, then the additional assets, then the emotions and, with any
-/// emotion list, the `ccdefault:` portrait.
+/// `data.assets` of a CCv3 card: the stored `ccAssets`, then the additional assets, the emotions and the `ccdefault:`
+/// portrait.
 fn card_assets(character: &Value, budget: &Budget) -> Result<Value, StageError> {
     let read = |key: &str| field(character, key, budget);
     let mut assets = match read("ccAssets")? {
@@ -237,10 +239,10 @@ fn card_assets(character: &Value, budget: &Budget) -> Result<Value, StageError> 
             let tuple = tuple.array().unwrap_or_default();
             push(&mut assets, asset("emotion", tuple.get(1), tuple.first(), text("png", budget)?)?)?;
         }
-        let portrait = text("ccdefault:", budget)?;
-        let main = text("main", budget)?;
-        push(&mut assets, asset("icon", Some(&portrait), Some(&main), text("png", budget)?)?)?;
     }
+    let portrait = text("ccdefault:", budget)?;
+    let main = text("main", budget)?;
+    push(&mut assets, asset("icon", Some(&portrait), Some(&main), text("png", budget)?)?)?;
     Ok(assets)
 }
 
