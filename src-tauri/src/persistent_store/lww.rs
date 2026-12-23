@@ -622,6 +622,20 @@ fn quarantine_disposition(library: &Connection, device: &Connection, request_id:
     Ok(QuarantineDisposition::Delete)
 }
 
+/// Deletes an unfinished intent that the library holds whole or not at all. A native generation attempt that waits on an
+/// unapplied one is cleared, and `end_stale` ends its send.
+fn delete_intent(tx: &Connection, library: &Connection, request_id: &str, disposition: QuarantineDisposition, end_stale: bool) -> StoreResult<()> {
+    tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [request_id])?;
+    tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [request_id])?;
+    tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [request_id])?;
+    if disposition == QuarantineDisposition::KeepReceipt {
+        return close_intent(tx, request_id, keeps_receipts(library)?);
+    }
+    tx.execute("DELETE FROM lww_new_device_authorizations WHERE request_id=?1", [request_id])?;
+    tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [request_id])?;
+    super::generation::settle_unapplied_attempt(tx, library, request_id, end_stale)
+}
+
 impl Intent<'_> {
     fn for_commit(input: &WorkingSetCommit, aliases: &[super::AssetAlias]) -> Self {
         // Older readers ignore unknown commit fields, so guarded deletes need a kind they reject.
@@ -903,6 +917,9 @@ fn stamp_wall_ms(_db: &Connection) -> StoreResult<u64> {
     if let Some(now) = test_clock::now_ms(_db) { return Ok(now); }
     device_store::now_ms()?.try_into().map_err(error)
 }
+
+/// The wall clock of a stored stamp, in milliseconds.
+pub(super) fn stamp_time(stamp: &str) -> StoreResult<u64> { Ok(serde_json::from_str::<Stamp>(stamp)?.physical_ms.0) }
 
 pub(super) fn reserve_stamp(db: &Connection) -> StoreResult<Stamp> {
     let state = clock_state(db)?;
@@ -2397,16 +2414,7 @@ impl PersistentStore {
         }
         let disposition = quarantine_disposition(library, &tx, request_id, &body, &digest)?;
         if disposition == QuarantineDisposition::Unfinished { return Err(error("intent-partially-applied")); }
-        tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [request_id])?;
-        tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [request_id])?;
-        tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [request_id])?;
-        if disposition == QuarantineDisposition::KeepReceipt {
-            close_intent(&tx, request_id, keeps_receipts(library)?)?;
-        } else {
-            tx.execute("DELETE FROM lww_new_device_authorizations WHERE request_id=?1", [request_id])?;
-            tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [request_id])?;
-            super::generation::settle_unapplied_attempt(&tx, library, request_id, true)?;
-        }
+        delete_intent(&tx, library, request_id, disposition, true)?;
         tx.commit()?;
         self.invalidate_message_object_roots();
         Ok(true)
