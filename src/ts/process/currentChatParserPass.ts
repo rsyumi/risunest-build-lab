@@ -12,7 +12,6 @@ import type {
     Message,
     character,
 } from '../storage/database.svelte'
-import { withOwnRerollWrites } from '../responseVariants'
 import { getChatVarFromConversation, setChatVarOnConversation } from '../parser/chatVar.svelte'
 
 const CURRENT_CHAT_PARSE_PAGE_SIZE = 128
@@ -140,11 +139,7 @@ export function runCurrentChatParserPass(
         session.applyOperation({
             expectedVersion,
             expectedMetadata,
-            metadata: withOwnRerollWrites(
-                cloneConversationMetadata(projectedChat),
-                ranges.flatMap((range) => range.expectedMessages ?? []),
-                ranges.flatMap((range) => range.messages),
-            ),
+            metadata: cloneConversationMetadata(projectedChat),
             ranges,
         })
         return chat
