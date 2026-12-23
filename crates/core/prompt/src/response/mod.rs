@@ -483,14 +483,9 @@ impl ResponseStage {
         self.resume_edit(reply, true, budget)
     }
 
-    /// Mirror a plugin write before the streamed script resumes. The store already committed it.
+    /// Mirror a variable that a plugin or another writer stored before the script resumes.
     pub fn apply_committed_variable(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        if !self.streamed || !matches!(self.phase, Phase::Script { .. })
-            || !matches!(effect, Effect::ChatVariable {
-                value: Value::Text(_) | Value::Bool(_) | Value::Number(_) | Value::Undefined, ..
-            }) {
-            return Err(invalid("response-stream-variable"));
-        }
+        if !matches!((&self.phase, effect), (Phase::Script { .. }, Effect::ChatVariable { .. })) { return Err(invalid("response-variable")); }
         self.progressed = true;
         self.share(effect, budget)?;
         apply_conversation_effect(&mut self.conversation, effect, budget)

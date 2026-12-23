@@ -906,7 +906,11 @@ impl Response {
                         let commit = commit_listener.as_deref_mut().ok_or_else(invalid_effects)?;
                         let mut failure = None;
                         let mut wait = |wait: LuaWait| {
-                            let LuaWait::Write(released) = wait else { return Ok(Vec::new()) };
+                            let released = match wait {
+                                LuaWait::Write(released) => released,
+                                LuaWait::Read { .. } => return reads.listen(snapshot, &mut writes, budget),
+                            };
+                            writes.lua_wait = true;
                             // The batch is still running. Its full journal reaches the stage only on return.
                             let effects: Vec<_> = released.into_iter().map(ResponseEffect::Conversation).collect();
                             listener_committed |= writes.publish(snapshot, &effects, false, commit, budget, max_bytes).map_err(|error| {
@@ -921,6 +925,7 @@ impl Response {
                         response.map_err(stage_error)?.0
                     };
                     if let Some((Some(port), _)) = hosts { inlays.borrow_mut().extend(port.take_prepared_inlays()); }
+                    listener_history.moved |= reads.hear(&mut stage, budget).map_err(stage_error)?;
                     listener_passes -= 1;
                     let next = if stream.is_some() { stage.resume_stream_edit(reply, budget) }
                         else { stage.resume_buffered_edit_with_records(reply, budget) };
@@ -1238,6 +1243,8 @@ fn invalid_effects() -> Refusal {
 #[derive(Default)]
 struct ListenerHistory {
     seen: usize,
+    /// Another writer changed the variables.
+    moved: bool,
     edits: std::collections::BTreeMap<usize, usize>,
 }
 
@@ -1245,7 +1252,7 @@ impl ListenerHistory {
     fn prepare(&mut self, stage: &ResponseStage, records: &mut super::lua_admission::LuaRecords,
         snapshot: &PreparationSnapshot, view: &mut risunest_ir::stage::LuaView, budget: &Budget) -> Result<(), StageError> {
         let pending = stage.pending_effects();
-        if pending.is_empty() { return Ok(()); }
+        if pending.is_empty() && !self.moved { return Ok(()); }
         let mut rebase = false;
         let mut fields = Vec::new();
         for (position, effect) in pending.iter().enumerate().skip(self.seen) {

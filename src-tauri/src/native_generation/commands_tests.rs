@@ -4631,6 +4631,7 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
     let card = r#"
         listenEdit("editOutput", function(id, text)
             setDescription(id, "Before reply.")
+            setChatVar(id, "listened", "before reply")
             upsertLocalLoreBook(id, "entry", "Listener lore.", {})
             local edit = alertInput(id, "reply"):await()
             setDescription(id, text .. edit)
@@ -4751,6 +4752,7 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
         assert_eq!(harness.messages(), before);
         assert!(proof.output_message_id.is_none() && proof.receipts.output.is_none());
         assert_eq!(saved["localLore"], json!([]));
+        assert_eq!(saved["scriptstate"]["$listened"], "before reply");
         assert_reopened_output(harness, saved, Some("Before reply."));
         return;
     }

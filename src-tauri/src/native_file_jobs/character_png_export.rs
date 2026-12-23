@@ -9,6 +9,7 @@ use super::{
 };
 use crate::asset_repository::PayloadCas;
 use crate::import_export_jobs::png_card::PngCardLimits;
+use crate::native_generation::root_defaults;
 use crate::persistent_store::{
     export::{self, destination},
     PreparedRisuSaveExport, RevisionReadLease, StoreResult,
@@ -480,8 +481,9 @@ where
             let reader = prepared.reader().map_err(store_error)?;
             let (character, metadata, sources) = match metadata {
                 PngCardMetadata::V2(supplied) => {
-                    let character = export::pinned_character(&reader.connection, &reader.target, character_id)
+                    let mut character = export::pinned_character(&reader.connection, &reader.target, character_id)
                         .map_err(store_error)?;
+                    if let Some(lorebook) = character.get_mut("globalLore") { root_defaults::load_lorebook(lorebook, false); }
                     let mut metadata = resolve_v2_metadata(&character, character_id, supplied, job)?;
                     let sources = v2_asset_sources(&character, &mut metadata, reader, &repository, job, limits)?;
                     (character, metadata, sources)

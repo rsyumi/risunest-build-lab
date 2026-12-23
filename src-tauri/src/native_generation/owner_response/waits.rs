@@ -17,6 +17,8 @@ pub(super) struct OutputReads<'a> {
     /// The `chatId` of the reply, or none for a reply without choices.
     reply: Option<&'a str>,
     revision: i64,
+    /// The revision at which an `editOutput` listener read the variables last. The trigger reads the other fields later.
+    listened: i64,
     pub(super) globals: Globals,
     fields: FieldReads,
     messages: Option<MessagesRead>,
@@ -32,7 +34,7 @@ pub(super) struct OutputReads<'a> {
 impl<'a> OutputReads<'a> {
     pub(super) fn new(store: Option<&'a StoreWaits>, snapshot: &PreparationSnapshot, reply: Option<&'a str>, budget: &Budget) -> Result<Self, StageError> {
         let globals = globals(snapshot.root.get("globalChatVariables").cloned(), snapshot.history.conversation.get("GLGlobalVariables").cloned());
-        Ok(Self { store, reply, revision: snapshot.history.revision, globals, fields: FieldReads::new(snapshot, budget)?, messages: None, whole: None,
+        Ok(Self { store, reply, revision: snapshot.history.revision, listened: snapshot.history.revision, globals, fields: FieldReads::new(snapshot, budget)?, messages: None, whole: None,
             changed: Vec::new(), held: None, unread: Vec::new() })
     }
 
@@ -96,6 +98,24 @@ impl<'a> OutputReads<'a> {
         }
         self.held = followed.or(moved);
         Ok(effects)
+    }
+
+    /// Reads the variables after a wait of an `editOutput` listener, as [`Self::read`] does for the trigger.
+    pub(super) fn listen(&mut self, snapshot: &PreparationSnapshot, writes: &mut ListenerWrites, budget: &Budget) -> Result<Vec<Effect>, StageError> {
+        let Some(waited) = self.store.and_then(|store| store(self.listened, None, &[])) else { return Ok(Vec::new()) };
+        self.listened = waited.revision;
+        let variables = match waited.scriptstate { Some(Value::Object(variables)) => variables, _ => Map::new() };
+        let mut effects = Vec::new();
+        for (key, value) in writes.saved.observe_variables(snapshot, &variables) { effects.extend(variable(&key, value.as_ref(), budget)?); }
+        for effect in &effects { self.changed.push(effect.copy(budget)?); }
+        Ok(effects)
+    }
+
+    /// Hands the response what [`Self::listen`] found, before the writes of the listener. Returns whether there was any.
+    pub(super) fn hear(&mut self, stage: &mut ResponseStage, budget: &Budget) -> Result<bool, StageError> {
+        let changed = std::mem::take(&mut self.changed);
+        for effect in &changed { stage.apply_committed_variable(effect, budget)?; }
+        Ok(!changed.is_empty())
     }
 
     /// The stored messages with the reply as the trigger reads it, and its place. Nothing when the reply is not among them,

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/reply-edits.oracle.test.ts",
-  "fixtureSha256": "168120fd1fcce4789c5e908f533c42ddf5d918382d22b5e0508b771e77b4f495",
+  "fixtureSha256": "bd108acdce94328c60d8dfba4fe75de37e8f60b217636c80ccac099ca5eb6421",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "d0eed03831f06ae8a84dc421577109e7f18e2d42761c84d8173b0b2d530662a3",
     "src/ts/process/generationResponseApplication.ts": "5996e082f936b5abc281f8b12ee874e77f7f4a10976467a958b87f073165911a",
@@ -3361,12 +3361,12 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
             "role": "developer",
@@ -5281,15 +5281,15 @@
             },
             {
               "role": "assistant",
-              "content": "Synthetic greeting."
+              "content": "@@repeat_back end."
             },
             {
               "role": "user",
-              "content": "First question."
+              "content": "First question.Their greeting"
             },
             {
               "role": "assistant",
-              "content": "First answer."
+              "content": "First answer.Their greeting"
             },
             {
               "role": "user",
@@ -5530,6 +5530,285 @@
             ]
           },
           "persona": "Their persona."
+        }
+      }
+    },
+    {
+      "id": "start-wait-fields-extended",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Old note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Old note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$note": "Old note.",
+          "$desc": "Synthetic description. mine",
+          "$persona": "Synthetic persona. mine theirs",
+          "$global": " mine",
+          "$count": "1",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs"
+        },
+        "records": {
+          "localLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Kept",
+              "content": "kept",
+              "insertorder": 100,
+              "key": "kept",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "character": {
+            "name": "Synthetic character",
+            "desc": "Synthetic description. mine theirs",
+            "firstMessage": "Synthetic greeting.",
+            "replaceGlobalNote": " mine theirs",
+            "backgroundHTML": "",
+            "globalLore": [
+              {
+                "alwaysActive": false,
+                "comment": "mine",
+                "content": "mine",
+                "insertorder": 100,
+                "key": "mine",
+                "mode": "normal",
+                "secondkey": "",
+                "selective": false
+              },
+              {
+                "alwaysActive": false,
+                "comment": "theirs",
+                "content": "theirs",
+                "insertorder": 100,
+                "key": "theirs",
+                "mode": "normal",
+                "secondkey": "",
+                "selective": false
+              }
+            ]
+          },
+          "persona": "Synthetic persona. mine theirs",
+          "prompt": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "First question."
+            },
+            {
+              "role": "assistant",
+              "content": "First answer."
+            },
+            {
+              "role": "user",
+              "content": "Second question."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Old note."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "start-wait-script-extended",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Old note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Old note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$read": "mine theirs"
+        },
+        "records": {
+          "localLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Kept",
+              "content": "kept",
+              "insertorder": 100,
+              "key": "kept",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "character": {
+            "name": "Synthetic character",
+            "desc": "mine theirs",
+            "firstMessage": "Synthetic greeting.",
+            "backgroundHTML": "mine again",
+            "globalLore": []
+          },
+          "persona": "Synthetic persona.",
+          "prompt": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "First question."
+            },
+            {
+              "role": "assistant",
+              "content": "First answer."
+            },
+            {
+              "role": "user",
+              "content": "Second question."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Old note."
+            }
+          ]
         }
       }
     },
@@ -7293,6 +7572,285 @@
       }
     },
     {
+      "id": "output-wait-fields-extended",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Old note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Old note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$note": "Old note.",
+          "$desc": "Synthetic description. mine",
+          "$persona": "Synthetic persona. mine theirs",
+          "$global": " mine",
+          "$count": "1",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs"
+        },
+        "records": {
+          "localLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Kept",
+              "content": "kept",
+              "insertorder": 100,
+              "key": "kept",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "character": {
+            "name": "Synthetic character",
+            "desc": "Synthetic description. mine theirs",
+            "firstMessage": "Synthetic greeting.",
+            "replaceGlobalNote": " mine theirs",
+            "backgroundHTML": "",
+            "globalLore": [
+              {
+                "alwaysActive": false,
+                "comment": "mine",
+                "content": "mine",
+                "insertorder": 100,
+                "key": "mine",
+                "mode": "normal",
+                "secondkey": "",
+                "selective": false
+              },
+              {
+                "alwaysActive": false,
+                "comment": "theirs",
+                "content": "theirs",
+                "insertorder": 100,
+                "key": "theirs",
+                "mode": "normal",
+                "secondkey": "",
+                "selective": false
+              }
+            ]
+          },
+          "persona": "Synthetic persona. mine theirs",
+          "prompt": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "First question."
+            },
+            {
+              "role": "assistant",
+              "content": "First answer."
+            },
+            {
+              "role": "user",
+              "content": "Second question."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Old note."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "output-wait-script-extended",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Old note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Old note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$read": "mine theirs"
+        },
+        "records": {
+          "localLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Kept",
+              "content": "kept",
+              "insertorder": 100,
+              "key": "kept",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "character": {
+            "name": "Synthetic character",
+            "desc": "mine theirs",
+            "firstMessage": "Synthetic greeting.",
+            "backgroundHTML": "mine again",
+            "globalLore": []
+          },
+          "persona": "Synthetic persona.",
+          "prompt": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "First question."
+            },
+            {
+              "role": "assistant",
+              "content": "First answer."
+            },
+            {
+              "role": "user",
+              "content": "Second question."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Old note."
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "output-wait-own-script",
       "result": {
         "returned": true,
@@ -8890,6 +9448,994 @@
           "$shared": "theirs",
           "$last": "Added by a button.",
           "$seen": "yes"
+        }
+      }
+    },
+    {
+      "id": "start-wait-listener",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note. theirs"
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply theirs."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$before": "theirs",
+          "$count": "1",
+          "$shared": "theirs",
+          "$waiting": "yes",
+          "$copied": "start 1",
+          "$picked": "yes",
+          "$seen": "null ended theirs start 1"
+        }
+      }
+    },
+    {
+      "id": "start-wait-listener-fields",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Old note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Their note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$read": "Their name Their description. Their persona. Their note. theirs Their description."
+        },
+        "records": {
+          "localLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Theirs",
+              "content": "theirs",
+              "insertorder": 100,
+              "key": "theirs",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "character": {
+            "name": "Their name",
+            "desc": "Their description.",
+            "firstMessage": "Their greeting.",
+            "replaceGlobalNote": "Their global note.",
+            "backgroundHTML": "Their page.",
+            "globalLore": [
+              {
+                "alwaysActive": false,
+                "comment": "Their shared",
+                "content": "theirs",
+                "insertorder": 100,
+                "key": "their shared",
+                "mode": "normal",
+                "secondkey": "",
+                "selective": false
+              }
+            ]
+          },
+          "persona": "Their persona.",
+          "prompt": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "First question."
+            },
+            {
+              "role": "assistant",
+              "content": "First answer."
+            },
+            {
+              "role": "user",
+              "content": "Second question."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Old note."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "output-wait-listener",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply theirs. Edited."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$count": "1",
+          "$shared": "theirs",
+          "$waiting": "yes",
+          "$copied": "null 1",
+          "$before": "theirs",
+          "$picked": "yes",
+          "$seen": "null ended theirs null 1"
+        }
+      }
+    },
+    {
+      "id": "output-wait-listener-choices",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "content": "Synthetic global note.\n\nSynthetic author note.",
+            "role": "developer"
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "First theirs. Edited.",
+            "variants": [
+              [
+                {
+                  "role": "char",
+                  "data": "First theirs. Edited."
+                }
+              ],
+              [
+                {
+                  "role": "char",
+                  "data": "Second theirs. Edited."
+                }
+              ]
+            ]
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$count": "2",
+          "$shared": "theirs",
+          "$waiting": "yes",
+          "$copied": "null 1",
+          "$before": "theirs",
+          "$picked": "yes",
+          "$seen": "null ended theirs null 1 ended theirs null 1"
+        }
+      }
+    },
+    {
+      "id": "output-wait-listener-continue",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "Unfinished"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Unfinished answer theirs. Edited."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$count": "2",
+          "$shared": "theirs",
+          "$waiting": "yes",
+          "$copied": "null 1",
+          "$before": "theirs",
+          "$picked": "yes",
+          "$seen": "null ended theirs null 1 ended theirs null 1"
+        }
+      }
+    },
+    {
+      "id": "output-wait-listener-silent",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "Unfinished"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Unfinished answer. theirs at once"
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs"
+        }
+      }
+    },
+    {
+      "id": "start-reroll-added",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Added by a button."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply.",
+            "variants": [
+              [
+                {
+                  "role": "char",
+                  "data": "Original."
+                }
+              ],
+              [
+                {
+                  "role": "user",
+                  "data": "Added by a button."
+                },
+                {
+                  "role": "char",
+                  "data": "Synthetic reply."
+                }
+              ]
+            ]
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$after": "yes"
+        }
+      }
+    },
+    {
+      "id": "start-reroll-added-before",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "Said first."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "chatId": "new",
+            "data": "Said first.",
+            "role": "char"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply.",
+            "variants": [
+              [
+                {
+                  "role": "char",
+                  "data": "Original."
+                }
+              ],
+              [
+                {
+                  "role": "user",
+                  "data": "Added by a button."
+                },
+                {
+                  "role": "char",
+                  "data": "Said first."
+                },
+                {
+                  "role": "char",
+                  "data": "Synthetic reply."
+                }
+              ]
+            ]
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$after": "yes"
+        }
+      }
+    },
+    {
+      "id": "start-reroll-added-after",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "Said last."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "chatId": "new",
+            "data": "Said last.",
+            "role": "char"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply.",
+            "variants": [
+              [
+                {
+                  "role": "char",
+                  "data": "Original."
+                }
+              ],
+              [
+                {
+                  "role": "user",
+                  "data": "Added by a button."
+                },
+                {
+                  "role": "char",
+                  "data": "Said last."
+                },
+                {
+                  "role": "char",
+                  "data": "Synthetic reply."
+                }
+              ]
+            ]
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$after": "yes"
+        }
+      }
+    },
+    {
+      "id": "start-reroll-added-edit",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Added by a button."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "chatId": "message-b",
+            "data": "Edited.",
+            "role": "char",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply.",
+            "variants": [
+              [
+                {
+                  "role": "char",
+                  "data": "Original."
+                }
+              ],
+              [
+                {
+                  "role": "user",
+                  "data": "Added by a button."
+                },
+                {
+                  "role": "char",
+                  "data": "Synthetic reply."
+                }
+              ]
+            ]
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$after": "yes"
+        }
+      }
+    },
+    {
+      "id": "start-reroll-asked-away",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply.",
+            "variants": [
+              [
+                {
+                  "role": "char",
+                  "data": "Original."
+                }
+              ],
+              [
+                {
+                  "role": "char",
+                  "data": "Synthetic reply."
+                }
+              ]
+            ]
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$after": "yes"
+        }
+      }
+    },
+    {
+      "id": "start-reroll-taken-back",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply.",
+            "variants": [
+              [
+                {
+                  "role": "char",
+                  "data": "Original."
+                }
+              ],
+              [
+                {
+                  "role": "char",
+                  "data": "Synthetic reply."
+                }
+              ]
+            ]
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "again",
+          "$added": "yes",
+          "$picked": "yes",
+          "$after": "yes"
         }
       }
     }

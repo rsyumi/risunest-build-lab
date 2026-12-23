@@ -298,8 +298,8 @@ impl SavedEdits {
     }
 
     /// The writes to store now, or with `timer` those that precede the last `sleep()` call. An `editOutput` batch keeps
-    /// its `variables` and the lorebook until it ends.
-    fn take_due(&mut self, timer: bool, variables: bool, budget: &Budget) -> Result<Vec<Effect>, IrError> {
+    /// the lorebook until it ends, and `fields` hands it over.
+    fn take_due(&mut self, timer: bool, fields: bool, budget: &Budget) -> Result<Vec<Effect>, IrError> {
         let count = if timer { self.armed } else { self.due.len() };
         self.armed = 0;
         let (mut stored, mut records) = (Vec::new(), Vec::new());
@@ -315,8 +315,8 @@ impl SavedEdits {
                 Due::Variable(operation) => (Some(operation), None),
                 Due::Record(effect) => (None, Some(effect)),
             };
-            if let Some(operation) = operation.filter(|_| variables) { stored.push(operation.copy_effect(budget)?); }
-            if let Some(effect) = effect.filter(|effect| variables || matches!(effect, Effect::CharacterField { .. })) { records.push(effect.copy(budget)?); }
+            if let Some(operation) = operation { stored.push(operation.copy_effect(budget)?); }
+            if let Some(effect) = effect.filter(|effect| fields || matches!(effect, Effect::CharacterField { .. })) { records.push(effect.copy(budget)?); }
         }
         stored.append(&mut records);
         Ok(stored)
@@ -2090,8 +2090,8 @@ impl LuaHost {
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
                 let mut bridge = bridge(&self.calls, batch.cancellation, budget);
-                // An input listener hands its writes over before a wait as a trigger's script does.
-                let prior = match batch.mode { EditMode::Output => Some(None), EditMode::Input => Some(Some(Vec::new())), _ => None };
+                // An input or request listener hands its writes over before a wait as a trigger's script does.
+                let prior = match batch.mode { EditMode::Output => Some(None), EditMode::Input | EditMode::Request => Some(Some(Vec::new())), _ => None };
                 if let (Some(current), Some(prior), true) = (bridge.as_mut(), prior, output_waits) {
                     current.output = Some(OutputWrites::new(&journal, prior));
                 }
