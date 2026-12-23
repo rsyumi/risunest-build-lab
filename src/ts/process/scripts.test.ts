@@ -69,6 +69,7 @@ const mocks = vi.hoisted(() => {
         },
         database: {
             dynamicAssets: false,
+            dynamicAssetsEditDisplay: false,
             presetRegex: [] as customscript[],
             characters: [] as never[],
         },
@@ -268,6 +269,7 @@ describe('processScriptFull result caching', () => {
         mocks.state.selectedCharIndex = 0
         mocks.state.onHypaAddText = null
         mocks.database.dynamicAssets = false
+        mocks.database.dynamicAssetsEditDisplay = false
         mocks.database.characters = [] as never[]
         scriptingsMocks.runLuaEditTrigger.mockClear()
         for (const callbacks of Object.values(mocks.pluginV2)) callbacks.clear()
@@ -619,6 +621,7 @@ describe('history-sensitive regex conversation operations', () => {
         mocks.state.selectedCharIndex = 0
         mocks.state.onHypaAddText = null
         mocks.database.dynamicAssets = false
+        mocks.database.dynamicAssetsEditDisplay = false
         mocks.database.characters = [] as never[]
         scriptingsMocks.runLuaEditTrigger.mockClear()
         for (const callbacks of Object.values(mocks.pluginV2)) callbacks.clear()
@@ -1021,6 +1024,7 @@ describe('history-sensitive regex conversation operations', () => {
         char.chaId = 'cancelled-display-character'
         char.chats = [chat]
         char.chatPage = 0
+        char.additionalAssets = [['asset', 'source', '']]
         const session = new ActiveConversationSession({
             characterId: char.chaId,
             conversationId: chat.id!,
@@ -1028,14 +1032,15 @@ describe('history-sensitive regex conversation operations', () => {
             storeRevision: 33,
         })
         const controller = new AbortController()
+        mocks.database.dynamicAssets = true
+        mocks.database.dynamicAssetsEditDisplay = true
         mocks.database.characters = [char] as never
         mocks.state.currentChat = chat
         mocks.state.session = session
-        mocks.pluginV2.editdisplay.add(async (data) => {
+        mocks.state.onHypaAddText = () => {
             session.append({ role: 'char', data: 'added', chatId: 'message-1' })
             controller.abort()
-            return data
-        })
+        }
         const logged = vi.spyOn(console, 'error')
 
         try {
@@ -1043,7 +1048,7 @@ describe('history-sensitive regex conversation operations', () => {
                 cache: 'bypass',
                 regexWorker: false,
                 signal: controller.signal,
-            })).rejects.toThrow(/abort/i)
+            })).rejects.toThrow(/addText/)
 
             expect(logged).not.toHaveBeenCalled()
             expect(session.activePinReasons).toEqual([])
@@ -1405,6 +1410,7 @@ describe('live display script ordering', () => {
         mocks.state.session = session
         mocks.state.selectedCharIndex = 0
         mocks.database.dynamicAssets = false
+        mocks.database.dynamicAssetsEditDisplay = false
         vi.mocked(getCurrentCharacter).mockReturnValue(char)
         scriptingsMocks.runLuaEditTrigger.mockImplementation(
             async (_char, _mode, value) => {
