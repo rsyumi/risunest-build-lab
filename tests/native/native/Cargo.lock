@@ -4906,7 +4906,6 @@ dependencies = [
 name = "risunest-tokenizer"
 version = "0.1.0"
 dependencies = [
- "fancy-regex 0.19.2",
  "risunest-ir",
  "serde",
  "sha2 0.11.0",

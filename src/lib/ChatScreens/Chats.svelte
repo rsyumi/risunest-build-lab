@@ -499,7 +499,7 @@
             }
             settled()
         })
-        return () => controller.abort()
+        return () => controller.abort(supersededReason)
     })
 
     $effect(() => {
@@ -1531,9 +1531,10 @@
             if (viewportRow && sourceSnapshot && activeViewportSource &&
                 (previousSignature?.index !== index || sourceHandoffRuntimeKeys.has(key))) {
                 const source = activeViewportSource
+                const viewportSourceToken = sourceSnapshot.sourceToken
                 untrack(() => mountInstances.get(key)?.updateViewportBinding?.({
                     viewportRow,
-                    viewportSourceToken: sourceSnapshot.sourceToken,
+                    viewportSourceToken,
                     captureViewportTarget: () => source.captureMessageTarget(viewportRow.key),
                     totalMessages,
                     preserveDisplay: true,
@@ -2350,6 +2351,19 @@
         return element
     }
 
+    // What the greeting shows. Its row keeps these values and not the character, which can have a whole chat.
+    function conversationStartCharacter(source: character) {
+        const { chaId, name, virtualscript, customscript, additionalAssets, emotionImages, triggerscript,
+            creatorNotes, removedQuotes, firstMessage, alternateGreetings, largePortrait } = source
+        return {
+            chaId, virtualscript, customscript, additionalAssets, emotionImages, triggerscript,
+            creatorNotes, removedQuotes, firstMessage, alternateGreetings, largePortrait,
+            get name() { return currentCharacter?.name ?? name },
+            chatPage: 0,
+            chats: [{ fmIndex: source.chats[source.chatPage].fmIndex }],
+        }
+    }
+
     function renderConversationStart(
         key: string,
         element: HTMLElement,
@@ -2408,6 +2422,7 @@
         if (previous) finishRowPreparation(key, previous)
         element.dataset.chatConversationStartSignature = signature
         const displayRequestOrder = pendingRowMounts.get(key)?.displayRequestOrder ?? nextDisplayListenerOrder()
+        const startCharacter = conversationStartCharacter(character)
         markRowMountPending(key, element)
         const request: PendingRowMount = {
             key, element,
@@ -2421,7 +2436,7 @@
                     target: element,
                     context: windowLayerContext,
                     props: {
-                        currentCharacter: character,
+                        currentCharacter: startCharacter,
                         resolvedImage: resolvedCharacterImage ?? '',
                         showAiWarning,
                         totalMessages,
