@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { writable } from 'svelte/store'
+import { get, writable } from 'svelte/store'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { Database, Message, character, customscript } from '../../../storage/database.svelte'
 import type { ChatScreenshotRenderContext } from '../../../chatScreenshotRange'
@@ -15,11 +15,9 @@ import { RegexWorkerClient } from '../../../process/regexWorkerClient'
 import { InMemoryWorker } from '../../../../../tests/support/regexWorker'
 import { authorNotePresetLinkPatch } from '../../../authorNotePresets'
 
-vi.mock('../../../platform', async () => (await import('../../../platform.testSupport')).platformModule(() => ({ runtime: live.platform, os: 'windows' })))
-vi.mock('@tauri-apps/api/core', async () => (await import('../../../globalApi.testSupport')).tauriCoreModule())
+vi.mock('../../../platform', async () => (await import('../../../platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
 
 const live = vi.hoisted(() => ({
-    platform: 'web' as 'web' | 'tauri',
     database: {} as Database,
     modules: [] as Array<{ id: string; name: string; namespace?: string }>,
     runtime: null as unknown as PersistentDataRuntime,
@@ -35,7 +33,6 @@ vi.mock('../../../storage/database.svelte', () => ({
     getDatabase: () => live.database,
     getCurrentCharacter: () => live.database.characters[0],
     getCurrentChat: () => live.database.characters[0]?.chats[0],
-    getEffectivePresetId: () => undefined,
 }))
 vi.mock('../../../stores.svelte', () => ({
     DBState: { get db() { return live.database } },
@@ -75,6 +72,7 @@ vi.mock('../../../storage/persistentDataRuntime.svelte', async (importOriginal) 
 vi.mock('../../../process/request/request', () => ({ requestChatData: vi.fn() }))
 vi.mock('../../../translator/bergamotTranslator', () => ({ bergamotTranslate }))
 
+const { CharEmotion } = await import('../../../stores.svelte')
 const { ParseMarkdown, risuChatParser, trimMarkdown } = await import('../../parser.svelte')
 const { processScriptFull } = await import('../../../process/scripts')
 const {
@@ -188,7 +186,6 @@ async function createProductScreenshotJob(input: {
 }
 
 beforeEach(() => {
-    live.platform = 'web'
     live.database = makeDatabase(makeCharacter('Live'), 'Live')
     live.modules = [{ id: 'live', name: 'Live', namespace: 'live-module' }]
     pluginV2.editprocess.clear()
@@ -665,47 +662,6 @@ test('background and bookmark contexts read precise history and refresh on unper
     source.dispose()
 })
 
-test('backgrounds and bookmarks over the whole history leave the messages to the app core', async () => {
-    live.platform = 'tauri'
-    const { invoke } = await import('@tauri-apps/api/core')
-    const prepared: unknown[] = []
-    vi.mocked(invoke).mockImplementation(async (command, args) => {
-        if (command === 'render_display_epoch') return 17
-        if (command !== 'render_display_prepare') throw new Error(`Unexpected ${command}`)
-        prepared.push((args as { request: unknown }).request)
-        return { text: 'every message', reads: [], untracked: false }
-    })
-    const character = live.database.characters[0]
-    character.chats[0].id = 'chat'
-    character.chats[0] = createMetadataOnlySelectedConversation(character.chats[0])
-    character.triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua', code: '' }] }]
-    const unread = async () => { throw new Error('The page must not read the messages') }
-    live.runtime = {
-        captureSelectedConversationTarget: () => ({ characterId: character.chaId, conversationId: 'chat', storeRevision: 1, navigationGeneration: 0 }),
-        captureSelectedConversationAuthority: () => ({ characterId: character.chaId, conversationId: 'chat', totalMessages: 2, storeRevision: 1, sessionVersion: 0, persistedSessionVersion: 0 }),
-        getActiveConversationViewportSource: () => null,
-        peekDisplayRecordRevision: () => 1,
-        store: { acquireRevision: async () => ({ revision: 1, readConversationWindow: unread, release: async () => {} }) },
-        acquireCompleteConversation: unread,
-    } as unknown as PersistentDataRuntime
-    try {
-        for (const parseFirst of [true, false]) {
-            const lease = await acquireLiveDisplayParserLease({ source: '<b>{{history}}</b>', character,
-                signal: new AbortController().signal, parseFirst, chatID: parseFirst ? -1 : 1 })
-            const { projection } = lease!
-            expect(parseFirst ? projection!.parsedSource : projection!.preparedText?.text).toBe('every message')
-            expect(projection!.context.parserContext.displayHistory?.pass).toBe('ordered')
-            lease!.release()
-        }
-        expect(prepared).toMatchObject([
-            { text: '<b>{{history}}</b>', markup: true, context: { index: -1, revision: 1, totalMessages: 2 } },
-            { text: '<b>{{history}}</b>', markup: false, context: { index: 1 } },
-        ])
-    } finally {
-        vi.mocked(invoke).mockReset()
-    }
-})
-
 test.each([false, true])('prepares newly exposed screenshot CBS and subsequent style parsing (style %s)', async (style) => {
     const character = makeCharacter('Stages', [
         { role: 'user', data: style ? '{{previouschatlog::2}}' : '{{lastmessage}}' },
@@ -898,6 +854,44 @@ test('stores the display recovery record of the selected chat before a translati
     } finally {
         await installDisplayRecovery(null)
     }
+})
+
+test('records the pictures of the parts of a translated row once', async () => {
+    const owner = makeCharacter('Translation owner')
+    owner.chats[0].id = 'translated-pictures'
+    owner.emotionImages = [['happy', 'happy.png'], ['sad', 'sad.png']]
+    live.database = {
+        ...makeDatabase(owner, 'Translation owner'),
+        translatorType: 'bergamot', translator: 'ko', aiModel: 'gpt', htmlTranslation: false, combineTranslation: true,
+    } as Database
+    const presetRegex = ['happy', 'sad'].map((name) => ({ comment: '', in: name, out: `@@emo ${name}`, type: 'editdisplay' } as customscript))
+    const scriptContext = {
+        presetRegex, moduleRegexScripts: [], moduleAssets: [], dynamicAssets: false, dynamicAssetsEditDisplay: false,
+        parserContext: {
+            database: live.database, character: owner, userName: '', personaPrompt: '', modules: [], moduleLorebooks: [],
+            selectedCharID: 0, chatVariables: {}, globalChatVariables: {}, currentTime: 1,
+        },
+    }
+    const show = async () => {
+        for (let part = 0; part < 2; part++) bergamotTranslate.mockImplementationOnce(async (text) => text)
+        await translateHTML('<p>first happy<br>second sad</p>', false, owner, 0, false, { scriptContext })
+    }
+    const pictures = () => get(CharEmotion)[owner.chaId]?.map(([name]) => name)
+    await show()
+    expect(pictures()).toEqual(['happy', 'sad'])
+    await show()
+    expect(pictures()).toEqual(['happy', 'sad'])
+    // The background is drawn at the index of the greeting, with a text of its own.
+    const draw = (text: string, mode: 'back' | 'normal') => ParseMarkdown(text, owner, mode, -1, {}, { scriptContext })
+    await draw('happy background', 'back')
+    await draw('sad greeting', 'normal')
+    for (const count of [1, 2]) {
+        await draw(`background ${count}`, 'back')
+        await draw('happy background', 'back')
+        await draw('sad greeting', 'normal')
+        await show()
+    }
+    expect(pictures()).toEqual(['happy', 'sad', 'happy', 'sad'])
 })
 
 test('uses frozen CBS values after the live database, persona, variables, and modules change', () => {

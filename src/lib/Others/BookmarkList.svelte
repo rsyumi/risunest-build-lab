@@ -40,7 +40,6 @@
     const chatMessageContext = {
         captureCurrent: captureCurrentChat,
         getCurrentSession: getActiveConversationSession,
-        getWindowedRuntime: getPersistentDataRuntime,
         captureSelectedConversationTarget,
         acquirePersistentRevision: (revision: number) =>
             getPersistentDataRuntime().store.acquireRevision(revision),
