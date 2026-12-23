@@ -515,7 +515,7 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
 /// The model request of a script. A user Stop of the send does not reach it.
 pub(super) async fn script_request(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
     operation: &Operation, port: Option<&HostPort>, host: &OwnerHost, lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
-    let port = port.filter(|_| config.plan.needs_plugin_port());
+    let port = port.filter(|_| config.plan.uses_plugin_port());
     aux_call(request, config, None, transport, operation, None, None, port, Some(host), lost).await
 }
 
@@ -1008,7 +1008,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         // Start triggers pass no abort signal. A user Stop keeps their writes, a hard stop cancels the call.
                         let result = match resources.trigger_config(snapshot, names, renamed.as_deref(), &request, core.request_view()) {
                             Ok(mut config) => {
-                                let port = resources.plugin_port.as_deref().filter(|_| config.plan.needs_plugin_port());
+                                let port = resources.plugin_port.as_deref().filter(|_| config.plan.uses_plugin_port());
                                 aux_call(&request, &mut config, core.auxiliary_schema(), resources.transport, &resources.operation,
                                     None, None, port, resources.host.as_ref(), resources.page_lost.as_deref()).await
                             }
