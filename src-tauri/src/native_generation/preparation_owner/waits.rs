@@ -136,10 +136,15 @@ impl StartWaits {
         let held = self.edits.take();
         let edits = held.as_ref().map(|held| OwnEdits { held: held.iter().collect(), script: script.iter().collect() });
         let whole = &mut self.whole;
-        // Another list would not have the places of every edit.
-        let wanted = edits.as_ref().filter(|edits| edits.follow()).map(|_| WaitedMessages { start: offset, known: self.messages.clone(),
-            whole: *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
-                &snapshot.history.conversation])) });
+        let wanted = match &edits {
+            Some(edits) if edits.follow() => Some(WaitedMessages { start: offset, known: self.messages.clone(),
+                whole: *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
+                    &snapshot.history.conversation])) }),
+            // Another list would not have the places of every edit.
+            Some(_) => None,
+            // The trigger has ended, and a listener waits.
+            None => Some(WaitedMessages::none()),
+        };
         let Some(Waited { conversation_id, revision, scriptstate, globals: [shared, own], note, note_presets, records, messages }) =
             (self.store.read)(self.revision, wanted.as_ref(), self.fields.fences()) else {
             self.edits = held;

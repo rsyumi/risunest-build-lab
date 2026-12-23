@@ -146,7 +146,7 @@ pub(super) struct MessageEdits {
     pub(super) count: i64,
     /// The ID of the last message the edits leave.
     pub(super) tail: Option<String>,
-    /// The messages they put after the one a reroll starts from.
+    /// The messages that are then behind the one a reroll starts from.
     pub(super) rows: Option<RerollRows>,
     pub(super) joined: Option<Joined>,
 }
@@ -163,15 +163,22 @@ pub(super) fn message_edits(db: &Connection, record: &Record, plan: &PreparedVar
         conversation_id: target.conversation_id.clone(), start, delete_count, messages, conversation: None, configured_index: None, patch: None };
     let at_end = start + delete_count == base_count;
     let stored_tail = record.preparation.as_ref().and_then(|preparation| preparation.tail_id.clone());
-    let rows = record.preparation.as_ref().filter(|preparation| at_end && preparation.reroll_attempt.is_some())
-        .and_then(|preparation| preparation.tail_id.as_deref()).and_then(|anchor| {
-            let is_anchor = |row: &Value| message_id(row) == Some(anchor);
-            let count = match edits.rows.iter().position(is_anchor) {
-                Some(at) => edits.rows.len() - at - 1,
-                None if edits.base.iter().any(is_anchor) => return None,
-                None => edits.rows.len(),
+    let rows = record.preparation.as_ref().filter(|preparation| preparation.reroll_attempt.is_some() && (at_end || preparation.reroll_rows.is_some()))
+        .and_then(|preparation| {
+            // A start trigger that waited can have found messages behind the anchor.
+            let (anchor, known) = match &preparation.reroll_rows {
+                Some(rows) => (rows.anchor.as_str(), rows.count),
+                None => (preparation.tail_id.as_deref()?, 0),
             };
-            Some(RerollRows { anchor: anchor.to_owned(), count: i64::try_from(count).ok()? })
+            let is_anchor = |row: &Value| message_id(row) == Some(anchor);
+            let (written, behind) = (i64::try_from(edits.rows.len()).ok()?, base_count - start - delete_count);
+            let count = match edits.rows.iter().position(is_anchor) {
+                Some(at) => written - i64::try_from(at).ok()? - 1 + behind,
+                None if edits.base.iter().any(is_anchor) => return None,
+                None if behind > known => known,
+                None => (known - delete_count).max(0) + written,
+            };
+            Some(RerollRows { anchor: anchor.to_owned(), count })
         });
     // Only a Continue and a reroll find their place by the last message.
     let anchored = record.preparation.as_ref().is_some_and(|value| value.mode.is_continue() || value.reroll_attempt.is_some());

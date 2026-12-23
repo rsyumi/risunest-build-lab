@@ -235,6 +235,10 @@ impl Page {
             ended(&beside(&self.store, action(&during["press"])).await);
         } else {
             change(&mut lock(&self.store), &during);
+            if during["then"].is_object() {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                change(&mut lock(&self.store), &during["then"]);
+            }
         }
     }
 

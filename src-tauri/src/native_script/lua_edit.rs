@@ -351,7 +351,7 @@ impl SavedEdits {
         let (Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. }) = stored else { return Ok(()) };
         let due = self.due.iter_mut().filter_map(|due| match due { Due::Record(effect) => Some(effect), _ => None });
         for own in self.effects.iter_mut().chain(due) {
-            if matches!(own, Effect::CharacterField { field: own, .. } if own == field) { *own = stored.copy(budget)?; }
+            if matches!(own, Effect::CharacterField { field: own, .. } | Effect::CharacterValue { field: own, .. } if own == field) { *own = stored.copy(budget)?; }
         }
         Ok(())
     }
@@ -700,6 +700,9 @@ impl Bridge {
             // The VM's timer callback can only report a cancelled wait.
             output.limit = *error != IrError::Cancelled;
         })?);
+        if let Some(source) = &self.source {
+            for effect in &effects { if let Effect::ChatVariable { name, .. } = effect { source.outdate(name); } }
+        }
         Ok(effects)
     }
 
@@ -715,6 +718,7 @@ impl Bridge {
         let Some(HostAnswer::Stored { mut effects, cloned }) = send_and_wait(self, HostCall::Reread { edits, lore }) else { return false };
         let read = effects.iter().all(|effect| {
             let reads = match effect { Effect::ChatVariable { name, .. } => output.journal.borrow().saved.yields(name), _ => true };
+            if let (false, Effect::ChatVariable { name, .. }) = (reads, effect) { source.outdate(name); }
             // The trigger of a script keeps the script's description in its own copy.
             (cloned || output.journal.borrow_mut().saved.yield_field(effect, &self.budget).is_ok())
                 && (!reads || source.observe(effect, cloned).is_ok())
