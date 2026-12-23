@@ -117,6 +117,8 @@ afterEach(async () => {
     app = undefined
     vi.doUnmock('src/ts/platform')
     vi.doUnmock('src/ts/parser/nativeDisplayRouting')
+    vi.doUnmock('@tauri-apps/api/core')
+    vi.doUnmock('src/ts/translator/translator')
     vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -1384,6 +1386,117 @@ async function mountMovingChat(withoutId?: number) {
         }, { timeout: 5000 }),
     }
 }
+
+/** What a sandboxed plugin's database calls reach. */
+async function pluginAccess(runtime: Awaited<ReturnType<typeof mountMovingChat>>['runtime']) {
+    const { createProductionPluginDatabaseAccess } = await import('src/ts/plugins/pluginDatabaseAccess')
+    const { getDatabase } = await import('src/ts/storage/database.svelte')
+    return createProductionPluginDatabaseAccess({
+        owner: 'synthetic-plugin', getLiveRuntime: () => runtime, getPersistentRevision: () => runtime.revision,
+        commitPersistentUnitIntent: runtime.commitPersistentUnitIntent, flushPendingData: runtime.flushPendingDataLocally,
+        assertPersistentMutationAllowed: runtime.assertPersistentMutationAllowed, getStorageAuthorityEpoch: runtime.getStorageAuthorityEpoch,
+        getCompatibilityDatabase: getDatabase, getSelectedCharacterId: () => interactionCharacterId,
+        captureSelectedConversationTarget: runtime.captureSelectedConversationTarget,
+        acquireCompleteConversation: runtime.acquireCompleteConversation,
+        refreshSelectedConversationAfterReplacement: runtime.refreshSelectedConversationAfterReplacement,
+        invalidateActiveConversationSession: runtime.invalidateActiveConversationSession,
+        reportIdentityReplacementRejected: vi.fn(), getNavigationGeneration: runtime.getNavigationGeneration,
+        readPluginStorageSnapshot: async () => ({}), snapshot: <T>(value: T) => JSON.parse(JSON.stringify(value)) as T,
+    })
+}
+
+it('keeps the row of each message that a command or a plugin leaves in its place, and only those', async () => {
+    const translations: string[] = []
+    vi.doMock('src/ts/translator/translator', async (original) => ({
+        ...await original<typeof import('src/ts/translator/translator')>(),
+        translateHTML: async (html: string) => {
+            translations.push(html.replace(/<[^>]*>/g, '').trim())
+            return html
+        },
+    }))
+    // As in the app, where a row reads a chat held whole without keeping it whole.
+    vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke: async (command: string, args?: { request: { text: string } }) => {
+        if (command === 'render_display_epoch') return 1
+        if (command === 'render_display_cancel') return null
+        if (command !== 'render_display_start') throw new Error(`Unexpected command ${command}`)
+        return { session: null, step: { kind: 'done', html: args!.request.text, registrations: [], trim: true, styleHistory: false } }
+    } }))
+    const { runtime, rowAt, storesMessages, messages } = await mountMovingChat()
+    const { processMultiCommand } = await import('src/ts/process/command')
+    const { DBState } = await import('src/ts/stores.svelte')
+    const { getActiveConversationSession } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    Object.assign(DBState.db, { translator: 'ko', translatorType: 'llm' })
+    const plugin = await pluginAccess(runtime)
+    const texts = messages.map((message) => message.data)
+    // What a person opened, selected or translated in a message lives in its text and in its component.
+    const drawn = (stored: readonly string[]) => stored.map((text, index) => {
+        const row = rowAt(index)
+        const shown = [...row?.querySelector('.chattext')?.childNodes ?? []].find((node) => node.textContent?.trim() === text)
+        return shown && [shown, row!.querySelector('.button-icon-edit')]
+    })
+    const settled = async (stored: readonly string[]) => {
+        await vi.waitFor(() => expect(drawn(stored)).not.toContain(undefined), { timeout: 5000 })
+        expect(rowAt(stored.length)).toBeUndefined()
+        return drawn(stored).flat()
+    }
+    let before = await settled(texts)
+
+    const context = { pluginName: 'synthetic-plugin', signal: new AbortController().signal }
+    for (const [command, stored, keeps] of [
+        ['/send added', [...texts, 'added'], true],
+        ['/sendas reply', [...texts, 'added', 'reply'], true],
+        ['/cut 0-11', [...texts, 'added'], true],
+        // Every message moves to the place of another one with the same role.
+        ['/del 9', [...texts.slice(2), 'added'], false],
+        ['/cut 0-8', texts.slice(2), true],
+        ['/cut 2-8', texts.slice(4), false],
+        ['plugin', [...texts.slice(4), 'from the plugin'], true],
+        ['/del 5', [...texts.slice(6), 'from the plugin'], false],
+    ] as const) {
+        let asked: string[] = []
+        const staysWhole = command === '/del 5'
+        if (staysWhole) {
+            const view = await runtime.acquireCompleteConversation('synthetic-view')
+            releaseComplete = () => view.release()
+            await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('complete'), { timeout: 5000 })
+            // The same messages, written again under other IDs.
+            const same = getActiveConversationSession()!.readRange(0, 7).messages.map((message, index) => ({ ...message, chatId: `again-${index}` }))
+            getActiveConversationSession()!.transaction((transaction) => transaction.replaceTail(transaction.positionAt(0), same))
+            await vi.waitFor(() => expect(target.querySelectorAll('.default-chat-screen [data-chat-id^="again-"]')).toHaveLength(7), { timeout: 5000 })
+            expect((await settled(same.map((message) => message.data))).map((node, index) => node === before[index])).toEqual(before.map(() => true))
+        }
+        if (!keeps) {
+            translations.length = 0
+            for (const index of [0, stored.length - 2, stored.length - 1]) rowAt(index)!.querySelector<HTMLElement>('.button-icon-translate')!.click()
+            await vi.waitFor(() => {
+                expect(new Set(translations).size).toBe(3)
+                expect(target.querySelector('.default-chat-screen .translating')).toBeNull()
+            }, { timeout: 5000 })
+            asked = [...translations]
+        }
+        if (command === 'plugin') {
+            const chat = (await plugin.getChatFromIndex(0, 0, context))!
+            chat.message.push({ role: 'char', data: 'from the plugin', chatId: 'from-the-plugin' })
+            await plugin.setChatToIndex(0, 0, chat, context)
+        } else {
+            const lease = await runtime.acquireCompleteConversation('synthetic-command')
+            await processMultiCommand(command)
+            lease.release()
+        }
+        await storesMessages([...stored])
+        await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe(staysWhole ? 'complete' : 'windowed'), { timeout: 5000 })
+        const after = await settled(stored)
+        if (keeps) expect(after.map((node, index) => index >= before.length || node === before[index])).toEqual(after.map(() => true))
+        else {
+            expect(after.filter((node) => before.includes(node))).toEqual([])
+            expect(target.querySelector('.default-chat-screen .button-icon-translate.text-blue-400')).toBeNull()
+            // A message that nobody translated would be a paid request.
+            expect(translations.filter((text) => !asked.includes(text))).toEqual([])
+        }
+        before = after
+    }
+}, 60_000)
 
 it('deletes the pressed message when a received message is added above it', async () => {
     const { row, receive, messages, storesMessages } = await mountMovingChat()

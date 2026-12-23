@@ -628,13 +628,27 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         primary = { messageId, message: current.speech?.at(-1)?.text ?? row.data, continuedIndex }
         if (!ownsOutput()) throw new PersistentMutationFencedError()
         options.rerollDeparture?.throwIfAborted()
+        await speaking
+        if (choiceFailure) throw choiceFailure.error
         await options.onIgpPrimary?.(messageId, current.speech?.slice(consumedChoices), chatOutputSampled, hostSignal, ownsOutput, continuedIndex)
         options.rerollDeparture?.throwIfAborted()
     }
     let choiceFailure: { error: unknown } | undefined
+    let speaking: Promise<void> | undefined
+    // As TS does, speaks a stored reply while its output trigger can still wait. The status can show a choice before its
+    // `beforeNextChoice` arrives.
+    const speakStored = (current: NativeGenerationStatus) => {
+        const speech = current.speech?.slice(consumedChoices)
+        if (primary || !speech?.length || speech.some(item => item.streamed) || signal?.aborted
+            || options.rerollDeparture?.aborted || !ownsOutput()) return
+        consumedChoices += speech.length
+        speaking = Promise.resolve(speaking).then(() => options.speakBufferedOutput?.(speech))
+            .catch(error => { if (!signal?.aborted) choiceFailure ??= { error } })
+    }
+    let hookedChoices = 0
     const beforeNextChoice = async (text: string | undefined, live: AbortSignal, listenerCommitted: boolean) => {
         try {
-            if (listenerCommitted || consumedChoices === 0) {
+            if (listenerCommitted || hookedChoices === 0) {
                 const checkpoint = await proof(live)
                 signal?.throwIfAborted()
                 live.throwIfAborted()
@@ -648,8 +662,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             assertAuthority()
             if (!ownsOutput() || text === undefined) return ownsOutput
             // A disabled or offscreen utterance is also final. A later setting change affects only later choices.
-            consumedChoices++
-            if (!options.rerollDeparture?.aborted) await options.speakBufferedOutput?.([{ text, streamed: false }])
+            if (hookedChoices++ < consumedChoices) {
+                await speaking
+                if (choiceFailure) throw choiceFailure.error
+            } else {
+                consumedChoices++
+                if (!options.rerollDeparture?.aborted) await options.speakBufferedOutput?.([{ text, streamed: false }])
+            }
             signal?.throwIfAborted()
             return ownsOutput
         } catch (error) {
@@ -870,6 +889,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                         await adopt(saved)
                     }
                 }
+                speakStored(status)
                 showRedraws()
                 status = await readStatus()
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
@@ -888,6 +908,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const settlement = await settle(status)
         showRedraws()
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
+        if (!signal?.aborted) await speaking
         if (choiceFailure) throw choiceFailure.error
         // The names belong to the adopted reply, even when the send then fails or stops.
         if (status.output === 'committed' && status.emotions?.length) {
