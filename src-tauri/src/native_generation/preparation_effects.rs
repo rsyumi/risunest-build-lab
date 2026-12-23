@@ -1,5 +1,5 @@
 use super::inputs::{PreparationError, PreparationSnapshot};
-use crate::persistent_store::generation::GenerationScriptVariables;
+use crate::persistent_store::generation::{move_partial_row, GenerationScriptVariables};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, MessageEdit};
 use risunest_ir::{Budget, Text, Value as Ir};
@@ -249,6 +249,16 @@ pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[E
     converted(snapshot, effects)
 }
 
+/// The value of `unit` in the records the stage read. The persona is the selected one.
+pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUnit) -> Option<&'a Value> {
+    match unit {
+        RecordUnit::Character(field) => snapshot.history.character.get(*field),
+        RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
+            .and_then(|persona| persona.get("personaPrompt")),
+        RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
+    }
+}
+
 pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
@@ -266,13 +276,8 @@ pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIt
             record.value = value;
             return Ok(());
         }
-        let original = match &unit {
-            RecordUnit::Character(field) => snapshot.history.character.get(*field),
-            RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
-                .and_then(|persona| persona.get("personaPrompt")),
-            RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
-        };
-        plan.records.push(PreparedRecord { unit, value, original: original.cloned() });
+        let original = read_record(snapshot, &unit).cloned();
+        plan.records.push(PreparedRecord { unit, value, original });
         Ok(())
     };
     let convert = |plan: &mut PreparedVariablePlan, edited: &mut Option<Vec<Value>>| -> Result<(), PreparationError> {
@@ -647,7 +652,10 @@ impl SavedResponse {
         let last = slots.len() - end;
         Ok(Some(ReplyEdits { base_count: offset + base.len(), start: offset + start, delete_count: base.len() - start - end,
             rows: slots.drain(start..last).map(|Slot { origin, mut changes }| match origin {
-                Origin::New => EditedRow::New(Value::Object(changes)),
+                Origin::New => {
+                    move_partial_row(&mut changes, |index| Some(offset + (*places.get(index.checked_sub(offset)?)?)?));
+                    EditedRow::New(Value::Object(changes))
+                }
                 Origin::Reply => EditedRow::Reply,
                 Origin::History(index) => match places[index] {
                     Some(at) => {
@@ -657,7 +665,10 @@ impl SavedResponse {
                     // A replaced list can bring back a message whose removal is stored.
                     None => {
                         let mut row = rows[index].clone();
-                        if let Some(fields) = row.as_object_mut() { fields.extend(changes); }
+                        if let Some(fields) = row.as_object_mut() {
+                            move_partial_row(fields, |_| None);
+                            fields.extend(changes);
+                        }
                         EditedRow::New(row)
                     }
                 },

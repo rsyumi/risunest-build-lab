@@ -7,6 +7,7 @@ use super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
 use super::lua_view::{Assigned, Conversation, ConversationSnapshot, Overlay, PersonaProcessor, persona_field, author_note, record_value, with_records, property, ir_value, variable_input};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, ScriptMode, TriggerMode};
+use risunest_ir::writes::Places;
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
 use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, HostValue, Interaction, InteractionReply, Limits, LuaError, LuaResult, Runtime,
     Scalar, ScalarReturn, Step, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Waited};
@@ -190,14 +191,172 @@ impl EditFailure {
 }
 
 /// Reply effects are converted and charged before their writes become visible. The parallel edit charge accounts for
-/// the compatibility journal's owned payload and vector capacity until the owner consumes the result.
+/// the compatibility journal's owned payload and vector capacity until the owner consumes the result. A later write of a
+/// variable, a field or a message's text takes the place of the one before it.
 #[derive(Debug, Default)]
 pub(super) struct SavedEdits {
     pub effects: Vec<Effect>,
     pub variables: Vec<RawOperation>,
-    // Follow the journal across listener VMs, including writes before a later listener's first wait.
-    records_sent: usize,
     charges: Vec<Charge>,
+    /// Each edit in call order.
+    slots: Vec<Slot>,
+    /// The first slot of the running VM, whose edits its engine still holds, and where that VM's writes stand from there.
+    first: usize,
+    places: Places,
+    // The writes the owner stores at the next wait. Follow the journal across listener VMs, including writes before a
+    // later listener's first wait.
+    due: Vec<Due>,
+    /// How many of them the last `sleep()` call found.
+    armed: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    kind: SlotKind,
+    /// The write is in [`SavedEdits::due`].
+    due: bool,
+}
+
+/// The place of an edit among the variables or among the other effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotKind { Variable(usize), Effect(usize) }
+
+#[derive(Debug)]
+enum Due {
+    Slot(usize),
+    /// A write that a later one replaced after the `sleep()` call it precedes.
+    Variable(RawOperation),
+    Record(Effect),
+}
+
+impl SavedEdits {
+    /// The engine of the next VM starts without edits.
+    fn begin(&mut self) {
+        self.first = self.slots.len();
+        self.places = Places::default();
+    }
+
+    /// Where an earlier write of the running VM stands that `next` replaces.
+    fn replaced(&mut self, next: &Prepared) -> Option<usize> {
+        let at = self.slots.len();
+        match (&next.variable, &next.effect) {
+            (Some(variable), _) => {
+                let key = variable.key.text_units()?;
+                let known = self.places.variable(key, at)?;
+                let same = matches!(self.slots[known].kind, SlotKind::Variable(index) if self.variables[index].local == variable.local);
+                if same { return Some(known); }
+                self.places.forget_variable(key);
+                self.places.variable(key, at);
+                None
+            }
+            (None, Some(effect)) => self.places.replaced(effect, at),
+            (None, None) => None,
+        }
+    }
+
+    /// Records the edit and returns the slot whose edit it replaces.
+    fn record(&mut self, next: Prepared) -> Result<(Option<usize>, Edit), String> {
+        let replaced = self.replaced(&next);
+        let Prepared { edit, effect, variable, charge } = next;
+        // Message edits and trigger locals are not stored before the script ends.
+        let stores = match (&variable, &effect) {
+            (Some(variable), _) => !variable.local,
+            (None, effect) => matches!(effect, Some(Effect::CharacterField { .. } | Effect::ChatField { .. })),
+        };
+        let at = match replaced {
+            Some(at) => {
+                let armed = self.due[..self.armed].iter().position(|due| matches!(due, Due::Slot(slot) if *slot == at));
+                match (self.slots[at].kind, variable, effect) {
+                    (SlotKind::Variable(index), Some(variable), _) => {
+                        let before = std::mem::replace(&mut self.variables[index], variable);
+                        if let Some(due) = armed { self.due[due] = Due::Variable(before); }
+                    }
+                    (SlotKind::Effect(index), None, Some(effect)) => {
+                        let before = std::mem::replace(&mut self.effects[index], effect);
+                        if let Some(due) = armed { self.due[due] = Due::Record(before); }
+                    }
+                    _ => return Err("lua-host-journal".into()),
+                }
+                if armed.is_some() { self.slots[at].due = false; }
+                self.charges[at] = charge;
+                at
+            }
+            None => {
+                let kind = match (variable, effect) {
+                    (Some(variable), _) => { self.variables.push(variable); SlotKind::Variable(self.variables.len() - 1) }
+                    (None, Some(effect)) => { self.effects.push(effect); SlotKind::Effect(self.effects.len() - 1) }
+                    (None, None) => return Err("lua-host-journal".into()),
+                };
+                self.charges.push(charge);
+                self.slots.push(Slot { kind, due: false });
+                self.slots.len() - 1
+            }
+        };
+        if stores && !self.slots[at].due {
+            self.slots[at].due = true;
+            self.due.push(Due::Slot(at));
+        }
+        Ok((replaced, edit))
+    }
+
+    /// The writes to store now, or with `timer` those that precede the last `sleep()` call. An `editOutput` batch keeps
+    /// its `variables` and the lorebook until it ends.
+    fn take_due(&mut self, timer: bool, variables: bool, budget: &Budget) -> Result<Vec<Effect>, IrError> {
+        let count = if timer { self.armed } else { self.due.len() };
+        self.armed = 0;
+        let (mut stored, mut records) = (Vec::new(), Vec::new());
+        for due in self.due.drain(..count) {
+            let (operation, effect) = match &due {
+                Due::Slot(at) => {
+                    self.slots[*at].due = false;
+                    match self.slots[*at].kind {
+                        SlotKind::Variable(index) => (Some(&self.variables[index]), None),
+                        SlotKind::Effect(index) => (None, Some(&self.effects[index])),
+                    }
+                }
+                Due::Variable(operation) => (Some(operation), None),
+                Due::Record(effect) => (None, Some(effect)),
+            };
+            if let Some(operation) = operation.filter(|_| variables) { stored.push(operation.copy_effect(budget)?); }
+            if let Some(effect) = effect.filter(|effect| variables || matches!(effect, Effect::CharacterField { .. })) { records.push(effect.copy(budget)?); }
+        }
+        stored.append(&mut records);
+        Ok(stored)
+    }
+
+    fn writes_lore(&self) -> bool { self.effects.iter().any(|effect| matches!(effect, Effect::ChatField { .. })) }
+
+    /// Moves the message edits to where `moved` has them in the list another writer stored.
+    fn follow(&mut self, moved: Vec<Effect>) {
+        self.places.forget_messages();
+        for (own, moved) in self.effects.iter_mut().filter(|effect| matches!(effect, Effect::Message(_))).zip(moved) { *own = moved; }
+    }
+
+    /// Whether the variable `name`, which another writer has changed, is now that writer's. A write that is not stored yet
+    /// comes after the other one.
+    fn yields(&self, name: &Text) -> bool {
+        let written = || self.slots.iter().filter_map(|slot| match slot.kind {
+            SlotKind::Variable(index) if self.variables[index].writes(name) => Some((slot.due, &self.variables[index])),
+            _ => None,
+        });
+        if written().any(|(due, _)| due) || self.due.iter().any(|due| matches!(due, Due::Variable(operation) if operation.writes(name))) {
+            return false;
+        }
+        // The reply does not repeat what the store no longer holds.
+        for (_, operation) in written() { operation.take_effect(); }
+        true
+    }
+
+    /// Puts the value another writer gave a field of the character over the earlier ones here. A later listener can write
+    /// the field again.
+    fn yield_field(&mut self, stored: &Effect, budget: &Budget) -> Result<(), IrError> {
+        let (Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. }) = stored else { return Ok(()) };
+        let due = self.due.iter_mut().filter_map(|due| match due { Due::Record(effect) => Some(effect), _ => None });
+        for own in self.effects.iter_mut().chain(due) {
+            if matches!(own, Effect::CharacterField { field: own, .. } if own == field) { *own = stored.copy(budget)?; }
+        }
+        Ok(())
+    }
 }
 
 struct Journal { budget: Budget, saved: SavedEdits }
@@ -284,10 +443,12 @@ fn legacy_variable_effects(saved: &mut SavedEdits, edits: &[Edit], raw: bool) ->
 fn record_edit(journal: &ActiveJournal, edits: &Rc<RefCell<Vec<Edit>>>, prepared: Prepared) -> Result<(), String> {
     let current = journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?;
     let mut current = current.borrow_mut();
-    if let Some(effect) = prepared.effect { current.saved.effects.push(effect); }
-    if let Some(variable) = prepared.variable { current.saved.variables.push(variable); }
-    current.saved.charges.push(prepared.charge);
-    edits.borrow_mut().push(prepared.edit);
+    let (replaced, edit) = current.saved.record(prepared)?;
+    let mut edits = edits.borrow_mut();
+    match replaced {
+        Some(at) => edits[at - current.saved.first] = edit,
+        None => edits.push(edit),
+    }
     Ok(())
 }
 
@@ -374,6 +535,9 @@ pub(crate) enum HostCall {
     Redraw(Option<serde_json::Value>),
     /// Commit these writes before dispatch. None acknowledges a timer the VM already owns.
     OutputWait(Option<Box<HostCall>>, Vec<Effect>),
+    /// What other writers stored since the script's last wait. `edits` are the message edits of the script so far, and
+    /// `lore` is unset for one that wrote the chat's lorebook.
+    Reread { edits: Vec<Effect>, lore: bool },
 }
 
 /// The owner's answer to a [`HostCall`].
@@ -393,6 +557,10 @@ pub(crate) enum HostAnswer {
     ModelObject { success: bool, result: HostValue },
     /// The model request threw an Error of this message.
     ModelError(Text),
+    /// The answer of [`HostCall::Reread`]. After a message list come the script's edits where they stand in it, as many as
+    /// it has. `cloned` is set for the script of a trigger, whose macros read the trigger's own description and lorebook
+    /// of the character.
+    Stored { effects: Vec<Effect>, cloned: bool },
 }
 
 /// A host call with where its one answer goes.
@@ -423,27 +591,38 @@ struct Bridge {
     budget: Budget,
     pending: Vec<(u32, mpsc::Receiver<HostAnswer>)>,
     output: Option<OutputWrites>,
+    /// The conversation the run reads again after a wait, for an owner that knows what others stored.
+    reread: bool,
+    source: Option<Rc<dyn Conversation>>,
 }
 
 struct OutputWrites {
     // None for editOutput, whose chat edits (including local lore) stay in the batch until completion.
     trigger_prior: Option<Vec<Effect>>,
     journal: Rc<RefCell<Journal>>,
-    sent: usize,
-    timer_end: usize,
-    timer_records_end: usize,
     limit: bool,
 }
 
 impl OutputWrites {
     fn new(journal: &Rc<RefCell<Journal>>, trigger_prior: Option<Vec<Effect>>) -> Self {
-        Self { trigger_prior, journal: journal.clone(), sent: 0, timer_end: 0, timer_records_end: 0, limit: false }
+        Self { trigger_prior, journal: journal.clone(), limit: false }
     }
 }
 
-fn bridge(calls: &Option<(HostCalls, bool)>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
-    calls.clone().map(|(calls, interactions)| Bridge {
+/// The current request's channel to its owner.
+#[derive(Clone)]
+pub(super) struct OwnerCalls {
+    pub calls: HostCalls,
+    /// [`super::lua_thread::LuaJob::interactions`].
+    pub interactions: bool,
+    /// [`super::lua_thread::LuaJob::reread`].
+    pub reread: bool,
+}
+
+fn bridge(calls: &Option<OwnerCalls>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
+    calls.clone().map(|OwnerCalls { calls, interactions, reread }| Bridge {
         calls, handler: Arc::new(()), interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(), output: None,
+        reread, source: None,
     })
 }
 
@@ -454,6 +633,11 @@ fn ask_owner(bridge: &Rc<RefCell<Option<Bridge>>>, call: HostCall) -> Option<Hos
     let current = current.as_mut()?;
     let call = current.output_wait(call).ok()?;
     send_and_wait(current, call)
+}
+
+/// [`Bridge::reread`] after an answer of [`ask_owner`]. False when the send ended first.
+fn reread(bridge: &Rc<RefCell<Option<Bridge>>>) -> bool {
+    bridge.try_borrow().is_ok_and(|current| current.as_ref().is_some_and(Bridge::reread))
 }
 
 fn send_and_wait(current: &Bridge, call: HostCall) -> Option<HostAnswer> {
@@ -515,34 +699,35 @@ impl Bridge {
     fn output_effects(&mut self, timer: bool) -> Result<Vec<Effect>, IrError> {
         let Some(output) = &mut self.output else { return Ok(Vec::new()); };
         // The normal Lua reply still carries these edits for subsequent trigger reads.
-        let mut journal = output.journal.borrow_mut();
-        let mut effects = Vec::new();
-        if let Some(prior) = &mut output.trigger_prior {
-            let variables = &journal.saved.variables;
-            let end = if timer { output.timer_end.max(output.sent) } else { variables.len() };
-            effects = std::mem::take(prior);
-            for operation in &variables[output.sent..end] {
-                if operation.local { continue; }
-                effects.push(operation.copy_effect(&self.budget).inspect_err(|error| {
-                    // The VM's timer callback can only report a cancelled wait.
-                    output.limit = *error != IrError::Cancelled;
-                })?);
-            }
-            output.sent = end;
-        }
-        let records = &journal.saved.effects;
-        let start = journal.saved.records_sent;
-        let end = if timer { output.timer_records_end.max(start) } else { records.len() };
-        for effect in &records[start..end] {
-            if matches!(effect, Effect::CharacterField { .. })
-                || (output.trigger_prior.is_some() && matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"localLore"))) {
-                effects.push(effect.copy(&self.budget).inspect_err(|error| {
-                    output.limit = *error != IrError::Cancelled;
-                })?);
-            }
-        }
-        journal.saved.records_sent = end;
+        let mut effects = output.trigger_prior.as_mut().map(std::mem::take).unwrap_or_default();
+        let due = output.journal.borrow_mut().saved.take_due(timer, output.trigger_prior.is_some(), &self.budget);
+        effects.extend(due.inspect_err(|error| {
+            // The VM's timer callback can only report a cancelled wait.
+            output.limit = *error != IrError::Cancelled;
+        })?);
         Ok(effects)
+    }
+
+    /// Reads what other writers stored while the script waited. Without such a change nothing happens.
+    fn reread(&self) -> bool {
+        let (true, Some(source), Some(output)) = (self.reread, &self.source, &self.output) else { return true };
+        let (edits, lore) = {
+            let saved = &output.journal.borrow().saved;
+            let edits = saved.effects.iter().filter(|effect| matches!(effect, Effect::Message(_)));
+            (edits.map(|effect| effect.copy(&self.budget)).collect::<Result<_, _>>(), !saved.writes_lore())
+        };
+        let Ok(edits) = edits else { return false };
+        let Some(HostAnswer::Stored { mut effects, cloned }) = send_and_wait(self, HostCall::Reread { edits, lore }) else { return false };
+        let read = effects.iter().all(|effect| {
+            let reads = match effect { Effect::ChatVariable { name, .. } => output.journal.borrow().saved.yields(name), _ => true };
+            // The trigger of a script keeps the script's description in its own copy.
+            (cloned || output.journal.borrow_mut().saved.yield_field(effect, &self.budget).is_ok())
+                && (!reads || source.observe(effect, cloned).is_ok())
+        });
+        if let Some(list) = effects.iter().position(|effect| matches!(effect, Effect::Message(_))) {
+            output.journal.borrow_mut().saved.follow(effects.split_off(list + 1));
+        }
+        read
     }
 
     fn output_wait(&mut self, call: HostCall) -> Result<HostCall, IrError> {
@@ -608,8 +793,13 @@ impl Bridge {
         Ok(self.awaits(answered, sequence))
     }
 
-    // The owner may still be answering an earlier dialog when a timer is due. Wake for either.
     fn wait(&mut self, due: Option<Instant>) -> InteractionReply {
+        let reply = self.answered(due);
+        if matches!(reply, InteractionReply::Cancelled) || self.reread() { reply } else { InteractionReply::Cancelled }
+    }
+
+    // The owner may still be answering an earlier dialog when a timer is due. Wake for either.
+    fn answered(&mut self, due: Option<Instant>) -> InteractionReply {
         // With another promise pending, the VM waits here instead of using the owner's timer.
         if due.is_some() {
             let Ok(effects) = self.output_effects(true) else { return InteractionReply::Cancelled; };
@@ -756,7 +946,7 @@ fn image_call(args: &[GateArgument], bridge: &Rc<RefCell<Option<Bridge>>>) -> Re
         }
     };
     let call = PageCall::Image { prompt: text(&args[1])?, negative: text(&args[2])?, orientation, v2: false };
-    Ok(match ask_owner(bridge, HostCall::Page(call)) {
+    Ok(match ask_owner(bridge, HostCall::Page(call)).filter(|_| reread(bridge)) {
         Some(HostAnswer::Page(HostReply::Value(Value::Text(value)))) => AsyncText::Resolved(value.units().collect()),
         Some(HostAnswer::Page(HostReply::Failed { message })) => AsyncText::Rejected(message.units().collect()),
         _ => AsyncText::Cancelled,
@@ -1075,8 +1265,8 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
 
 /// `setName`, `setDescription`, `setCharacterFirstMessage`, `setBackgroundEmbedding` and `upsertLocalLoreBook`
 /// (`scriptings.ts:1037-1192`). A call without the invocation's `ScriptingSafeIds` key returns nothing, and a source that
-/// takes no record write declines one that holds it. `updateCapturedCharacterField` writes when the stored field is the one
-/// the invocation captured; nothing else writes the records during a call here, so it always writes.
+/// takes no record write declines one that holds it. `updateCapturedCharacterField` writes only while the stored field is the
+/// one the invocation captured or wrote.
 fn write_record(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>, journal: &ActiveJournal, name: &str,
     args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.try_borrow().map_err(|_| "Lua host binding is busy")?.as_ref().cloned().ok_or("Lua invocation ended")?;
@@ -1103,12 +1293,15 @@ fn write_record(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<E
                 None => return Ok(VariableReturn::One(VariableValue::scalar(Scalar::Boolean(false), limits))),
             }
         };
-        let prepared = match prepare(journal, edit) { Ok(prepared) => prepared, Err(label) => return Ok(VariableReturn::Unsupported(label)) };
-        current.source.set_record_field(if field == "localLore" { "conversation" } else { "character" }, field, value,
-            prepared.effect.as_ref().ok_or("lua-host-journal")?)?;
-        record_edit(journal, edits, prepared)?;
+        let written = field == "localLore" || !current.source.taken(field);
+        if written {
+            let prepared = match prepare(journal, edit) { Ok(prepared) => prepared, Err(label) => return Ok(VariableReturn::Unsupported(label)) };
+            current.source.set_record_field(if field == "localLore" { "conversation" } else { "character" }, field, value,
+                prepared.effect.as_ref().ok_or("lua-host-journal")?)?;
+            record_edit(journal, edits, prepared)?;
+        }
         Ok(match name {
-            "setCharacterFirstMessage" | "setBackgroundEmbedding" => VariableReturn::One(VariableValue::scalar(Scalar::Boolean(true), limits)),
+            "setCharacterFirstMessage" | "setBackgroundEmbedding" => VariableReturn::One(VariableValue::scalar(Scalar::Boolean(written), limits)),
             _ => VariableReturn::NoValues,
         })
     })().or_else(|error| variable_error(name, error))
@@ -1194,9 +1387,8 @@ fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue]) 
     };
     // Reading `comment` of a nullish entry throws.
     if lore.iter().any(Json::is_null) { return declined(); }
-    lore.retain(|entry| match entry.get("comment") { None | Some(Json::Null) => !comment.is_empty(), Some(Json::String(stored)) => *stored != comment, Some(_) => true });
     let selective = !second_key.is_empty();
-    lore.push(json!({ "alwaysActive": always_active, "comment": comment, "content": content, "insertorder": order, "mode": "normal",
+    super::put_lore(&mut lore, json!({ "alwaysActive": always_active, "comment": comment, "content": content, "insertorder": order, "mode": "normal",
         "key": key, "secondkey": second_key, "selective": selective, "useRegex": regex }));
     Ok(Ok(Json::Array(lore)))
 }
@@ -1417,14 +1609,13 @@ impl Engine {
             let Ok(mut bridge) = sleep_bridge.try_borrow_mut() else { return TimerCall::Declined; };
             let Some(current) = bridge.as_mut() else { return TimerCall::Declined; };
             // Only publish when the VM waits, and only through the writes preceding sleep().
-            if let Some(output) = &mut current.output {
-                let journal = output.journal.borrow();
-                output.timer_end = journal.saved.variables.len();
-                output.timer_records_end = journal.saved.effects.len();
+            if let Some(output) = &current.output {
+                let saved = &mut output.journal.borrow_mut().saved;
+                saved.armed = saved.due.len();
             }
             TimerCall::Start(sleep_timeout(arguments.get(1)))
         }, move |due| match ask_owner(&wait_bridge, HostCall::Sleep { due }) {
-            Some(HostAnswer::Elapsed) => Waited::Elapsed,
+            Some(HostAnswer::Elapsed) if reread(&wait_bridge) => Waited::Elapsed,
             _ => Waited::Cancelled,
         }).map_err(failure)?;
         let sequence = Rc::new(Cell::new(0u32));
@@ -1544,11 +1735,13 @@ impl Engine {
     /// One invocation under its own access key; `start` receives the key. Every runtime call is contained: a host panic
     /// is `Run::Panicked`, after which the caller drops this engine.
     fn run(&mut self, source: &Rc<dyn Conversation>, permissions: Permissions, journal: &Rc<RefCell<Journal>>,
-        start: impl FnOnce(&mut Runtime, &str) -> LuaResult<()>, syntax_fails: bool, bridge: Option<Bridge>) -> Result<Run, String> {
+        start: impl FnOnce(&mut Runtime, &str) -> LuaResult<()>, syntax_fails: bool, mut bridge: Option<Bridge>) -> Result<Run, String> {
         let budget = journal.borrow().budget.clone();
         source.bind_variable_budget(&budget)?;
         source.begin()?;
+        journal.borrow_mut().saved.begin();
         *self.journal.borrow_mut() = Some(journal.clone());
+        if let Some(current) = &mut bridge { current.source = Some(source.clone()); }
         *self.bridge.borrow_mut() = bridge;
         let key = uuid::Uuid::new_v4().to_string();
         self.stop.set(false);
@@ -1759,7 +1952,7 @@ pub(super) struct LuaHost {
     deadlines: Deadlines,
     wrapper: (String, String),
     /// The current request's channel to its owner, which serves the [`OWNER_API`] calls.
-    pub(super) calls: Option<(HostCalls, bool)>,
+    pub(super) calls: Option<OwnerCalls>,
 }
 
 impl LuaHost {
