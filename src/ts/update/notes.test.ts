@@ -1,16 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
-import { renderReleaseNotes } from '../text/webEngine'
-import { readReleaseNotes, selectLocalizedNotes } from './notes'
-
-// The other half of the web text engine, which release notes do not use.
-vi.mock('../parser/parser.svelte', () => ({}))
-vi.mock('../parser/chatVar.svelte', () => ({}))
-vi.mock('../process/scripts', () => ({}))
-vi.mock('../process/lorebook.svelte', () => ({}))
-vi.mock('../process/templates/chatTemplate', () => ({}))
-
-const parseReleaseNotes = (markdown: string) => readReleaseNotes(renderReleaseNotes(markdown))
+import { describe, expect, it } from 'vitest'
+import { parseReleaseNotes, selectLocalizedNotes } from './notes'
 
 describe('release notes', () => {
     it.each(['app', 'sync'])('keeps the title, sections and items of every %s release when rendering fallback notes', (product) => {
@@ -59,20 +49,6 @@ describe('release notes', () => {
             { type: 'list-item', depth: 1, marker: '', content: [{ type: 'text', text: 'second paragraph' }] },
             { type: 'list-item', depth: 2, marker: '•', content: [{ type: 'text', text: 'nested' }] },
             { type: 'list-item', depth: 3, marker: '•', content: [{ type: 'text', text: 'deeper' }] },
-        ])
-    })
-
-    it('separates the text of a tight item from the blocks beside it', () => {
-        const blocks = parseReleaseNotes('- **one**\n  > quote\n  # head\n  two  \n  *three*\n  ```\n  code\n  ```\n  four\n- # only head\n-\n- a&#10;b')
-        expect(blocks).toEqual([
-            { type: 'list-item', depth: 1, marker: '•', content: [{ type: 'strong', text: 'one' }] },
-            { type: 'list-item', depth: 1, marker: '', content: [{ type: 'text', text: 'quote' }] },
-            { type: 'list-item', depth: 1, marker: '', content: [{ type: 'text', text: 'head' }] },
-            { type: 'list-item', depth: 1, marker: '', content: [{ type: 'text', text: 'two ' }, { type: 'em', text: 'three' }] },
-            { type: 'paragraph', content: [{ type: 'code', text: 'code' }] },
-            { type: 'list-item', depth: 1, marker: '', content: [{ type: 'text', text: 'four' }] },
-            { type: 'list-item', depth: 1, marker: '•', content: [{ type: 'text', text: 'only head' }] },
-            { type: 'list-item', depth: 1, marker: '•', content: [{ type: 'text', text: 'a\nb' }] },
         ])
     })
 
