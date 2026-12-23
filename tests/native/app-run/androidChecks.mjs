@@ -24,11 +24,11 @@ const front = s => s.app.shell('am start -W -n io.github.rsyumi.risunest/.MainAc
 async function followed(s, former) {
     const { exited } = s.app
     await s.app.adopt(former)
-    const { reason } = await exited
+    const exit = await exited
     // The end of the former process was the point of the check.
-    s.app.exits.splice(s.app.exits.findIndex(exit => exit.reason === reason), 1)
+    s.app.exits.splice(s.app.exits.indexOf(exit), 1)
     await s.ready()
-    return reason
+    return exit.reason
 }
 
 /** What a reply that was interrupted with its process leaves behind, and that the chat answers again. */

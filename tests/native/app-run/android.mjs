@@ -115,7 +115,8 @@ export class AndroidApp extends App {
         this.child = { pid }
         this.wanted = false
         const exited = this.exited = this.shell(`while [ -d /proc/${pid} ]; do sleep 0.2; done`, 0).then(async () => {
-            const info = await this.shell(`dumpsys activity exit-info ${packageName}`)
+            // The list also holds the sandboxed processes that ran the page.
+            const info = (await this.shell(`dumpsys activity exit-info ${packageName}`)).split('ApplicationExitInfo #').find(entry => new RegExp(`\\bpid=${pid}\\b`).test(entry)) ?? ''
             // The emulator's own graphics library aborts each time the process exits, so the reason is kept but not judged.
             const result = { code: this.wanted ? 0 : 1, reason: /reason=\d+ \(([^)]+)\)[^\n]*/.exec(info)?.[0].slice(0, 160) }
             this.exits.push(result)

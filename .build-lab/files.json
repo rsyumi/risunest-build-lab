@@ -34053,14 +34053,14 @@
     {
       "path": "tests/native/app-run/android.mjs",
       "mode": "100644",
-      "bytes": 12659,
-      "sha256": "006cedb504e3ee694c886c87918b7a8c689ed9f05d430bb66d5de5926fdb3cfb"
+      "bytes": 12834,
+      "sha256": "f9871666ddfa49511ff61491c976060d994b8e11b678f91db126b19da77af82c"
     },
     {
       "path": "tests/native/app-run/androidChecks.mjs",
       "mode": "100644",
-      "bytes": 14553,
-      "sha256": "b6a35e60750349a48fd3278955c09ff59f82f0c3d63406d83a55f0a9ea96da32"
+      "bytes": 14524,
+      "sha256": "5ed3f77f74cc1974122b540d44de4bc58875923b6c999313507b4ab71060d860"
     },
     {
       "path": "tests/native/app-run/app.mjs",
