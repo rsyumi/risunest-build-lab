@@ -197,6 +197,8 @@ export function createDeferredPluginReload(dependencies: {
 
     dependencies.subscribe(schedule)
     return {
+        /** The running plugins are being replaced or are unloaded. Until then a reload that waits leaves them registered. */
+        get replacing() { return !!loading || unloading || covered },
         request(allowUnload = true) {
             const since = now()
             waiting ??= { since, released: false, overdue: false }
