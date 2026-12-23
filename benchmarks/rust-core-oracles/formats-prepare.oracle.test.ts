@@ -49,7 +49,7 @@ const settle = {
     generator: import.meta.url,
     tsSources: [
         'src/ts/storage/database.svelte.ts', 'src/ts/storage/databasePreparation.ts', 'src/ts/translator/presets.ts',
-        'src/ts/storage/saveCoordinatorHelpers.ts', 'src/ts/storage/characterOrderMutation.ts', 'src/ts/characters.ts',
+        'src/ts/storage/saveCoordinatorHelpers.ts', 'src/ts/characters.ts',
     ],
 }
 const set = readOracleCases<PrepareCase>('formats', 'prepare')

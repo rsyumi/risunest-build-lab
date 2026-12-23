@@ -97,7 +97,6 @@ import {
     carryCatalogCharacterMetadata,
     getCatalogCharacterMetadata,
     hasIncompletePersistentWorkingSet,
-    isArchivedCharacter,
     isCatalogCharacterStub,
     isWorkingSetCharacterStub,
     isCatalogPresetWorkingSet,
@@ -213,14 +212,13 @@ export function restoreStableWorkingSetSelection(
     characterId: string | null,
     conversationId: string | null,
     selectCharacterIndex: (index: number) => void,
-    keepArchived = false,
 ): void {
     if (!characterId) {
         selectCharacterIndex(-1)
         return
     }
     const characterIndex = database.characters.findIndex(
-        (candidate) => candidate.chaId === characterId && (keepArchived || !isArchivedCharacter(candidate)),
+        (candidate) => candidate.chaId === characterId,
     )
     if (characterIndex < 0) {
         selectCharacterIndex(-1)
@@ -349,8 +347,7 @@ export interface PersistentDataRuntimeStateAdapter {
     publishCharacterMutation?(state: PersistentCharacterMutationResult): void
     publishConversationReplacement?(result: PersistentConversationReplacementResult): void
     installCompleteDatabase?(database: Database): void
-    /** An archived character is selected only with `keepArchived`. */
-    restoreSelection?(characterId: string | null, conversationId: string | null, keepArchived?: boolean): void
+    restoreSelection?(characterId: string | null, conversationId: string | null): void
     publishCharacter(character: CompleteCharacter): void
     publishConversation(
         characterId: string,
@@ -416,12 +413,6 @@ export interface PersistentDataRuntimeDependencies {
      * after its adoption or release once the working set takes writes again.
      */
     onNativeGenerationSettled?(event: NativeGenerationSettledEvent): void
-}
-
-/** A refusal that no retry changes, because it compares edits and stored rows that both stay as they are. */
-function isLastingConflict(error: unknown): boolean {
-    return error instanceof LwwWorkingSetConflictError || error instanceof ConversationJournalConflictError &&
-        !['journal-changed', 'active-generation', 'receive-authority-changed'].includes(error.reason)
 }
 
 export type NativeGenerationSettledEvent =
@@ -834,15 +825,11 @@ export function createPersistentDataRuntime(
         } catch (error) { dependencies.onBackgroundError?.(error) }
     }
     let pendingStoredReceiveRecovery: {
-        /** The receive is projected, and only a native reply that settled behind it is still to be adopted. */
-        readonly received: boolean
         retry(): Promise<CommittedApplyOutcome>
         captureDiscard(characterId: string, conversationId: string): PersistentReceiveDiscardAction | null
     } | null = null
     let lastStoredReceiveProjection: { bindingAuthority: string; requestId: string } | null = null
     let pendingRefreshChangeSet: ReplacementChangeSet | null = null
-    /** A receive was refused for good, so only a reload shows the rows it stored. */
-    let refusedReceive = false
     const captureChanges = (changes: Partial<ReplacementChangeSet>): ReplacementChangeSet => ({
         root: changes.root ?? false,
         presets: changes.presets ?? false,
@@ -1208,7 +1195,7 @@ export function createPersistentDataRuntime(
             const authority = workingSet.captureSelectedConversationAuthority()
             const windowed = authority?.characterId === characterId && authority.conversationId === conversationId ? authority : null
             let baselineLease: PersistentRevisionLease | undefined
-            if (authority?.overlay && (!pendingStoredReceiveRecovery || pendingStoredReceiveRecovery.received)) {
+            if (authority?.overlay && !pendingStoredReceiveRecovery) {
                 const shown = authority.overlay.revision
                 const changes = await readChangesSince(lease, shown)
                 const unchanged = !!changes && !changes.some((key) => key.key1 === authority.characterId &&
@@ -1536,9 +1523,9 @@ export function createPersistentDataRuntime(
     }
     /**
      * One recovery attempt: adopted, still running, failed for now (kept fenced with the held
-     * edits), or beyond adoption.
+     * edits), blocked by held edits, or beyond adoption.
      */
-    const attemptNativeRecovery = async (port: NativeGenerationPort, id: string, entry: NativeGenerationGuardEntry, owner: symbol): Promise<'adopted' | 'pending' | 'transient' | 'abandon' | 'gone'> => {
+    const attemptNativeRecovery = async (port: NativeGenerationPort, id: string, entry: NativeGenerationGuardEntry, owner: symbol): Promise<'adopted' | 'pending' | 'transient' | 'blocked' | 'abandon' | 'gone'> => {
         let status: NativeGenerationRouteStatus
         try {
             status = await port.status(entry.ticket)
@@ -1566,11 +1553,11 @@ export function createPersistentDataRuntime(
         if (settlement !== 'fenced') return 'gone'
         // Held edits that cannot be placed, a lost pin or another library stay so on every retry.
         const error = nativeRecoveries.get(id)?.error
-        if (isLastingConflict(error)) return 'abandon'
         if (!(error instanceof NativeGenerationAdoptionError) || error.reason === 'fenced') return 'transient'
         if (status.rerollPending && error.reason === 'proof-mismatch') return 'transient'
-        // A failed proof projection behind a receive cannot be replaced by a refresh without its affected keys.
-        return pendingStoredReceiveRecovery && (error.reason === 'proof-mismatch' || error.reason === 'library-changed') ? 'transient' : 'abandon'
+        if (!pendingStoredReceiveRecovery) return 'abandon'
+        // A failed proof projection cannot be replaced by a refresh without its affected keys.
+        return error.reason === 'proof-mismatch' || error.reason === 'library-changed' ? 'transient' : 'blocked'
     }
     // An unavailable ticket has no proof to adopt. Merge the store head before releasing it
     // so a full reload does not erase edits the receive preserved.
@@ -1585,7 +1572,7 @@ export function createPersistentDataRuntime(
                 projectNativeCommit({ revision, affectedUnitKeys: [], owed: record.owed }, record.target, await record.pin, assertCurrent, owner))
             return true
         } catch (error) {
-            if (isLastingConflict(error) || error instanceof NativeGenerationAdoptionError &&
+            if (error instanceof NativeGenerationAdoptionError &&
                 (error.reason === 'unplaceable-edit' || error.reason === 'windowed-journal')) return false
             throw error
         }
@@ -1602,13 +1589,12 @@ export function createPersistentDataRuntime(
         if (nativeGuard.release(entry.ticket)) recordNativeSettlement(entry, false)
     }
     /**
-     * Adopts again under the committed-refresh fence. After a failed adoption the target is reloaded,
-     * behind a receive only when the edits it preserved cannot be merged. Only a standalone refresh
-     * can reload after the close bound.
+     * Adopts again under the committed-refresh fence. Only a standalone refresh can reload
+     * after the close bound or a failed adoption. A retained receive still owns dirty edits.
      */
     const retryNativeAdoptions = async (): Promise<CommittedApplyOutcome | 'reload'> => {
         const owner = await coordinator.acquireCommittedWorkingSetRefreshFence()
-        let reload = unconfirmedRerolls.size > 0 || refusedReceive
+        let reload = unconfirmedRerolls.size > 0
         try {
             const port = requireNativePort()
             for (const id of [...nativeRecoveries.keys()]) {
@@ -1626,10 +1612,9 @@ export function createPersistentDataRuntime(
                     nativeRecoveries.delete(id)
                 } else if (result === 'abandon' || (result === 'pending' && nativeRecoveries.get(id)?.reason === 'close-timeout')) {
                     const receiving = pendingStoredReceiveRecovery !== null
-                    if (receiving && result === 'pending') continue
-                    const merged = receiving && await refreshUnavailableTarget(id, owner)
+                    if (receiving && (result === 'pending' || !await refreshUnavailableTarget(id, owner))) continue
                     await abandonNativeRecovery(port, id, result === 'pending')
-                    if (merged) {
+                    if (receiving) {
                         pruneNativeTickets()
                         coordinator.completeCommittedUnitProjection(owner, nativeRecoveries.size > 0 || reload)
                     } else reload = true
@@ -1913,19 +1898,17 @@ export function createPersistentDataRuntime(
             workingSet.advanceStoreRevision(revision, totalMessages, preserveRows, storedTotalMessages, rewritten)
             repinNativeBaselines()
         },
-        onSelectedConversationRemoved: (characterId, conversationId, remaining, archived) => {
+        onSelectedConversationRemoved: (characterId, conversationId, remaining) => {
             const database = dependencies.state.captureWorkingSetDatabase?.()
             const character = dependencies.state.captureCharacter(characterId)
             const pinned = { characterId, conversationId }
             if (!remaining && database) {
-                database.characters = archived
-                    ? database.characters.map((owner) => owner.chaId === characterId ? createCatalogCharacterStub(archived) : owner)
-                    : database.characters.filter((owner) => owner.chaId !== characterId)
+                database.characters = database.characters.filter((owner) => owner.chaId !== characterId)
             } else if (character && remaining) {
                 character.chats = reconcileConversationSummaries(character.chats, remaining)
             }
             if (database) {
-                openReconciledConversation(reconcileAppliedSelection(database, pinned, !!dependencies.store.nativeReceive))
+                openReconciledConversation(reconcileAppliedSelection(database, pinned))
             } else {
                 workingSet.invalidateNavigation()
                 const next = remaining?.[0]?.id ?? null
@@ -1979,10 +1962,7 @@ export function createPersistentDataRuntime(
         forgetStrongBans: dependencies.forgetStrongBans,
         onLocalSaveFailure: dependencies.onLocalSaveFailure,
         onWorkingSetRefreshRequired: (revision) => {
-            if (revision === null) {
-                pendingRefreshChangeSet = null
-                refusedReceive = false
-            }
+            if (revision === null) pendingRefreshChangeSet = null
             else recheckGenerationOutputOwners()
             dependencies.onWorkingSetRefreshRequired?.(revision)
         },
@@ -2417,25 +2397,23 @@ export function createPersistentDataRuntime(
     const generating = () => [...(dependencies.state.getGeneratingConversations?.() ?? generatingConversations.snapshot())]
         .filter((owner) => owner.characterId !== adoptingNativeTarget?.characterId || owner.conversationId !== adoptingNativeTarget.conversationId)
     /// Keeps the selection on the same character and conversation after applied
-    /// units moved or removed them. A removed or archived character clears the selection and a
+    /// units moved or removed them. A removed character clears the selection and a
     /// removed conversation falls back to the first remaining one, as local removal
-    /// does. With `keepArchived` the archived entry stays selected and opens when it returns.
-    /// Returns the conversation that still has to be opened.
+    /// does. Returns the conversation that still has to be opened.
     const reconcileAppliedSelection = (
         database: Database,
         pinned: { characterId: string | null; conversationId: string | null },
-        keepArchived: boolean,
     ): string | null => {
         if (!pinned.characterId) return null
         const character = database.characters.find((value) => value.chaId === pinned.characterId)
-        if (!character || !keepArchived && isArchivedCharacter(character)) {
+        if (!character) {
             dependencies.state.restoreSelection?.(null, null)
             workingSet.invalidateNavigation()
             workingSet.reconcileActiveCharacterIds(database, null)
             coordinator.releaseRemovedSelectedConversation(true)
             return null
         }
-        dependencies.state.restoreSelection?.(pinned.characterId, pinned.conversationId, keepArchived)
+        dependencies.state.restoreSelection?.(pinned.characterId, pinned.conversationId)
         if (!pinned.conversationId || character.chats.some((value) => value.id === pinned.conversationId)) return null
         character.chatPage = 0
         workingSet.invalidateNavigation()
@@ -2511,9 +2489,7 @@ export function createPersistentDataRuntime(
                 lease = await dependencies.store.acquireRevision(revision)
                 break
             } catch (error) {
-                if (!windowed && nativeTickets.size === 0 || !(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
-                // A native reply can land behind a commit of the page. It is adopted by itself, and the next save waits for that.
-                coordinator.notePassedNativeRevisions(revision, error.actualRevision)
+                if (!windowed || !(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
                 revision = error.actualRevision
             }
         }
@@ -2574,7 +2550,6 @@ export function createPersistentDataRuntime(
         let journalPlan: Awaited<ReturnType<SaveCoordinator['prepareWindowedJournalRebase']>> | null = null
         let discardSelection: Awaited<ReturnType<ActiveWorkingSet['prepareReceiveConversationDiscard']>> | null = null
         const discardedOwners = new Set<string>()
-        const archivedOwners = new Set<string>()
         let selectedArchived = false
         const discardedConversations: Array<{ characterId: string; conversationId: string }> = []
         // A sibling ticket may need this projection to finish before it can adopt its own reply.
@@ -2625,7 +2600,7 @@ export function createPersistentDataRuntime(
         // Membership and order units can move the selected entries away from their indexes.
         const reselect = result.affectedKeys.some((key) => {
             const [kind, id] = JSON.parse(key) as string[]
-            return kind === 'archive' || (kind === 'exists' ? id === 'character' || id === 'conversation' : kind === 'order' && id === 'conversations')
+            return (recovery !== undefined && kind === 'archive') || (kind === 'exists' ? id === 'character' || id === 'conversation' : kind === 'order' && id === 'conversations')
         })
         let pinnedSelection: { characterId: string | null; conversationId: string | null } | null = null
         let reopenConversation: string | null = null
@@ -2642,7 +2617,6 @@ export function createPersistentDataRuntime(
                     const [kind, scope, characterId, conversationId] = JSON.parse(key) as string[]
                     if (kind === 'archive' && (await lease.readCharacterSummary(scope))?.archived) {
                         discardedOwners.add(scope)
-                        archivedOwners.add(scope)
                         if (scope === selectedTarget?.characterId) selectedArchived = true
                     }
                     if (kind === 'exists' && scope === 'character' && !await lease.readCharacterSummary(characterId)) discardedOwners.add(characterId)
@@ -2700,7 +2674,7 @@ export function createPersistentDataRuntime(
                 }
                 assertJournalPublicationCurrent()
                 if (recovery?.discard) {
-                    recovery.discard.publication.assertArchiveCovered(archivedOwners)
+                    recovery.discard.publication.assertRemovalCovered(discardedOwners, discardedConversations)
                     discardSelection!.assertCurrent()
                     if (copy && database.characters.some(value => value.chaId === copy.targetCharacterId)) {
                         throw new ConversationJournalConflictError('journal-owner-changed')
@@ -2709,9 +2683,9 @@ export function createPersistentDataRuntime(
                         throw new ConversationJournalConflictError('active-generation')
                     }
                 } else if (recovery) {
-                    // The archive of a different owner can raise the same journal error.
+                    // Removal of a different owner or chat can raise the same journal error.
                     if (selectedArchived && selectedTarget && recovery.onConflict) {
-                        try { coordinator.assertReceiveArchiveHasNoPendingEdits(new Set([selectedTarget.characterId])) }
+                        try { coordinator.assertReceiveRemovalHasNoPendingEdits(new Set([selectedTarget.characterId]), []) }
                         catch (error) {
                             if (error instanceof ConversationJournalConflictError && error.reason === 'journal-owner-changed') {
                                 reportConflict(error, 'archived-owner')
@@ -2719,7 +2693,7 @@ export function createPersistentDataRuntime(
                             throw error
                         }
                     }
-                    coordinator.assertReceiveArchiveHasNoPendingEdits(archivedOwners)
+                    coordinator.assertReceiveRemovalHasNoPendingEdits(discardedOwners, discardedConversations)
                 }
                 if (journalPlan) {
                     journalPlan.assertCurrent()
@@ -2761,7 +2735,7 @@ export function createPersistentDataRuntime(
                 // The effective baseline was projected before fallible derivation and coordinator adoption.
                 if (recovery?.baselineLease && !recovery.discard) recovery.journalPublished?.(projectionBaseline)
                 // Corrected in the same turn as the projection, before any view reads the indexes.
-                if (pinnedSelection && !recovery?.discard) reopenConversation = reconcileAppliedSelection(database, pinnedSelection, recovery !== undefined)
+                if (pinnedSelection && !recovery?.discard) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
                 pluginsChanged = receivedPlugins.length > 0 && !canonicalValuesEqual(pluginsBefore, pluginLoadInputs())
                 if (discardSelection && recovery?.discard) {
                     const source = projectionBaseline.characters.find(character => character.chaId === recovery.discard!.captured.characterId) ?? null
@@ -2794,7 +2768,7 @@ export function createPersistentDataRuntime(
                             coordinator.forgetMaterializedCharacter(source.chaId)
                         }
                     }
-                    if (pinnedSelection && !copy) reopenConversation = reconcileAppliedSelection(database, pinnedSelection, recovery !== undefined)
+                    if (pinnedSelection && !copy) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
                 }
                 if (recovery?.verifyProjection && !recovery.discard) {
                     coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), projectionBaseline.presets,
@@ -2861,8 +2835,7 @@ export function createPersistentDataRuntime(
         }
         for (const key of result.affectedKeys) {
             const [kind, id] = JSON.parse(key) as string[]
-            // Opening it again reads what the store holds then.
-            if (kind === 'archive') coordinator.forgetMaterializedCharacter(id)
+            if (recovery && kind === 'archive') coordinator.forgetMaterializedCharacter(id)
         }
         if (!receivedPublication) notifyReceivedChanges()
         if (!projectionObserver && !recovery?.discard) refreshSelectedSession()
@@ -2948,13 +2921,6 @@ export function createPersistentDataRuntime(
                     } finally { coordinator.releaseDestructiveReplacementFence(owner) }
                 } catch (error) {
                     publish(error, copying && readProcessed?.() === confirmed)
-                    // A reload would drop a running reply, whose end can also bring the choice about the edits.
-                    if (!discard && !copying && !receiveConflict && !generating().length && isLastingConflict(error)) {
-                        // Left to the reload of a plain refresh. The next receive finishes this one, which is stored.
-                        await releaseJournalLeases()
-                        pendingStoredReceiveRecovery = null
-                        refusedReceive = true
-                    }
                     return requireCommittedRefresh(coordinator.revision, error)
                 }
                 publishReceiveConflict()
@@ -2976,7 +2942,6 @@ export function createPersistentDataRuntime(
                 projection: coordinator.pendingWorkingSetRefreshRevision === null ? 'applied' : 'refresh-required' }
         }
         const recovery = {
-            get received() { return received },
             retry: () => recover(),
             captureDiscard: (characterId: string, conversationId: string): ReceiveAction | null => {
                 if (received) return null
@@ -3757,10 +3722,7 @@ export function createPersistentDataRuntime(
                 if (nativeReinstallFailure && !await reinstallNativeGenerations()) {
                     return requireCommittedRefresh(coordinator.revision, nativeReinstallFailure?.error)
                 }
-                if (pendingStoredReceiveRecovery) {
-                    const recovered = await pendingStoredReceiveRecovery.retry()
-                    if (pendingStoredReceiveRecovery || recovered.projection === 'applied') return recovered
-                }
+                if (pendingStoredReceiveRecovery) return pendingStoredReceiveRecovery.retry()
                 // A fenced native adoption keeps the edits it held until adopting again clears it. A
                 // ticket that cannot be adopted stops guarding, and its target reloads below.
                 const adopted = nativeRecoveries.size > 0 ? await retryNativeAdoptions() : null

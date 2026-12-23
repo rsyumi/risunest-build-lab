@@ -1,7 +1,7 @@
-//! `prepareDatabaseForPersistence` (`src/ts/storage/databasePreparation.ts:212-219, 233-241`), which every database
+//! `prepareDatabaseForPersistence` (`src/ts/storage/databasePreparation.ts:215-222, 240-248`), which every database
 //! passes before the persistent store takes it: a canonical JSON clone (`canonicalJson`,
 //! `src/ts/storage/saveCoordinatorHelpers.ts:7-28`, [`canonical_clone`]), then `normalizeDatabaseDefaults`
-//! ([`crate::database_defaults`]), `checkNewFormat` (`databasePreparation.ts:14-141`, [`check_new_format`]),
+//! ([`crate::database_defaults`]), `checkNewFormat` (`databasePreparation.ts:17-144`, [`check_new_format`]),
 //! `assignIds` and `checkCharOrder` ([`crate::risusave`]). The web runtime calls it with no options
 //! (`src/ts/storage/persistentDataRuntime.svelte.ts:504`), so `clock` stands for `Date.now()` and `ids` for `uuid`'s
 //! `v4()`, which serves every draw of the four steps in TS order. [`prepare_for_persistence`] declines what each step

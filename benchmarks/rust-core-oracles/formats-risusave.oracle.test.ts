@@ -32,7 +32,7 @@ const settle = {
     generator: import.meta.url,
     tsSources: [
         'src/ts/storage/upstreamImport.ts', 'src/ts/storage/importedIdentity.ts', 'src/ts/storage/effectiveIdentityState.ts',
-        'src/ts/storage/databasePreparation.ts', 'src/ts/storage/characterOrderMutation.ts', 'src/ts/storage/risuSaveFileRoute.ts', 'src/ts/storage/risuSave.ts',
+        'src/ts/storage/databasePreparation.ts', 'src/ts/storage/risuSaveFileRoute.ts', 'src/ts/storage/risuSave.ts',
         'src/ts/storage/database.svelte.ts', 'src/ts/storage/saveCoordinatorHelpers.ts', 'src/ts/process/coldPayloadExpansion.ts',
     ],
 }
