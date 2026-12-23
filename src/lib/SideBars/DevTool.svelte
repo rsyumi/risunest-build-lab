@@ -6,7 +6,7 @@
     import NumberInput from "../UI/GUI/NumberInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import { getRequestLog } from "src/ts/globalApi.svelte";
-    import { alertMd } from "src/ts/alert";
+    import { alertMd, alertWait } from "src/ts/alert";
     import Accordion from "../UI/Accordion.svelte";
     import { getCharToken, getChatToken } from "src/ts/tokenizer";
     import { tokenizePreset } from "src/ts/process/prompt";
@@ -15,8 +15,7 @@
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import { selectSingleFile } from "src/ts/util";
-    import { doingChat, sendChat, type OpenAIChat } from "src/ts/process/index.svelte";
-    import { showChatPreview } from "src/ts/process/chatPreview";
+    import { doingChat, previewFormated, previewBody, sendChat } from "src/ts/process/index.svelte";
     import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
     import { setSelectedChatVariable } from "src/ts/process/selectedChatVariables";
     import {
@@ -27,7 +26,7 @@
     } from "src/ts/storage/persistentDataRuntime.svelte";
     import { DevToolConversationLease } from "./devToolLease";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
-    import { chatTemplateNames, renderChatTemplate } from "src/ts/text/chatTemplate";
+    import { applyChatTemplate, chatTemplates } from "src/ts/process/templates/chatTemplate";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
   import { loadLoreBookV3PromptFromCompatibilitySnapshot } from "src/ts/process/lorebook.svelte";
   import { getModules } from "src/ts/process/modules";
@@ -37,9 +36,16 @@
     let instructType = $state('chatml')
     let instructCustom = $state('')
 
-    const preview = () => showChatPreview(previewJoin === 'prompt' ? undefined : formatPrompt)
+    const preview = async () => {
+        if($doingChat){
+            return false
+        }
+        alertWait(language.loading)
+        await sendChat({
+            preview: previewJoin !== 'prompt',
+            previewPrompt: previewJoin === 'prompt'
+        })
 
-    async function formatPrompt(formated: OpenAIChat[]) {
         let md = ''
         const styledRole = {
             "function": "📐 " + language.editorText.functionRole,
@@ -47,6 +53,16 @@
             "system": "⚙️ " + language.editorText.systemRole,
             "assistant": "✨ " + language.editorText.assistantRole,
         }
+
+        if(previewJoin === 'prompt'){
+            md += '### ' + language.prompt + '\n'
+            md += '```json\n' + JSON.stringify(JSON.parse(previewBody), null, 2).replaceAll('```', '\\`\\`\\`') + '\n```\n'
+            $doingChat = false
+            alertMd(md)
+            return
+        }
+
+        let formated = safeStructuredClone(previewFormated)
 
         if(previewJoin === 'yes'){
             let newFormated = []
@@ -65,14 +81,16 @@
         }
 
         if(previewMode === 'instruct'){
-            const instructed = await renderChatTemplate(formated, {
+            const instructed = applyChatTemplate(formated, {
                 type: instructType,
                 custom: instructCustom
             })
 
             md += '### ' + language.editorText.instruction + '\n'
             md += '```\n' + instructed.replaceAll('```', '\\`\\`\\`') + '\n```\n'
-            return md
+            $doingChat = false
+            alertMd(md)
+            return
         }
 
         for(let i=0;i<formated.length;i++){
@@ -94,7 +112,8 @@
 
             md += '```\n' + formated[i].content.replaceAll('```', '\\`\\`\\`') + '\n```\n'
         }
-        return md
+        $doingChat = false
+        alertMd(md)
     }
     
     let autopilot = $state([])
@@ -161,11 +180,6 @@
             <div class="p-2 text-center">{token.persistant} {language.tokens}</div>
             <span>{language.editorText.dynamic}</span>
             <div class="p-2 text-center">{token.dynamic} {language.tokens}</div>
-        {:catch}
-            <span>{language.editorText.persistent}</span>
-            <div class="p-2 text-center">? {language.tokens}</div>
-            <span>{language.editorText.dynamic}</span>
-            <div class="p-2 text-center">? {language.tokens}</div>
         {/await}
         {#await getChatToken(DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage])}
             <span>{language.editorText.current}</span>
@@ -173,9 +187,6 @@
         {:then token}
             <span>{language.editorText.current}</span>
             <div class="p-2 text-center">{token} {language.tokens}</div>
-        {:catch}
-            <span>{language.editorText.current}</span>
-            <div class="p-2 text-center">? {language.tokens}</div>
         {/await}
         {#if DBState.db.promptTemplate}
             {#await tokenizePreset(DBState.db.promptTemplate)}
@@ -184,9 +195,6 @@
             {:then token}
                 <span>{language.promptTemplate}</span>
                 <div class="p-2 text-center">{token} {language.tokens}</div>
-            {:catch}
-                <span>{language.promptTemplate}</span>
-                <div class="p-2 text-center">? {language.tokens}</div>
             {/await}
         {/if}
     </div>
@@ -247,16 +255,10 @@
         if($doingChat){
             return
         }
-        const owner = captureSelectedConversationTarget()
         for(let i=0;i<autopilot.length;i++){
-            // Another chat can be opened during a reply. The rest is not for that one.
-            const target = captureSelectedConversationTarget()
-            if(target?.navigationGeneration !== owner?.navigationGeneration || target?.conversationId !== owner?.conversationId){
-                return
-            }
             const db = (DBState.db)
-            const currentChar = db.characters[$selectedCharID]
-            const currentChat = currentChar.chats[currentChar.chatPage]
+            let currentChar = db.characters[$selectedCharID]
+            let currentChat = currentChar.chats[currentChar.chatPage]
             appendCurrentConversationMessage(
                 currentChar,
                 currentChat,
@@ -274,7 +276,9 @@
             currentChar.chats[currentChar.chatPage] = currentChat
             db.characters[$selectedCharID] = currentChar
             doingChat.set(false)
-            await sendChat({ nativeIntent: 'ordinary' });
+            await sendChat();
+            currentChar = db.characters[$selectedCharID]
+            currentChat = currentChar.chats[currentChar.chatPage]
         }
         doingChat.set(false)
     }}>{language.run}</Button>
@@ -290,7 +294,7 @@
     {#if previewMode === 'instruct'}
         <span>{language.editorText.instructType}</span>
         <SelectInput bind:value={instructType}>
-            {#each chatTemplateNames as template}
+            {#each Object.keys(chatTemplates) as template}
                 <OptionInput value={template}>{template}</OptionInput>
             {/each}
             <OptionInput value="jinja">{language.editorText.jinja}</OptionInput>
