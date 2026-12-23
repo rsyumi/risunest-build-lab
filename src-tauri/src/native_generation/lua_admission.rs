@@ -1033,7 +1033,7 @@ pub(super) fn answer_in_test(request: HostRequest, snapshot: &PreparationSnapsho
 mod tests {
     use super::*;
     use crate::persistent_store::generation::preparation_tests::{database, stored};
-    use risunest_ir::stage::{LuaCall, LuaDeadline, LuaView, TriggerMode};
+    use risunest_ir::stage::{LuaCall, LuaDeadline, LuaReply, LuaView, TriggerMode};
     use risunest_ir::Text;
     use serde_json::json;
 

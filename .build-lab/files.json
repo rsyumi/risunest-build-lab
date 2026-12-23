@@ -14781,8 +14781,8 @@
     {
       "path": "src-tauri/src/native_generation/lua_admission.rs",
       "mode": "100644",
-      "bytes": 97875,
-      "sha256": "2023f4b723ffc4be6153c8998d4f301cbf0a4a3ae6059b35f2ee9cbbac7c7198"
+      "bytes": 97885,
+      "sha256": "f7701a4eb758f3feaf76d7adfbc02e661d4948e2a580b325edd684fe50a89463"
     },
     {
       "path": "src-tauri/src/native_generation/lua_hosts_tests.rs",
