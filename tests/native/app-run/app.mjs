@@ -11,7 +11,7 @@ const normal = path => resolve(path).toLowerCase()
 const pageUrl = /^https?:\/\/tauri\.localhost(?:\/|$)/
 const ipcUrl = /^https?:\/\/ipc\.localhost\/(.+)$/
 // The answers that say which route ran, why another one did not and what an earlier process left open.
-const readAnswers = /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$)/
+export const readAnswers = /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$)/
 
 export async function until(read, label, timeoutMs = 30_000) {
     const end = Date.now() + timeoutMs
@@ -86,7 +86,7 @@ export class App {
         this.binary = binary
         this.profile = profile
         this.output = output
-        this.data = resolve(process.env.LOCALAPPDATA, 'RisuNestProfiles-agent', profile, 'data')
+        this.data = resolve(process.env.LOCALAPPDATA ?? '', 'RisuNestProfiles-agent', profile, 'data')
         this.ipc = []
         this.console = []
         this.dialogs = []
@@ -123,7 +123,7 @@ export class App {
             const targets = await (await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1_000) })).json()
             return targets.find(value => value.type === 'page' && pageUrl.test(value.url))
         }, 'the page of the app', 60_000)
-        const socket = new WebSocket(target.webSocketDebuggerUrl)
+        const socket = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${target.id}`)
         await new Promise((accept, reject) => { socket.onopen = accept; socket.onerror = () => reject(new Error('CDP refused')) })
         this.socket = socket
         this.sequence = 0
@@ -134,17 +134,23 @@ export class App {
             for (const { reject, method } of this.pending.values()) reject(new Error(`CDP closed during ${method}`))
             this.pending.clear()
         }
-        await this.send('Network.enable', { maxPostDataSize: 256 * 1024, maxTotalBufferSize: 64 * 1024 * 1024, maxResourceBufferSize: 16 * 1024 * 1024 })
-        await this.send('Network.setBlockedURLs', { urls: REALM_BLOCKED_URL_PATTERNS })
+        await this.observe()
         await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
-        const roots = await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')")
-        assert.equal(normal(roots.data), normal(this.data), 'The app opened its own synthetic profile')
+        this.own(await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')"))
         await this.send('Page.enable')
         await this.send('Runtime.enable')
         const source = `(${installPageTools})()`
         await this.send('Page.addScriptToEvaluateOnNewDocument', { source })
         await this.evaluate(source)
     }
+
+    /** Records the calls of commands and keeps the page off RisuRealm. */
+    async observe() {
+        await this.send('Network.enable', { maxPostDataSize: 256 * 1024, maxTotalBufferSize: 64 * 1024 * 1024, maxResourceBufferSize: 16 * 1024 * 1024 })
+        await this.send('Network.setBlockedURLs', { urls: REALM_BLOCKED_URL_PATTERNS })
+    }
+
+    own(roots) { assert.equal(normal(roots.data), normal(this.data), 'The app opened its own synthetic profile') }
 
     send(method, params = {}, timeoutMs = 60_000) {
         return new Promise((accept, reject) => {

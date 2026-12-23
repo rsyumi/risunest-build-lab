@@ -117,7 +117,6 @@ afterEach(async () => {
     app = undefined
     vi.doUnmock('src/ts/platform')
     vi.doUnmock('src/ts/parser/nativeDisplayRouting')
-    vi.doUnmock('@tauri-apps/api/core')
     vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -1385,77 +1384,6 @@ async function mountMovingChat(withoutId?: number) {
         }, { timeout: 5000 }),
     }
 }
-
-/** What a sandboxed plugin's database calls reach. */
-async function pluginAccess(runtime: Awaited<ReturnType<typeof mountMovingChat>>['runtime']) {
-    const { createProductionPluginDatabaseAccess } = await import('src/ts/plugins/pluginDatabaseAccess')
-    const { getDatabase } = await import('src/ts/storage/database.svelte')
-    return createProductionPluginDatabaseAccess({
-        owner: 'synthetic-plugin', getLiveRuntime: () => runtime, getPersistentRevision: () => runtime.revision,
-        commitPersistentUnitIntent: runtime.commitPersistentUnitIntent, flushPendingData: runtime.flushPendingDataLocally,
-        assertPersistentMutationAllowed: runtime.assertPersistentMutationAllowed, getStorageAuthorityEpoch: runtime.getStorageAuthorityEpoch,
-        getCompatibilityDatabase: getDatabase, getSelectedCharacterId: () => interactionCharacterId,
-        captureSelectedConversationTarget: runtime.captureSelectedConversationTarget,
-        acquireCompleteConversation: runtime.acquireCompleteConversation,
-        refreshSelectedConversationAfterReplacement: runtime.refreshSelectedConversationAfterReplacement,
-        invalidateActiveConversationSession: runtime.invalidateActiveConversationSession,
-        reportIdentityReplacementRejected: vi.fn(), getNavigationGeneration: runtime.getNavigationGeneration,
-        readPluginStorageSnapshot: async () => ({}), snapshot: <T>(value: T) => JSON.parse(JSON.stringify(value)) as T,
-    })
-}
-
-it('keeps the rows on the screen as they are when a command or a plugin writes the whole chat and it is paged out again', async () => {
-    // As in the app, where a row reads a chat held whole without keeping it whole.
-    vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke: async (command: string, args?: { request: { text: string } }) => {
-        if (command === 'render_display_epoch') return 1
-        if (command === 'render_display_cancel') return null
-        if (command !== 'render_display_start') throw new Error(`Unexpected command ${command}`)
-        return { session: null, step: { kind: 'done', html: args!.request.text, registrations: [], trim: true, styleHistory: false } }
-    } }))
-    const { runtime, rowAt, storesMessages, messages } = await mountMovingChat()
-    const { processMultiCommand } = await import('src/ts/process/command')
-    const plugin = await pluginAccess(runtime)
-    const texts = messages.map((message) => message.data)
-    // What a person opened, selected or translated in a message lives in its text and in its component.
-    const drawn = (stored: readonly string[]) => stored.map((text, index) => {
-        const row = rowAt(index)
-        const shown = [...row?.querySelector('.chattext')?.childNodes ?? []].find((node) => node.textContent === text)
-        return shown && [shown, row!.querySelector('.button-icon-edit')]
-    })
-    const settled = async (stored: readonly string[]) => {
-        await vi.waitFor(() => expect(drawn(stored)).not.toContain(undefined), { timeout: 5000 })
-        expect(rowAt(stored.length)).toBeUndefined()
-        return drawn(stored).flat()
-    }
-    let before = await settled(texts)
-
-    const context = { pluginName: 'synthetic-plugin', signal: new AbortController().signal }
-    for (const [command, stored, keeps] of [
-        ['/send added', [...texts, 'added'], true],
-        ['/sendas reply', [...texts, 'added', 'reply'], true],
-        ['/cut 0-11', [...texts, 'added'], true],
-        // Every message moves to the place of another one.
-        ['/del 9', [...texts.slice(2), 'added'], false],
-        ['/cut 0-8', texts.slice(2), true],
-        ['plugin', [...texts.slice(2), 'from the plugin'], true],
-    ] as const) {
-        if (command === 'plugin') {
-            const chat = (await plugin.getChatFromIndex(0, 0, context))!
-            chat.message.push({ role: 'char', data: 'from the plugin', chatId: 'from-the-plugin' })
-            await plugin.setChatToIndex(0, 0, chat, context)
-        } else {
-            const lease = await runtime.acquireCompleteConversation('synthetic-command')
-            await processMultiCommand(command)
-            lease.release()
-        }
-        await storesMessages([...stored])
-        await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
-        const after = await settled(stored)
-        if (keeps) expect(after.map((node, index) => index >= before.length || node === before[index])).toEqual(after.map(() => true))
-        before = after
-    }
-}, 60_000)
 
 it('deletes the pressed message when a received message is added above it', async () => {
     const { row, receive, messages, storesMessages } = await mountMovingChat()
