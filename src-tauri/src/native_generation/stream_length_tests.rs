@@ -1,0 +1,133 @@
+//! A streamed reply is stored whole, however many reads it takes, and its scripts can read a long chat.
+use super::{output_harness, phase, Phase};
+use crate::native_generation::{ollama_transport_tests::generation::loopback::{respond, serve, End}, owner::{OwnerExecution, OwnerLimits}};
+use serde_json::{json, Value};
+
+/// A provider family: its preset, and one event with a text or with a thought.
+struct Route { name: &'static str, format: Option<u32>, event: fn(&str, bool) -> Value }
+
+const ROUTES: [Route; 5] = [
+    Route { name: "chat completions", format: Some(0), event: |text, thought| {
+        let delta = if thought { json!({"content":"","reasoning_content":text}) } else { json!({"content":text}) };
+        json!({"id":"chatcmpl-synthetic","object":"chat.completion.chunk","created":1,"model":"synthetic-model",
+            "choices":[{"index":0,"delta":delta,"finish_reason":null}]})
+    } },
+    Route { name: "responses", format: Some(18), event: |text, _| json!({"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":text}) },
+    Route { name: "claude", format: Some(2), event: |text, thought| {
+        let delta = if thought { json!({"type":"thinking_delta","thinking":text}) } else { json!({"type":"text_delta","text":text}) };
+        json!({"type":"content_block_delta","index":0,"delta":delta})
+    } },
+    Route { name: "gemini", format: Some(5), event: |text, thought| {
+        let part = if thought { json!({"text":text,"thought":true}) } else { json!({"text":text}) };
+        json!({"candidates":[{"content":{"role":"model","parts":[part]}}]})
+    } },
+    Route { name: "ollama", format: None, event: |text, thought| {
+        let message = if thought { json!({"role":"assistant","content":"","thinking":text}) } else { json!({"role":"assistant","content":text}) };
+        json!({"model":"synthetic-model","message":message,"done":false})
+    } },
+];
+
+/// Sends once and answers with `thoughts` and then `texts` events of `piece`. Returns the execution and the stored reply.
+async fn send(route: &Route, piece: &'static str, thoughts: usize, texts: usize, limits: OwnerLimits) -> (OwnerExecution, String) {
+    let event = |thought| {
+        let event = (route.event)(piece, thought);
+        if route.format.is_none() { format!("{event}\n") } else { format!("data: {event}\n\n") }.into_bytes()
+    };
+    let mut parts = vec![event(true); thoughts];
+    parts.extend(vec![event(false); texts]);
+    let kind = if route.format.is_none() {
+        parts.push(b"{\"model\":\"synthetic-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n".to_vec());
+        "application/x-ndjson"
+    } else { "text/event-stream" };
+    let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", kind)], parts, End::Finish)]).await;
+    let preset = match route.format {
+        Some(format) => json!({"aiModel":"reverse_proxy","customAPIFormat":format,"customProxyRequestModel":"synthetic-model",
+            "proxyKey":"synthetic-key","forceReplaceUrl":format!("{}/v1/chat/completions", server.origin)}),
+        None => json!({"aiModel":"ollama-hosted"}),
+    };
+    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},"preset":preset}));
+    let ready = harness.ready().await;
+    let task = harness.execute_with(ready, limits);
+    let execution = tokio::time::timeout(std::time::Duration::from_secs(600), task).await.expect("the send did not end").unwrap();
+    assert_eq!(server.requests().len(), 1, "{}", route.name);
+    let stored = harness.messages().last().unwrap()["data"].as_str().unwrap().to_owned();
+    (execution, stored)
+}
+
+fn pieces(text: &str, piece: &str) -> usize { text.matches(piece).count() }
+
+// What one read may spend is far below what the whole reply costs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_reply_is_not_bound_by_the_work_of_all_its_reads() {
+    let mut limits = OwnerLimits::production();
+    limits.transport.decode.input_quantum = 4096;
+    limits.transport.decode.output_quantum = 4096;
+    limits.transport.decode.max_encoded_bytes = 64 * 1024;
+    limits.transport.decode.max_layer_decoded_bytes = 64 * 1024;
+    limits.transport.decode.max_total_decoded_bytes = 64 * 1024;
+    limits.compat.max_work = 1 << 20;
+    limits.compat.max_values = 1 << 13;
+    for route in &ROUTES {
+        let (execution, stored) = send(route, "abcd", 0, 4_000, limits).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", route.name, execution.diagnostic);
+        assert_eq!(pieces(&stored, "abcd"), 4_000, "{}", route.name);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_reached_by_a_reply_keeps_what_came_and_names_the_reply() {
+    let mut limits = OwnerLimits::production();
+    limits.transport.max_stream_bytes = 64 * 1024;
+    for route in &ROUTES {
+        let (execution, stored) = send(route, "abcd", 0, 4_000, limits).await;
+        assert_eq!(phase(&execution), Phase::Failed, "{}", route.name);
+        let failure = execution.diagnostic.unwrap().failure;
+        assert_eq!((failure.category.as_str(), failure.stage.as_deref()), ("limit", Some("body")), "{}: {failure:?}", route.name);
+        let kept = pieces(&stored, "abcd");
+        assert!(kept > 100 && kept < 4_000 && stored.len() == kept * 4, "{}: {kept} of 4000", route.name);
+    }
+}
+
+// The limits of a real send, with 50,000 to 60,000 events for each reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes in a debug build"]
+async fn long_replies_are_stored_whole_under_the_production_limits() {
+    for route in &ROUTES {
+        for (piece, thoughts, texts) in [("abcd", 0, 25_000), ("abcd", 0, 50_000), ("가나", 0, 50_000), ("abcd", 50_000, 10_000)] {
+            if thoughts != 0 && route.name == "responses" { continue; }
+            let started = std::time::Instant::now();
+            let (execution, stored) = send(route, piece, thoughts, texts, OwnerLimits::production()).await;
+            println!("{}: {thoughts} thoughts and {texts} texts of {piece} in {:?}", route.name, started.elapsed());
+            assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", route.name, execution.diagnostic);
+            assert_eq!(pieces(&stored, piece), thoughts + texts, "{}", route.name);
+        }
+    }
+}
+
+// A chat of 30 MB, which a script reads and writes back after the reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs an optimized build: a script has five seconds"]
+async fn output_scripts_read_and_write_a_long_chat_under_the_production_limits() {
+    const ROWS: usize = 15_000;
+    crate::native_generation::commands::host_init(super::USER_AGENT).unwrap();
+    let text = "x".repeat(2_000);
+    let messages = (0..ROWS).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" },"data":text,"chatId":format!("row-{index}")}))
+        .collect::<Vec<_>>();
+    for (code, reply, first) in [
+        ("listenEdit('editOutput', function(id, value) return value .. ' ' .. #getFullChat(id) end)", format!("Read. {ROWS}"), text.as_str()),
+        ("function onOutput(id) local rows = getFullChat(id) rows[1].data = #rows .. ' rows' setFullChat(id, rows) end", "Read.".to_owned(), "15001 rows"),
+    ] {
+        let body = json!({"choices":[{"message":{"role":"assistant","content":"Read."}}]}).to_string().into_bytes();
+        let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", "application/json")], vec![body], End::Finish)]).await;
+        let trigger = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
+        let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":false},"messages":messages,"character":{"triggerscript":trigger},
+            "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-model","proxyKey":"synthetic-key",
+                "forceReplaceUrl":format!("{}/v1/chat/completions", server.origin)}}));
+        let ready = harness.ready().await;
+        let execution = tokio::time::timeout(std::time::Duration::from_secs(600), harness.execute(ready)).await.expect("the send did not end").unwrap();
+        assert_eq!(phase(&execution), Phase::Completed, "{code}: {:?}", execution.diagnostic);
+        let rows = harness.messages();
+        assert_eq!((rows.len(), rows[ROWS]["data"].as_str().unwrap()), (ROWS + 1, reply.as_str()), "{code}");
+        assert!(rows[0]["data"] == first, "{code}");
+    }
+}

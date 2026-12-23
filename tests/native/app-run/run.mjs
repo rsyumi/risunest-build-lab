@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { App } from './app.mjs'
+import { MacApp, SimulatorApp } from './apple/app.mjs'
+import { phoneChecks, PhoneSession } from './apple/phone.mjs'
+import { groups } from './checks.mjs'
+import { hookConsent } from './fixture.mjs'
+import { Session } from './session.mjs'
+
+const { values } = parseArgs({ options: {
+    binary: { type: 'string' }, output: { type: 'string' }, groups: { type: 'string' }, bridge: { type: 'string' }, device: { type: 'string' },
+    routes: { type: 'string', default: 'typescript,native' },
+} })
+assert.ok(process.platform === 'win32' || process.platform === 'darwin', 'The checks drive WebView2 or WKWebView')
+assert.ok(values.binary && values.output, '--binary=<agent build> --output=<new directory>')
+assert.ok(process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m>')
+// On a simulator the binary is the identifier of the installed app.
+const binary = values.device ? values.binary : resolve(values.binary)
+const output = resolve(values.output)
+mkdirSync(output, { recursive: true })
+const wanted = values.groups?.split(',')
+const results = []
+
+function record(route, group, id, status, detail) {
+    results.push({ route, group, id, status, ...detail })
+    writeFileSync(join(output, 'results.json'), JSON.stringify(results, null, 1))
+    console.log(`${status.toUpperCase().padEnd(4)} ${route.padEnd(10)} ${id}${detail.error ? `\n       ${detail.error}` : ''}`)
+}
+
+const describe = error => String(error?.stack ?? error).split('\n').slice(0, 4).join(' | ').slice(0, 1_200)
+function* logFiles(directory) {
+    if (!existsSync(directory)) return
+    for (const entry of readdirSync(directory, { withFileTypes: true, recursive: true })) {
+        const file = join(entry.parentPath, entry.name)
+        if (entry.isFile() && /\.(log|txt|dmp|json)$/.test(entry.name) && statSync(file).size < 8e6) yield file
+    }
+}
+
+async function runGroup(route, group) {
+    const directory = join(output, `${group.id}-${route}`)
+    const profile = `agent-app-run-${group.id}-${route === 'native' ? 'n' : 't'}`.slice(0, 32)
+    const options = { binary, profile, output: directory, bridge: values.bridge && resolve(values.bridge), device: values.device }
+    const app = values.device ? new SimulatorApp(options) : process.platform === 'win32' ? new App(options) : new MacApp(options)
+    if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
+    const session = new (values.device ? PhoneSession : Session)(app, route)
+    session.spans = []
+    try {
+        await session.start(origin => group.options?.(origin) ?? {})
+    } catch (error) {
+        await app.screenshot('start').catch(() => {})
+        record(route, group.id, `${group.id}: start`, 'fail', { error: describe(error) })
+        app.kill()
+        await session.provider?.close()
+        return
+    }
+    for (const [id, check] of group.checks) {
+        const at = Date.now()
+        const name = id.split(' ')[0]
+        session.spans.push({ from: at, id })
+        try {
+            const evidence = await check(session)
+            record(route, group.id, id, 'pass', { ms: Date.now() - at, evidence })
+        } catch (error) {
+            const state = await app.evaluate(() => ({ dialogs: __appRun.modals().map(modal => __appRun.text(modal).slice(0, 400)),
+                rows: __appRun.rows().slice(-6).map(({ index, text }) => [index, text.slice(0, 160)]),
+                composer: document.querySelector('textarea.text-input-area')?.value ?? null })).catch(String)
+            await app.screenshot(name).catch(() => {})
+            const requests = session.provider.requests.slice(-3).map(({ kind, path, streamed, sent, held, closed }) => ({ kind, path, streamed, sent, held, closed }))
+            record(route, group.id, id, 'fail', { ms: Date.now() - at, error: describe(error), state, requests,
+                ipc: app.ipc.slice(-60).map(({ command, answer, result }) => [command, ...(answer === 'error' || /^native_generation_(res|exe|fin)/.test(command) ? [JSON.stringify(result)?.slice(0, 400)] : [])]) })
+            if (!app.child) break
+            await recover(session)
+        }
+    }
+    const exit = await session.close().catch(error => ({ error: describe(error) }))
+    record(route, group.id, `6 ${group.id}: errors, panics and dialogs`, ...judge(session, exit, directory))
+    writeFileSync(join(directory, 'ipc.json'), JSON.stringify(app.ipc.map(({ at, command, ms, bytes, answer, result, args }) =>
+        ({ at, command, ms, bytes, answer, args: JSON.stringify(args)?.slice(0, 300), result: JSON.stringify(result)?.slice(0, 400) }))))
+    writeFileSync(join(directory, 'console.json'), JSON.stringify(app.console, null, 1))
+    writeFileSync(join(directory, 'requests.json'), JSON.stringify(session.provider.requests, null, 1))
+}
+
+/** Leaves a failed check behind: nothing generates, no dialog waits and the next check starts from a fresh page. */
+async function recover(session) {
+    session.plans.length = 0
+    session.provider.release()
+    const done = session.expect()
+    try {
+        await session.app.reload()
+        await session.ready()
+        await done()
+    } catch (error) { console.log(`       not recovered: ${describe(error)}`) }
+}
+
+function judge(session, exit, directory) {
+    const { app } = session
+    const expected = at => session.expected.some(({ from, to }) => at >= from && at <= to)
+    const during = at => spans.findLast(span => span.from <= at)?.id ?? 'start'
+    const spans = session.spans
+    const list = (entries, read) => {
+        const found = new Map()
+        for (const entry of entries) {
+            const text = read(entry)
+            const known = found.get(text) ?? { times: 0, during: new Set(), text }
+            known.times += 1
+            known.during.add(during(entry.at))
+            found.set(text, known)
+        }
+        return [...found.values()].map(value => ({ ...value, during: [...value.during] }))
+    }
+    const unexpected = entries => entries.filter(({ at }) => !expected(at))
+    // A call belongs to a check until it is answered.
+    const refused = app.ipc.filter(({ answer, at, ms = 0 }) => answer === 'error' && !expected(at) && !expected(at + ms))
+    // A read of a revision that a commit has replaced: the page asks again for the current one.
+    // The HTTP plugin also cancels a body that it has read to its end, and drops the answer.
+    const raced = ({ command, result }) => (command === 'pds_acquire_revision' && result?.code === 'revision-conflict')
+        || (command === 'plugin:http|fetch_cancel_body' && /resource id \d+ is invalid/.test(String(result)))
+    const logs = [...logFiles(directory), ...logFiles(join(app.data, '..'))]
+    const found = {
+        exits: app.exits,
+        failures: list(unexpected(app.failures), ({ kind, text }) => `${kind}: ${text}`),
+        // After this warning every answer of the core takes a slower way.
+        console: list(unexpected(app.console).filter(({ type, text }) => ['error', 'exception', 'assert'].includes(type)
+            || text.startsWith('IPC custom protocol failed')), ({ text }) => text),
+        dialogs: list(unexpected(app.dialogs).filter(({ text }) => !text.includes('To use RisuNest, accept') && !text.includes(hookConsent)), ({ text }) => text),
+        refused: list(refused.filter(call => !raced(call)), ({ command, result }) => `${command}: ${JSON.stringify(result)?.slice(0, 300)}`),
+        raced: list(refused.filter(raced), ({ command }) => command),
+        panics: logs.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => /panicked at|fatal runtime error/.test(line)).map(line => line.slice(0, 400))),
+        warnings: list(app.console.filter(({ type }) => type === 'warning'), ({ text }) => text.slice(0, 300)).slice(0, 30),
+        whileExpected: list(app.console.filter(({ at, type }) => expected(at) && ['error', 'exception'].includes(type)), ({ text }) => text.slice(0, 300)).slice(0, 20),
+    }
+    const clean = !exit?.error && ['failures', 'console', 'dialogs', 'refused', 'panics'].every(kind => !found[kind].length) && app.exits.every(({ code }) => code === 0)
+    return [clean ? 'pass' : 'fail', { ...found, ...(exit?.error ? { error: exit.error } : {}) }]
+}
+
+for (const route of values.routes.split(',')) {
+    for (const group of values.device ? [{ id: 'phone', checks: phoneChecks }] : groups) {
+        if (wanted && !wanted.includes(group.id)) continue
+        if (route === 'typescript' && !group.short && !wanted && !values.device) continue
+        await runGroup(route, group)
+    }
+}
+const failed = results.filter(({ status }) => status !== 'pass').length
+console.log(`\n${results.length - failed} passed, ${failed} failed`)
+process.exitCode = failed ? 1 : 0
