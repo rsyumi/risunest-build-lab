@@ -34,7 +34,6 @@ const productionDependencies: NativeFileJobRecoveryDependencies = {
 // SafFileBridge regexes and the Rust handoff cleanup naming; the alignment is
 // pinned by the shared taxonomy golden fixture
 // (tests/fixtures/nativeFileTaxonomyV1Golden.json).
-const downloadHandoffPattern = /(?:^|[\\/])risu-download-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bin$/
 export const ANDROID_SAF_HANDOFF_ID_PATTERNS: Partial<
     Record<NativeFileJobStatus['kind'], RegExp>
 > = {
@@ -46,24 +45,14 @@ export const ANDROID_SAF_HANDOFF_ID_PATTERNS: Partial<
         /(?:^|[\\/])risu-backup-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bin$/,
     'export-character-charx':
         /(?:^|[\\/])risu-charx-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(?:charx|jpeg)$/,
-    'export-module-charx':
-        /(?:^|[\\/])risu-charx-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.charx$/,
     'export-character-card':
         /(?:^|[\\/])risu-character-card-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(?:json|png)$/,
     'export-risu-module':
         /(?:^|[\\/])risu-module-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.risum$/,
-    'export-gallery-file': downloadHandoffPattern,
-    'export-gallery-zip': downloadHandoffPattern,
-    'export-editor-json': downloadHandoffPattern,
-    'export-chat-html': downloadHandoffPattern,
-    'export-preset':
-        /(?:^|[\\/])preset-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(?:json|risup)$/,
-    'export-translator-preset':
-        /(?:^|[\\/])preset-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.risutl$/,
+    'export-gallery-file': /(?:^|[\\/])risu-download-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bin$/,
+    'export-gallery-zip': /(?:^|[\\/])risu-download-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bin$/,
     'export-dataset':
         /(?:^|[\\/])risu-dataset-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.json$/,
-    'export-all-chats':
-        /(?:^|[\\/])risu-all-chats-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(?:json|txt)$/,
 }
 
 function androidSafHandoffId(status: NativeFileJobStatus): string | null {
@@ -126,7 +115,7 @@ async function reconcileExportInBackground(
             })
             retainNativeJob = false
         } else if (
-            (status.kind === 'export-character-charx' || status.kind === 'export-module-charx') &&
+            status.kind === 'export-character-charx' &&
             status.result?.handoffPath
         ) {
             retainNativeJob = true
@@ -147,30 +136,26 @@ async function reconcileExportInBackground(
             })
             retainNativeJob = false
         } else if (
-            (status.kind === 'export-risu-module' || status.kind === 'export-preset' || status.kind === 'export-translator-preset') &&
+            status.kind === 'export-risu-module' &&
             status.result?.handoffPath
         ) {
             retainNativeJob = true
-            await dependencies.invoke(status.kind === 'export-risu-module' ? 'native_risu_module_handoff_cleanup' : 'native_preset_handoff_cleanup', {
+            await dependencies.invoke('native_risu_module_handoff_cleanup', {
                 path: status.result.handoffPath,
             })
             retainNativeJob = false
         } else if (
-            (status.kind === 'export-gallery-file' || status.kind === 'export-gallery-zip' || status.kind === 'export-editor-json' ||
-                status.kind === 'export-chat-html') && status.result?.handoffPath
+            (status.kind === 'export-gallery-file' || status.kind === 'export-gallery-zip') && status.result?.handoffPath
         ) {
             retainNativeJob = true
             await dependencies.invoke('native_download_handoff_cleanup', {path: status.result.handoffPath})
             retainNativeJob = false
         } else if (
-            (status.kind === 'export-dataset' || status.kind === 'export-all-chats') &&
+            status.kind === 'export-dataset' &&
             status.result?.handoffPath
         ) {
             retainNativeJob = true
-            const cleanupCommand = status.kind === 'export-dataset'
-                ? 'native_dataset_export_handoff_cleanup'
-                : 'native_all_chats_export_handoff_cleanup'
-            await dependencies.invoke(cleanupCommand, {
+            await dependencies.invoke('native_dataset_export_handoff_cleanup', {
                 path: status.result.handoffPath,
             })
             retainNativeJob = false
@@ -256,17 +241,11 @@ export async function reconcileNativeFileJobsBeforeBootstrap(
             case 'export-raw-recovery':
             case 'export-compatible-local-backup':
             case 'export-character-charx':
-            case 'export-module-charx':
             case 'export-character-card':
             case 'export-risu-module':
-            case 'export-preset':
-            case 'export-translator-preset':
-            case 'export-editor-json':
-            case 'export-chat-html':
             case 'export-gallery-file':
             case 'export-gallery-zip':
             case 'export-dataset':
-            case 'export-all-chats':
             case 'kei-backup-upload':
                 void reconcileExportInBackground(job, dependencies).catch(
                     (error) => {
@@ -278,11 +257,7 @@ export async function reconcileNativeFileJobsBeforeBootstrap(
                 )
                 break
             case 'prepare-content-import':
-            case 'prepare-preset-import':
-            case 'import-translator-preset':
             case 'import-jpeg-asset':
-            case 'import-all-chats':
-            case 'import-vits-model':
             case 'restore-official-account-assets':
             case 'publish-official-account-assets':
                 await discardContentJob(job, dependencies)
