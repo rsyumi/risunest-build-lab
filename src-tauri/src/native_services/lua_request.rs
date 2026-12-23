@@ -1,4 +1,4 @@
-//! Low-level Lua requests shared by native Send and the main WebView.
+//! The `request` call of low-level Lua scripts, whose limit all scripts of the app share.
 use super::{lock, off_runtime, NativeHttp, Policy, Stop};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::{json, Budget, Limits, OwnedVec, Text, Utf8Decoder, Value};

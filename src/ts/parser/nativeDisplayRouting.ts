@@ -1,5 +1,4 @@
-import { isTauri } from '../platform'
-
+// The web build has no app core.
 export function routesDisplayNatively(_text: string): boolean {
-    return isTauri
+    return false
 }

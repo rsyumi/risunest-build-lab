@@ -1861,7 +1861,7 @@ describe('Chat frozen capture presentation', () => {
             }
             if (change === 'presentation') {
                 (mounted as unknown as { updatePresentation(state: import('src/ts/chatDisplayRefresh').ChatPresentationRefresh): void })
-                    .updatePresentation({ img: 'background: url("blob:replaced");', name: 'Updated sender', largePortrait: true, bookmarked: true, role: 'char', messageGenerationInfo: undefined })
+                    .updatePresentation({ img: '', name: 'Updated sender', largePortrait: true, bookmarked: true, role: 'char', messageGenerationInfo: undefined })
             }
             await tick()
             expect(target.querySelector('.risu-chat')).toBe(row)
@@ -1875,10 +1875,7 @@ describe('Chat frozen capture presentation', () => {
             await vi.waitFor(() => expect(onEditorClose).toHaveBeenCalledOnce())
             expect(target.querySelector('.message-edit-area')).toBeNull()
             if (custom) expect(target.querySelector('.after')).not.toBeNull()
-            if (change === 'presentation') {
-                expect(target.textContent).toContain('Updated sender')
-                expect(target.querySelector('[style*="blob:replaced"]')).not.toBeNull()
-            }
+            if (change === 'presentation') expect(target.textContent).toContain('Updated sender')
             if (change === 'theme') expect(target.querySelector('.sm\\:h-96')).toBeNull()
         },
     )

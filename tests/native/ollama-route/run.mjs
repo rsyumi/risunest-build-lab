@@ -11,7 +11,7 @@ import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture } from '../openaiFixture.mjs'
 import { startAnthropicFixture } from '../anthropicFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
-    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isAnthropicScenario, isCompatibleContinueScenario, isGeminiPictureScenario,
+    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isAnthropicScenario, isCompatibleContinueScenario,
     isEmbeddingMemoryScenario, miniLmUnavailableScenario, poScenario, chatExportScenarios,
     singleChatExportScenario, singleChatTxtScenario, chatImportScenarios, singleChatImportScenario } from './driver.mjs'
 import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
@@ -326,7 +326,7 @@ for (const name of selected) {
         activeDriver = attached.driver
         let requestAt = null
         fixture = isAnthropicScenario(name) ? await startAnthropicFixture({ corsOrigin: attached.origin })
-            : isOpenAiScenario(name) || isCompatibleContinueScenario(name) || isGeminiPictureScenario(name) ? await startOpenAiFixture({ corsOrigin: attached.origin })
+            : isOpenAiScenario(name) || isCompatibleContinueScenario(name) ? await startOpenAiFixture({ corsOrigin: attached.origin })
             : await startOllamaFixture({ corsOrigin: attached.origin, embeddings: isEmbeddingMemoryScenario(name),
                 onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
         if (measuring) {

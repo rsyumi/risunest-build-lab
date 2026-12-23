@@ -19,6 +19,7 @@ impl Change {
 impl PersistentStore {
     /// A deferred drain or another receive may project staged rows from a previous session.
     /// Only the page's own server receive can renew custody for media still held remotely.
+    #[cfg(test)]
     pub(super) fn server_page_awaiting_custody(&self, own: Option<&str>) -> StoreResult<Option<String>> {
         // The server log hands out the next page only after settlement. Every older page
         // of this stream was applied, even when a deferred row still keeps its receipt.

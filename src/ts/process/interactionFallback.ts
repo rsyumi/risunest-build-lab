@@ -1,26 +1,17 @@
-import { isTauri } from '../platform'
 import { SelectedConversationPromotionStaleError } from '../storage/activeWorkingSet.svelte'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import { getCurrentCharacter, getCurrentChat, setCurrentChat, type character, type Chat } from '../storage/database.svelte'
-import type { NativeScriptTarget } from '../storage/nativeScriptCommit'
-import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { SelectedConversationOperations } from '../selectedConversationOperations'
-import { isGenerationReserved } from './generationState'
 import type { CommandGeneration, CommandWindowChat } from './command'
 import type { ConversationOperationContext } from './conversationOperationContext'
 import type { ChatInteraction } from './nativeInteraction'
 import type { OutputScriptConversation } from './outputScriptConversation'
 import { runTrigger } from './triggers'
 
-// The TypeScript run of a chat interaction. The app uses it beside a TypeScript send and for what the native
-// engine declines.
+// The run of a chat interaction in the web build.
 
-/** `reserved` is set when the generation reservation is the interaction's own. */
-export function usesTypeScript(runtime: PersistentDataRuntime, target: NativeScriptTarget, reserved: boolean): boolean {
-    if (!isTauri) return true
-    // A TypeScript send keeps its reply in the page, so an interaction beside it does too.
-    return !reserved && isGenerationReserved() && !runtime.getNativeGenerationGuards().some(entry =>
-        entry.characterId === target.characterId && entry.conversationId === target.conversationId)
+export function usesTypeScript(): boolean {
+    return true
 }
 
 /** Runs over the complete selected conversation. Returns whether something ran. `_declined` names what the app core declined. */
