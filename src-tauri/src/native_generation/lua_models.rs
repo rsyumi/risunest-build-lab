@@ -46,25 +46,17 @@ fn plan(snapshot: &PreparationSnapshot, db: &Value, mode: &'static str, streamin
     aux_request::resolve_script(mode, options, snapshot, db, snapshot.host.as_ref(), user_agent)
 }
 
-/// Whether a call of `models` needs the page. A call whose model cannot be used fails when the script makes it, if it does.
-pub(super) fn needs_page(models: &Models, snapshot: &PreparationSnapshot) -> bool {
-    if models.is_empty() { return false; }
-    let Ok(db) = effective_settings(snapshot) else { return false; };
-    let page = |mode, streaming| plan(snapshot, &db, mode, streaming, "").is_ok_and(|plan| plan.needs_plugin_port());
-    models.modes.iter().any(|mode| page(mode, false) || models.streaming && page(mode, true))
-}
-
-/// The reply of a call that could not be made, as a failed request replies.
-pub(super) fn failed(form: ModelReplyForm, message: Text, budget: &Budget) -> Answer {
-    reply(form, false, ReplyValue::Text(message), budget)
-}
-
-fn reply(form: ModelReplyForm, success: bool, result: ReplyValue, budget: &Budget) -> Answer {
-    if form == ModelReplyForm::Object { return Ok(HostAnswer::ModelObject { success, result: result.into_host() }); }
-    let mut answer = Ir::Object(OwnedVec::new(budget)?);
-    answer.define(Text::from_str("success", budget)?, Ir::Bool(success), budget)?;
-    answer.define(Text::from_str("result", budget)?, result.into_ir(budget)?, budget)?;
-    Ok(HostAnswer::Model(json::stringify(&answer, budget)?.ok_or_else(|| StageError::Invalid("lua-model-reply".into()))?))
+/// Refuses what no call of `models` can send, and returns whether a call needs the page.
+pub(super) fn admit(models: &Models, snapshot: &PreparationSnapshot) -> Result<bool, PreparationError> {
+    if models.is_empty() { return Ok(false); }
+    let db = effective_settings(snapshot)?;
+    aux_request::screen_request(snapshot, &db)?;
+    let mut page = false;
+    for mode in &models.modes {
+        page |= plan(snapshot, &db, mode, false, "")?.needs_plugin_port();
+        if models.streaming { page |= plan(snapshot, &db, mode, true, "")?.needs_plugin_port(); }
+    }
+    Ok(page)
 }
 
 /// What a model call uses of the run it belongs to.
@@ -111,7 +103,6 @@ pub(super) fn serve<'a>(mut call: ModelCall, snapshot: &'a PreparationSnapshot, 
     let (mut plan, user_name) = match planned() {
         Ok(planned) => planned,
         Err(PreparationError::Unsupported(name)) => return Served::Failed(StageError::Unsupported(Cow::Owned(name))),
-        Err(PreparationError::Invalid(name)) => return Served::Failed(StageError::Invalid(Cow::Owned(name))),
         Err(_) => return Served::Failed(StageError::Invalid("lua-model-config".into())),
     };
     if let Some(name) = &call.character_name { plan.set_template_names(&saved_text(name), &user_name); }
@@ -143,9 +134,9 @@ async fn request(call: ModelCall, plan: AuxPlan, user_name: &str, host: ModelHos
     let request = SubRequest { mode: Text::from_str(call.mode, budget)?, messages, options: Ir::Undefined,
         collect_plugin_stream: call.form == ModelReplyForm::Json };
     let mut config = AuxConfig::new(&Text::from_str(user_name, budget)?, plan, budget)?;
-    let answered = preparation_owner::script_request(&request, &mut config, transport, operation, host.port, host.host, host.lost).await
+    let reply = preparation_owner::script_request(&request, &mut config, transport, operation, host.port, host.host, host.lost).await
         .map_err(stage_error)?;
-    let (success, result) = match answered {
+    let (success, result) = match reply {
         HostReply::Llm(Ok(mut output)) => match output.shape {
             // A reply of several lines is no success, but a script still gets its `[role, text]` pairs.
             OutputShape::Multiline(roles) if roles.len() == output.texts.len() => (false, ReplyValue::Lines(roles, output.texts)),
@@ -159,7 +150,7 @@ async fn request(call: ModelCall, plan: AuxPlan, user_name: &str, host: ModelHos
         },
         HostReply::Llm(Err(failure)) => {
             let mut text = Text::from_str("Error: ", budget)?;
-            text.append(&match failure.sdk_message { Some(message) => message, None => Text::from_str("The request failed", budget)? })?;
+            text.append(&failure.sdk_message.ok_or_else(|| StageError::Invalid("lua-model-failure-text".into()))?)?;
             (false, ReplyValue::Text(text))
         }
         HostReply::Failed { message } => return Ok(HostAnswer::ModelError(message)),
@@ -167,7 +158,11 @@ async fn request(call: ModelCall, plan: AuxPlan, user_name: &str, host: ModelHos
         HostReply::Unsupported(name) => return Err(StageError::Unsupported(name)),
         _ => return Err(StageError::Invalid("lua-model-reply".into())),
     };
-    reply(call.form, success, result, budget)
+    if call.form == ModelReplyForm::Object { return Ok(HostAnswer::ModelObject { success, result: result.into_host() }); }
+    let mut answer = Ir::Object(OwnedVec::new(budget)?);
+    answer.define(Text::from_str("success", budget)?, Ir::Bool(success), budget)?;
+    answer.define(Text::from_str("result", budget)?, result.into_ir(budget)?, budget)?;
+    Ok(HostAnswer::Model(json::stringify(&answer, budget)?.ok_or_else(|| StageError::Invalid("lua-model-reply".into()))?))
 }
 
 /// What a script reads as the `result` of its call.

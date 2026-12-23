@@ -177,6 +177,9 @@ pub(crate) struct RouteStatus {
     pub(crate) checkpoint: DecimalU64,
     pub(crate) committed_revision: Option<i64>,
     pub(crate) pending_commit: bool,
+    /// The process that ran the send has ended, and what it left is not settled yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) recovering: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) reroll_pending: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -814,7 +817,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         resend_chat,
         committed_revision: status.committed_revision,
         pending_commit: status.pending_commit, preparation_ready: status.preparation_ready, preparation_error: status.preparation_error,
-        reroll_pending: false, reroll_detached: false,
+        recovering: false, reroll_pending: false, reroll_detached: false,
         stopped: status.stopped,
         dispatch: match dispatch { DispatchState::None => RouteDispatch::None, DispatchState::Issued => RouteDispatch::Issued, DispatchState::Uncertain => RouteDispatch::Uncertain },
         output_record_keys: Vec::new(),
@@ -851,6 +854,7 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let stream_emotions = if current { frozen.or_else(|| published?.emotions()) } else { None };
     let mut status = route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, process_emotions, emotions,
         stream_emotions, tool_alerts, redraw, speech);
+    status.recovering = store.generation_left_open(ticket)?;
     if status.phase.terminal() && !pending && !status.pending_commit {
         status.reroll_pending = store.generation_reroll_pending(ticket)?;
         if let Some(operation) = registry().find(&scope, ticket) {
@@ -873,6 +877,10 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
 fn read(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<(RouteStatus, bool)> {
     match service::resolve_owner(store, ticket) {
         Ok(_) | Err(StoreError::CommitBusy) => {}
+        // The next look tries again to store what an ended process left.
+        Err(error) if matches!(store.generation_left_open(ticket), Ok(true)) => {
+            crate::nlog!("warn", "native generation {} of an earlier process is not settled yet: {error}", ticket.sequence.0);
+        }
         Err(error) => return Err(error),
     }
     report(store, ticket, true)
