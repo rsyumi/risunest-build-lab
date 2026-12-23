@@ -12,8 +12,6 @@ export class Session {
     constructor(app, route) {
         this.app = app
         this.route = route
-        /** The screen of a phone, which shows the sidebar over the chat only when it is asked for. */
-        this.narrow = false
         this.plans = []
         this.expected = []
     }
@@ -71,10 +69,7 @@ export class Session {
     /** The sidebar is there, the terms are accepted and nothing else covers the screen. */
     async ready() {
         const width = await this.app.evaluate('innerWidth')
-        if (this.narrow) {
-            await until(() => this.app.evaluate(() => __appRun.all('button[aria-label="Menu"]').length === 1), 'the menu button', 60_000)
-            await this.do('click', 'button[aria-label="Menu"]')
-        } else assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
+        assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
         await until(() => this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0), 'the character list', 60_000)
         await delay(500)
         await this.app.evaluate(() => {

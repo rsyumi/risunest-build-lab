@@ -11,9 +11,9 @@ import { emotions, hookPlugin, localToolModule, token, tokenPattern, toolModule 
 import { picture } from './provider.mjs'
 
 const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
-export const last = messages => messages.at(-1)
+const last = messages => messages.at(-1)
 /** The earlier messages stay as they were. A difference names the messages, which a dump of 2,000 would hide. */
-export function unchanged(message, before) {
+function unchanged(message, before) {
     const changed = before.flatMap((value, index) => {
         const now = message[index] ?? {}
         const fields = [...new Set([...Object.keys(value), ...Object.keys(now)])].filter(key => JSON.stringify(value[key]) !== JSON.stringify(now[key]))
@@ -21,13 +21,13 @@ export function unchanged(message, before) {
     })
     assert.equal(changed.length, 0, `${changed.length} earlier messages changed: ${JSON.stringify(changed.slice(0, 3)).slice(0, 1200)}`)
 }
-export const total = (messages, text) => messages.filter(({ data }) => data.includes(text)).length
+const total = (messages, text) => messages.filter(({ data }) => data.includes(text)).length
 
 /**
  * Sends one question whose planned reply ends in full, and checks that it is stored once and shown once. A send stores
  * the evaluated CBS of the earlier messages: `evaluated` gives the text one has afterwards.
  */
-export async function exchange(s, { character = 'long', chat = 'long-a', question, label, plan = { parts: words(label, 6) }, expected = plan.parts.join('').trim(),
+async function exchange(s, { character = 'long', chat = 'long-a', question, label, plan = { parts: words(label, 6) }, expected = plan.parts.join('').trim(),
     evaluated = text => text }) {
     await s.at(character, chat)
     const before = (await s.conversation(character, chat)).message
@@ -196,7 +196,7 @@ const start = [
 ]
 
 /** Sends a question whose streamed reply stops in the middle until the provider releases it. */
-export async function heldReply(s, question, label) {
+async function heldReply(s, question, label) {
     await s.at('long', 'long-a')
     const { message } = await s.conversation('long', 'long-a')
     const from = s.main().length

@@ -762,6 +762,10 @@ impl Response {
         let inlays = first.inlays;
         let utterance = |text: &Text| text.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes)
             .then(|| preparation_effects::saved_text(text));
+        let streaming = stream.is_some();
+        let speak = |result: &Text| if let Some(speech) = self.speech.as_ref() {
+            if let Some(text) = utterance(result) { speech(text, streaming); }
+        };
         while let Ok(Step::NeedsHost(request)) = step {
             let snapshot = switched.as_ref().unwrap_or(issued);
             let edit_output = matches!(&request,
@@ -785,6 +789,12 @@ impl Response {
             }
             let completed = stage.buffered_results();
             let new_choice = edit_output && multiline && completed.len() > reported;
+            // TS speaks each buffered result before the next one and before the output trigger. The commit of this wait
+            // then shows it to the page.
+            if !streaming && !new_choice {
+                for index in reported..completed.len() { speak(stage.buffered_utterance(index)); }
+                reported = completed.len();
+            }
             let inline = stage.inline_wait();
             // Stop closes the store before the page returns. Save the paid answer, including any
             // completed substitutions, before each image and before a later candidate's listener.
@@ -1048,9 +1058,6 @@ impl Response {
         }
         let snapshot = switched.as_ref().unwrap_or(issued);
         // TS speaks each buffered result before the current-chat pass, or just the final snapshot of a stream.
-        let speak = |result: &Text| if let Some(speech) = self.speech.as_ref() {
-            if let Some(text) = utterance(result) { speech(text, stream.is_some()); }
-        };
         let speak_buffered = || {
             for index in reported..stage.buffered_results().len() { speak(stage.buffered_utterance(index)); }
         };
