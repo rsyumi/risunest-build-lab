@@ -1,16 +1,12 @@
 <script lang="ts">
-    import { onDestroy } from "svelte";
     import { language } from "src/lang";
     import { ParseMarkdown } from "src/ts/parser/parser.svelte";
-    import { latestEvaluation } from "src/ts/text/latestEvaluation";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     let input = $state("");
     let output = $state("");
-    const run = latestEvaluation()
-    onDestroy(run.cancel)
     const onInput = async () => {
         try {
-            output = await run(() => ParseMarkdown(input)) ?? output
+            output = await ParseMarkdown(input)
         } catch (e) {
             output = `${language.error}: ${e}`
         }

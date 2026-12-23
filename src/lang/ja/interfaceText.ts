@@ -97,8 +97,6 @@ export const interfaceText = {
         historyLimitMultiplierHelp: "設定した最大コンテキストサイズに指定の倍率を掛けた分までメッセージを読み込みます。HypaMemoryを使用する場合、未要約のメッセージは省略されません。モジュールやプラグインなどがさらに過去のメッセージを必要とする場合は、この値を増やしてください。",
         pluginOutputCurrentChatOnly: "現在のチャット履歴のみプラグインに渡す",
         pluginOutputCurrentChatOnlyHelp: "応答の生成時に、このキャラクターの他のチャット履歴を除き、現在のチャットのみをプラグインに渡してメモリ使用量を抑えます。他のチャット履歴を読むプラグインが正しく動作しない場合があります。",
-        nativeOllamaGeneration: "応答をアプリで生成",
-        nativeOllamaGenerationHelp: "Ollama、Claudeへの直接接続、OpenAI互換またはAnthropic Messages形式のCustom APIで、対応している設定の場合に応答をアプリで生成します。",
     },
     ui: {
         title: "UI",
