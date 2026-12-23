@@ -12,6 +12,8 @@ export class Session {
     constructor(app, route) {
         this.app = app
         this.route = route
+        /** The screen of a phone, which shows the sidebar over the chat only when it is asked for. */
+        this.narrow = false
         this.plans = []
         this.expected = []
     }
@@ -37,9 +39,9 @@ export class Session {
         }
         await setting('risuNestDefaultPluginsAttempted', JSON.stringify(['provider-manager', 'yumi-translator']))
         for (const key of ['risuNestNativeOllamaGeneration', 'risuNestNativeDisplayRender']) {
-            // An app whose core always sends and renders refuses these settings by name.
+            // An app with one route only refuses these settings by name. Which route it has shows in what a send runs.
             try { await setting(key, String(this.route === 'native')) }
-            catch (error) { if (this.route !== 'native' || !error.message.includes('is not a device setting')) throw error }
+            catch (error) { if (!error.message.includes('is not a device setting')) throw error }
         }
         // The onboarding keeps the first start open, and an unfinished start leads to the recovery screen.
         await app.invoke('boot_attempt_complete')
@@ -54,7 +56,7 @@ export class Session {
     }
 
     answer(record) {
-        const prompt = JSON.stringify(record.body?.messages ?? record.body?.contents ?? [])
+        const prompt = JSON.stringify(record.body?.messages ?? [])
         const last = record.body?.messages?.at(-1)?.content ?? ''
         if (prompt.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
         if (prompt.includes('SUMMARY-PROMPT')) { record.kind = 'summary'; return { parts: [`Synthetic summary ${++this.summaries || (this.summaries = 1)}.`] } }
@@ -69,13 +71,11 @@ export class Session {
     /** The sidebar is there, the terms are accepted and nothing else covers the screen. */
     async ready() {
         const width = await this.app.evaluate('innerWidth')
-        assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
+        if (this.narrow) {
+            await until(() => this.app.evaluate(() => __appRun.all('button[aria-label="Menu"]').length === 1), 'the menu button', 60_000)
+            await this.do('click', 'button[aria-label="Menu"]')
+        } else assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
         await until(() => this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0), 'the character list', 60_000)
-        await this.clear()
-    }
-
-    /** Accepts the terms and the plugin of the library. */
-    async clear() {
         await delay(500)
         await this.app.evaluate(() => {
             const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))
