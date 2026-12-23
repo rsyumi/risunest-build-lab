@@ -174,6 +174,7 @@ toCharacter('to-character-falsy-fields', { name: null, description: 0, regex: nu
 toCharacter('to-character-unicode', { name: '모듈 🐿️ \ud800', lorebook: [lore({ content: '@@indicator character_desc 설명 😀 \udfff' })] })
 toCharacter('to-character-mcp', { name: 'Mcp', mcp: { url: 'https://example.invalid/mcp' } })
 toCharacter('to-character-lore-content-number', { lorebook: [lore({ content: 5 })] }, { decline: 'lorebook' })
+toCharacter('to-character-lore-no-texts', { lorebook: [{ insertorder: 1 }, lore({ key: null, secondkey: null, comment: null, content: null })] })
 toCharacter('to-character-lore-null', { lorebook: [null] }, { decline: 'lorebook' })
 toCharacter('to-character-lorebook-object', { lorebook: { 0: lore() } }, { decline: 'lorebook' })
 toCharacter('to-character-proto-key', { name: 'x', extra: protoObject }, { decline: 'protoKey' })

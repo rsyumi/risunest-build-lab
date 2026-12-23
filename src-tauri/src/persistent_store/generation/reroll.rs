@@ -1,7 +1,6 @@
 use super::*;
 use crate::persistent_store::{lww, reroll::{following_ids, project_reroll_tail, records_paid_row}};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
 
 struct Segment {
     start: i64,
@@ -18,32 +17,27 @@ pub(super) fn output_position(db: &Connection, target: &Target, id: &str) -> Sto
     Ok(if first == last { first } else { None })
 }
 
-fn anchor_position(db: &Connection, target: &Target, recovery: &Value) -> StoreResult<Option<i64>> {
-    match recovery["anchorId"].as_str().filter(|id| !id.is_empty()) { Some(id) => output_position(db, target, id), None => Ok(None) }
-}
-
-// A moved first output can still locate the original for recovery even when projection is no longer safe. The question
-// stays before the candidate, also when a message that came between it and the first output is gone from there.
+// A moved first output can still locate the original for recovery even when projection is no longer safe.
 fn reroll_anchor(db: &Connection, target: &Target, recovery: &Value) -> StoreResult<Option<(i64, i64)>> {
     let first = &recovery["firstOutput"];
     let (Some(id), Some(offset)) = (first["id"].as_str(), first["offset"].as_i64()) else { return Ok(None) };
     if id.is_empty() || offset < 0 { return Ok(None); }
-    let Some(position) = output_position(db, target, id)? else { return Ok(None) };
-    let after = anchor_position(db, target, recovery)?.map(|anchor| anchor + 1).filter(|after| *after <= position);
-    Ok(Some((position, after.map_or(position - offset, |after| after.max(position - offset)))))
+    Ok(output_position(db, target, id)?.map(|position| (position, position - offset)))
 }
 
 /// Where the attempt replaces from now, for the first reply at `index`. A recorded index can be older than the messages.
 pub(super) fn reroll_start(db: &Connection, record: &Record, recovery: &Value, index: i64) -> StoreResult<Option<i64>> {
-    if let Some(anchor) = anchor_position(db, &record.target, recovery)? { return Ok(Some((anchor + 1).min(index))); }
+    if let Some(id) = recovery["anchorId"].as_str().filter(|id| !id.is_empty()) {
+        if let Some(anchor) = output_position(db, &record.target, id)? { return Ok(Some((anchor + 1).min(index))); }
+    }
     // Without rows of its own before the reply, the attempt starts at the reply.
     Ok(record.preparation.as_ref().is_some_and(|value| value.edited_count.is_none()).then_some(index))
 }
 
-// Messages before the anchor may come and go. A row between it and the start belongs to another writer, unless the
-// send's own edits put it there and recorded the start they left.
+// Messages before the anchor may come and go. A row between it and the first reply belongs to another writer.
 fn follows_anchor(db: &Connection, target: &Target, recovery: &Value, start: i64) -> StoreResult<bool> {
-    Ok(recovery["startIndex"].as_i64() == Some(start) || anchor_position(db, target, recovery)?.is_some_and(|anchor| anchor + 1 == start))
+    let anchor = match recovery["anchorId"].as_str().filter(|id| !id.is_empty()) { Some(id) => output_position(db, target, id)?, None => None };
+    Ok(anchor.map(|index| index + 1).or_else(|| recovery["startIndex"].as_i64()) == Some(start))
 }
 
 // A plugin can move the entire range and edit the independent following rows.
@@ -61,13 +55,6 @@ fn segment_digest(recovery: &Value, rows: &[Value]) -> StoreResult<String> {
     Ok(hex::encode(digest.finalize()))
 }
 
-impl Record {
-    /// Whether `row` belongs to the reroll: it stored the row as a reply, or this Continue goes on from another message.
-    pub(super) fn rerolls(&self, recovery: &Value, row: &Value) -> bool {
-        send_mode::tracks_reroll_output(recovery, row) || self.preparation.as_ref().is_some_and(|preparation| preparation.continues_added)
-    }
-}
-
 impl PersistentStore {
     // The execution's final, fenced snapshot pins the generated rows without storing a second copy.
     pub(super) fn reroll_proof(&self, record: &Record, lease: &str, snapshot: &StoredHistory) -> StoreResult<Option<String>> {
@@ -78,7 +65,7 @@ impl PersistentStore {
         let Some(paid) = segment.rows.last() else { return Ok(None) };
         let Some(text) = paid["data"].as_str().filter(|text| !text.is_empty()) else { return Ok(None) };
         let id = output_message_id(record);
-        if paid["chatId"] != id || !record.rerolls(recovery, paid) || !records_paid_row(recovery, id, paid)
+        if paid["chatId"] != id || !records_paid_row(recovery, id, paid)
             || record.output_hash.as_ref() != Some(&risunest_sync_wire::hash(text.as_bytes())) {
             return Ok(None);
         }
@@ -91,28 +78,11 @@ impl PersistentStore {
         let count = usize::try_from(end - start + 1).map_err(|_| invalid("reroll-anchor"))?;
         let index = usize::try_from(start).map_err(|_| invalid("reroll-anchor"))?;
         let lease = GenerationLease { token: lease.to_owned(), revision };
-        // Read only through the paid reply. Another writer's append is outside the replacement.
+        // Read only through the paid reply. A later append is outside the replacement.
         let rows = self.generation_projection_rows(target, &lease, index, count, usize::MAX)?
             .map_err(|_| invalid("history-gap"))?;
         let digest = segment_digest(recovery, &rows)?;
         Ok(Segment { start, rows, digest })
-    }
-
-    /// The messages the send put behind its reply at `end`, as they are now, and those of other writers among them.
-    fn reroll_rows_behind(&self, record: &Record, lease: &str, revision: i64, recovery: &Value, end: i64) -> StoreResult<(Vec<Value>, Vec<Value>)> {
-        let (target, following) = (&record.target, following_ids(recovery).unwrap_or_default());
-        let added: HashSet<&str> = record.reply_place.iter().flat_map(|place| &place.added).map(String::as_str)
-            .filter(|id| !following.contains(id)).collect();
-        if added.is_empty() { return Ok(Default::default()); }
-        let last: Option<i64> = self.read_view(Some(lease))?.0.query_row(
-            "SELECT MAX(message_index) FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3
-             AND message_id IN (SELECT value FROM json_each(?4))",
-            params![target.library_identity, target.character_id, target.conversation_id, serde_json::to_string(&added)?], |row| row.get(0))?;
-        let Some(count) = last.and_then(|last| usize::try_from(last - end).ok()) else { return Ok(Default::default()) };
-        let start = usize::try_from(end + 1).map_err(|_| invalid("reroll-anchor"))?;
-        let lease = GenerationLease { token: lease.to_owned(), revision };
-        let rows = self.generation_projection_rows(target, &lease, start, count, usize::MAX)?.map_err(|_| invalid("history-gap"))?;
-        Ok(rows.into_iter().partition(|row| row["chatId"].as_str().is_some_and(|id| added.contains(id))))
     }
 
     fn reroll_range(&self, record: &Record, claim: &RerollClaim, lease: &str, revision: i64, recovery: &Value, first: i64)
@@ -124,18 +94,12 @@ impl PersistentStore {
             if end < first { return Ok(None); }
             end
         };
-        let mut segment = self.reroll_segment(&record.target, lease, revision, recovery, end)?;
+        let segment = self.reroll_segment(&record.target, lease, revision, recovery, end)?;
         if claim.recovery_digest != segment.digest { return Ok(None); }
-        let (added, others) = self.reroll_rows_behind(record, lease, revision, recovery, end)?;
-        segment.rows.extend(added);
-        let delete_count = (segment.rows.len() + others.len()) as i64;
         Ok(project_reroll_tail(recovery, &segment.rows, paid_id, || uuid::Uuid::new_v4().to_string())
-            .map(|mut messages| {
-                messages.extend(others);
-                ConversationMutation::ReplaceRange {
-                    character_id: record.target.character_id.clone(), conversation_id: record.target.conversation_id.clone(),
-                    start: segment.start, delete_count, messages, conversation: None, configured_index: None, patch: None,
-                }
+            .map(|messages| ConversationMutation::ReplaceRange {
+                character_id: record.target.character_id.clone(), conversation_id: record.target.conversation_id.clone(),
+                start: segment.start, delete_count: segment.rows.len() as i64, messages, conversation: None, configured_index: None, patch: None,
             }))
     }
 

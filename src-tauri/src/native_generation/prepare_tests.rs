@@ -794,7 +794,7 @@ fn matches_real_typescript_ollama_oracle() {
                 ("stop", ReadyPreparation::Existing(status)) => assert_eq!((&status.phase, &status.preparation_error),
                     (&crate::native_generation::operation::Phase::Cancelled, &None), "{}", case["id"]),
                 // A start trigger's Lua that fails to load fails the send, as TS's trigger error does.
-                ("trigger-error", ReadyPreparation::Failed { error: PreparationError::Invalid(name), .. }) if name == "trigger-error" => {}
+                ("trigger-error", ReadyPreparation::Failed { error: PreparationError::Trigger { cause, .. }, .. }) if cause == "trigger-error" => {}
                 _ => panic!("{}: {prepared:?}", case["id"]),
             }
         } else { match (case["outcome"].as_str().unwrap(), service::prepare_reserved_ollama(&mut store, &ticket).unwrap()) {
@@ -1694,7 +1694,7 @@ fn every_reserved_send_prepares() {
             match service::prepare_ready_ollama(&mut store, &ticket, &owner_host).unwrap() {
                 ReadyPreparation::Ready(_) | ReadyPreparation::Failed { error: PreparationError::ContextLimit | PreparationError::Tokenizer(_), .. } => {}
                 // A start trigger's Lua that fails to load fails the send, as TS's trigger error does.
-                ReadyPreparation::Failed { error: PreparationError::Invalid(name), .. } if name == "trigger-error" => {}
+                ReadyPreparation::Failed { error: PreparationError::Trigger { cause, .. }, .. } if cause == "trigger-error" => {}
                 // A start trigger that stops the send ends it Cancelled, with no error.
                 ReadyPreparation::Existing(status) if status.phase == crate::native_generation::operation::Phase::Cancelled
                     && status.preparation_error.is_none() => stopped += 1,
@@ -2045,7 +2045,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
 // in the token total and in the final recheck, which empties removable entries or fails the send.
 #[test]
 fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
-    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
+    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
     let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
@@ -2056,7 +2056,7 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
     let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
         .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
     let prepared = |message: &PromptMessage| {
-        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
+        let role = message.role.name();
         let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
             let kind = match entry.kind {
                 MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",
@@ -2191,7 +2191,7 @@ fn start_trigger_rows_run_natively() {
             Ok(PreparedSend::Turn(_)) => !failure && !stops && !trigger_error,
             Ok(PreparedSend::Stopped) => stops,
             Err(PreparationError::ContextLimit) => failure,
-            Err(PreparationError::Invalid(name)) => trigger_error && name == "trigger-error",
+            Err(PreparationError::Trigger { cause, .. }) => trigger_error && cause == "trigger-error",
             Err(_) => false,
         }, "{}: {:?}", case["id"], attempt.result);
         let id = case["id"].as_str().unwrap();

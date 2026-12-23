@@ -233,6 +233,10 @@ imported('off-spec-v2-book-string', { spec_version: '2.0', data: { character_boo
 
 // Stored characters exported as CCv3.
 const lore = (overrides = {}) => ({ key: 'alpha, beta ,gamma', secondkey: '', insertorder: 100, comment: 'Lore', content: 'Lore content', mode: 'normal', alwaysActive: false, selective: false, ...overrides })
+const bareLore = { name: 'Bare', globalLore: [
+    { mode: 'normal', insertorder: 100, alwaysActive: false, selective: true },
+    lore({ key: null, secondkey: null, comment: null, content: null }),
+] }
 const character = {
     name: 'Stored Character', desc: 'stored desc', personality: 'p', scenario: 's', firstMessage: 'first', exampleMessage: 'example',
     creatorNotes: 'creator notes', systemPrompt: 'system', replaceGlobalNote: 'replace note', alternateGreetings: ['alt'],
@@ -271,7 +275,8 @@ exported('export-unicode', { name: '내보내기 🐿️', desc: 'lone \udc00 lo
 exported('export-large', { name: 'Large', globalLore: Array.from({ length: 300 }, (_, index) => lore({ key: `k${index}, j${index % 11}`, insertorder: index, selective: index % 2 === 0, secondkey: `s${index}`, content: `c${index}` })) })
 exported('export-no-global-lore', { name: 'No lore' })
 exported('export-lore-key-number', { name: 'x', globalLore: [lore({ key: 5 })] }, { decline: 'globalLore' })
-exported('export-lore-secondkey-missing', { name: 'x', globalLore: [lore({ selective: true, secondkey: undefined })] }, { decline: 'globalLore' })
+exported('export-lore-secondkey-missing', { name: 'x', globalLore: [lore({ selective: true, secondkey: undefined })] })
+exported('export-lore-no-texts', bareLore)
 exported('export-lore-extentions-string', { name: 'x', globalLore: [lore({ extentions: 'x' })] }, { decline: 'globalLore' })
 exported('export-lore-null', { name: 'x', globalLore: [null] }, { decline: 'globalLore' })
 exported('export-lore-ext-string', { name: 'x', globalLore: [], loreExt: 'x' }, { decline: 'loreExt' })
@@ -299,7 +304,8 @@ exportedV2('export-v2-wrong-types', {
 exportedV2('export-v2-version-number', { name: 'v', globalLore: [], additionalData: { character_version: 2.5, creator: null } })
 exportedV2('export-v2-unicode', { name: '내보내기 🐿️', desc: 'lone \udc00 low', globalLore: [lore({ key: '키, 열쇠 ,🔑', content: '내용' })] })
 exportedV2('export-v2-large', { name: 'Large', globalLore: Array.from({ length: 300 }, (_, index) => lore({ key: `k${index}, j${index % 11}`, insertorder: index, selective: index % 2 === 0, secondkey: `s${index}`, content: `c${index}` })) })
-exportedV2('export-v2-no-global-lore', { name: 'No lore' }, { decline: 'globalLore' })
+exportedV2('export-v2-no-global-lore', { name: 'No lore' })
+exportedV2('export-v2-lore-no-texts', bareLore)
 exportedV2('export-v2-lore-key-number', { name: 'x', globalLore: [lore({ key: 5 })] }, { decline: 'globalLore' })
 exportedV2('export-v2-lore-ext-string', { name: 'x', globalLore: [], loreExt: 'x' }, { decline: 'loreExt' })
 exportedV2('export-v2-extentions-string', { name: 'x', globalLore: [], extentions: 'ab' }, { decline: 'extentions' })
@@ -318,6 +324,7 @@ charx('charx-name-array', { name: ['a', null, ['b', 'c']], globalLore: [] })
 charx('charx-name-unicode', { name: '모듈 🐿️ \ud800', globalLore: [] })
 charx('charx-name-to-string', { name: { toString: 'x' }, globalLore: [] }, { decline: 'toPrimitive' })
 charx('charx-no-global-lore', { name: 'x' })
+charx('charx-lore-no-texts', bareLore)
 charx('charx-proto-key', { name: 'x', globalLore: [], extentions: protoObject }, { decline: 'protoKey' })
 
 // Exported cards fed back into import. A character with only the usual fields exports `toggles: ''`,

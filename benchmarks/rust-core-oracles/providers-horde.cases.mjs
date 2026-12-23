@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { foreignMessages } from './foreignMessages.mjs'
 
 const out = process.argv[2] ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/horde')
 mkdirSync(out, { recursive: true })
@@ -86,6 +87,7 @@ function writeRequests() {
     add('custom-model', {
         model: 'xcustom:::synth', customModels: [{ id: 'xcustom:::synth', name: 'H', internalId: 'h', url: 'https://ignored.example.test/', key: 'sk-synthetic-custom', format: 16, flags: [], tokenizer: 0, params: '' }],
     })
+    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     write('requests', cases)
     return cases.length
 }

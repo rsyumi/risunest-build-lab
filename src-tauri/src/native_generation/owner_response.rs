@@ -361,7 +361,11 @@ impl Response {
         if self.history_withheld(snapshot) { return Err(StageError::Invalid(HISTORY_WITHHELD.into())); }
         let (evaluation, trigger_page) = prepare::admit_response(snapshot)?;
         let (page, embedding) = self.output_hosts(port);
-        prepare::admit_output_hosts(snapshot, &evaluation, trigger_page, page, embedding)?;
+        let admit = |page, embedding| prepare::admit_output_hosts(snapshot, &evaluation, trigger_page, page, embedding);
+        if let Err(error) = admit(page, embedding) {
+            // The send kept the page these scripts need, and that page is gone.
+            return Err(if admit(port.is_some(), self.lua_embedding.is_some()).is_ok() { page_lost() } else { error });
+        }
         Ok(evaluation)
     }
 
@@ -452,9 +456,14 @@ impl Response {
         use super::lua_admission::Served;
         let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
         let active = super::owner::OutputLua::begin(cancel);
-        // A page that is gone before the call answers nothing. One that goes during it ends the scripts.
+        // A page that is gone, before the call or during it, ends the scripts that call it.
         let page_gone = page.is_some_and(|port| !port.page_available());
         let page = page.filter(|_| !page_gone);
+        let served = |answer| match answer {
+            Served::Failed(StageError::Unsupported(name)) if page_gone && name.starts_with("lua-host:") && name != "lua-host:request" =>
+                Served::Failed(page_lost()),
+            answer => answer,
+        };
         let models = page.map(HostPort::follow_up);
         let services = super::lua_admission::Services { snapshot, budget, cancel, page, page_gone, request: self.lua_request.as_ref(),
             embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport, redraw,
@@ -479,7 +488,7 @@ impl Response {
             };
             // A user Stop lets an open dialog finish, but cannot authorize another image write.
             if matches!(call, LuaCall::Page(PageCall::Image { .. } | PageCall::GetMainImage { .. })) {
-                let answer = active.image(|| services.serve(call)).unwrap_or(Served::Failed(StageError::Cancelled));
+                let answer = served(active.image(|| services.serve(call)).unwrap_or(Served::Failed(StageError::Cancelled)));
                 if let (Some(wait), Served::Now(LuaAnswer::Page(reply))) = (&output, &answer) {
                     record_image(wait.inlays, reply);
                     if let Some(port) = page { wait.inlays.borrow_mut().extend(port.take_prepared_inlays()); }
@@ -490,10 +499,12 @@ impl Response {
                 return Served::Failed(StageError::Cancelled);
             }
             // Both editOutput and onOutput must stop after an open question, even without a variable publisher.
-            services.serve_until(call, Some(&active))
+            served(services.serve_until(call, Some(&active)))
         });
-        if matches!(answer, Err(StageError::Cancelled)) && !cancel.is_cancelled() && !active.stop_requested() { active.lost(); }
-        answer
+        match answer {
+            Err(StageError::Cancelled) if !cancel.is_cancelled() && !active.stop_requested() => Err(page_lost()),
+            answer => answer,
+        }
     }
 
     fn plugin_stream_row(&self, snapshot: &PreparationSnapshot, time: u64, budget: &Budget) -> Result<StreamRow, Refusal> {
@@ -602,8 +613,14 @@ impl Response {
         let previous = previous.or_else(|| snapshot.history.messages.last().filter(|_| snapshot.mode.is_continue())
             .and_then(|row| row["data"].as_str())).unwrap_or_default();
         let stream = StreamPass { previous, replay, latest, terminal_repeat };
-        self.run(&snapshot, evaluation, message_time, reply, Some(stream), budget, max_bytes, Some((port, cancel)), shown,
-            Some(&mut commit_listener), &mut FirstChoice { save: &mut save_first, stored: false, inlays, progress }, None)
+        let mut first = FirstChoice { save: &mut save_first, stored: false, inlays, progress };
+        match self.run(&snapshot, evaluation, message_time, reply, Some(stream), budget, max_bytes, Some((port, cancel)), shown,
+            Some(&mut commit_listener), &mut first, None) {
+            // The scripts lost their page, so nothing processed holds the newest text.
+            Err(Refusal::Failed(failure)) if lost_page(&failure) && !first.stored && !terminal_repeat && matches!(value, Value::Text(_)) =>
+                raw_fallback(&snapshot, value, failure, budget, cancel, max_bytes),
+            result => result,
+        }
     }
 
     /// `hosts` carries the output scripts' page and cancellation, even without a plugin. A streamed run that fails at
@@ -906,11 +923,7 @@ impl Response {
                         let commit = commit_listener.as_deref_mut().ok_or_else(invalid_effects)?;
                         let mut failure = None;
                         let mut wait = |wait: LuaWait| {
-                            let released = match wait {
-                                LuaWait::Write(released) => released,
-                                LuaWait::Read { .. } => return reads.listen(snapshot, &mut writes, budget),
-                            };
-                            writes.lua_wait = true;
+                            let LuaWait::Write(released) = wait else { return Ok(Vec::new()) };
                             // The batch is still running. Its full journal reaches the stage only on return.
                             let effects: Vec<_> = released.into_iter().map(ResponseEffect::Conversation).collect();
                             listener_committed |= writes.publish(snapshot, &effects, false, commit, budget, max_bytes).map_err(|error| {
@@ -925,7 +938,6 @@ impl Response {
                         response.map_err(stage_error)?.0
                     };
                     if let Some((Some(port), _)) = hosts { inlays.borrow_mut().extend(port.take_prepared_inlays()); }
-                    listener_history.moved |= reads.hear(&mut stage, budget).map_err(stage_error)?;
                     listener_passes -= 1;
                     let next = if stream.is_some() { stage.resume_stream_edit(reply, budget) }
                         else { stage.resume_buffered_edit_with_records(reply, budget) };
@@ -1019,6 +1031,11 @@ impl Response {
         };
         let mut message = None;
         let mut emotion_view = None;
+        // What a call of the output trigger threw, which the route shows.
+        let thrown = match &step {
+            Err(StageError::Host(text)) if stage.output_trigger_started() => Some(text.iter().copied().take(MAX_DIAGNOSTIC_UNITS).collect()),
+            _ => None,
+        };
         let (output, effects, failure, resend_chat, count) = match step {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
                 if !applied.resend_chat {
@@ -1114,7 +1131,14 @@ impl Response {
                         None if image_failed => descriptor("stage", Some("trigger-image-failed"), Some("output")),
                         None => match tokenizer_failure.and_then(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()) {
                             Some(code) => descriptor("tokenizer", Some(&code), Some("output")),
-                            None => failure,
+                            None if thrown.is_some() => {
+                                message = thrown;
+                                descriptor("sdk", Some("trigger-error"), Some("output"))
+                            }
+                            None => {
+                                message = lost_message(&failure);
+                                failure
+                            }
                         },
                     };
                     let mut effects = stage.take_effects();
@@ -1243,8 +1267,6 @@ fn invalid_effects() -> Refusal {
 #[derive(Default)]
 struct ListenerHistory {
     seen: usize,
-    /// Another writer changed the variables.
-    moved: bool,
     edits: std::collections::BTreeMap<usize, usize>,
 }
 
@@ -1252,7 +1274,7 @@ impl ListenerHistory {
     fn prepare(&mut self, stage: &ResponseStage, records: &mut super::lua_admission::LuaRecords,
         snapshot: &PreparationSnapshot, view: &mut risunest_ir::stage::LuaView, budget: &Budget) -> Result<(), StageError> {
         let pending = stage.pending_effects();
-        if pending.is_empty() && !self.moved { return Ok(()); }
+        if pending.is_empty() { return Ok(()); }
         let mut rebase = false;
         let mut fields = Vec::new();
         for (position, effect) in pending.iter().enumerate().skip(self.seen) {
@@ -1312,14 +1334,16 @@ fn answer_trigger(request: HostRequest, snapshot: &PreparationSnapshot, budget: 
     let active = super::owner::OutputLua::begin(cancel);
     let reply = match request {
         HostRequest::Page(call) => {
-            let Some(port) = page else { active.lost(); return Err(StageError::Cancelled); };
-            let call = HostCall::page(call, Some(&snapshot.history.character), budget)?;
             if active.stop_requested() { return Err(StageError::Cancelled); }
+            let Some(port) = page else { return Err(page_lost()); };
+            let call = HostCall::page(call, Some(&snapshot.history.character), budget)?;
             let image = matches!(call, HostCall::Image { .. });
             let send = || block_on(trigger_page_call(port, call, cancel, budget));
             let answer = if image { active.image(send).ok_or(StageError::Cancelled)? } else { send() };
-            if matches!(answer, Err(StageError::Cancelled)) && !cancel.is_cancelled() { active.lost(); }
-            answer
+            match answer {
+                Err(StageError::Cancelled) if !cancel.is_cancelled() && !active.stop_requested() => return Err(page_lost()),
+                answer => answer,
+            }
         }
         HostRequest::Wait { milliseconds } => block_on(trigger_wait(milliseconds, cancel, budget)).map_err(StageError::from),
         request => return Err(prepare::unanswered(&request)),
@@ -1330,9 +1354,21 @@ fn answer_trigger(request: HostRequest, snapshot: &PreparationSnapshot, budget: 
 }
 
 const PLUGIN_LOST: &str = "Plugin sandbox terminated";
+const PAGE_LOST: &str = "page-lost";
+
+/// The page went away while an output script waited for it. The script fails and the paid reply stays.
+pub(super) fn page_lost() -> StageError { StageError::Invalid(PAGE_LOST.into()) }
+
+pub(super) fn lost_page(failure: &FailureDescriptor) -> bool { failure.category == "plugin" && failure.detail.as_deref() == Some("lost") }
+
+/// What the route shows for a step that its page never answered.
+pub(super) fn lost_message(failure: &FailureDescriptor) -> Option<Vec<u16>> {
+    lost_page(failure).then(|| PLUGIN_LOST.encode_utf16().collect())
+}
+
 /// The settings now need messages this send did not read.
 pub(super) const HISTORY_WITHHELD: &str = "history-withheld";
-const MAX_DIAGNOSTIC_UNITS: usize = 4096;
+pub(super) const MAX_DIAGNOSTIC_UNITS: usize = 4096;
 
 // Why an `editoutput` call failed, and the text the route shows for it when that is not a fixed text.
 struct PluginFailure {
@@ -1416,6 +1452,8 @@ pub(super) struct StreamPreview {
 
 impl StreamPreview {
     pub(super) fn take_message(&mut self) -> Option<Vec<u16>> { self.message.take() }
+
+    pub(super) fn into_prefix(self) -> Option<Text> { self.prefix }
 
     pub(super) fn into_replay(self, graph: Option<&PreparedVariablePlan>) -> Option<StreamReplay> {
         self.listener.and_then(|listener| listener.lua.into_replay(graph))
@@ -1565,7 +1603,8 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), igp: false, resend_chat: false, message: None,
+    let message = lost_message(&failure);
+    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), igp: false, resend_chat: false, message,
         emotions: Vec::new(), emotion_view: None, count: None, variants: Vec::new() })
 }
 
@@ -1589,6 +1628,7 @@ pub(super) fn stage_error(error: StageError) -> Refusal {
         StageError::Cancelled => Refusal::Cancelled,
         StageError::Unsupported(name) => Refusal::Failed(descriptor("unsupported-output", Some(&name), Some("output"))),
         StageError::Limit(name) => Refusal::Failed(descriptor("limit", Some(&name), Some("output"))),
+        StageError::Invalid(name) if name == PAGE_LOST => Refusal::Failed(descriptor("plugin", Some("lost"), Some("output"))),
         StageError::Invalid(name) => Refusal::Failed(descriptor("invalid", Some(&name), Some("output"))),
         _ => Refusal::Failed(descriptor("stage", None, Some("output"))),
     }

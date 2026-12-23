@@ -63,7 +63,7 @@ fn change(store: &mut PersistentStore, during: &Value) {
         other => panic!("unknown change {other}"),
     };
     let attempt = store.script_prepare(&target, &existence, Some(&fence), &BTreeMap::new(), &splices, &variables).unwrap().attempt.unwrap();
-    assert!(matches!(store.script_issue(&attempt).unwrap(), Resolution::Committed(_)));
+    assert!(matches!(store.waiting_for_admission(|store| store.script_issue(&attempt)).unwrap(), Resolution::Committed(_)));
 }
 
 /// Another writer's values for fields of the chat, the character and the persona, and for chat variables.
@@ -81,7 +81,9 @@ pub(in crate::native_generation) fn assign(store: &mut PersistentStore, fields: 
         for (name, value) in variables { state[format!("${name}")] = value.clone(); }
         units.push(set(&["conversation", "character", "conversation", "scriptstate"], &state));
     }
-    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(units), ..Default::default() }).unwrap();
+    let commit = WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(units), ..Default::default() };
+    // As the page's commit does, since the send can still be finishing the one that this change follows.
+    store.waiting_for_admission(|store| store.commit(&commit)).unwrap();
 }
 
 /// The sidebar switches the toggle `go` on, in the chat when that keeps its toggles to itself.
@@ -94,7 +96,7 @@ pub(in crate::native_generation) fn toggle(store: &mut PersistentStore) {
     } else {
         commit.root_mutations = Some(vec![RootMutation::Set { key: "globalChatVariables".into(), value: on }]);
     }
-    store.commit(&commit).unwrap();
+    store.waiting_for_admission(|store| store.commit(&commit)).unwrap();
 }
 
 fn target(store: &PersistentStore) -> Target {
@@ -117,8 +119,8 @@ pub(in crate::native_generation) async fn press(store: &mut PersistentStore, nam
         let request = InteractionRequest { operation: operation.clone(), character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
             expected_revision: store.revision().unwrap(), library_identity: target.library_identity.clone(),
             binding_authority: target.binding_authority.clone(), step };
-        interaction_in(store, request, |agent| Ok(Resources { host: OwnerHost::new(agent)?, cache: None, draws: Draws::Fresh,
-            reads: Arc::new(|_| Err(StoreError::CommitBusy)) })).unwrap()
+        store.waiting_for_admission(|store| interaction_in(store, request, |agent| Ok(Resources { host: OwnerHost::new(agent)?, cache: None,
+            draws: Draws::Fresh, reads: Arc::new(|_| Err(StoreError::CommitBusy)) }))).unwrap()
     };
     let mut reply = ask(InteractionStep::Start { action: Action::Trigger { name: name.into(), id: None }, effective_preset_id: "preset-a".into(),
         user_agent: AGENT.into(), host: Box::new(host()) });

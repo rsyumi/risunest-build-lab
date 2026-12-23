@@ -718,8 +718,9 @@ fn preparation_failure(error: &PreparationError, live: Option<&LiveDiagnostic>) 
         PreparationError::Unsupported(field) => ("unsupported", Some(field.clone())),
         PreparationError::Inlay(_) => ("inlay", None),
         PreparationError::Invalid(field) if field == "inlay-read" => ("inlay", None),
-        PreparationError::TriggerLlm(_) => ("sdk", Some(PreparationError::TRIGGER_LLM.into())),
-        PreparationError::Invalid(field) if field == PreparationError::TRIGGER_LLM => ("sdk", Some(field.clone())),
+        PreparationError::Trigger { cause, .. } => ("sdk", Some(cause.clone())),
+        PreparationError::Invalid(field) if [PreparationError::TRIGGER_LLM, PreparationError::TRIGGER_ERROR].contains(&field.as_str()) =>
+            ("sdk", Some(field.clone())),
         PreparationError::Invalid(field) => ("invalid", Some(field.clone())),
         PreparationError::Tokenizer(field) => ("tokenizer", Some(field.clone())),
         PreparationError::ContextLimit => ("context-limit", None),
@@ -734,7 +735,7 @@ fn preparation_failure(error: &PreparationError, live: Option<&LiveDiagnostic>) 
 fn preparation_live_diagnostic(error: Option<PreparationError>) -> Option<LiveDiagnostic> {
     let (category, detail, message) = match error? {
         PreparationError::Inlay(message) => ("inlay", None, message),
-        PreparationError::TriggerLlm(message) => ("sdk", Some(PreparationError::TRIGGER_LLM.into()), message),
+        PreparationError::Trigger { cause, message } => ("sdk", Some(cause), message),
         PreparationError::Memory(message) => ("memory", None, message),
         PreparationError::Plugin { cause, message: Some(message) } => ("plugin", Some(cause), message),
         _ => return None,
@@ -934,7 +935,7 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
         GenerationError::Preparation(PreparationError::Unsupported(field)) => Ok(Reservation::Unsupported { unsupported: field }),
         GenerationError::Preparation(PreparationError::Invalid(field)) => Err(invalid(&format!("invalid:{field}"))),
         GenerationError::Preparation(PreparationError::Tokenizer(field)) => Err(invalid(&format!("tokenizer:{field}"))),
-        GenerationError::Preparation(PreparationError::TriggerLlm(_)) => Err(invalid(PreparationError::TRIGGER_LLM)),
+        GenerationError::Preparation(PreparationError::Trigger { cause, .. }) => Err(invalid(&cause)),
         GenerationError::Preparation(PreparationError::ContextLimit) => Err(invalid("context-limit")),
         GenerationError::Preparation(PreparationError::Inlay(_)) => Err(invalid("inlay-read")),
         GenerationError::Preparation(PreparationError::Memory(_) | PreparationError::MemoryFailed) => Err(invalid("memory")),

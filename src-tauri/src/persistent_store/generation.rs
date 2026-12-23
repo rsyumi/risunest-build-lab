@@ -37,7 +37,7 @@ mod reroll;
 mod unresolved;
 mod waits;
 
-pub(crate) use waits::{KeptWrites, MessagesRead, Waited, WaitedMessages};
+pub(crate) use waits::{KeptVariables, MessagesRead, Waited, WaitedMessages};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -744,9 +744,6 @@ struct Preparation {
     // The wrapper removes the old reply before admission. Pin the attempt that owns the replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll_attempt: Option<String>,
-    // The message this Continue goes on from is not a reply of the attempt. Its scripts left it last.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    continues_added: bool,
     // The record of an unfinished reroll that this send leaves alone. Pin it, so a changed record still stops the send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     untracked_reroll: Option<String>,
@@ -2619,9 +2616,8 @@ impl PersistentStore {
         }
     }
 
-    /// The message the Continue takes, and whether it is one that an output trigger of the reroll put there.
     fn generation_follow_up_parent(&mut self, ticket: &Ticket, intent: &OllamaIntent,
-        snapshot: &PreparationSnapshot, fence: &Fence) -> StoreResult<(String, bool)> {
+        snapshot: &PreparationSnapshot, fence: &Fence) -> StoreResult<String> {
         let refused = || invalid("auto-continue-parent");
         let parent = self.generation_record(ticket)?;
         let parent = self.generation_followed(&parent)?.ok_or_else(refused)?;
@@ -2643,22 +2639,18 @@ impl PersistentStore {
             || parent.fence != *fence || parent.reply_place.is_none() && !joined && slot != last || row["chatId"].as_str() != Some(output_message_id(&parent))
             || !joined && row["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())).as_ref() != Some(output_hash)
             || !reroll_matches(&parent, &snapshot.history.conversation)
-            || parent.preparation.as_ref().is_some_and(|p| p.reroll_attempt.is_some()) && !parent.rerolls(reroll, &row)
+            || parent.preparation.as_ref().is_some_and(|p| p.reroll_attempt.is_some()) && !send_mode::tracks_reroll_output(reroll, &row)
             || !matches!(self.generation_output_receipt(&parent, *sequence, output_hash)?, ReceiptCheck::Verified(_)) {
             return Err(refused());
         }
-        let tail = tail.ok_or_else(refused)?;
-        let added = parent.reply_place.as_ref().is_some_and(|place| place.added.iter().any(|id| id == tail));
-        let continued = tail == output_message_id(&parent) && parent.preparation.as_ref().is_some_and(|value| value.continues_added);
-        Ok((tail.to_owned(), added || continued))
+        tail.map(str::to_owned).ok_or_else(refused)
     }
 
     /// Reserves with at most `max_bytes` of stored history.
     pub(crate) fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_bytes: usize)
         -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
         let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_bytes).map_err(history_error)?;
-        let (continued_message_id, continues_added) = parent_ticket
-            .map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?.unzip();
+        let continued_message_id = parent_ticket.map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?;
         let reroll = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?;
         let (reroll_attempt, untracked_reroll) = match reroll {
             Some(RerollUse::Tracked(attempt)) => (Some(attempt.to_owned()), None),
@@ -2680,7 +2672,6 @@ impl PersistentStore {
         }).collect::<StoreResult<Vec<_>>>();
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, tail_id, reroll_rows: None, reroll_attempt, untracked_reroll,
-            continues_added: continues_added == Some(true),
             window: snapshot.history.window,
             follow_up_claimed: false, reroll_document: None, plugin_stream_opened: false,
             hypa_v3_window, streaming: admission.streaming, anthropic_batch: batching,
@@ -3618,6 +3609,21 @@ impl PersistentStore {
             FINISH_WAITING_FOR_SEGMENT.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         }
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        self.generation_cancel_held(ticket, reason, closing)
+    }
+
+    /// Records the cancel unless the request has left or the send has ended. A dispatch claim takes the same gate, so
+    /// no request leaves once this has recorded it.
+    pub(crate) fn generation_cancel_unsent(&mut self, ticket: &Ticket, reason: CancelReason) -> StoreResult<bool> {
+        let gate = segment_gate(ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let record = self.generation_record(ticket)?;
+        if record.phase.terminal() || record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_some()) { return Ok(false); }
+        self.generation_cancel_held(ticket, reason, None)?;
+        Ok(true)
+    }
+
+    fn generation_cancel_held(&mut self, ticket: &Ticket, reason: CancelReason, closing: Option<&(Owner, StreamClosing)>) -> StoreResult<Status> {
         let mut previous = self.generation_record(ticket)?;
         // A new document may ask to cancel before reading the status of a dead stream.
         // Settle its previous process's published output and decisions first.
@@ -3981,11 +3987,6 @@ impl PersistentStore {
                         preparation.edited_count = attempt.edited_count;
                         if preparation.tail_id.is_some() || attempt.edited_tail.is_some() { preparation.tail_id = attempt.edited_tail.clone(); }
                         preparation.reroll_rows = attempt.reroll_rows.clone();
-                        // A pinned Continue goes on from the message that its own edits left last.
-                        if let Some(tail) = attempt.edited_tail.as_ref().filter(|tail| preparation.continued_message_id.as_ref().is_some_and(|id| id != *tail)) {
-                            preparation.continued_message_id = Some(tail.clone());
-                            preparation.continues_added = preparation.reroll_attempt.is_some();
-                        }
                     }
                     if let Some(place) = &attempt.joined { joined = place.clone(); }
                     if attempt.supa_memory_written { preparation.supa_memory_written = true; }
@@ -4158,7 +4159,7 @@ impl PersistentStore {
             let index = output_index(&previous);
             let id = previous.preparation.as_ref().and_then(|value| value.continued_message_id.as_deref());
             if previous.joined.is_none() && index != previous.fence.count - 1 || id != tail["chatId"].as_str()
-                || !previous.rerolls(&snapshot.conversation["rerollRecovery"], &tail) {
+                || !send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], &tail) {
                 return Ok(None);
             }
             // Preserve the caller's exact intent before canonicalizing the row and adding the native mirror.
@@ -4603,11 +4604,12 @@ impl PersistentStore {
             Some((current, row)) => {
                 let pinned = previous.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref());
                 let actual = row.as_ref().and_then(|row| row["chatId"].as_str()).filter(|id| !id.is_empty() && id.len() <= 512);
+                let index = output_index(&previous);
                 let may_stream = previous.preparation.as_ref().is_some_and(|p| p.streaming) || delivery.is_some_and(|(streaming, _)| streaming);
                 if continues(&previous) && may_stream && actual.is_none()
-                    || pinned.is_some_and(|id| actual != Some(id))
+                    || pinned.is_some_and(|id| actual != Some(id) || retry_of.is_none() && previous.joined.is_none() && index != previous.initial_count - 1)
                     || (continues(&previous) && previous.preparation.as_ref().is_some_and(|p| p.reroll_attempt.is_some())
-                        && !row.as_ref().is_some_and(|row| previous.rerolls(&current.conversation["rerollRecovery"], row))) {
+                        && !row.as_ref().is_some_and(|row| send_mode::tracks_reroll_output(&current.conversation["rerollRecovery"], row))) {
                     return Ok(DispatchClaim::Refused(self.generation_stale(&owner.ticket, &previous)?));
                 }
                 if let Some(inspect) = inspect { inspect(&current.character); }
