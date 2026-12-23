@@ -2,7 +2,6 @@
 //! more adds it here.
 
 use super::{record, DisplayReadError, DisplayTarget};
-use crate::native_generation::root_defaults;
 use crate::persistent_store::{named_fields::FieldRecord, PersistentStore};
 use risunest_ir::Budget;
 use risunest_records::modules::{select_conversation_modules_with_integration, ModuleSources};
@@ -64,7 +63,7 @@ impl StoredFields {
         let mut root = ROOT_FIELDS.to_vec();
         // No flag protects these settings, so a preset replaces every one of them.
         if preset.is_none() { root.extend(PRESET_SETTINGS); }
-        let root = root_defaults::read_filled(&root, |names| fields(FieldRecord::Root, names, "root"))?;
+        let root = fields(FieldRecord::Root, &root, "root")?;
         let character = match &target.character_id {
             Some(id) => fields(FieldRecord::Character(id), &CHARACTER_FIELDS, "character")?,
             None => Value::Object(Default::default()),

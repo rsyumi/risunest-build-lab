@@ -2,7 +2,6 @@ import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusa
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { openGenerationRequestPhase } from './generationRequestPhase'
-import { activeRerollConversations, openRerollTail, recoverInterruptedReroll } from '../durableReroll'
 import { rerollRows, withOwnRerollWrites } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
@@ -117,7 +116,7 @@ import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
-import type { NativeRerollAttempt } from '../durableReroll'
+import { activeRerollConversations, type NativeRerollAttempt } from '../durableReroll'
 import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
 import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
 import { runNativeOllamaPreview, runNativeOllamaRoute, type FinishNativeEmotion } from './nativeOllamaRoute'
@@ -147,6 +146,7 @@ import {
     type HistoryWindowPreparationInput,
 } from './historyWindowGeneration'
 import { readHistoryWindowTail, type HistoryWindowHypaPlan, type HistoryWindowReader } from './historyWindowSelection'
+import { settleInterruptedReroll } from './interruptedReroll'
 import { captureHistoryWindowSource, writeHistoryWindowChat } from './historyWindowWrite'
 
 export { doingChat } from './generationState'
@@ -720,43 +720,6 @@ export async function openSelectedHistoryWindow(options: {
     }
 }
 
-/**
- * A reroll that no longer runs ends before a send as it does when its chat opens.
- * Returns false when the conversation could not be written.
- */
-async function settleInterruptedReroll(
-    signal: AbortSignal | undefined, onCommitted: ConversationCommitObserver | undefined,
-): Promise<boolean> {
-    const selected = () => {
-        const character = DBState.db.characters[get(selectedCharID)]
-        return character?.chats[character.chatPage]
-    }
-    const recovery = selected()?.rerollRecovery
-    if (!recovery) return true
-    const target = captureSelectedConversationTarget()
-    if (target && getHistoryWindowMemoryMode(true) !== null) {
-        const window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart, signal }), recovery)
-        if (!window) return false
-        try {
-            if (window.chat.id !== target.conversationId) return false
-            recoverInterruptedReroll(window.chat, window.controller)
-        } finally {
-            window.release()
-        }
-    } else {
-        const lease = target && await acquireCompleteConversation('recover-reroll', target)
-        try {
-            const chat = selected()
-            const session = lease?.session ?? null
-            if (chat) reportConversationWrite(session, onCommitted, () => recoverInterruptedReroll(chat, session))
-        } finally {
-            lease?.release()
-        }
-    }
-    await flushPendingData('recover-reroll')
-    return true
-}
-
 function hasObservableHistoryTokenizer(): boolean {
     return !!(DBState.db.googleClaudeTokenizing
         || (DBState.db.aiModel === 'custom'
@@ -994,7 +957,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         throw error
     }
     const initialCharacter = DBState.db.characters[get(selectedCharID)]
-    const initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
+    let initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
     const { nativeReroll } = arg
     if (nativeReroll && (nativeReroll.page?.departure.aborted || initialConversation?.rerollRecovery?.attemptId !== nativeReroll.attemptId)) return false
     const characterId = initialCharacter?.chaId
@@ -1169,6 +1132,20 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     try {
         if (trackDocument) window.addEventListener('pagehide', documentHidden, { once: true })
         if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
+        // Before the route is chosen, so that no engine has to go on from the record of a reroll that no longer runs.
+        if (lifecycle.reroll && !nativeReroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
+            const openTail = getHistoryWindowMemoryMode(true) === null ? null
+                : (tailStart: (total: number) => number) => openSelectedHistoryWindow({ tailStart, signal: arg.signal })
+            const refusal = await settleInterruptedReroll(openTail, arg.onConversationCommit, arg.signal)
+            if (refusal !== null) {
+                if (isTargetCurrent() && !arg.signal?.aborted) alertError(refusal)
+                return false
+            }
+            if (!isTargetCurrent()) return false
+            lifecycle.reroll = false
+            const character = DBState.db.characters[get(selectedCharID)]
+            initialConversation = character.chats[character.chatPage]
+        }
         let preparedPreset: (() => boolean) | undefined
         if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
             const runtime = getPersistentDataRuntime()
@@ -1495,13 +1472,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         if (nativeReroll?.page?.departure.aborted || (reservation.origin === 'plugin-v3' && !isTargetCurrent())) return false
         lifecycle.enterDiagnosticPhase('history-materialization')
-        if (lifecycle.reroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
-            if (!await settleInterruptedReroll(arg.signal, arg.onConversationCommit)) {
-                if (lifecycle.isTargetCurrent() && !arg.signal?.aborted) alertError(language.chatConversationActionFailed)
-                return false
-            }
-            lifecycle.reroll = false
-        }
         const initialTarget = captureSelectedConversationTarget()
         const mayUseBoundedHistory = (DBState.db.hypaV3 || getHistoryWindowMemoryMode(arg.historyLimit) !== null)
             && initialTarget !== null
@@ -3766,7 +3736,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         checkpoint: {
             savePath: () => lifecycle.savePath(),
             capturesImmutableCharacters,
-            flush: () => flushPendingDataLocallyForCheckpoint('generation-checkpoint'),
+            flush: (untilSettled) => flushPendingDataLocallyForCheckpoint('generation-checkpoint', untilSettled),
         },
     })
     waitingAnswers.delete(abortSignal)

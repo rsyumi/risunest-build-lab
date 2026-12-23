@@ -443,8 +443,11 @@ test.each(['retained', 'first pass'])('fully loaded live displays survive a comm
     const lease = retained ?? await pending
     try {
         expect(lease?.projection?.parsedSource).toBe('Live previous')
-        const access = await lease!.projection!.context.parserContext.prepareHistory!('{{lastmessage}}', -1, false)
-        expect(access.row(1)?.data).toBe('Live current')
+        const { prepareHistory } = lease!.projection!.context.parserContext
+        expect((await prepareHistory!('{{lastmessage}}', -1, false)).row(1)?.data).toBe('Live current')
+        // A display keeps no chat that the page has replaced since.
+        character.chats[0] = { ...character.chats[0], message: character.chats[0].message.map(({ role }) => ({ role, data: 'Loaded again' })) }
+        expect((await prepareHistory!('{{lastmessage}}', -1, false)).row(1)?.data).toBe('Loaded again')
         expect(onStale).not.toHaveBeenCalled()
     } finally {
         lease?.release()

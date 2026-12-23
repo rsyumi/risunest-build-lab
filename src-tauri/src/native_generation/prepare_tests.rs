@@ -31,7 +31,7 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
+        rows.splice(edits.start..edits.start + edits.base.len(), edits.rows.iter().cloned());
     }
     rows
 }
@@ -49,6 +49,7 @@ fn without_appended_ids(plan: &crate::native_generation::preparation_effects::Pr
 {
     let known: std::collections::BTreeSet<_> = original.iter().filter_map(|row| row["chatId"].as_str()).collect();
     let (mut plan, mut drawn) = (plan.clone(), Vec::new());
+    plan.written_at.clear();
     for row in plan.messages.iter_mut().flat_map(|edits| edits.rows.iter_mut()) {
         if let Some(chat) = row["chatId"].as_str().filter(|chat| !known.contains(chat)).map(str::to_owned) {
             drawn.push(chat);
@@ -1515,9 +1516,9 @@ fn editprocess_scripts_run_natively() {
     let greeting = |messages: &[crate::native_generation::prepare::PreparedMessage], expected: &str| {
         assert!(messages.iter().any(|message| message.role == "assistant" && message.content == expected), "{expected}: {messages:?}");
     };
-    let long = "a".repeat(3000);
+    let long = "a".repeat(40);
     let limits = json!({"character":{"firstMessage":format!("{long}!"),
-        "customscript":[script(&nested_pattern(), "x", "g"), script(&crate::native_generation::stuck_pattern(), "x", ""), script("!", "?", "")]}});
+        "customscript":[script(&nested_pattern(), "x", "g"), script("(a+)+b", "x", ""), script("!", "?", "")]}});
     greeting(&prepared(&limits, host(false)), &format!("{long}?"));
     // The greeting precedes history. Equal text at different chat indices still produces separate events.
     let patch = json!({"character":{"emotionImages":[["happy","assets/happy.png"],["sad","assets/sad.png"],["calm","assets/calm.png"]],
