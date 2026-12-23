@@ -33,10 +33,19 @@ export function abortReason(signal: AbortSignal): unknown {
 
 /** Settles with `promise`, or rejects with the abort reason as soon as `signal` aborts. */
 export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) return Promise.reject(abortReason(signal))
+    if (signal.aborted) {
+        promise.catch(() => {})
+        return Promise.reject(abortReason(signal))
+    }
     return new Promise<T>((resolve, reject) => {
         const onAbort = () => reject(abortReason(signal))
         signal.addEventListener('abort', onAbort, { once: true })
         promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
     })
 }
+
+/**
+ * The reason for aborting a signal that is still kept somewhere afterwards. An abort without a reason makes an
+ * error whose stack holds its callers, and during an update they hold the values that the update replaced.
+ */
+export const supersededReason = new DOMException('The operation was superseded', 'AbortError')

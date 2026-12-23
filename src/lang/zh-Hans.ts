@@ -325,6 +325,8 @@ export const languageChinese = {
     generationInterruptedInBackground: "应用在后台生成回复时被中断。",
     generationConversationChanged: "生成回复期间对话发生了变化，未能将回复添加到对话中。请重试。",
     mcpDesktopOnly: "本地 MCP 仅可在桌面应用中使用。",
+    mcpToolsUnavailable: (name) => `无法使用 MCP“${name}”的工具。`,
+    mcpLoginRequired: (name) => `无法使用 MCP“${name}”的工具。请重新登录。`,
     screenshotPreparationFailed: "无法准备截图。请缩小范围后重试。",
     characterSelectionFailed: "无法选择角色。请重试。",
     navigationBlockedWhileEditingPaused: "编辑已暂时中断，无法选择角色。",
@@ -385,8 +387,11 @@ export const languageChinese = {
     "errors": {
         urlOpenFailed: "无法打开 URL。",
         "toomuchtoken": "错误：所需的 Token 数超过了可用的最大上下文大小",
+        chatTooLong: "聊天内容过长，无法发送消息。请删除较早的消息，或在新聊天中重试。",
+        requestTooLarge: "请求过大，无法发送。请缩短聊天或文本，或将附件总大小控制在 45MB 以内，然后重试。",
         "unknownModel": "错误：无法识别所选的模型",
         "httpError": "错误：请求发生错误：",
+        unexpectedToolUse: "模型请求了未提供的工具。",
         "noData": "这个文件好像不太对，或者数据已经损坏了。",
         "onlyOneChat": "至少需要一个聊天室",
         "noUserIcon": "请先设置你的个人头像。",
@@ -396,7 +401,7 @@ export const languageChinese = {
         "networkFetchWeb": "可能发生了 CORS 错误。由于浏览器限制，此错误只会在网页版中出现。请尝试使用 RisuNest 桌面版或其他版本。",
         "networkFetchPlain": "可能是请求出错。请尝试在设置中关闭“直接发送请求”。",
         "requestLogRemoved": "该请求记录已被删除。",
-        "requestLogRemovedDesc": "当客户端刷新或加载时，该请求记录会被删除。",
+        "requestLogRemovedDesc": "仅保留最近的请求记录，客户端刷新或加载时会被删除。",
         "vertexAuthError": "Vertex AI 身份验证详情缺失。",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `无法恢复 ${characterNames || "未知角色"}的冷存储数据。${unresolvedCount > 0 ? `有 ${unresolvedCount} 个项目无法关联到角色。` : ""}\n\n如果继续，${unavailableCount} 个冷存储项目将不可用，受影响的角色或聊天数据可能会永久丢失。${includeQuestion ? "\n\n仍要继续不完整的恢复吗？" : ""}`
@@ -1885,6 +1890,7 @@ export const languageChinese = {
         downloadThenConnect: "下载后连接",
         downloadFailedNotConnected: "无法下载文件，因此未进行连接。请重试，或不下载直接连接。",
         previousStorageUnavailable: "无法获取仅保存在之前使用的服务器或外部存储中的文件，同步已停止。请在可以访问时重试。",
+        disconnectServerFirst: "请在设置的“个人同步服务器”中选择“断开连接”，然后重新连接。",
         registrationRevoked: "此设备在服务器上的注册已被移除，无法同步。请在服务器上重新注册此设备，然后输入新的注册码。",
         registrationUsed: "此注册码已被使用，此设备无法用它连接。请在同步服务器上点击“기기 등록”（注册设备）生成新的注册码，然后在此处输入。",
         registrationUsedOnboarding: "此注册码已被使用，此设备无法用它连接。请在同步服务器上点击“기기 등록”（注册设备）生成新的注册码，然后在此处输入。",

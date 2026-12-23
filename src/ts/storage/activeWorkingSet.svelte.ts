@@ -1,6 +1,8 @@
+import { ConversationJournalConflictError } from './conversationJournalRebase'
 import type { Chat, Database, Message, character } from './database.svelte'
 import type { CommittedApplyOutcome } from './persistentDataRuntime'
 import { safeStructuredClone } from '../safeStructuredClone'
+import { holdsShownText } from '../shownMessage'
 import type { ConversationOperationCommit } from '../process/conversationOperationContext'
 import { WindowedConversationOverlay, type WindowedRowTarget } from './windowedConversationOverlay'
 import { replaceArrayRange } from '../arrayRange'
@@ -17,11 +19,13 @@ import type {
     CharacterDetail,
     ConversationSummary,
     DataRevision,
+    NativeConflictCopyRequest,
     PersistentConversationMetadata,
     PersistentDataStore,
     PersistentRevisionReader,
 } from './persistentDataStore'
 import { readCurrentRevision, RevisionConflictError } from './persistentDataStore'
+import { readPinnedConversationSummaries } from './workingSetCatalog'
 import {
     createConversationSummaryFromMetadata,
     createConversationSummaryStub,
@@ -31,6 +35,7 @@ import {
 import type {
     PersistedConversationMutationEvent,
     WindowedConversationActivationChange,
+    WindowedJournalRebasePlan,
 } from './saveCoordinator'
 import type { WindowedConversationPersistenceAuthority } from './saveCoordinator'
 import {
@@ -48,20 +53,26 @@ import {
     createMetadataOnlySelectedConversation,
     isMetadataOnlySelectedConversation,
 } from './selectedConversationLifecycle'
-import { isConversationStreaming } from './streamingConversationRegistry'
+import { isConversationStreaming, restoreStreamingConversationState } from './streamingConversationRegistry'
+import { fillLorebookText } from './lorebookText'
+import { conversationPatch, diffFields } from './persistentUnitCapture'
+import { forgetShownDefaults, isFirstChatBeingStored, isUnusedFirstChat, recordShownDefaults, restoreShownDefaults } from './shownDefaults'
 
 type CompleteCharacter = character
 
 const CONVERSATION_HYDRATION_CONCURRENCY = 8
 const WINDOWED_PUBLISH_SETTLE_ATTEMPTS = 8
 const WINDOWED_CHARACTER_ACTIVATION_RETRIES = 3
+const PAGE_TAKEOVER_WAIT_MS = 5_000
+const PAGE_TAKEOVER_POLL_MS = 20
+const WINDOWED_ROW_READ_ATTEMPTS = 8
 
 class MissingCharacterError extends Error {}
 
 export interface WorkingSetCoordinator {
     readonly revision: DataRevision
     readonly mutationGeneration: number
-    initialize(revision: DataRevision, database?: Database): void
+    initialize(revision: DataRevision, database?: Database, windowedActivationChange?: WindowedConversationActivationChange): void
     flushPendingData(reason: string): Promise<void>
     adoptObservedRevision?(revision: DataRevision): Promise<void>
     retireWindowedSelectedConversation?(): void
@@ -99,7 +110,12 @@ export type WindowedChatListEditResult =
     | { kind: 'refused' }
     | { kind: 'unsupported' }
 
-export interface CharacterActivationOptions {
+export interface NavigationOptions {
+    /** Called for every navigation the activation starts, so that its caller can tell a newer one apart. */
+    onNavigation?(navigationGeneration: number): void
+}
+
+export interface CharacterActivationOptions extends NavigationOptions {
     prepare?(): Promise<{ database: Database; reason: string } | null>
     normalize?(character: CompleteCharacter): CompleteCharacter
     onRetryExhausted?(navigationGeneration: number): void
@@ -136,9 +152,13 @@ export interface ActiveWorkingSetDependencies {
     canUseWindowedSelectedConversation?(): boolean
     isConversationOperationActive?(): boolean
     subscribeConversationOperationActive?(listener: (active: boolean) => void): () => void
+    /** Whether a generation that left navigation open still has to place its reply in this conversation. */
+    isConversationAwaitingReply?(characterId: string, conversationId: string): boolean
     onConversationOwnerChange?(): void
     conversationViewportRowBudget?: number
     conversationPageSize?: number
+    /** How long an activation waits for the page to take over a revision that the store already has. */
+    takeoverWaitMs?: number
 }
 
 const selectedConversationTargetBrand = Symbol('selectedConversationTarget')
@@ -208,9 +228,11 @@ export interface WindowedConversationMutationController {
     isOwnerCurrent?(): boolean
     adoptRewrittenRows?(rewritten: readonly ConversationRowsRewrite[]): void
     editorRow?(): { absoluteIndex: number; message: Message } | null
+    /** The ID of the edited message belonged to no other message, so it finds the message whatever its text is. */
+    readonly soleId?: boolean
     adoptSessionCommit?(commit: ConversationOperationCommit, localIndex: number, messageId: string): number | null
     bindTarget?(localIndex: number): WindowedConversationWriteTarget | null
-    prepareTarget?(localIndex: number, reader?: PersistentRevisionReader): Promise<boolean>
+    prepareTarget?(localIndex: number): Promise<boolean>
     refreshWindow?(anchorIndex?: number): Promise<boolean>
     applyAbsoluteRanges?(ranges: readonly WindowedConversationRowEdit[]): boolean
     /** Changes when a message is inserted, removed or moved. */
@@ -226,6 +248,8 @@ export interface WindowedConversationMutationController {
     ): WindowFollowResult | null | Promise<WindowFollowResult | null>
     readonly chat: Chat
     readonly absoluteStartIndex: number
+    /** The completely loaded conversation of the window, also when the window no longer has a place in it. */
+    loadedConversation?(): Chat | null
     isCurrent(): boolean
     applyRange(
         localStart: number,
@@ -280,7 +304,7 @@ interface WindowedCharacterHydration {
 
 type WindowedCharacterActivationResult = boolean | 'complete-fallback' | 'retry'
 type WindowedCharacterHydrationResult =
-    WindowedCharacterHydration | 'complete-fallback' | null
+    WindowedCharacterHydration | 'complete-fallback' | 'retry' | false
 
 function captureCharacterDetail(character: CompleteCharacter): CharacterDetail {
     const detail = {} as CharacterDetail
@@ -367,6 +391,7 @@ export class ActiveWorkingSet {
     >()
 
     constructor(private readonly dependencies: ActiveWorkingSetDependencies) {
+        forgetShownDefaults()
         dependencies.subscribeConversationOperationActive?.((active) => {
             if (!active) this.scheduleSelectedConversationDemotion()
         })
@@ -488,6 +513,7 @@ export class ActiveWorkingSet {
         ) return null
         const state = initialState
         const { store, coordinator } = this.dependencies
+        const readInstalledRows = this.readInstalledRows.bind(this)
         const overlay = state.authority.overlay!
         const generation = state.navigationGeneration
         const capturedTargets = new Set<WindowedRowTarget>()
@@ -508,6 +534,13 @@ export class ActiveWorkingSet {
         const normalizedMessages = (at: number, submitted: readonly Message[]) =>
             overlay.intervals(at, submitted.length).flatMap(interval => 'messages' in interval
                 ? interval.messages : submitted.slice(interval.start - at, interval.start - at + interval.length))
+        /** The record that the reply writes. Only the live one holds the independent rows that a plugin added beside the reply. */
+        const replyRecovery = () => {
+            const own = safeStructuredClone(chat.rerollRecovery)!
+            const live = state.conversation.rerollRecovery
+            return live?.followingIds && live.attemptId === own.attemptId
+                ? { ...own, followingIds: [...live.followingIds] } : own
+        }
         const apply = (
             edits: readonly WindowedConversationRowEdit[],
             command: Parameters<WindowedConversationMutationController['applyRange']>[3],
@@ -569,7 +602,9 @@ export class ActiveWorkingSet {
                             }
                         })
                         owned[key] = updated
-                    } else if (Object.hasOwn(fields, key)) shell[key] = owned[key] = safeStructuredClone(fields[key])
+                    } else if (Object.hasOwn(fields, key)) {
+                        shell[key] = owned[key] = metadataKeys && key === 'rerollRecovery' ? replyRecovery() : safeStructuredClone(fields[key])
+                    }
                     else delete shell[key]
                 }
                 state.authority = { ...authority, sessionVersion: version, totalMessages: overlay.count }
@@ -639,22 +674,12 @@ export class ActiveWorkingSet {
                 const message = overlay.readTarget(editorTarget)
                 return absoluteIndex !== null && message ? { absoluteIndex, message } : null
             },
-            async prepareTarget(localIndex, pinned) {
+            async prepareTarget(localIndex) {
                 const target = bind(localIndex)
                 if (!target) return false
-                const revision = state.authority.storeRevision
-                try {
-                    if (pinned) await overlay.prove(target, pinned)
-                    else {
-                        const reader = await store.acquireRevision(revision)
-                        try { await overlay.prove(target, reader) } finally { await reader.release() }
-                    }
-                    return ownerCurrent() && state.authority.storeRevision === revision && overlay.locate(target) !== null
-                } catch (error) {
-                    if (!(error instanceof RevisionConflictError) || !coordinator.adoptObservedRevision) throw error
-                    await coordinator.adoptObservedRevision(error.actualRevision)
-                    return false
-                }
+                const proved = await readInstalledRows(overlay, current, async (reader) =>
+                    await overlay.prove(target, reader) || undefined)
+                return proved === true && current() && overlay.locate(target) !== null
             },
             bindTarget(localIndex) {
                 const target = bind(localIndex)
@@ -829,44 +854,84 @@ export class ActiveWorkingSet {
         const state = this.selectedConversationState
         if (state?.kind !== 'windowed' || !this.matchesTarget(state, target) ||
             !Number.isSafeInteger(absoluteIndex) || absoluteIndex < 0 || absoluteIndex >= state.authority.totalMessages) return null
-        const version = state.authority.sessionVersion
-        const reader = await this.dependencies.store.acquireRevision(target.storeRevision)
+        const overlay = state.authority.overlay!
+        // Held before the first read, so a revision installed during the reads moves it with its row.
+        const held = overlay.bind(absoluteIndex, evidence)
+        const heldIndex = () => this.selectedConversationState === state &&
+            state.navigationGeneration === this.navigationGeneration ? overlay.locate(held) : null
         try {
-            const projected = state.viewportSource.captureProjectedReader(reader)
-            const read = (startIndex: number, limit: number) => projected.readConversationWindow({
-                characterId: state.characterId, conversationId: state.conversationId, startIndex, limit,
-            })
-            const row = await read(absoluteIndex, 1)
-            if (!row || row.revision !== target.storeRevision || !isEqual(row.value.messages[0], evidence)) return null
-            // A later response carrier can own this row. Its entire variant is edited together.
-            let cursor = absoluteIndex
-            let stopped = false
-            while (cursor < state.authority.totalMessages && !stopped) {
-                const page = await read(cursor, 64)
-                if (!page || page.value.messages.length === 0) return null
-                for (const [index, message] of page.value.messages.entries()) {
-                    const end = cursor + index
-                    if (end > absoluteIndex && message.role === 'user' && !message.isComment) { stopped = true; break }
-                    const variants = message.responseVariants
-                    const selected = variants?.candidates.find((candidate) => candidate.id === variants.selectedId)
-                    if (selected && absoluteIndex >= end - selected.messages.length + 1 && end !== absoluteIndex) return null
+            const editable = await this.readInstalledRows(overlay, () => heldIndex() !== null, async (reader) => {
+                const version = state.authority.sessionVersion
+                // Asked first: the revision the row was shown at can be replaced during the reads below.
+                if (!await overlay.prove(held, reader)) return undefined
+                const index = heldIndex()
+                if (index === null) return undefined
+                const count = overlay.count
+                const projected = state.viewportSource.captureProjectedReader(reader)
+                const read = async (startIndex: number, limit: number) => (await projected.readConversationWindow({
+                    characterId: state.characterId, conversationId: state.conversationId, startIndex, limit,
+                }))?.value.messages ?? []
+                const [row] = await read(index, 1)
+                // Another row that carried the same ID can be the only one left with it.
+                if (!row || !(held.soleId ? row.chatId === evidence.chatId : holdsShownText(row, evidence))) return false
+                // A later response carrier can own this row. Its entire variant is edited together.
+                let cursor = index
+                let stopped = false
+                while (cursor < count && !stopped) {
+                    const page = await read(cursor, 64)
+                    if (page.length === 0) return false
+                    for (const [offset, message] of page.entries()) {
+                        const end = cursor + offset
+                        if (end > index && message.role === 'user' && !message.isComment) { stopped = true; break }
+                        const variants = message.responseVariants
+                        const selected = variants?.candidates.find((candidate) => candidate.id === variants.selectedId)
+                        if (selected && index >= end - selected.messages.length + 1 && end !== index) return false
+                    }
+                    cursor += page.length
                 }
-                cursor += page.value.messages.length
-            }
-            if (this.selectedConversationState !== state || !this.matchesTarget(state, target) || state.authority.sessionVersion !== version) return null
-            const chat = { ...cloneConversationMetadata(state.conversation), message: safeStructuredClone(row.value.messages) } as Chat
-            const controller = this.captureWindowedConversationMutationController(target, chat, absoluteIndex, true)
-            try {
-                if (controller && await controller.prepareTarget!(0, reader)) return controller
-                controller?.release()
-                return null
-            } catch (error) {
-                controller?.release()
-                throw error
-            }
+                return await overlay.prove(held, reader) && state.authority.sessionVersion === version || undefined
+            })
+            const index = heldIndex()
+            const message = overlay.readTarget(held)
+            const current = this.captureSelectedConversationTarget()
+            if (!editable || index === null || !message || !current) return null
+            const chat = { ...cloneConversationMetadata(state.conversation), message: [safeStructuredClone(message)] } as Chat
+            const controller = this.captureWindowedConversationMutationController(current, chat, index, true)
+            controller?.bindTarget!(0)
+            return controller && Object.assign(controller, { soleId: held.soleId === true })
         } finally {
-            await reader.release()
+            overlay.release(held)
         }
+    }
+
+    /**
+     * Runs `read` with a lease of the revision whose rows the open conversation shows, again on the
+     * next one when `read` returns undefined or a newer revision ends the lease. Null when
+     * `isCurrent` ends or no attempt returned a value.
+     */
+    private async readInstalledRows<T>(
+        overlay: WindowedConversationOverlay,
+        isCurrent: () => boolean,
+        read: (reader: PersistentRevisionReader) => Promise<T | undefined>,
+    ): Promise<T | null> {
+        const { store, coordinator } = this.dependencies
+        for (let attempt = 0; attempt < WINDOWED_ROW_READ_ATTEMPTS && isCurrent(); attempt++) {
+            const revision = overlay.revision
+            try {
+                const reader = await store.acquireRevision(revision)
+                try {
+                    if (overlay.revision !== revision || !isCurrent()) continue
+                    const value = await read(reader)
+                    if (value !== undefined) return value
+                } finally {
+                    await reader.release()
+                }
+            } catch (error) {
+                if (!(error instanceof RevisionConflictError) || !coordinator.adoptObservedRevision) throw error
+                await coordinator.adoptObservedRevision(error.actualRevision)
+            }
+        }
+        return null
     }
 
     /**
@@ -990,6 +1055,9 @@ export class ActiveWorkingSet {
 
         const resident = this.dependencies.getResidentCharacter?.(state.characterId)
         if (!resident) return false
+        // A windowed owner reads its rows from the store, which does not hold this chat yet.
+        if (isUnusedFirstChat(state.characterId, resident.chats) ||
+            isFirstChatBeingStored(state.characterId, state.session.storeRevision)) return false
         const conversationIndex = resident.chats.findIndex(
             (conversation) => conversation === state.conversation,
         )
@@ -1013,6 +1081,8 @@ export class ActiveWorkingSet {
                     0,
             )
             const shell = createMetadataOnlySelectedConversation(state.conversation)
+            // The lore editor keys expanded entries by object across representation changes.
+            if (Array.isArray(state.conversation.localLore)) shell.localLore = state.conversation.localLore
             const nextCharacter = {
                 ...resident,
                 chats: resident.chats.map((conversation, index) =>
@@ -1130,6 +1200,206 @@ export class ActiveWorkingSet {
         state.session.invalidate()
         this.notifyActiveConversationViewportSource()
         return true
+    }
+
+    async prepareReceiveConversationDiscard(
+        reader: PersistentRevisionReader, sourceId: string, sourceChatId: string, replaceHistory: boolean,
+        target?: Pick<NativeConflictCopyRequest, 'targetCharacterId' | 'targetConversationId'>,
+    ): Promise<{
+        copy?: CompleteCharacter
+        authority: WindowedConversationPersistenceAuthority | null
+        assertCurrent(): void
+        publish(sourceBaseline?: CompleteCharacter | null): void
+        notify(): void
+        dispose(): void
+    }> {
+        const state = this.selectedConversationState
+        if (!state) throw new ConversationJournalConflictError('journal-changed')
+        const navigation = this.navigationGeneration
+        const version = state.kind === 'windowed' ? state.authority.sessionVersion : state.session.version
+        const assertCurrent = () => {
+            if (!state || state.characterId !== sourceId || state.conversationId !== sourceChatId ||
+                this.selectedConversationState !== state || this.navigationGeneration !== navigation ||
+                (state.kind === 'windowed' ? state.authority.sessionVersion : state.session.version) !== version) {
+                throw new ConversationJournalConflictError('journal-changed')
+            }
+        }
+        assertCurrent()
+        const characterId = target?.targetCharacterId ?? sourceId
+        const conversationId = target?.targetConversationId ?? sourceChatId
+        const summary = await reader.readCharacterSummary(characterId)
+        let copy: CompleteCharacter | undefined
+        let copiedChat: ConversationSummary | undefined
+        let sourceMetadata: PersistentConversationMetadata | undefined
+        if (target) {
+            const source = await reader.readCharacterSummary(sourceId)
+            if (source?.id !== sourceId || summary?.id !== characterId || summary.archived || summary.trashed || characterId === sourceId) {
+                throw new ConversationJournalConflictError('journal-owner-changed')
+            }
+            if (!source.archived) {
+                const metadata = await reader.readConversationMetadata(sourceId, sourceChatId)
+                if (!metadata) throw new ConversationJournalConflictError('missing-history')
+                sourceMetadata = this.requireValidConversationMetadata(metadata, sourceId, sourceChatId, reader.revision)
+            }
+            const detail = await reader.readCharacter(characterId)
+            const summaries = await readPinnedConversationSummaries(reader, characterId)
+            copiedChat = summaries.find(chat => chat.id === conversationId)
+            if (!detail || detail.revision !== reader.revision || detail.value.chaId !== characterId || !copiedChat ||
+                summaries.length !== summary.conversationCount || new Set(summaries.map(chat => chat.id)).size !== summaries.length) {
+                throw new ConversationJournalConflictError('missing-history')
+            }
+            copy = { ...detail.value, chats: summaries.map(createConversationSummaryStub) } as CompleteCharacter
+            if (state.kind === 'complete' && this.dependencies.shouldHydrateFullCharacter?.()) {
+                for (const [index, sibling] of summaries.entries()) {
+                    if (sibling === copiedChat) continue
+                    const chat = await reader.readConversation(characterId, sibling.id)
+                    if (!chat || chat.revision !== reader.revision || chat.value.id !== sibling.id ||
+                        !Array.isArray(chat.value.message) || chat.value.message.length !== sibling.messageCount) {
+                        throw new ConversationJournalConflictError('missing-history')
+                    }
+                    copy.chats[index] = chat.value
+                }
+            }
+        }
+        let prepared: WindowedSelectedConversationState | { kind: 'complete'; conversation: Chat } | null = null
+        if (summary && !summary.archived) {
+            if (state.kind === 'complete') {
+                const stored = target || replaceHistory ? await reader.readConversation(characterId, conversationId) : null
+                const metadata = target || replaceHistory ? null : await reader.readConversationMetadata(characterId, conversationId)
+                const conversation = stored?.value ?? (metadata ? { ...metadata.value.conversation, message: safeStructuredClone(state.conversation.message) } : null)
+                if (conversation) {
+                    if (conversation.id !== conversationId || !Array.isArray(conversation.message) ||
+                        (copiedChat && (stored?.revision !== reader.revision || conversation.message.length !== copiedChat.messageCount))) {
+                        throw new ConversationJournalConflictError('missing-history')
+                    }
+                    prepared = { kind: 'complete', conversation: safeStructuredClone(conversation) }
+                }
+            } else {
+                const stored = await reader.readConversationMetadata(characterId, conversationId)
+                if (stored) {
+                    if (copiedChat) this.requireValidConversationMetadata(stored, characterId, conversationId, reader.revision, copiedChat)
+                    const conversation = createMetadataOnlySelectedConversation(stored.value.conversation)
+                    const authority: WindowedConversationPersistenceAuthority = {
+                        kind: 'windowed', characterId, conversationId, sessionToken: createConversationSessionToken(),
+                        storeRevision: reader.revision, persistedSessionVersion: 0, sessionVersion: 0, totalMessages: stored.value.totalMessages,
+                    }
+                    const overlay = new WindowedConversationOverlay(characterId, conversationId, reader.revision, authority.totalMessages)
+                    authority.overlay = overlay
+                    prepared = { kind: 'windowed', characterId, conversationId, navigationGeneration: navigation,
+                        conversation, authority, viewportEpoch: overlay.epoch,
+                        stateToken: Symbol('discarded windowed selected conversation'),
+                        summary: copiedChat ?? createConversationSummaryFromMetadata(characterId, conversation,
+                            state.summary.configuredIndex, authority.totalMessages, state.summary.recentAt, state.summary),
+                        viewportSource: new PersistentConversationViewportSource({
+                            overlay, reader: this.dependencies.store, characterId, conversationId, revision: reader.revision,
+                            totalMessages: authority.totalMessages, rowBudget: this.dependencies.conversationViewportRowBudget ?? 64,
+                        }),
+                    }
+                }
+            }
+        }
+        let published = false
+        let notified = false
+        let oldControllers: WindowedConversationMutationController[] = []
+        const dispose = () => {
+            if (published || prepared?.kind !== 'windowed') return
+            prepared.viewportSource.dispose()
+            prepared.authority.overlay?.retire()
+        }
+        try {
+            if (copy) {
+                if (!prepared) throw new ConversationJournalConflictError('missing-history')
+                copy.chats[copy.chats.findIndex(chat => chat.id === conversationId)] = prepared.conversation
+                // Capture the same shell the production adapter will publish.
+                fillLorebookText(copy.globalLore)
+                for (const chat of copy.chats) {
+                    restoreStreamingConversationState(chat)
+                    fillLorebookText(chat.localLore)
+                }
+            }
+            assertCurrent()
+        } catch (error) { dispose(); throw error }
+        return {
+            copy,
+            authority: prepared?.kind === 'windowed' ? prepared.authority : null,
+            assertCurrent,
+            publish: (sourceBaseline) => {
+                const resident = this.dependencies.getResidentCharacter?.(characterId)
+                const index = resident?.chats.findIndex(chat => chat.id === conversationId) ?? -1
+                if (copy && (!resident || resident.chaId !== characterId || index < 0)) {
+                    throw new ConversationJournalConflictError('journal-owner-changed')
+                }
+                oldControllers = [...this.windowedControllers]
+                if (prepared && resident && index >= 0) {
+                    if (copy) {
+                        if (state.kind === 'windowed' && sourceMetadata) {
+                            const source = this.dependencies.getResidentCharacter?.(sourceId)
+                            const previous = source?.chats.findIndex(chat => chat.id === sourceChatId) ?? -1
+                            const before = sourceBaseline?.chats.findIndex(chat => chat.id === sourceChatId) ?? -1
+                            if (!source || !sourceBaseline || previous < 0 || before < 0) throw new ConversationJournalConflictError('missing-history')
+                            // A metadata-only chat cannot remain resident without its viewport.
+                            const stub = createConversationSummaryStub(createConversationSummaryFromMetadata(sourceId,
+                                sourceMetadata.conversation, previous, sourceMetadata.totalMessages, state.summary.recentAt))
+                            source.chats[previous] = stub
+                            sourceBaseline.chats[before] = cloneConversationMetadata(stub) as Chat
+                        }
+                        this.navigationGeneration++
+                    } else resident.chats[index] = prepared.conversation
+                    resident.chatPage = index
+                    const publishedConversation = resident.chats[index]
+                    const selected = prepared.kind === 'complete'
+                        ? this.createCompleteSelectedConversationState(characterId, publishedConversation, reader.revision)
+                        : prepared
+                    selected.navigationGeneration = this.navigationGeneration
+                    selected.conversation = publishedConversation
+                    this.selectedConversationState = selected
+                    this.activeSession = selected.kind === 'complete' ? selected.session : null
+                } else {
+                    this.selectedConversationState = null
+                    this.activeSession = null
+                    dispose()
+                }
+                this.promotionFlight = null
+                published = true
+            },
+            notify: () => {
+                if (!published || notified) return
+                notified = true
+                for (const controller of oldControllers) controller.release()
+                state.viewportSource.dispose()
+                if (state.kind === 'complete') state.session.invalidate()
+                else state.authority.overlay?.retire()
+                if (copy) this.dependencies.onConversationOwnerChange?.()
+                this.notifyActiveConversationViewportSource()
+            },
+            dispose,
+        }
+    }
+
+    /** Ends the open editors whose message a reply replaced, so that an older draft cannot overwrite the reply. */
+    releaseReplacedMessageEditors(): void {
+        for (const controller of this.windowedControllers) {
+            const row = controller.editorRow?.()
+            if (row && !holdsShownText(row.message, controller.chat.message[0])) controller.release()
+        }
+    }
+
+    adoptWindowedJournalRevision(plan: WindowedJournalRebasePlan): void {
+        const state = this.selectedConversationState
+        if (state?.kind !== 'windowed' || state.authority.sessionToken !== plan.authority.sessionToken) {
+            throw new ConversationJournalConflictError('journal-changed')
+        }
+        this.advanceStoreRevision(plan.revision)
+        if (!plan.historyUnchanged) {
+            for (const controller of this.windowedControllers) controller.release()
+        } else {
+            const metadata = cloneConversationMetadata(state.conversation) as Record<string, unknown>
+            for (const controller of this.windowedControllers) {
+                const chat = controller.chat as unknown as Record<string, unknown>
+                for (const key of Object.keys(chat)) if (key !== 'message' && !Object.hasOwn(metadata, key)) delete chat[key]
+                for (const [key, value] of Object.entries(metadata)) if (key !== 'message') chat[key] = safeStructuredClone(value)
+            }
+        }
     }
 
     advanceStoreRevision(
@@ -1394,8 +1664,13 @@ export class ActiveWorkingSet {
                 summary: createConversationSummaryFromMetadata(selected.chaId, metadata.conversation,
                     selected.chatPage ?? 0, metadata.totalMessages, conversation.lastDate ?? 0),
             }
+            const afterMetadata = cloneConversationMetadata(conversation)
+            const activationChange: WindowedConversationActivationChange | undefined =
+                conversationPatch(metadata.conversation, afterMetadata) && {
+                    conversation: { before: metadata.conversation, after: afterMetadata },
+                }
             try {
-                this.dependencies.coordinator.initialize(revision)
+                this.dependencies.coordinator.initialize(revision, undefined, activationChange)
             } catch (error) {
                 this.clearActiveConversationSession()
                 throw error
@@ -1457,6 +1732,7 @@ export class ActiveWorkingSet {
     ): Promise<boolean> {
         if (this.dependencies.canActivateWorkingSet?.() === false) return false
         const generation = this.fenceNavigation()
+        options.onNavigation?.(generation)
         const previousCharacterId = this.dependencies.getSelectedCharacterId()
         const previousActiveIds = this.activeIds.size > 0
             ? new Set(this.activeIds)
@@ -1485,18 +1761,24 @@ export class ActiveWorkingSet {
             ) return false
             mutationGeneration = this.dependencies.coordinator.mutationGeneration
         }
-        const revision = this.dependencies.coordinator.revision
-        let characterValue = await this.hydrateCharacter(
-            id,
-            revision,
-            mutationGeneration,
-            generation,
-        )
-        if (!characterValue) return false
+        let revision = this.dependencies.coordinator.revision
+        let hydrated = await this.hydrateCharacter(id, revision, mutationGeneration, generation)
+        // While the write that stores its first chat is running, the character seems to have none.
+        const isOutdated = () => hydrated === 'retry' || hydrated && hydrated.chats.length === 0 && isFirstChatBeingStored(id, revision)
+        for (let attempt = 0; isOutdated() && attempt < WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
+            await this.dependencies.coordinator.flushPendingData('activate-character')
+            if (generation !== this.navigationGeneration || this.dependencies.canActivateWorkingSet?.() === false) return false
+            revision = this.dependencies.coordinator.revision
+            mutationGeneration = this.dependencies.coordinator.mutationGeneration
+            hydrated = await this.hydrateCharacter(id, revision, mutationGeneration, generation)
+        }
+        if (!hydrated || hydrated === 'retry') return false
+        let characterValue = hydrated
         const persistedCharacterValue = safeStructuredClone(characterValue)
 
         characterValue = this.normalizeCharacterCandidate(
             characterValue,
+            persistedCharacterValue,
             options.normalize,
             true,
         )
@@ -1543,6 +1825,7 @@ export class ActiveWorkingSet {
         if (!this.canDirectlyActivateWindowed(options))
             return 'complete-fallback'
         const generation = this.fenceNavigation()
+        options.onNavigation?.(generation)
         const previousCharacterId = this.dependencies.getSelectedCharacterId()
         const previousActiveIds =
             this.activeIds.size > 0
@@ -1572,7 +1855,7 @@ export class ActiveWorkingSet {
             options,
         )
         if (!hydrated) return false
-        if (hydrated === 'complete-fallback') return hydrated
+        if (hydrated === 'complete-fallback' || hydrated === 'retry') return hydrated
         if (this.dependencies.getSelectedCharacterId() !== previousCharacterId)
             return false
 
@@ -1585,6 +1868,7 @@ export class ActiveWorkingSet {
 
         const normalized = this.normalizeCharacterCandidate(
             hydrated.character,
+            hydrated.persistedDetail,
             options.normalize,
         )
         if (
@@ -1607,17 +1891,21 @@ export class ActiveWorkingSet {
             )
         }
         const beforeDetail = hydrated.persistedDetail
-        const afterDetail = captureCharacterDetail(normalized)
         const beforeMetadata = captureConversationMetadata(hydrated.selectedMetadata.conversation as Chat) as Omit<Chat, 'message'>
+        // Publishing makes these changes in the page, which the recorded change has to match.
+        // The filled text is saved; the streaming state belongs to this document and is not.
+        fillLorebookText(selectedConversation.localLore)
+        for (const chat of [beforeMetadata as Chat, selectedConversation]) restoreStreamingConversationState(chat)
+        const afterDetail = captureCharacterDetail(normalized)
         const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
         const activationChange: WindowedConversationActivationChange = {}
-        if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
+        if (diffFields(['character', id], { ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail).length > 0) {
             activationChange.character = {
                 before: beforeDetail,
                 after: afterDetail,
             }
         }
-        if (!conversationMetadataEqual(beforeMetadata, afterMetadata)) {
+        if (conversationPatch(beforeMetadata, afterMetadata)) {
             activationChange.conversation = {
                 before: beforeMetadata,
                 after: afterMetadata,
@@ -1642,7 +1930,7 @@ export class ActiveWorkingSet {
         })
     }
 
-    activateConversation(id: string): Promise<boolean> {
+    activateConversation(id: string, options: NavigationOptions = {}): Promise<boolean> {
         const selectedState = this.selectedConversationState
         if (
             selectedState?.kind === 'windowed' &&
@@ -1651,24 +1939,26 @@ export class ActiveWorkingSet {
                 this.dependencies.getSelectedCharacterId()
         )
             return Promise.resolve(true)
-        if (this.canDirectlyActivateWindowed()) {
-            return this.startWindowedConversationActivation(id)
+        const characterId = this.dependencies.getSelectedCharacterId()
+        if (this.canDirectlyActivateWindowed() && !(characterId && this.awaitsReply(characterId, id))) {
+            return this.startWindowedConversationActivation(id, options)
         }
         const preparation = this.prepareCompleteNavigation(
             `activate-conversation:${id}`,
         )
-        if (!preparation) return this.startCompleteConversationActivation(id)
-        return this.activateConversationAfterPreparation(id, preparation)
+        if (!preparation) return this.startCompleteConversationActivation(id, options)
+        return this.activateConversationAfterPreparation(id, preparation, options)
     }
 
     private async activateConversationAfterPreparation(
         id: string,
         preparation: Promise<CompleteConversationLease>,
+        options: NavigationOptions,
     ): Promise<boolean> {
         let lease: CompleteConversationLease | null = null
         try {
             lease = await preparation
-            return await this.startCompleteConversationActivation(id)
+            return await this.startCompleteConversationActivation(id, options)
         } catch (error) {
             if (error instanceof SelectedConversationPromotionStaleError) return false
             throw error
@@ -1677,7 +1967,7 @@ export class ActiveWorkingSet {
         }
     }
 
-    private startCompleteConversationActivation(id: string): Promise<boolean> {
+    private startCompleteConversationActivation(id: string, options: NavigationOptions): Promise<boolean> {
         if (this.dependencies.canActivateWorkingSet?.() === false) return Promise.resolve(false)
         const characterId = this.dependencies.getSelectedCharacterId()
         if (!characterId) return Promise.reject(new Error('No character is selected'))
@@ -1685,7 +1975,8 @@ export class ActiveWorkingSet {
         const existing = this.conversationFlights.get(key)
         if (existing?.generation === this.navigationGeneration) return existing.promise
         const generation = ++this.navigationGeneration
-        const pending = this.activateConversationOnce(characterId, id, generation)
+        options.onNavigation?.(generation)
+        const pending = this.activateCompleteConversation(characterId, id, generation)
             .then(
                 (activated) => {
                     if (!activated) {
@@ -1707,7 +1998,7 @@ export class ActiveWorkingSet {
         return pending
     }
 
-    private startWindowedConversationActivation(id: string): Promise<boolean> {
+    private startWindowedConversationActivation(id: string, options: NavigationOptions): Promise<boolean> {
         if (this.dependencies.canActivateWorkingSet?.() === false)
             return Promise.resolve(false)
         const characterId = this.dependencies.getSelectedCharacterId()
@@ -1718,7 +2009,8 @@ export class ActiveWorkingSet {
         if (existing?.generation === this.navigationGeneration)
             return existing.promise
         const generation = this.fenceNavigation()
-        const pending = this.activateWindowedConversationOnce(
+        options.onNavigation?.(generation)
+        const pending = this.activateWindowedConversation(
             characterId,
             id,
             generation,
@@ -1740,11 +2032,19 @@ export class ActiveWorkingSet {
         return this.acquireCompleteConversation(reason, target)
     }
 
+    private async activateCompleteConversation(characterId: string, id: string, generation: number): Promise<boolean> {
+        for (let attempt = 0; attempt <= WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
+            const activated = await this.activateConversationOnce(characterId, id, generation)
+            if (activated !== 'retry') return activated
+        }
+        return false
+    }
+
     private async activateConversationOnce(
         characterId: string,
         id: string,
         generation: number,
-    ): Promise<boolean> {
+    ): Promise<boolean | 'retry'> {
         await this.dependencies.coordinator.flushPendingData('activate-conversation')
         if (
             generation !== this.navigationGeneration ||
@@ -1754,12 +2054,10 @@ export class ActiveWorkingSet {
         const revision = this.dependencies.coordinator.revision
         const mutationGeneration = this.dependencies.coordinator.mutationGeneration
         const conversation = await this.dependencies.store.readConversation(characterId, id)
-        if (
-            characterId !== this.dependencies.getSelectedCharacterId() ||
-            !this.isCurrent(generation, revision, mutationGeneration)
-        ) return false
+        if (characterId !== this.dependencies.getSelectedCharacterId()) return false
+        if (!this.isCurrent(generation, revision, mutationGeneration)) return this.movedDuringRead(generation, mutationGeneration)
         if (!conversation) throw new Error(`Conversation ${id} was not found for ${characterId}`)
-        if (conversation.revision !== revision) return false
+        if (conversation.revision !== revision) return this.pageReaches(conversation.revision, generation)
         if (conversation.value.id !== id) {
             throw new Error(`Conversation ${id} returned mismatched ID ${conversation.value.id ?? ''}`)
         }
@@ -1802,11 +2100,25 @@ export class ActiveWorkingSet {
         return true
     }
 
-    private async activateWindowedConversationOnce(
+    private async activateWindowedConversation(
         characterId: string,
         id: string,
         generation: number,
     ): Promise<boolean> {
+        for (let attempt = 0; attempt <= WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
+            // Background persistence can move the revision under this activation;
+            // it then reads again unless a newer navigation started.
+            const activated = await this.activateWindowedConversationOnce(characterId, id, generation)
+            if (activated !== 'retry') return activated
+        }
+        return false
+    }
+
+    private async activateWindowedConversationOnce(
+        characterId: string,
+        id: string,
+        generation: number,
+    ): Promise<boolean | 'retry'> {
         const previousActiveIds = new Set(this.activeIds)
         await this.dependencies.coordinator.flushPendingData(
             'activate-conversation',
@@ -1825,14 +2137,12 @@ export class ActiveWorkingSet {
                 characterId,
                 id,
             )
-        if (
-            (await this.settleBeforeWindowedPublish(
-                generation,
-                revision,
-                mutationGeneration,
-            )) !== true
+        const settled = await this.settleBeforeWindowedPublish(
+            generation,
+            revision,
+            mutationGeneration,
         )
-            return false
+        if (settled !== true) return settled
         if (
             characterId !== this.dependencies.getSelectedCharacterId() ||
             !this.isCurrentWindowedActivation(
@@ -1847,6 +2157,7 @@ export class ActiveWorkingSet {
             throw new Error(
                 `Conversation ${id} was not found for ${characterId}`,
             )
+        if (versioned.revision !== revision) return this.pageReaches(versioned.revision, generation)
         const resident = this.dependencies.getResidentCharacter?.(characterId)
         if (!resident) return false
         const conversationIndex = resident.chats.findIndex(
@@ -1864,11 +2175,11 @@ export class ActiveWorkingSet {
             characterId,
             id,
             revision,
-            retainedCatalogSummary ?? undefined,
         )
-        const retainedSummary =
-            retainedCatalogSummary ??
-            (previousState?.kind === 'windowed' &&
+        const retainedSummary = retainedCatalogSummary
+            // Another writer can add messages to a chat that is not open.
+            ? { ...retainedCatalogSummary, messageCount: metadata.totalMessages }
+            : (previousState?.kind === 'windowed' &&
             previousState.conversation === currentTarget
                 ? createConversationSummaryFromMetadata(
                       characterId,
@@ -1882,10 +2193,10 @@ export class ActiveWorkingSet {
                       characterId,
                       currentTarget,
                       conversationIndex,
-                      currentTarget.message.length,
+                      metadata.totalMessages,
                       currentTarget.lastDate ??
-                          currentTarget.message.at(-1)?.time ??
-                          0,
+                          (isMetadataOnlySelectedConversation(currentTarget)
+                              ? 0 : currentTarget.message.at(-1)?.time ?? 0),
                   ))
         const shell = createMetadataOnlySelectedConversation(
             metadata.conversation,
@@ -1933,6 +2244,8 @@ export class ActiveWorkingSet {
         } as CompleteCharacter
         const beforeDetail = captureCharacterDetail(resident)
         const afterDetail = captureCharacterDetail(nextCharacter)
+        // Publishing fills these in the page, which the recorded change has to match.
+        fillLorebookText(afterDetail.globalLore)
         const activation: WindowedConversationActivationChange | undefined =
             isEqual(beforeDetail, afterDetail)
                 ? undefined
@@ -1954,20 +2267,45 @@ export class ActiveWorkingSet {
         })
     }
 
+    /** A conversation opened while its reply runs is opened whole, since the takeover of the reply rebases what the opening changed. */
+    private awaitsReply(characterId: string, conversationId: string): boolean {
+        return this.dependencies.isConversationOperationActive?.() === true &&
+            this.dependencies.isConversationAwaitingReply?.(characterId, conversationId) === true
+    }
+
     private canDirectlyActivateWindowed(
         options: CharacterActivationOptions = {},
     ): boolean {
         return (
             options.prepare === undefined &&
+            // A generation that needs the open chat whole closes navigation, so one that leaves it open reads its own history.
             this.dependencies.canActivateWorkingSet?.() !== false &&
             this.dependencies.canUseWindowedSelectedConversation?.() === true &&
-            this.dependencies.isConversationOperationActive?.() !== true &&
             this.dependencies.coordinator.runSelectedConversationTransition !==
                 undefined &&
             this.dependencies.coordinator.adoptWindowedSelectedConversation !==
                 undefined &&
             this.dependencies.captureActivationRollback !== undefined
         )
+    }
+
+    /**
+     * What the core writes, such as the end of its reply, is in the store before the page takes it over.
+     * Waits for the page, since only the takeover knows which of its records changed.
+     */
+    private async pageReaches(stored: DataRevision, generation: number): Promise<'retry' | false> {
+        const { coordinator } = this.dependencies
+        const end = Date.now() + (this.dependencies.takeoverWaitMs ?? PAGE_TAKEOVER_WAIT_MS)
+        while (coordinator.revision < stored) {
+            if (generation !== this.navigationGeneration || Date.now() >= end) return false
+            await new Promise(resolve => setTimeout(resolve, PAGE_TAKEOVER_POLL_MS))
+        }
+        return 'retry'
+    }
+
+    /** A read is repeated when only the revision of the page moved while it ran. */
+    private movedDuringRead(generation: number, mutationGeneration?: number): 'retry' | false {
+        return this.isCurrent(generation, this.dependencies.coordinator.revision, mutationGeneration) ? 'retry' : false
     }
 
     // A sync receive or a scheduled flush can queue coordinator work while an
@@ -2024,10 +2362,14 @@ export class ActiveWorkingSet {
 
     private normalizeCharacterCandidate(
         character: CompleteCharacter,
+        persisted: object,
         normalize?: (character: CompleteCharacter) => CompleteCharacter,
         allowFirstConversation = false,
     ): CompleteCharacter {
-        if (!normalize) return character
+        if (!normalize) {
+            restoreShownDefaults(character)
+            return character
+        }
         const characterId = character.chaId
         const conversations = [...character.chats]
         const conversationIds = conversations.map(
@@ -2053,8 +2395,10 @@ export class ActiveWorkingSet {
             allowFirstConversation &&
             conversations.length === 0 &&
             normalized.chats.length === 1
-        )
+        ) {
+            recordShownDefaults(persisted, 0, normalized)
             return normalized
+        }
         if (normalized.chats.length !== conversations.length) {
             throw new Error(
                 'Character normalization changed conversation membership',
@@ -2080,6 +2424,7 @@ export class ActiveWorkingSet {
                 )
             }
         }
+        recordShownDefaults(persisted, conversations.length, normalized)
         return normalized
     }
 
@@ -2121,12 +2466,12 @@ export class ActiveWorkingSet {
     ): Promise<WindowedCharacterHydrationResult> {
         const detail = await this.dependencies.store.readCharacter(id)
         if (!this.isCurrent(generation, revision, mutationGeneration))
-            return null
+            return this.movedDuringRead(generation)
         if (!this.canDirectlyActivateWindowed(options))
             return 'complete-fallback'
         if (!detail)
             throw new MissingCharacterError(`Character ${id} was not found`)
-        if (detail.revision !== revision) return null
+        if (detail.revision !== revision) return this.pageReaches(detail.revision, generation)
         if (detail.value.chaId !== id) {
             throw new Error(
                 `Character ${id} returned mismatched ID ${detail.value.chaId}`,
@@ -2148,10 +2493,10 @@ export class ActiveWorkingSet {
                 cursor,
             })
             if (!this.isCurrent(generation, revision, mutationGeneration))
-                return null
+                return this.movedDuringRead(generation)
             if (!this.canDirectlyActivateWindowed(options))
                 return 'complete-fallback'
-            if (page.revision !== revision) return null
+            if (page.revision !== revision) return this.pageReaches(page.revision, generation)
             for (const summary of page.items) {
                 if (
                     summary.characterId !== id ||
@@ -2173,6 +2518,7 @@ export class ActiveWorkingSet {
         } while (cursor !== undefined)
         if (summaries.length === 0) return 'complete-fallback'
         selectedSummary ??= summaries[0]
+        if (this.awaitsReply(id, selectedSummary.id)) return 'complete-fallback'
         const selectedIndex = summaries.indexOf(selectedSummary)
         const metadataVersion =
             await this.dependencies.store.readConversationMetadata(
@@ -2180,7 +2526,7 @@ export class ActiveWorkingSet {
                 selectedSummary.id,
             )
         if (!this.isCurrent(generation, revision, mutationGeneration))
-            return null
+            return this.movedDuringRead(generation)
         if (!this.canDirectlyActivateWindowed(options))
             return 'complete-fallback'
         if (!metadataVersion) {
@@ -2188,6 +2534,7 @@ export class ActiveWorkingSet {
                 `Conversation ${selectedSummary.id} was not found for ${id}`,
             )
         }
+        if (metadataVersion.revision !== revision) return this.pageReaches(metadataVersion.revision, generation)
         const selectedMetadata = this.requireValidConversationMetadata(
             metadataVersion,
             id,
@@ -2450,6 +2797,10 @@ export class ActiveWorkingSet {
             ) {
                 await this.dependencies.coordinator.flushPendingData(flushReason)
             }
+            if (persisted && persisted.revision > this.dependencies.coordinator.revision) {
+                // Another writer, such as a running send, stored a revision the page has not adopted.
+                await this.dependencies.coordinator.adoptObservedRevision?.(persisted.revision)
+            }
             owner = this.followPromotedConversation(state, target)
             if ('complete' in owner) return owner.complete
             ;({ state, target } = owner)
@@ -2473,7 +2824,10 @@ export class ActiveWorkingSet {
             (conversation) => conversation === state.conversation,
         )
         if (conversationIndex < 0) throw new SelectedConversationPromotionStaleError()
-        const conversation = persisted.value
+        const localLore = state.conversation.localLore
+        const conversation = Array.isArray(localLore) && isEqual(localLore, persisted.value.localLore)
+            ? { ...persisted.value, localLore }
+            : persisted.value
         const nextCharacter = {
             ...resident,
             chats: resident.chats.map((candidate, index) =>
@@ -2691,14 +3045,15 @@ export class ActiveWorkingSet {
         revision: DataRevision,
         mutationGeneration: number,
         generation: number,
-    ): Promise<CompleteCharacter | null> {
+    ): Promise<CompleteCharacter | 'retry' | false> {
         const detail = await this.hydrateCharacterDetail(
             id,
             revision,
             mutationGeneration,
             generation,
         )
-        if (!detail) return null
+        if (!detail) return false
+        if (detail === 'retry') return 'retry'
 
         const summaries: ConversationSummary[] = []
         const summaryPositions = new Map<string, number>()
@@ -2713,10 +3068,8 @@ export class ActiveWorkingSet {
                 limit: this.dependencies.conversationPageSize ?? 100,
                 cursor,
             })
-            if (
-                !this.isCurrent(generation, revision, mutationGeneration) ||
-                page.revision !== revision
-            ) return null
+            if (!this.isCurrent(generation, revision, mutationGeneration)) return this.movedDuringRead(generation, mutationGeneration)
+            if (page.revision !== revision) return this.pageReaches(page.revision, generation)
             for (const summary of page.items) {
                 if (summary.characterId !== id) {
                     throw new Error(`Conversation ${summary.id} returned mismatched character ID`)
@@ -2746,14 +3099,14 @@ export class ActiveWorkingSet {
                 const conversations = await Promise.all(
                     chunk.map((summary) => this.dependencies.store.readConversation(id, summary.id)),
                 )
-                if (!this.isCurrent(generation, revision, mutationGeneration)) return null
+                if (!this.isCurrent(generation, revision, mutationGeneration)) return this.movedDuringRead(generation, mutationGeneration)
                 for (let index = 0; index < chunk.length; index++) {
                     const summary = chunk[index]
                     const conversation = conversations[index]
                     if (!conversation) {
                         throw new Error(`Conversation ${summary.id} was not found for ${id}`)
                     }
-                    if (conversation.revision !== revision) return null
+                    if (conversation.revision !== revision) return this.pageReaches(conversation.revision, generation)
                     if (conversation.value.id !== summary.id) {
                         throw new Error(`Conversation ${summary.id} returned mismatched ID`)
                     }
@@ -2766,11 +3119,11 @@ export class ActiveWorkingSet {
         if (!hydrateAll && !selectedId && summaries.length > 0) {
             const summary = summaries[0]
             const conversation = await this.dependencies.store.readConversation(id, summary.id)
-            if (!this.isCurrent(generation, revision, mutationGeneration)) return null
+            if (!this.isCurrent(generation, revision, mutationGeneration)) return this.movedDuringRead(generation, mutationGeneration)
             if (!conversation) {
                 throw new Error(`Conversation ${summary.id} was not found for ${id}`)
             }
-            if (conversation.revision !== revision) return null
+            if (conversation.revision !== revision) return this.pageReaches(conversation.revision, generation)
             if (conversation.value.id !== summary.id) {
                 throw new Error(`Conversation ${summary.id} returned mismatched ID`)
             }
@@ -2793,11 +3146,11 @@ export class ActiveWorkingSet {
         revision: DataRevision,
         mutationGeneration: number,
         generation: number,
-    ): Promise<CharacterDetail | null> {
+    ): Promise<CharacterDetail | 'retry' | false> {
         const detail = await this.dependencies.store.readCharacter(id)
-        if (!this.isCurrent(generation, revision, mutationGeneration)) return null
+        if (!this.isCurrent(generation, revision, mutationGeneration)) return this.movedDuringRead(generation, mutationGeneration)
         if (!detail) throw new MissingCharacterError(`Character ${id} was not found`)
-        if (detail.revision !== revision) return null
+        if (detail.revision !== revision) return this.pageReaches(detail.revision, generation)
         if (detail.value.chaId !== id) {
             throw new Error(`Character ${id} returned mismatched ID ${detail.value.chaId}`)
         }

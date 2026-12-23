@@ -4,6 +4,7 @@ import {
     type ConversationPosition,
 } from './storage/activeConversationSession'
 import type { Chat, Database, Message } from './storage/database.svelte'
+import { historyLength, sliceHistory } from './process/historyWindowIndex'
 import { v4 } from 'uuid'
 
 type ConversationCharacter = Database['characters'][number]
@@ -86,6 +87,19 @@ export function refreshConversationMutationTarget(
         candidateSession,
     )) return null
     return captureConversationMutationTarget(character, conversation, candidateSession)
+}
+
+/** Rebinds a checked selection after a send has published a new complete working copy. */
+export function rebindConversationMutationTarget(
+    owner: { characterId: string, conversationId: string | undefined },
+    character: ConversationCharacter | undefined,
+    conversation: Chat | undefined,
+    candidateSession: ActiveConversationSession | null,
+): ConversationMutationTarget | null {
+    if (!character || !conversation || !owner.conversationId || character.chaId !== owner.characterId ||
+        conversation.id !== owner.conversationId) return null
+    const target = captureConversationMutationTarget(character, conversation, candidateSession)
+    return target.session ? target : null
 }
 
 export function appendConversationMessage(
@@ -209,14 +223,13 @@ export function cutConversationMessages(
         const [start, end] = argument.split('-')
         replaceConversationMessages(
             target,
-            target.conversation.message.slice(parseInt(start), parseInt(end)),
+            sliceHistory(target.conversation, parseInt(start), parseInt(end)),
         )
         return
     }
     const index = parseInt(argument)
     if (!isNaN(index)) {
-        const messages = target.conversation.message.slice()
-        replaceConversationMessages(target, messages.splice(index, 1))
+        replaceConversationMessages(target, sliceHistory(target.conversation, index, index + 1))
         return
     }
     replaceConversationMessages(
@@ -234,7 +247,7 @@ export function retainConversationDeleteSlice(
     if (isNaN(size)) return
     replaceConversationMessages(
         target,
-        target.conversation.message.slice(target.conversation.message.length - size),
+        sliceHistory(target.conversation, historyLength(target.conversation) - size),
     )
 }
 

@@ -62,18 +62,20 @@ const FULL_HISTORY_CBS_NAMES = new Set([
 
 const PREVIOUS_CHAT_LOG_CBS_NAME = 'previouschatlog'
 
+type HistoryPlanMode = 'default' | 'editor-count' | 'editor-preview'
+
 export function classifyChatParserHistory(
     input: ChatParserHistoryClassificationInput,
 ): ChatParserHistoryClassification {
-    const { requirements, ...classification } = buildHistoryPlan(input, false)
+    const { requirements, ...classification } = buildHistoryPlan(input, 'classify')
     return classification
 }
 
-export function planChatParserHistory(input: ChatParserHistoryClassificationInput): CbsHistoryPlan {
-    return buildHistoryPlan(input, true)
+export function planChatParserHistory(input: ChatParserHistoryClassificationInput, mode: HistoryPlanMode = 'default'): CbsHistoryPlan {
+    return buildHistoryPlan(input, mode)
 }
 
-function buildHistoryPlan(input: ChatParserHistoryClassificationInput, precise: boolean): CbsHistoryPlan {
+function buildHistoryPlan(input: ChatParserHistoryClassificationInput, mode: HistoryPlanMode | 'classify'): CbsHistoryPlan {
     const reasons = new Set<ChatParserHistoryReason>(input.unsafeDependencies ?? [])
     const absoluteMessageIndices = new Set<number>()
     const texts = collectParserInputText(input.source)
@@ -95,7 +97,7 @@ function buildHistoryPlan(input: ChatParserHistoryClassificationInput, precise: 
             indirections,
             followedIndirections,
             requirements,
-            precise,
+            mode,
         )
     }
 
@@ -133,17 +135,22 @@ function classifyText(
     indirections: ReadonlyMap<string, unknown>,
     followedIndirections: Set<string>,
     requirements: Set<CbsHistoryRequirement>,
-    precise: boolean,
+    mode: HistoryPlanMode | 'classify',
 ): void {
     if (/@@repeat_back|<repeat_back(?:>|:)/.test(text)) reasons.add('repeat-back')
     for (const expression of extractCbsExpressions(text)) {
         const parsed = parseCbsExpression(expression)
         const requirement = HISTORY_REQUIREMENTS[parsed.name]
-        if (requirement) requirements.add(requirement)
+        // Editors parse with chatID -1. Accurate counts also use a constant idle duration.
+        const editorConstant = (mode === 'editor-count' || mode === 'editor-preview') && (
+            requirement === 'current' || requirement === 'previoususer' || requirement === 'idle'
+            || (mode === 'editor-count' && parsed.name === 'idleduration')
+        )
+        if (requirement && !editorConstant) requirements.add(requirement)
         if (hasDynamicCbsName(expression) || parsed.name === 'call' || parsed.name.startsWith('#each')) {
             reasons.add('opaque-cbs')
         }
-        if (FULL_HISTORY_CBS_NAMES.has(parsed.name) && (!precise || !requirement)) {
+        if (FULL_HISTORY_CBS_NAMES.has(parsed.name) && (mode === 'classify' || !requirement)) {
             reasons.add('full-history-cbs')
             continue
         }
@@ -168,7 +175,7 @@ function classifyText(
                 indirections,
                 followedIndirections,
                 requirements,
-                precise,
+                mode,
             )
         }
     }
@@ -190,7 +197,7 @@ function classifyText(
                 indirections,
                 followedIndirections,
                 requirements,
-                precise,
+                mode,
             )
         }
     }

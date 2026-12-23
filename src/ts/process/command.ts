@@ -1,17 +1,17 @@
-import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusal'
 import { get } from "svelte/store";
-import { getCurrentCharacter, getCurrentChat, getDatabase, setCurrentChat, setDatabase } from "../storage/database.svelte";
+import { getCurrentCharacter, getCurrentChat, getDatabase, setCurrentChat, setDatabase, type Chat } from "../storage/database.svelte";
 import { selectedCharID } from "../stores.svelte";
 import { alertInput, alertMd, alertNormal, alertSelect } from "../alert";
 import { sayTTS } from "./tts";
-import { risuChatParser } from "../parser/parser.svelte";
-import { sendChat } from "./index.svelte";
-import { loadLoreBookV3PromptFromCompatibilitySnapshot } from "./lorebook.svelte";
-import { runTrigger } from "./triggers";
+import { isTauri } from "../platform";
+import { hasCbsSyntax } from "../parser/cbsSyntax";
+import { risuChatParser } from "../text/webParser";
+import { multiSend } from "./multiSend";
+import { runTriggerCommandInTypeScript } from "./interactionFallback";
 import { setSelectedChatVariable } from './selectedChatVariables'
 import { getActiveConversationSession } from '../storage/persistentDataRuntime.svelte'
 import type { ConversationOperationContext } from './conversationOperationContext'
-import type { OutputScriptConversation } from './outputScriptConversation'
+import type { OutputScriptConversation, ScriptHistoryWindow } from './outputScriptConversation'
 import type { GenerationReservation } from './generationState'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import {
@@ -19,22 +19,37 @@ import {
     appendConversationMessage,
     captureConversationMutationTarget,
     cutConversationMessages,
-    isConversationMutationTargetCurrent,
-    refreshConversationMutationTarget,
-    resetConversationWithMessage,
     retainConversationDeleteSlice,
 } from '../conversationMutations'
 
 export interface CommandGeneration {
     signal: AbortSignal
     reservation: GenerationReservation
+    /** Runs what reads or edits the messages in the page over the complete conversation; null once it was left. Unset where that is already loaded. */
+    withCompleteConversation?<T>(run: () => Promise<T>): Promise<T | null>
 }
+
+/** The copy a trigger edits while its send holds only the newest messages and the selected chat holds none. */
+export interface CommandWindowChat {
+    read(): Chat
+    /** The copy to remove messages from. */
+    writeMessages(): Chat
+    adopt(chat: Chat): void
+    /** The draft a trigger run by this command shares, when the copy is one. */
+    readonly window?: ScriptHistoryWindow
+    /** Stores the copy, runs the step on the stored conversation and reads the copy again. */
+    runOnStoredConversation<T>(step: () => Promise<T>): Promise<T>
+}
+
+const messageCommands = ['send', 'sendas', 'comment', 'cut', 'del', 'multisend']
 
 export async function processMultiCommand(
     command: string,
     conversationOperation?: ConversationOperationContext,
     generation?: CommandGeneration,
     outputConversation?: OutputScriptConversation,
+    source?: 'composer',
+    windowChat?: CommandWindowChat,
 ) {
     let pipe = ''
     const splited:string[] = []
@@ -55,7 +70,12 @@ export async function processMultiCommand(
     for(let i = 0; i<splited.length; i++){
         if (generation?.signal.aborted) return pipe
         outputConversation?.requireActive()
-        const result = await processCommand(splited[i].trim(), pipe, conversationOperation, generation, outputConversation)
+        const part = splited[i].trim()
+        const run = () => processCommand(part, pipe, conversationOperation, generation, outputConversation, source, windowChat)
+        // A command of a script that runs in the page has the conversation of that script.
+        const complete = source === 'composer' && !conversationOperation && !outputConversation && generation?.withCompleteConversation
+        const result = complete && messageCommands.includes(commandParser(part, pipe).commandName) ? await complete(run) : await run()
+        if (result === null) throw new ConversationSessionInactiveError()
         console.log(pipe)
         if(result === false){
             return false
@@ -74,59 +94,59 @@ async function processCommand(
     conversationOperation?: ConversationOperationContext,
     generation?: CommandGeneration,
     outputConversation?: OutputScriptConversation,
+    source?: 'composer',
+    windowChat?: CommandWindowChat,
 ): Promise<false | string> {
-    const db = getDatabase()
-    const selectedCharacterIndex = get(selectedCharID)
-    const currentChar = db.characters[selectedCharacterIndex]
-    const currentChat = currentChar.chats[currentChar.chatPage]
-    // /trigger can run against an output window while the selected chat contains only metadata.
+    let db = getDatabase()
+    let currentChar = db.characters[get(selectedCharID)]
+    const readChat = (character: typeof currentChar | undefined) => windowChat?.read() ?? character?.chats[character.chatPage]
+    const readSession = () => windowChat ? null : getActiveConversationSession()
+    let currentChat = readChat(currentChar)
     let mutationTarget: ReturnType<typeof captureConversationMutationTarget>
     const getMutationTarget = () => mutationTarget ??= captureConversationMutationTarget(
         currentChar,
         currentChat,
-        getActiveConversationSession(),
+        readSession(),
     )
-    const mutationTargetIsCurrent = () => {
-        if (generation?.signal.aborted) return false
-        const currentDatabase = getDatabase()
-        const currentIndex = get(selectedCharID)
-        const character = currentDatabase.characters[currentIndex]
-        return isConversationMutationTargetCurrent(
-            getMutationTarget(),
-            character,
-            character?.chats[character.chatPage],
-            getActiveConversationSession(),
-        )
-    }
-    const refreshMutationTarget = () => {
-        const currentDatabase = getDatabase()
-        const currentIndex = get(selectedCharID)
-        const character = currentDatabase.characters[currentIndex]
-        const refreshedTarget = refreshConversationMutationTarget(
-            getMutationTarget(),
-            character,
-            character?.chats[character.chatPage],
-            getActiveConversationSession(),
-        )
-        if (!refreshedTarget) return false
-        mutationTarget = refreshedTarget
-        return true
+    // Reports the write to the send whose trigger runs this command, so the send keeps its reply.
+    const write = (change: (target: typeof mutationTarget) => void) => {
+        const run = () => change(getMutationTarget())
+        if (conversationOperation) conversationOperation.reportWrite(run)
+        else run()
     }
     let {commandName, arg, namedArg} = commandParser(command, pipe)
+
+    // A nested send reads the stored conversation, so its messages must not stay in the copy.
+    if (commandName === 'multisend' && generation && windowChat) {
+        return windowChat.runOnStoredConversation(() => processCommand(command, pipe, undefined, generation))
+    }
 
     if(!arg){
         arg = pipe
     }
 
-    arg = risuChatParser(arg, {
-        chara: currentChar.type === 'character' ? currentChar : null
-    })
-
     const namedArgKeys = Object.keys(namedArg)
-    for(const key of namedArgKeys){
-        namedArg[key] = risuChatParser(namedArg[key], {
-            chara: currentChar.type === 'character' ? currentChar : null
-        })
+    // A command of a running script reads and writes through the conversation that script holds.
+    const fromComposer = source === 'composer' && !conversationOperation && !outputConversation
+    if (isTauri && fromComposer) {
+        const values = [arg, ...namedArgKeys.map(key => namedArg[key])]
+        if (values.some(hasCbsSyntax)) {
+            const { evaluateTexts } = await import('../text/textService')
+            const [text, ...named] = await evaluateTexts(values.map(text => ({ text })))
+            if (generation?.signal.aborted) return pipe
+            db = getDatabase()
+            const character = db.characters[get(selectedCharID)]
+            const chat = character?.chats[character.chatPage]
+            if (character?.chaId !== currentChar.chaId || chat?.id !== currentChat.id) throw new ConversationSessionInactiveError()
+            currentChar = character
+            currentChat = chat
+            arg = text.text
+            namedArgKeys.forEach((key, index) => { namedArg[key] = named[index].text })
+        }
+    } else {
+        const options = { chara: currentChar.type === 'character' ? currentChar : null }
+        arg = risuChatParser(arg, options)
+        for(const key of namedArgKeys) namedArg[key] = risuChatParser(namedArg[key], options)
     }
 
     switch(commandName){
@@ -168,36 +188,38 @@ async function processCommand(
             return pipe
         }
         case 'send': {
-            appendConversationMessage(getMutationTarget(), {
+            write(target => appendConversationMessage(target, {
                 role: "user",
                 data: arg
-            })
+            }))
             setDatabase(db)
             return pipe
         }
         case 'sendas': {
             //name not implemented
-            appendConversationMessage(getMutationTarget(), {
+            write(target => appendConversationMessage(target, {
                 role: "char",
                 data: arg
-            })
+            }))
             setDatabase(db)
             return pipe
         }
         case 'comment': {
             //works differently, but its close enough
             const addition = `<Comment>\n${arg}\n</Comment>`
-            appendConversationComment(getMutationTarget(), addition)
+            write(target => appendConversationComment(target, addition))
             setDatabase(db)
             return pipe
         }
         case 'cut':{
-            cutConversationMessages(getMutationTarget(), arg)
+            windowChat?.writeMessages()
+            write(target => cutConversationMessages(target, arg))
             setDatabase(db)
             return pipe
         }
         case 'del': {
-            retainConversationDeleteSlice(getMutationTarget(), arg)
+            windowChat?.writeMessages()
+            write(target => retainConversationDeleteSlice(target, arg))
             if(!isNaN(parseInt(arg))) setDatabase(db)
             return pipe
         }
@@ -211,28 +233,11 @@ async function processCommand(
             return pipe
         }
         case 'multisend':{
-            if (refuseGenerationWhilePluginsWait()) return pipe
-            const splited = arg.split('|||')
-            let clearMode = false
-            if(splited[0] && splited[0].trim() === 'clear'){
-                clearMode = true
-                splited.shift()
+            switch (await multiSend(arg, generation, source === 'composer', conversationOperation, windowChat)) {
+                case 'sent': return ''
+                case 'left': return false
+                default: return pipe
             }
-            for(const e of splited){
-                if (generation?.signal.aborted) return pipe
-                if (!mutationTargetIsCurrent()) return false
-                const message = {
-                    role: 'user',
-                    data: e
-                } as const
-                if(clearMode) resetConversationWithMessage(getMutationTarget(), message)
-                else appendConversationMessage(getMutationTarget(), message)
-                if (!refreshMutationTarget()) return false
-                if (generation) await sendChat({ signal: generation.signal }, generation.reservation)
-                else await sendChat()
-                if (!refreshMutationTarget()) return false
-            }
-            return ''
         }
         case 'setvar':{
             setSelectedChatVariable(namedArg['key'], arg)
@@ -254,32 +259,20 @@ async function processCommand(
             return pipe
         }
         case 'test_lorebook':{
-            const p = await loadLoreBookV3PromptFromCompatibilitySnapshot()
+            const { activateLore } = await import('../text/textService')
+            const p = await activateLore()
             console.log(p)
             alertNormal(p.actives.map((e)=>e.prompt).join('§'))
             return JSON.stringify(p)
         }
         case 'trigger':{
-            const currentChar = getCurrentCharacter()
-
-            if (conversationOperation && (
-                currentChar.chaId !== conversationOperation.characterId ||
-                getCurrentChat()?.id !== conversationOperation.conversationId
-            )) {
-                throw new ConversationSessionInactiveError()
+            if (fromComposer) {
+                const { runTriggerCommand } = await import('./nativeInteraction')
+                await runTriggerCommand(arg, generation)
+            } else {
+                await runTriggerCommandInTypeScript(arg, { conversationOperation, outputConversation, windowChat, generation })
             }
-            const triggerResult = await runTrigger(currentChar, 'manual', {
-                chat: outputConversation?.window?.read() ?? outputConversation?.access?.currentChat() ?? conversationOperation?.chat ?? getCurrentChat(),
-                manualName: arg,
-                conversationOperation: outputConversation ? undefined : conversationOperation,
-                outputConversation,
-                generation,
-            });
-
             if (generation?.signal.aborted) return pipe
-            if(triggerResult && !conversationOperation && !outputConversation){
-               setCurrentChat(triggerResult.chat);
-            }
             return
         }
         case '?':{
