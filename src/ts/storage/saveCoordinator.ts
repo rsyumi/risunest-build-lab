@@ -1,7 +1,7 @@
-import { ConversationJournalConflictError, rebaseConversationJournal } from './conversationJournalRebase'
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
+import { fillShownDetail, fitWriteToStore, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -32,7 +32,6 @@ import type {
     DataRevision,
     PersistentDataStore,
     PersistentRevisionReader,
-    PersistentRevisionLease,
     PluginStorageMutation,
     PluginStorageValue,
     PluginStorageValueCursor,
@@ -40,14 +39,11 @@ import type {
     RootMutation,
     WorkingSetCommit,
     PersistentUnitMutation,
-    NativeConflictCopyField,
     WholeMessageIntent,
 } from './persistentDataStore'
 import type { RisuModule } from '../process/modules'
 import type { GenerationDiagnostics, StoreOperation, StoreOperationTrace } from '../generationDiagnostics'
 import type { CommittedApplyOutcome } from './persistentDataRuntime'
-import type { NativeGenerationPatchScope } from './nativeGeneration'
-import type { NativeGenerationGuard, NativeGenerationGuardTicket, NativeGenerationHold, NativeGenerationTargetWrite, NativeGenerationWriteSource } from './nativeGenerationGuard'
 import { CONTENT_CHANGE_PAGE_LIMIT, RevisionConflictError } from './persistentDataStore'
 import { replaceArrayRange } from '../arrayRange'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
@@ -59,15 +55,13 @@ import {
     isConversationSummaryStub,
 } from './conversationResidency'
 import { restoreStreamingConversationState } from './streamingConversationRegistry'
-import { isCatalogCharacterStub, patchCatalogCharacterField, readPinnedConversationSummaries } from './workingSetCatalog'
+import { readPinnedConversationSummaries } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { captureVariables, variableMap, variableEdits, draftVariables, writeVariables, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
-import { windowedTtsDefault } from './characterTtsConfig'
 import { applyConversationBindingPatch, conversationBindingHolds, type ConversationBindingPatch } from './conversationBinding'
 import {
     applyCharacterDetailPatch,
     captureCharacterDetailFields,
-    characterDetailFieldJson,
     unchangedCharacterDetailPatch,
     type CharacterDetailPatch,
 } from './characterDetailPatch'
@@ -77,10 +71,8 @@ import type {
     ActiveConversationMutationEvent,
     ActiveConversationSession,
     ConversationSessionToken,
-    PendingMessageMerge,
 } from './activeConversationSession'
 import { safeStructuredClone } from '../safeStructuredClone'
-import { canonicalJsonDigest } from './persistenceDigest'
 import {
     applyPluginStorageMutations,
     orderPluginStorageKeys,
@@ -91,7 +83,6 @@ import {
     canonicalDatabaseClone,
     canonicalJson,
     canonicalValuesEqual,
-    mergeConversationOrder,
     messageReplaceRange,
     pluginStorageJson,
     rebaseConcurrentLiveDelta,
@@ -196,8 +187,6 @@ export interface SaveCoordinatorDependencies {
         event: ActiveConversationMutationEvent,
     ): ConversationMutationPersistenceHandle | null | undefined
     onConversationMutationPersisted?(event: PersistedConversationMutationEvent): void
-    /** A journal edit of the windowed selected conversation was recorded; it must not throw. */
-    onConversationMutationRecorded?(event: ActiveConversationMutationEvent): void
     onConversationMutationFallbackPersisted?(event: PersistedConversationMutationEvent): void
     onPersistenceIdle?(): void
     onFlushPromise?(promise: Promise<void> | null): void
@@ -206,11 +195,6 @@ export interface SaveCoordinatorDependencies {
     onWorkingSetRefreshRequired?(revision: DataRevision | null): void
     onDestructiveReplacementFenceChanged?(active: boolean): void
     isConversationOperationActive?(): boolean
-    /** Holds writes that reach a native generation's target until its ticket settles. */
-    nativeGenerationGuard?: Pick<NativeGenerationGuard, 'holdWrite' | 'holdConflict' | 'snapshot'>
-    commitNativeGenerationPatch?(scope: NativeGenerationPatchScope, input: WorkingSetCommit): Promise<{ revision: DataRevision }>
-    /** A write lost the race to these tickets again and is fenced; adopting them on the refresh retry keeps it. */
-    onNativeGenerationConflictFenced?(tickets: readonly NativeGenerationGuardTicket[], error: unknown): void
     /** Reports which store operation each commit belongs to and the phase it reached. */
     diagnostics?: Pick<GenerationDiagnostics, 'storeOperation'>
     deletedCharacterAssets?: {
@@ -241,14 +225,6 @@ export interface WindowedConversationPersistenceAuthority {
     persistedSessionVersion: number
     sessionVersion: number
     totalMessages: number
-}
-
-export interface WindowedJournalRebasePlan {
-    authority: WindowedConversationPersistenceAuthority
-    revision: DataRevision
-    historyUnchanged: boolean
-    assertCurrent(): void
-    adopt(persisted: CompleteCharacter): void
 }
 
 export interface WindowedConversationActivationChange {
@@ -336,27 +312,6 @@ interface PendingCharacterAddition {
     baseline: string | CompleteCharacter | null
 }
 
-export interface CapturedReceiveConversationEdits {
-    characterId: string
-    conversationId: string
-    baselineRevision: DataRevision
-    originalMessageCount: number
-    messageCount: number
-    characterFields: NativeConflictCopyField[]
-    conversationFields: NativeConflictCopyField[]
-    ranges: Array<{ start: number; deleteCount: number; messages: Message[] }>
-    character: CharacterDetail
-    conversation: Omit<Chat, 'message'>
-    readonly canDiscard: boolean
-    assertPrefixCurrent(): void
-    isCurrent(): boolean
-    prepareDiscard(): {
-        assertCurrent(): void
-        assertRemovalCovered(characterIds: ReadonlySet<string>, conversations: ReadonlyArray<{ characterId: string; conversationId: string }>): void
-        publish(persisted: CompleteCharacter | null, authority: WindowedConversationPersistenceAuthority | null): void
-    }
-}
-
 interface PendingConversationMutation {
     event: ActiveConversationMutationEvent
     recordedAt: number
@@ -387,9 +342,6 @@ function foldConversationMutation(
         event.conversationId !== next.conversationId ||
         event.sessionToken !== next.sessionToken ||
         next.previousVersion !== event.sessionVersion ||
-        // Variable writes that share no marker keep their own entries, which still say so.
-        (recordedConversationWrite(event).variablesOnly && recordedConversationWrite(next).variablesOnly &&
-            !(event.variableUpdate && next.variableUpdate) && !(event.displayVariableUpdate && next.displayVariableUpdate)) ||
         range.completeOwner ||
         event.mutations.some((mutation) => mutation.completeOwner) ||
         range.deleteCount !== range.messages.length ||
@@ -418,19 +370,6 @@ function foldConversationMutation(
     }
     for (const version of versions) target.versions.push(version)
     return true
-}
-
-/** Whether a recorded edit leaves the conversation's messages as they are. */
-function sharesMessages(event: ActiveConversationMutationEvent): boolean {
-    return event.mutations.every((range) => !range.completeOwner && range.deleteCount === 0 && range.messages.length === 0)
-}
-
-/** The native generation guard's view of a recorded edit. */
-export function recordedConversationWrite(event: ActiveConversationMutationEvent) {
-    return {
-        type: 'replace-range', characterId: event.characterId, conversationId: event.conversationId,
-        variablesOnly: (event.displayVariableUpdate || event.variableUpdate !== undefined) && sharesMessages(event),
-    }
 }
 
 function releaseConversationMutationCaptures(held: PendingConversationMutation[]): void {
@@ -534,35 +473,6 @@ function sameVariables(left: unknown, right: unknown): boolean {
 
 function withSelectedMetadata(shell: WindowedCharacterShell, metadata: WindowedMetadata): WindowedCharacterShell {
     return { ...shell, chats: shell.chats.map((chat) => chat.id === metadata.id ? metadata : chat) }
-}
-
-function activeSpeechFields(mode: string | undefined): readonly (keyof CharacterDetail)[] {
-    switch (mode) {
-        case 'openai': return ['oaiTTSConfig', 'oaiVoice']
-        case 'novelai': return ['naittsConfig']
-        case 'gptsovits': return ['gptSoVitsConfig']
-        case 'fishspeech': return ['fishSpeechConfig']
-        case 'VOICEVOX': return ['ttsSpeech', 'voicevoxConfig']
-        case 'elevenlab': case 'webspeech': return ['ttsSpeech']
-        case 'huggingface': return ['hfTTS']
-        case 'vits': return ['vits']
-        default: return []
-    }
-}
-
-/**
- * Fields of a windowed character that a field edit cannot explain: its identity, the chat list and
- * folders of the order unit, and the open page and recency, which carry their own evidence.
- */
-const separatelyProjectedFields: ReadonlySet<string> = new Set([
-    'chats', 'chaId', 'type', 'chatFolders', 'chatPage', 'lastInteraction',
-])
-
-function withBoundChatFields(metadata: WindowedMetadata, source: WindowedMetadata): WindowedMetadata {
-    return {
-        ...metadata, name: source.name, note: source.note, authorNotePreset: source.authorNotePreset,
-        fmIndex: source.fmIndex, localLore: source.localLore,
-    }
 }
 
 /** Applies only locally changed fields. Variable maps retain independent changes to other keys. */
@@ -817,8 +727,6 @@ interface ReplacementAdmission extends PersistentMutationToken {
 }
 
 export interface PreparedUnitPublicationLifecycle {
-    /** Only the selected conversation patch admitted by a held native request callback. */
-    readonly nativeGenerationPatch?: NativeGenerationPatchScope & { mergePendingMessage: PendingMessageMerge }
     /** Storage accepted the write and the coordinator now owns its publication. */
     committed(revision: DataRevision): void
     /** Releases the unpublished operation when its authority is retired. */
@@ -894,19 +802,6 @@ export class PersistentMutationFencedError extends Error {
     }
 }
 
-/**
- * A write that reaches a native generation's target, or lost a revision race to its
- * commit, left the save queue uncommitted and waits for the ticket to settle.
- */
-export class NativeGenerationHeldError extends PersistentMutationFencedError {
-    constructor(readonly hold: NativeGenerationHold, readonly kind: 'write' | 'conflict') {
-        super()
-        this.message = 'A native generation holds this write'
-        // Callers that only know the fenced error match it by name.
-        this.name = 'PersistentMutationFencedError'
-    }
-}
-
 export interface PersistentDatabaseSnapshot extends PersistentMutationToken {
     database: Database
     pluginStorageValues?: PluginStorageValue[]
@@ -925,11 +820,11 @@ export type PersistentCharacterDetailMutation<Order extends boolean = false> = (
     state: PersistentCharacterMutationState<Order>,
 ) => void | { delete: true } | Promise<void | { delete: true }>
 
-/** Edits a chat-free draft, preserving its chat folders. May run again on a newer record, so keep effects outside. */
+/** Edits the stored record of a character, which holds no chats. Its chat folders stay as they are. */
 export type CharacterDetailFieldsMutation = (state: { character: CharacterDetail }) => void | Promise<void>
 
 /** The in-memory record of a character that shows its committed fields, or undefined when none holds them. */
-export type ResidentCharacterRecord = () => CompleteCharacter | undefined
+export type ResidentCharacterRecord = () => object | undefined
 
 export type PersistentCompleteCharacterMutation = (
     character: CompleteCharacter,
@@ -1041,10 +936,6 @@ export class SaveCoordinator {
     private readonly pluginStorageCaptureCache = new PluginStorageCaptureCache()
     private readonly presetRecordBaselines = new Map<string, botPreset>()
     private presetsBaseline: readonly botPreset[] | null = null
-    private readonly displayPresetDigests = new WeakMap<botPreset, string>()
-    private readonly displayShellChecks = new WeakMap<NonNullable<PersistenceCanonicalCapture['display']>, {
-        root: RootEntries; matches: WeakMap<WindowedCharacterShell, boolean>
-    }>()
     private readonly materializedCanonicalBaselines = new Map<string, string>()
     private readonly materializedBaselines = new Map<string, CompleteCharacter>()
     private characterBaseline: string | null = null
@@ -1104,8 +995,6 @@ export class SaveCoordinator {
         }
     }
     private activePausedWriteToken: PersistentMutationToken | null = null
-    /** Edits since the pause began that change nothing but chat variables. */
-    private pausedVariableEdits = 0
     private activatedLibraryGuardOwner: symbol | null = null
     private selectedConversationTransitionActive = false
     private persistenceWasBusy = false
@@ -1127,12 +1016,12 @@ export class SaveCoordinator {
         return this.committedRefreshRevision
     }
 
-    markCommittedWorkingSetRefreshRequired(revision: DataRevision, error: unknown, retainBaseline = false): void {
-        if (!retainBaseline && revision > this.revision) {
+    markCommittedWorkingSetRefreshRequired(revision: DataRevision, error: unknown): void {
+        if (revision > this.revision) {
             this.currentRevision = revision
             this.authorityEpoch++
         }
-        this.committedRefreshRevision = Math.max(revision, this.revision, this.committedRefreshRevision ?? this.revision)
+        this.committedRefreshRevision = Math.max(revision, this.revision)
         this.retireCommittedProjection()
         this.cancelDebounce()
         try {
@@ -1214,25 +1103,14 @@ export class SaveCoordinator {
         }
     }
 
-    initialize(revision: DataRevision, database?: Database, windowedActivationChange?: WindowedConversationActivationChange): void {
+    initialize(revision: DataRevision, database?: Database): void {
         if (this.committedRefreshRevision !== null && revision < this.committedRefreshRevision) {
             throw new RevisionConflictError(this.committedRefreshRevision, revision)
         }
-        this.pluginStorageCaptureCache.clear()
-        const captured = database ? this.captureDatabase(database) : this.capture()
-        const windowed = captured.windowedCharacter
-        const preparedActivation = windowedActivationChange && windowed &&
-            validWindowedAuthority(windowed.authority) && windowed.authority.storeRevision === revision &&
-            windowed.authority.sessionVersion === windowed.authority.persistedSessionVersion
-                ? prepareWindowedActivationChange(windowed.shell, windowed.authority, windowedActivationChange)
-                : null
-        if (windowedActivationChange && !preparedActivation) {
-            throw new WindowedConversationRequiresCompatibilityError(
-                'committed normalization does not match the installed projection',
-            )
-        }
         this.cancelDebounce()
         this.cancelOfficialPublishRetry()
+        this.pluginStorageCaptureCache.clear()
+        const captured = database ? this.captureDatabase(database) : this.capture()
         if (captured.pluginStorageCapture) {
             this.dependencies.canonicalCapture?.seedPluginStorage?.(captured.pluginStorageCapture)
         }
@@ -1257,10 +1135,7 @@ export class SaveCoordinator {
             if (this.dependencies.captureCharacter(value.chaId)) this.materializedBaselines.set(value.chaId, this.dependencies.canonicalCapture?.materializedCharacters?.().get(value.chaId) ?? captureMaterializedCharacter(value))
         }
         if (captured.windowedCharacter) {
-            const baseline = preparedActivation ? { ...captured.windowedCharacter,
-                shell: preparedActivation.persistedShell, shellCanonical: shellCanonical(preparedActivation.persistedShell),
-            } : captured.windowedCharacter
-            this.setWindowedCharacterBaseline(baseline, revision,
+            this.setWindowedCharacterBaseline(captured.windowedCharacter, revision,
                 captured.windowedCharacter.authority.persistedSessionVersion)
         }
         this.dirtyGeneration = 0
@@ -1285,9 +1160,7 @@ export class SaveCoordinator {
         this.retireCommittedProjection()
         this.pendingWindowedMetadata = undefined
         this.pendingWindowedRewrites = undefined
-        this.pendingWindowedActivationChange = preparedActivation && windowed ? {
-            authority: { ...windowed.authority }, change: preparedActivation.change,
-        } : null
+        this.pendingWindowedActivationChange = null
         this.pendingWindowedChatListChange = null
         this.pendingCharacterRecency = null
         this.persistenceWasBusy = false
@@ -1651,32 +1524,22 @@ export class SaveCoordinator {
         const windowed = this.windowedCharacterBaseline?.authority
         if (windowed?.overlay && event.sessionToken === windowed.sessionToken &&
             event.characterId === windowed.characterId && event.conversationId === windowed.conversationId) {
-            this.markConversationDirty(event, estimatedBytes)
+            this.markPersistentDataDirty(estimatedBytes)
             this.windowedDirtySince ??= this.currentTime()
-            try { this.dependencies.onConversationMutationRecorded?.(event) }
-            catch (error) { this.reportBackgroundError(error) }
             return
         }
 
         const { conversation, ...evidence } = event
         const detached = { ...safeStructuredClone(evidence), conversation: cloneOwnPropertiesExcept(conversation, 'message') }
-        this.markConversationDirty(event, estimatedBytes)
-        const newest = this.pendingConversationMutations.at(-1)
-        if (!newest || !foldConversationMutation(newest, detached, [detached.sessionVersion])) {
-            this.pendingConversationMutations.push({
-                event: detached,
-                recordedAt: this.currentTime(),
-                versions: [detached.sessionVersion],
-                captures: 0,
-            })
-        }
-        try { this.dependencies.onConversationMutationRecorded?.(detached) }
-        catch (error) { this.reportBackgroundError(error) }
-    }
-
-    private markConversationDirty(event: ActiveConversationMutationEvent, estimatedBytes: number): void {
         this.markPersistentDataDirty(estimatedBytes)
-        if (recordedConversationWrite(event).variablesOnly) this.pausedVariableEdits++
+        const newest = this.pendingConversationMutations.at(-1)
+        if (newest && foldConversationMutation(newest, detached, [detached.sessionVersion])) return
+        this.pendingConversationMutations.push({
+            event: detached,
+            recordedAt: this.currentTime(),
+            versions: [detached.sessionVersion],
+            captures: 0,
+        })
     }
 
     /** Folds adjacent uncaptured entries, so retries after a failed save do not pile up entries. */
@@ -1772,23 +1635,20 @@ export class SaveCoordinator {
 
     private async flushForWrite(reason: string, saveFailed?: (error: unknown) => void): Promise<void> {
         try { await this.flushIterations(reason, false) }
-        catch (error) { if (!(error instanceof NativeGenerationHeldError)) saveFailed?.(error); throw error }
+        catch (error) { saveFailed?.(error); throw error }
     }
 
     withLiveConversationWrite<T>(reason: string, operation: () => Promise<T>, saveFailed?: (error: unknown) => void): Promise<T> {
         this.assertPersistentMutationAllowed()
-        let applied: { result: T } | undefined
-        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
-            if (!applied) {
-                await this.readAtCurrentHead(async (revision) => withPersistentRevisionLease(
-                    await this.dependencies.store.acquireRevision(revision), async (reader) => this.assertReadRevision(revision, reader.revision),
-                ), true)
-                await this.flushForWrite(reason, saveFailed)
-                applied = { result: await this.readAtCurrentHead(operation, true) }
-            }
+        return this.enqueue(async () => {
+            await this.readAtCurrentHead(async (revision) => withPersistentRevisionLease(
+                await this.dependencies.store.acquireRevision(revision), async (reader) => this.assertReadRevision(revision, reader.revision),
+            ))
             await this.flushForWrite(reason, saveFailed)
-            return applied.result
-        }))
+            const result = await this.readAtCurrentHead(operation)
+            await this.flushForWrite(reason, saveFailed)
+            return result
+        })
     }
 
     flushPendingData(reason: string): Promise<void> {
@@ -1797,7 +1657,7 @@ export class SaveCoordinator {
         this.cancelDebounce()
         if (this.additionPromise) return this.additionPromise
         if (this.flushPromise) return this.flushPromise
-        const promise = this.parkNativeGenerationHolds(() => this.enqueue(() => this.flushIterations(reason, true)))
+        const promise = this.enqueue(() => this.flushIterations(reason, true))
         this.trackPromiseSlot(
             promise,
             () => this.flushPromise,
@@ -1817,7 +1677,7 @@ export class SaveCoordinator {
         }
         this.cancelDebounce()
         if (this.localFlushPromise) return this.localFlushPromise
-        const promise = this.parkNativeGenerationHolds(() => this.runLocalFlush(reason))
+        const promise = this.runLocalFlush(reason)
         this.trackPromiseSlot(
             promise,
             () => this.localFlushPromise,
@@ -2373,6 +2233,7 @@ export class SaveCoordinator {
         patch = clonePatch()
         if (expected) expected = cloneBinding(expected)
         return this.enqueue(async () => {
+            storeFirstChat(characterId)
             await this.flushIterations('chat-binding', true)
             const committed = await this.commitConversationBinding(characterId, conversationId, patch, expected)
             if (!committed) return
@@ -2468,38 +2329,34 @@ export class SaveCoordinator {
     ): Promise<boolean> {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
-        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
+        return this.enqueue(async () => {
             await this.flushIterations(reason, true)
             this.beginOperation(reason === 'content-update' ? 'character-update' : undefined)
             const residentAtStart = readResident()
-            const fieldsAtStart = residentAtStart && !isCatalogCharacterStub(residentAtStart)
-                ? captureCharacterDetailFields(residentAtStart) : null
-            const result = await this.readAtCurrentHead(async (revision) => {
-                const stored = await this.dependencies.store.readCharacter(characterId)
-                if (!stored) return false
-                this.assertReadRevision(revision, stored.revision)
-                if (stored.value.chaId !== characterId) {
-                    throw new Error(`Character ${characterId} returned mismatched detail`)
+            const fieldsAtStart = residentAtStart ? captureCharacterDetailFields(residentAtStart) : null
+            const revision = this.revision
+            const stored = await this.dependencies.store.readCharacter(characterId)
+            if (!stored) return false
+            this.assertReadRevision(revision, stored.revision)
+            if (stored.value.chaId !== characterId) {
+                throw new Error(`Character ${characterId} returned mismatched detail`)
+            }
+            const shown = canonicalClone(stored.value)
+            fillShownDetail(shown)
+            const character = canonicalClone(shown)
+            this.operationTrace?.phase('preparation', revision)
+            await mutate({ character })
+            // Folders belong to the conversation order unit, which this write does not touch.
+            const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
+            for (const field of fixedFields) {
+                if (!canonicalValuesEqual((character as unknown as Record<string, unknown>)[field],
+                    (shown as unknown as Record<string, unknown>)[field])) {
+                    throw new TypeError('A character detail mutation cannot change its identity, chats or chat folders')
                 }
-                const character = canonicalClone(stored.value)
-                this.operationTrace?.phase('preparation', revision)
-                await mutate({ character })
-                // Folders belong to the conversation order unit, which this write does not touch.
-                const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
-                for (const field of fixedFields) {
-                    if (!canonicalValuesEqual((character as unknown as Record<string, unknown>)[field],
-                        (stored.value as unknown as Record<string, unknown>)[field])) {
-                        throw new TypeError('A character detail mutation cannot change its identity, chats or chat folders')
-                    }
-                }
-                const changes = diffFields(['character', characterId], stored.value, character, fixedFields)
-                if (!changes.length) return true
-                this.holdNativeGenerationWrite({ unitMutations: changes }, 'edit')
-                const committed = await this.commitAtRevision({ expectedRevision: revision, unitMutations: changes })
-                return { changes, committed }
-            }, true)
-            if (typeof result === 'boolean') return result
-            const { changes, committed } = result
+            }
+            const changes = diffFields(['character', characterId], stored.value, character, fixedFields)
+            if (!changes.length) return true
+            const committed = await this.commitRoutine({ expectedRevision: this.revision, unitMutations: changes })
             this.currentRevision = committed.revision
             this.operationTrace?.phase('projection', committed.revision)
             const clonePatch = (): CharacterDetailPatch => Object.fromEntries(changes.map((change) => [
@@ -2522,11 +2379,7 @@ export class SaveCoordinator {
             }
             // The UI must not share nested values with the persisted baselines.
             const resident = readResident()
-            if (resident && isCatalogCharacterStub(resident)) {
-                // A stub shows only catalog fields; it takes the rest from the store when it is loaded.
-                const patch = clonePatch()
-                for (const field of Object.keys(patch)) patchCatalogCharacterField(resident, patch as CharacterDetail, field)
-            } else if (resident) {
+            if (resident) {
                 applyCharacterDetailPatch(resident, fieldsAtStart
                     ? unchangedCharacterDetailPatch(clonePatch(), resident, fieldsAtStart)
                     : clonePatch())
@@ -2538,7 +2391,7 @@ export class SaveCoordinator {
             this.dependencies.onLocalRevision?.(committed.revision, storedTotal)
             await this.finishExplicitCommit(committed.revision)
             return true
-        }))
+        })
     }
 
     mutatePersistentCharacterDetail<Order extends boolean = false>(
@@ -2550,22 +2403,18 @@ export class SaveCoordinator {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
-        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
+        return this.enqueue(async () => {
             await this.flushIterations(reason, true)
             this.beginOperation(characterDetailOperations[reason])
-            // Unit projection patches a windowed selection by field, so its history is not needed.
-            const windowed = this.dependencies.onRoutineUnitsCommitted !== undefined && this.isWindowedCharacter(characterId)
-            const residentBefore = windowed ? null : this.captureResidentCharacter(characterId)
-            const { revision, orderValue, characterValue } = await this.readAtCurrentHead(async (revision) => {
-                const [orderValue, characterValue] = await Promise.all([
-                    options.characterOrder ? this.dependencies.store.readRootSelection({ fields: ['characterOrder'] }) : null,
-                    this.dependencies.store.readCharacter(characterId),
-                ])
-                if (orderValue) this.assertReadRevision(revision, orderValue.revision)
-                if (characterValue) this.assertReadRevision(revision, characterValue.revision)
-                return { revision, orderValue, characterValue }
-            }, true)
+            const residentBefore = this.captureResidentCharacter(characterId)
+            const revision = this.revision
+            const [orderValue, characterValue] = await Promise.all([
+                options.characterOrder ? this.dependencies.store.readRootSelection({ fields: ['characterOrder'] }) : null,
+                this.dependencies.store.readCharacter(characterId),
+            ])
+            if (orderValue) this.assertReadRevision(revision, orderValue.revision)
             if (!characterValue) return false
+            this.assertReadRevision(revision, characterValue.revision)
             if (characterValue.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
@@ -2577,12 +2426,10 @@ export class SaveCoordinator {
                 character: canonicalClone(characterValue.value),
                 ...(orderValue ? { root: view } : {}),
             } as PersistentCharacterMutationState<Order>
+            fillShownDetail(state.character)
             this.operationTrace?.phase('preparation', revision)
             const outcome = await mutate(state)
             const deleting = typeof outcome === 'object' && outcome?.delete === true
-            if (deleting && windowed) {
-                throw new WindowedConversationRequiresCompatibilityError('character deletion requires complete ownership')
-            }
             const liveBeforeCommit = this.capture()
             const committedDetail = deleting ? null : canonicalClone(state.character)
             const commit: WorkingSetCommit = { expectedRevision: revision }
@@ -2595,8 +2442,7 @@ export class SaveCoordinator {
             if (deleting) commit.deleteCharacterIds = [characterId]
             else commit.unitMutations = diffMaterializedCharacter({ ...characterValue.value, chats:[] } as CompleteCharacter, { ...committedDetail!, chats:[] } as CompleteCharacter).unitMutations
             if (!commit.deleteCharacterIds?.length && !commit.unitMutations?.length && !commit.rootMutations?.length) return true
-            this.holdNativeGenerationWrite(commit, 'edit')
-            const committed = await this.commitRoutine(commit, false, true)
+            const committed = await this.commitRoutine(commit)
             this.operationTrace?.phase('projection', committed.revision)
             if (!deleting && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
                 await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore, liveBeforeCommit.rootEntries)
@@ -2643,7 +2489,7 @@ export class SaveCoordinator {
             )
             await this.finishExplicitCommit(committed.revision)
             return true
-        }))
+        })
     }
 
     deletePersistentCharacter(
@@ -2899,6 +2745,7 @@ export class SaveCoordinator {
         const { expectedRevision } = options
         this.cancelDebounce()
         return this.enqueue(async () => {
+            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             if (expectedRevision !== undefined && expectedRevision !== this.revision)
                 throw new RevisionConflictError(expectedRevision, this.revision)
@@ -3149,7 +2996,9 @@ export class SaveCoordinator {
             if (value.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            return canonicalClone(value.value)
+            const detail = canonicalClone(value.value)
+            fillShownDetail(detail)
+            return detail
         })
     }
 
@@ -3161,6 +3010,7 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
         return this.enqueue(async () => {
+            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             const revision = this.revision
             const value = await this.dependencies.store.readCharacter(characterId)
@@ -3169,7 +3019,9 @@ export class SaveCoordinator {
             if (value.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            return this.readCompleteCharacter(characterId, revision, value.value)
+            const complete = await this.readCompleteCharacter(characterId, revision, value.value)
+            restoreShownDefaults(complete)
+            return complete
         })
     }
 
@@ -3182,6 +3034,7 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
         return this.enqueue(async () => {
+            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             const revision = this.revision
             const value = await this.dependencies.store.readConversation(
@@ -3193,7 +3046,7 @@ export class SaveCoordinator {
             if (value.value.id !== conversationId) {
                 throw new Error(`Conversation ${conversationId} returned mismatched content`)
             }
-            return cloneConversationByMessage(value.value)
+            return withShownConversationDefaults(characterId, cloneConversationByMessage(value.value))
         })
     }
 
@@ -3262,13 +3115,13 @@ export class SaveCoordinator {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
-        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
+        return this.enqueue(async () => {
             await this.flushIterations(reason, options.publishOfficial ?? true)
             return {
                 revision: this.revision,
                 mutationGeneration: this.dirtyGeneration,
             }
-        }))
+        })
     }
 
     /** Drains local writes without advancing the preparation's expected token. */
@@ -3363,21 +3216,6 @@ export class SaveCoordinator {
             this.destructiveReplacementFence.blockedPrePublicationDirty = true
             throw new PersistentMutationFencedError()
         }
-    }
-
-    completeCommittedUnitProjection(owner: symbol, keepRefresh = false): void {
-        const fence = this.destructiveReplacementFence
-        if (fence?.owner !== owner || fence.state !== 'held' || fence.blockedPrePublicationDirty) {
-            throw new PersistentMutationFencedError()
-        }
-        // Unit projection advances persisted baselines while keeping edits made during the receive.
-        // A full working-set initialization would discard that pending dirty state.
-        fence.refreshBaseline = this.capture()
-        this.flushAfterFenceRelease ||= this.dirtyGeneration !== this.persistedDirtyGeneration
-        if (keepRefresh) return
-        this.committedRefreshRevision = null
-        try { this.dependencies.onWorkingSetRefreshRequired?.(null) }
-        catch (error) { this.reportBackgroundError(error) }
     }
 
     releaseDestructiveReplacementFence(owner: symbol): void {
@@ -3540,63 +3378,6 @@ export class SaveCoordinator {
         })
     }
 
-    /**
-     * A conflict can retry after adoption of the raced revision. A guarded edit waits
-     * for settlement. Both wait outside the save queue, which also runs adoption.
-     */
-    private async parkNativeGenerationHolds<T>(run: () => Promise<T>): Promise<T> {
-        const authorityEpoch = this.authorityEpoch
-        let conflictRetried = false
-        while (true) {
-            try {
-                return await run()
-            } catch (error) {
-                if (!(error instanceof NativeGenerationHeldError)) throw error
-                // A write that loses the race again after the adoption it waited for is fenced.
-                if (error.kind === 'conflict' && conflictRetried) {
-                    try { this.dependencies.onNativeGenerationConflictFenced?.(error.hold.tickets, error) }
-                    catch (hookError) { this.reportBackgroundError(hookError) }
-                    this.markCommittedWorkingSetRefreshRequired(this.revision, error)
-                    throw new PersistentMutationFencedError()
-                }
-                conflictRetried ||= error.kind === 'conflict'
-                if (await error.hold.settled === 'fenced' || this.authorityEpoch !== authorityEpoch) {
-                    throw new PersistentMutationFencedError()
-                }
-            }
-        }
-    }
-
-    private holdNativeGenerationWrite(write: NativeGenerationTargetWrite, source: NativeGenerationWriteSource): void {
-        const hold = this.dependencies.nativeGenerationGuard?.holdWrite(write, source)
-        if (hold) throw new NativeGenerationHeldError(hold, 'write')
-    }
-
-    /** Holds a write whose commit lost a revision race to a guarded target's conversation. */
-    private async holdNativeGenerationConflict(base: DataRevision, actual: DataRevision): Promise<void> {
-        const guard = this.dependencies.nativeGenerationGuard
-        if (!guard || guard.snapshot().length === 0) return
-        let lease: PersistentRevisionLease | undefined
-        try { lease = await this.dependencies.store.acquireRevision?.(actual) } catch { return }
-        if (!lease) return
-        const hold = await withPersistentRevisionLease(lease, async (reader) => {
-            // A store without a change index cannot show what moved.
-            if (!reader.readWorkingSetChangePage) return null
-            const changed: ContentChangeKey[] = []
-            let after: ContentChangeKey | null = null
-            while (true) {
-                let page: ContentChangeKey[]
-                try { page = await reader.readWorkingSetChangePage(base, after, CONTENT_CHANGE_PAGE_LIMIT) }
-                catch { return null }
-                changed.push(...page)
-                if (page.length < CONTENT_CHANGE_PAGE_LIMIT) break
-                after = page[page.length - 1]
-            }
-            return guard.holdConflict(changed, actual)
-        })
-        if (hold) throw new NativeGenerationHeldError(hold, 'conflict')
-    }
-
     /** Starts the queued operation's trace; `undefined` names an operation diagnostics leave out. */
     private beginOperation(operation: StoreOperation | undefined, phase: 'read' | 'preparation' = 'read'): void {
         this.settleOperation()
@@ -3644,7 +3425,7 @@ export class SaveCoordinator {
                 capturedConversationMutations,
             )
         } catch (error) {
-            if (!localState.settled && !(error instanceof PersistentMutationFencedError) && !(error instanceof NativeGenerationHeldError)) {
+            if (!localState.settled && !(error instanceof PersistentMutationFencedError)) {
                 this.setLocalSaveFailure(error)
             }
             throw error
@@ -3676,16 +3457,12 @@ export class SaveCoordinator {
                 await this.commitPendingCharacterAddition(publishOfficial)
             }
             if (this.windowedCharacterBaseline?.authority.overlay) {
-                await this.observeNewHead(this.revision, true)
+                await this.observeNewHead(this.revision)
             }
             const generation = this.dirtyGeneration
             const captured = this.capture()
             this.foldPendingConversationMutations()
             const pendingConversationMutations = [...this.pendingConversationMutations]
-            // A guarded target's journal edits wait before their window is read again.
-            if (pendingConversationMutations.length > 0) {
-                this.holdNativeGenerationWrite({ conversations: pendingConversationMutations.map(({ event }) => recordedConversationWrite(event)) }, 'edit')
-            }
             for (const pending of pendingConversationMutations) {
                 pending.captures += 1
                 capturedConversationMutations.push(pending)
@@ -3714,9 +3491,8 @@ export class SaveCoordinator {
                     ? await this.projectWindowedConversationMutations(captured, pendingConversationMutations)
                     : this.projectConversationMutations(captured, pendingConversationMutations)
             } catch (error) {
-                if (error instanceof WindowedFlushReplan) continue
                 if (!windowedCapture?.authority.overlay || !(error instanceof RevisionConflictError) || error.actualRevision <= this.revision) throw error
-                await this.observeNewHead(error.actualRevision, true)
+                await this.observeNewHead(error.actualRevision)
                 continue
             }
             const recordedConversations = conversationProjection?.exactMutations ?? null
@@ -3724,13 +3500,13 @@ export class SaveCoordinator {
                 ...(conversationProjection?.unitMutations?.length ? { unitMutations: conversationProjection.unitMutations } : {}) }
             const materialized = await this.captureMaterializedChanges(commit, windowedCapture?.authority.characterId)
             const presetRecords = new Map<string, botPreset>()
-            const retiredPresetRecords = new Set<string>()
+            const removedPresetRecords = new Set<string>()
             for (const value of this.dependencies.capturePresetRecords?.() ?? []) {
                 const id = value['id']
                 if (typeof id !== 'string' || !id) throw new TypeError('Preset requires stable ID')
                 const previous = this.presetRecordBaselines.get(id) ?? (await this.dependencies.store.readPreset(id))?.value
-                // A record whose stored row is gone was removed elsewhere, and its ID is retired.
-                if (!previous) { retiredPresetRecords.add(id); continue }
+                // A record whose stored row is gone was removed elsewhere.
+                if (!previous) { removedPresetRecords.add(id); continue }
                 const next = canonicalClone(value)
                 commit.unitMutations = [...(commit.unitMutations ?? []), ...diffFields(['preset', id], previous, next, new Set(['id']))]
                 presetRecords.set(id, next)
@@ -3772,7 +3548,7 @@ export class SaveCoordinator {
                 }
             } else if (windowedCapture) {
                 if (conversationProjection?.character) {
-                    commit.character = conversationProjection.character
+                    commit.character = await this.withoutShownDefaults(conversationProjection.character)
                 }
                 if (recordedConversations) commit.conversations = recordedConversations
             } else if (detached) {
@@ -3825,8 +3601,6 @@ export class SaveCoordinator {
                 commit.addCharacter ||
                 commit.conversations
             ) {
-                // A held flush keeps its dirty state and is captured again after the ticket settles.
-                this.holdNativeGenerationWrite(commit, 'edit')
                 yieldedAfterCapture = true
                 const committedConversationKeys = new Set(
                     (commit.conversations ?? []).flatMap((mutation) =>
@@ -3987,10 +3761,6 @@ export class SaveCoordinator {
                         }
                     }
                 }
-            } else if (windowedCapture?.authority.overlay && this.selectedCaptureMatchesBaseline(captured)) {
-                // A bound edit can undo a pending rename before it reaches the store.
-                if (this.pendingWindowedChatListChange === conversationProjection?.coveredChatList) this.pendingWindowedChatListChange = null
-                if (this.pendingWindowedActivationChange === conversationProjection?.coveredActivation) this.pendingWindowedActivationChange = null
             }
 
             for (const [id, value] of materialized) this.materializedBaselines.set(id, value)
@@ -4018,7 +3788,7 @@ export class SaveCoordinator {
                 this.presetsMatchBaseline(current.presets) &&
                 this.selectedCaptureMatchesBaseline(current) &&
                 this.materializedCaptureMatchesBaseline() &&
-                (this.dependencies.capturePresetRecords?.() ?? []).every((value) => retiredPresetRecords.has(value['id'] as string) ||
+                (this.dependencies.capturePresetRecords?.() ?? []).every((value) => removedPresetRecords.has(value['id'] as string) ||
                     canonicalValuesEqual(value, this.presetRecordBaselines.get(value['id'] as string) ?? null)) &&
                 (!currentAddition ||
                     (currentAddition.pending.locallyAdded &&
@@ -4223,17 +3993,15 @@ export class SaveCoordinator {
         return canonicalClone(value.value)
     }
 
-    private isWindowedCharacter(characterId: string): boolean {
-        return this.windowedCharacterBaseline?.authority.characterId === characterId ||
-            this.dependencies.captureSelectedConversationAuthority?.()?.characterId === characterId
-    }
-
     private captureResidentCharacter(characterId: string): {
         character: CompleteCharacter
         canonical: string
         conversationStubIds: ReadonlySet<string>
     } | null {
-        if (this.isWindowedCharacter(characterId)) {
+        if (
+            this.windowedCharacterBaseline?.authority.characterId === characterId ||
+            this.dependencies.captureSelectedConversationAuthority?.()?.characterId === characterId
+        ) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'resident character capture requires complete ownership',
             )
@@ -4470,15 +4238,6 @@ export class SaveCoordinator {
         })
     }
 
-    /** Publishes a revision native committed for this device, as an explicit commit's publication is, after the queued work. */
-    deferNativeCommitPublication(revision: DataRevision): Promise<void> {
-        if (!this.dependencies.officialPublisher) return Promise.resolve()
-        return this.enqueue(async () => {
-            this.deferPublication(Math.max(revision, this.pendingPublicationRevision ?? revision, this.deferredPublicationRevision ?? revision))
-            this.armOfficialPublishRetry(this.officialPublishDelayMs())
-        }, null)
-    }
-
     private async finishExplicitCommit(revision: DataRevision, verifyBaseline = true): Promise<void> {
         if (verifyBaseline && this.captureMatchesBaseline() && this.pendingConversationMutations.length === 0 &&
             this.pendingWindowedActivationChange === null && this.pendingWindowedChatListChange === null) {
@@ -4590,8 +4349,7 @@ export class SaveCoordinator {
         }
     }
 
-    private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote',
-        queued?: ConversationEdits, captured?: WindowedMetadata): void {
+    private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote', queued?: ConversationEdits): void {
         const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
@@ -4600,17 +4358,17 @@ export class SaveCoordinator {
             stored = { ...stored }
             restoreStreamingConversationState(stored as Chat)
         }
-        const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
+        const owner = this.dependencies.captureSelectedCharacter()
+        stored = withShownConversationDefaults(owner?.chaId, stored)
+        const resident = owner?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
-            // A user can restore the old value while the captured prefix is being written.
-            const base = captured ?? old
             // Reapply the in-flight keys first, then merge newer edits against that
             // prefix. A newer delete or restoration can equal the old baseline.
             const prefix = queued && { set: [], delete: [], scriptstate: queued }
             const merged = prefix
-                ? mergeWindowedMetadata(withConversationPatch(base, prefix), local, withConversationPatch(stored, prefix))
-                : mergeWindowedMetadata(base, local, stored)
+                ? mergeWindowedMetadata(withConversationPatch(old, prefix), local, withConversationPatch(stored, prefix))
+                : mergeWindowedMetadata(old, local, stored)
             if (origin === 'patch' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) {
                 const map = (resident.scriptstate ??= {})
                 writeVariables(map, variableEdits(variableMap(local.scriptstate) ? local.scriptstate : {}, merged.scriptstate))
@@ -4661,16 +4419,9 @@ export class SaveCoordinator {
         const expectedMetadata = this.pendingWindowedChatListChange?.after.chats.find((chat) => chat.id === authority.conversationId)
             ?? this.pendingWindowedActivationChange?.change.conversation?.after
             ?? baseline.shell.chats.find((chat) => chat.id === authority.conversationId)!
-        const selected = captured.shell.chats.find((chat) => chat.id === authority.conversationId)!
-        // Keep bound fields with their preset, migration or list edit. An ordinary
-        // row journal retains its own metadata in the prefix.
-        const journalMetadata = authority.sessionVersion !== authority.persistedSessionVersion &&
-            !this.pendingWindowedActivationChange?.change.conversation && !this.pendingWindowedChatListChange
-        const localMetadata = journalMetadata ? selected : withBoundChatFields(selected, expectedMetadata)
+        const localMetadata = captured.shell.chats.find((chat) => chat.id === authority.conversationId)!
         const metadataChanged = conversationPatch(expectedMetadata, localMetadata)
         if (authority.sessionVersion === authority.persistedSessionVersion && !metadataChanged) return false
-        this.holdNativeGenerationWrite({ conversations: [{ type: 'replace-range', characterId: authority.characterId,
-            conversationId: authority.conversationId, ...(!overlay.dirty && { deleteCount: 0, messages: [], patch: metadataChanged }) }] }, 'edit')
         const prefix = overlay.freeze()
         let acknowledged = false
         try {
@@ -4698,7 +4449,6 @@ export class SaveCoordinator {
                             conversationId: authority.conversationId, start: 0, deleteCount: 0, messages: [], patch })
                     }
                     const changed = conversations.length > 0
-                    this.holdNativeGenerationWrite({ conversations }, 'edit')
                     const durable = changed ? (await this.dependencies.store.commit({ expectedRevision: revision, conversations })).revision : revision
                     this.currentRevision = durable
                     overlay.acknowledge(plan, durable)
@@ -4719,7 +4469,7 @@ export class SaveCoordinator {
                     if (changed && this.dependencies.officialPublisher) this.deferPublication(durable)
                     const activation = this.pendingWindowedActivationChange?.change.conversation
                     if (activation && metadataChanged) activation.after = mergeWindowedMetadata(expectedMetadata, localMetadata, activation.after)
-                    this.installWindowedMetadata(baseline, metadata, 'local', undefined, journalMetadata ? selected : undefined)
+                    this.installWindowedMetadata(baseline, metadata, 'local')
                     if (patch) this.dependencies.onLiveUnitsCommitted?.(conversationPatchKeys(conversations))
                     await this.prepareWindowedRevision(durable)
                     if (changed) this.dependencies.onLocalRevision?.(durable, overlay.storedCount)
@@ -4727,7 +4477,7 @@ export class SaveCoordinator {
                     return true
                 } catch (error) {
                     if (acknowledged || !(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
-                    await this.observeNewHead(error.actualRevision, true, metadataChanged?.scriptstate)
+                    await this.observeNewHead(error.actualRevision, metadataChanged?.scriptstate)
                 }
             }
             return true
@@ -4775,14 +4525,14 @@ export class SaveCoordinator {
         }
     }
 
-    private async readAtCurrentHead<T>(read: (revision: DataRevision) => Promise<T>, holdNativeConflict = false): Promise<T> {
+    private async readAtCurrentHead<T>(read: (revision: DataRevision) => Promise<T>): Promise<T> {
         while (true) {
             const revision = this.revision
             try {
                 return await read(revision)
             } catch (error) {
                 if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
-                await this.observeNewHead(error.actualRevision, holdNativeConflict)
+                await this.observeNewHead(error.actualRevision)
             }
         }
     }
@@ -4829,6 +4579,7 @@ export class SaveCoordinator {
         await withPersistentRevisionLease(await this.dependencies.store.acquireRevision(revision), async reader => {
             this.assertReadRevision(revision, reader.revision)
             const stored = await reader.readConversation(session.characterId, session.conversationId)
+            if (stored) stored.value = withShownConversationDefaults(session.characterId, stored.value)
             const remainingOwner = stored ? null : await reader.readCharacter(session.characterId)
             const remaining = stored ? undefined : remainingOwner ? await readPinnedConversationSummaries(reader, session.characterId) : null
             if (this.dependencies.getCompleteGenerationOwner?.()?.phase !== owner.phase) return
@@ -4841,11 +4592,10 @@ export class SaveCoordinator {
         })
     }
 
-    private acknowledgeCompleteGenerationPatch(prepared: PreparedUnitIntent, revision: DataRevision,
-        edits?: { session: ActiveConversationSession; mergePendingMessage: PendingMessageMerge }): void {
-        const owner = edits ? null : this.dependencies.getCompleteGenerationOwner?.()
-        const session = edits?.session ?? owner?.session
-        if (!session) return
+    private acknowledgeCompleteGenerationPatch(prepared: PreparedUnitIntent, revision: DataRevision): void {
+        const owner = this.dependencies.getCompleteGenerationOwner?.()
+        if (!owner) return
+        const { session } = owner
         const character = this.completeGenerationBaseline(session)
         const base = character?.chats.find(chat => chat.id === session.conversationId)
         if (!character || !Array.isArray(base?.message)) return
@@ -4862,24 +4612,13 @@ export class SaveCoordinator {
             if (mutation.type === 'delete') delete stored[field]
             else stored[field] = canonicalClone(mutation.value)
         }
-        if (owner) this.installCompleteGenerationHead(owner, character, base, stored, revision, true)
-        else {
-            // Native request patches have no output owner. Replay only the editor's
-            // pending rows and variable keys against the committed patch.
-            const previous = this.pendingConversationMutations
-            this.pendingConversationMutations = previous.filter(({ event }) => event.sessionToken !== session.sessionToken)
-            try { session.adoptGenerationHead(base, stored, revision, -1, false, edits?.mergePendingMessage) }
-            catch (error) { this.pendingConversationMutations = previous; throw error }
-        }
+        this.installCompleteGenerationHead(owner, character, base, stored, revision, true)
     }
 
-    private async observeNewHead(revision: DataRevision, holdNativeConflict = false, queued?: ConversationEdits): Promise<void> {
+    private async observeNewHead(revision: DataRevision, queued?: ConversationEdits): Promise<void> {
         while (true) {
             try {
-                if (revision > this.revision) {
-                    if (holdNativeConflict) await this.holdNativeGenerationConflict(this.revision, revision)
-                    await this.prepareCompleteGenerationRevision(revision)
-                }
+                if (revision > this.revision) await this.prepareCompleteGenerationRevision(revision)
                 this.currentRevision = revision
                 await this.prepareWindowedRevision(revision, undefined, queued)
                 return
@@ -4967,7 +4706,6 @@ export class SaveCoordinator {
             baseline.authority.characterId !== current.authority.characterId ||
             baseline.authority.conversationId !== current.authority.conversationId ||
             baseline.authority.sessionToken !== current.authority.sessionToken ||
-            baseline.authority.overlay !== current.authority.overlay ||
             baseline.authority.storeRevision !== this.revision ||
             current.authority.storeRevision !== this.revision ||
             baseline.authority.persistedSessionVersion !==
@@ -5048,8 +4786,7 @@ export class SaveCoordinator {
                 projectedShell.chats[projectedShell.chats.indexOf(matches[0])] =
                     conversationChange.after
                 const patch = conversationPatch(conversationChange.before, conversationChange.after)
-                // The selected chat's bound fields join this patch below when an overlay owns the rows.
-                if (patch && !authority.overlay) mutations.push({
+                if (patch) mutations.push({
                     type: 'replace-range',
                     characterId: authority.characterId,
                     conversationId: authority.conversationId,
@@ -5076,85 +4813,6 @@ export class SaveCoordinator {
             mutations.push(...projected.mutations)
             if (projected.character) activationCharacter = projected.character
         }
-        if (authority.overlay) {
-            const config = windowedTtsDefault(projectedShell, current.shell)
-            if (config) {
-                // A revision retry advances only the conversation window. Check for a competing speech edit
-                // before the default is saved like any other field.
-                const { field } = config
-                const stored = await this.dependencies.store.readCharacter(authority.characterId)
-                if (!stored || stored.value.chaId !== authority.characterId) {
-                    throw new WindowedConversationRequiresCompatibilityError('speech settings owner changed')
-                }
-                this.assertReadRevision(this.revision, stored.revision)
-                const storedMode = current.shell.ttsMode === projectedShell.ttsMode && stored.value.ttsMode !== baseline.shell.ttsMode
-                if (stored.value[field] !== undefined || storedMode) {
-                    const resident = this.dependencies.captureSelectedCharacter()
-                    if (this.windowedCharacterBaseline !== baseline || resident?.chaId !== authority.characterId ||
-                        this.dependencies.captureSelectedConversationAuthority?.()?.sessionToken !== authority.sessionToken ||
-                        windowedTtsDefault(projectedShell, resident)?.field !== field) throw new WindowedFlushReplan()
-                    const patch: CharacterDetailPatch = { [field]: stored.value[field] }
-                    if (storedMode) patch.ttsMode = stored.value.ttsMode
-                    for (const key of activeSpeechFields(storedMode ? stored.value.ttsMode : resident.ttsMode)) {
-                        // A setting edited here stays and is saved over the stored one.
-                        if (key === field ||
-                            characterDetailFieldJson(resident, key) !== characterDetailFieldJson(baseline.shell, key)) continue
-                        Object.assign(patch, { [key]: stored.value[key] })
-                    }
-                    applyCharacterDetailPatch(resident, safeStructuredClone(patch))
-                    baseline.shell = applyCharacterDetailPatch({ ...baseline.shell }, patch)
-                    baseline.shellCanonical = shellCanonical(baseline.shell)
-                    const evidence = activation?.change.character ?? chatList
-                    if (evidence) {
-                        applyCharacterDetailPatch(evidence.before, patch)
-                        applyCharacterDetailPatch(evidence.after, patch)
-                        if (chatList) chatList.beforeCanonical = shellCanonical(chatList.before)
-                    }
-                    throw new WindowedFlushReplan()
-                }
-            }
-            const edits = diffFields(['character', authority.characterId], projectedShell, current.shell, separatelyProjectedFields)
-            for (const edit of edits) {
-                const [, , field] = JSON.parse(edit.key) as string[]
-                const patch = { [field]: edit.type === 'set' ? edit.value : undefined } as CharacterDetailPatch
-                applyCharacterDetailPatch(projectedShell, patch)
-                // Merge into a pending detail replacement, which derives its field units below.
-                if (activationCharacter) applyCharacterDetailPatch(activationCharacter, patch)
-                else unitMutations.push(edit)
-            }
-            const id = authority.conversationId
-            const index = projectedShell.chats.findIndex(chat => chat.id === id)
-            const local = current.shell.chats[index]
-            const stored = baseline.shell.chats.find(chat => chat.id === id)
-            if (!stored || local?.id !== id) {
-                throw new WindowedConversationRequiresCompatibilityError('selected conversation identity changed')
-            }
-            const metadata = withBoundChatFields(projectedShell.chats[index], local)
-            projectedShell.chats[index] = metadata
-            const patch = conversationPatch(stored, metadata)
-            if (patch) mutations.push({ type: 'replace-range', characterId: authority.characterId, conversationId: id,
-                start: 0, deleteCount: 0, messages: [], patch })
-        }
-        // The popup also binds the names of matching siblings directly.
-        for (const [index, sibling] of projectedShell.chats.entries()) {
-            const currentChat = current.shell.chats[index]
-            if (!sibling.id || sibling.id === authority.conversationId || currentChat?.id !== sibling.id ||
-                typeof currentChat.name !== 'string' || currentChat.name === sibling.name) continue
-            const { name } = currentChat
-            projectedShell.chats[index] = { ...sibling, name }
-            // A pending insertion or metadata replacement would overwrite a separate field write.
-            const pendingChat = mutations.find((mutation) =>
-                mutation.type === 'replace-range' && mutation.conversationId === sibling.id)
-            if (pendingChat?.type === 'replace-range' && pendingChat.conversation) {
-                pendingChat.conversation.name = name
-            } else if (pendingChat?.type === 'replace-range' && pendingChat.patch) {
-                const { patch } = pendingChat
-                patch.set = [...patch.set.filter(([field]) => field !== 'name'), ['name', name]]
-                patch.delete = patch.delete.filter((field) => field !== 'name')
-            } else {
-                unitMutations.push({ key: JSON.stringify(['conversation', authority.characterId, sibling.id, 'name']), type: 'set', value: name })
-            }
-        }
         // A received removal or reorder can move the same selected conversation to a new page.
         const page = current.shell.chatPage
         if (page !== projectedShell.chatPage && projectedShell.chats[page]?.id === authority.conversationId) {
@@ -5172,16 +4830,13 @@ export class SaveCoordinator {
             if (activationCharacter) activationCharacter.lastInteraction = recency.after
             else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, 'lastInteraction']), type: 'set', value: recency.after })
         }
-        // Only the changed fields are written, so a field another writer stored meanwhile stays.
-        if (activationCharacter && activationCharacter.chaId === baseline.shell.chaId &&
-            activationCharacter.type === baseline.shell.type) {
+        // Paged chat creation publishes the character last; asset tuple edits also need
+        // the complete detail for owner validation and retained manifests.
+        if (activationCharacter && !chatList && activationCharacter.chaId === baseline.shell.chaId &&
+            activationCharacter.type === baseline.shell.type &&
+            canonicalValuesEqual(activationCharacter.additionalAssets, baseline.shell.additionalAssets)) {
             unitMutations.push(...diffFields(['character', authority.characterId], baseline.shell, activationCharacter,
-                new Set(['chats', 'chaId', 'type', 'chatFolders'])))
-            const folders = activationCharacter.chatFolders ?? []
-            if (!canonicalValuesEqual(baseline.shell.chatFolders ?? [], folders)) unitMutations.push({
-                key: JSON.stringify(['order', 'conversations', authority.characterId]), type: 'set',
-                value: canonicalClone({ ids: projectedShell.chats.map((chat) => chat.id), folders }),
-            })
+                new Set(['chats', 'chaId', 'type'])))
             activationCharacter = undefined
         }
         if (relevantPending.length === 0) {
@@ -5334,7 +4989,6 @@ export class SaveCoordinator {
         for (const conversation of change.after.chats) {
             const previous = beforeById.get(conversation.id)
             if (!previous) continue
-            if (conversation.id === change.conversationId && this.windowedCharacterBaseline?.authority.overlay) continue
             const patch = conversationPatch(previous, conversation)
             if (patch) mutations.push({
                 type: 'replace-range',
@@ -5453,11 +5107,12 @@ export class SaveCoordinator {
             if (!Array.isArray(baselineConversation.message)) continue
             // Metadata-only events leave the baseline's messages as they are, so the projection
             // shares that array; when the capture holds the same array, only metadata is compared.
-            const metadataOnly = conversationPending.every(({ event }) => sharesMessages(event))
+            const sharesMessages = conversationPending.every(({ event }) => event.mutations.every((range) =>
+                !range.completeOwner && range.deleteCount === 0 && range.messages.length === 0))
             // The projection owns its array and metadata; unchanged messages stay the baseline's
             // values, so comparing them with a capture that shares them is a reference check.
             const conversation = cloneConversationSharingMessages(baselineConversation)
-            if (!metadataOnly) conversation.message = conversation.message.slice()
+            if (!sharesMessages) conversation.message = conversation.message.slice()
 
             let previousEvent: ActiveConversationMutationEvent | undefined
             const conversationMutations: (ConversationMutation & { type: 'replace-range' })[][] = []
@@ -5488,7 +5143,7 @@ export class SaveCoordinator {
                         break
                     }
                     const messages = safeStructuredClone(range.messages)
-                    if (!metadataOnly) {
+                    if (!sharesMessages) {
                         replaceArrayRange(conversation.message, range.start, deleteCount, messages)
                     }
                     eventMutations.push({
@@ -5519,7 +5174,7 @@ export class SaveCoordinator {
             for (let count = conversationMutations.length; count > 0; count--) {
                 const candidate = count === conversationMutations.length
                     ? conversation
-                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), metadataOnly, conversationPending[count - 1].event.conversation)
+                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), sharesMessages, conversationPending[count - 1].event.conversation)
                 if (conversationMatchesAfterIdNormalization(candidate, capturedMatches[0])) {
                     coveredCount = count
                     coveredConversation = candidate
@@ -5869,6 +5524,13 @@ export class SaveCoordinator {
         return mutations
     }
 
+    /** A whole detail stores every field it holds, so the defaults only the page shows are left out of it. */
+    private async withoutShownDefaults(detail: CharacterDetail): Promise<CharacterDetail> {
+        if (!hasShownDefaults(detail.chaId)) return detail
+        const stored = await this.dependencies.store.readCharacter(detail.chaId)
+        return stored ? omitShownDefaults(detail, stored.value) : detail
+    }
+
     private async captureMaterializedChanges(commit: WorkingSetCommit, windowedId?: string): Promise<Map<string, CompleteCharacter>> {
         const captured = new Map<string, CompleteCharacter>()
         const canonicalCharacters = this.dependencies.canonicalCapture?.materializedCharacters ? undefined : this.dependencies.canonicalCapture?.characters?.()
@@ -6039,10 +5701,6 @@ export class SaveCoordinator {
         this.operationTrace?.phase('write-entry', input.expectedRevision)
         const result = await this.dependencies.store.commit(input)
         this.operationTrace?.phase('write-outcome', result.revision)
-        return this.recordLocalCommit(input, result)
-    }
-
-    private recordLocalCommit(input: WorkingSetCommit, result: { revision: DataRevision }): { revision: DataRevision } {
         this.lastCommitExpectedRevision = input.expectedRevision
         const authority = this.windowedCharacterBaseline?.authority
         const overlay = authority?.overlay
@@ -6072,59 +5730,13 @@ export class SaveCoordinator {
         return result
     }
 
-    /** Another writer can add, remove or move chats before the page sees it, and a stored order has to name every chat. */
-    private async completeConversationOrders(input: WorkingSetCommit, target: WorkingSetCommit): Promise<void> {
-        const complete = async (characterId: string, ids: readonly string[]): Promise<string[]> => {
-            if ([input.addCharacter, input.replaceCharacter].some((value) => value?.chaId === characterId)) return [...ids]
-            const existing = new Set(await this.readStoredConversationIds(characterId))
-            for (const mutation of input.conversations ?? []) {
-                if (mutation.characterId !== characterId) continue
-                if (mutation.type === 'delete') existing.delete(mutation.conversationId)
-                else if (createsConversation(mutation)) existing.add(mutation.conversationId)
-            }
-            for (const unit of input.unitMutations ?? []) {
-                const [kind, scope, owner, id] = JSON.parse(unit.key) as string[]
-                if (kind !== 'exists' || scope !== 'conversation' || owner !== characterId) continue
-                if (unit.type === 'delete') existing.delete(id)
-                else existing.add(id)
-            }
-            const baseline = this.windowedCharacterBaseline
-            return mergeConversationOrder(ids, [...existing], baseline?.authority.characterId === characterId
-                ? baseline.shell.chats.map((chat) => chat.id!) : undefined)
-        }
-        for (const [index, mutation] of (input.conversations ?? []).entries()) {
-            if (mutation.type !== 'reorder') continue
-            target.conversations![index] = { ...mutation, conversationIds: await complete(mutation.characterId, mutation.conversationIds) }
-        }
-        for (const [index, unit] of (input.unitMutations ?? []).entries()) {
-            const [kind, scope, characterId] = JSON.parse(unit.key) as string[]
-            if (kind !== 'order' || scope !== 'conversations' || unit.type !== 'set') continue
-            const value = unit.value as { ids: string[] }
-            target.unitMutations![index] = { ...unit, value: canonicalClone({ ...value, ids: await complete(characterId, value.ids) }) }
-        }
-    }
-
-    private async readStoredConversationIds(characterId: string): Promise<string[]> {
-        const ids: string[] = []
-        let cursor: string | undefined
-        do {
-            const page = await this.dependencies.store.queryConversations({ characterId, order: 'configured', limit: 256, cursor })
-            ids.push(...page.items.map((summary) => summary.id))
-            cursor = page.nextCursor
-        } while (cursor !== undefined)
-        return ids
-    }
-
-    private async commitRoutine(input: WorkingSetCommit, replanWindowed = false, holdNativeConflict = replanWindowed): Promise<{ revision: DataRevision }> {
+    private async commitRoutine(input: WorkingSetCommit, replanWindowed = false): Promise<{ revision: DataRevision }> {
         const captured = canonicalClone(input)
         const replacedChange = replacedRecordChange(captured)
         while (true) {
-            await this.completeConversationOrders(input, captured)
             try { return await this.commitAtRevision(captured) } catch (error) {
                 if (!(error instanceof RevisionConflictError)) throw error
                 if (error.actualRevision <= captured.expectedRevision) throw error
-                // Resending past a guarded target's commit would advance the working set without adopting it.
-                if (holdNativeConflict) await this.holdNativeGenerationConflict(captured.expectedRevision, error.actualRevision)
                 const complete = replanWindowed && this.dependencies.getCompleteGenerationOwner?.()
                 // The complete output owner rebases its own rows. Other replaced records retain their preconditions.
                 const replaced = complete && replacedChange ? (key: ContentChangeKey) =>
@@ -6286,16 +5898,12 @@ export class SaveCoordinator {
 
     withPausedPersistentWrites<T>(reason: string, operation: (token: PersistentMutationToken) => Promise<T>): Promise<T> {
         this.assertPersistentMutationAllowed()
-        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
-            // Only this flush may be held and retried; the operation runs at most once.
+        return this.enqueue(async () => {
             await this.flushIterations(reason, false)
             const token = { revision: this.revision, mutationGeneration: this.dirtyGeneration }
             this.activePausedWriteToken = token
-            this.pausedVariableEdits = 0
             try {
                 return await operation(token)
-            } catch (error) {
-                throw error instanceof NativeGenerationHeldError ? new PersistentMutationFencedError() : error
             } finally {
                 // Fence the queue before releasing the pause, even when activation's
                 // outcome could not be read. Recovery must never flush the old view.
@@ -6306,365 +5914,7 @@ export class SaveCoordinator {
                 }
                 this.activePausedWriteToken = null
             }
-        }))
-    }
-
-    /** Runs a queued operation that must not flush first. It must never await a native ticket. */
-    enqueueWithoutFlush<T>(operation: () => Promise<T>): Promise<T> {
-        this.assertInitialized()
-        return this.enqueue(operation, null)
-    }
-
-    /** Throws unless the paused-writes callback that owns the token is running. */
-    assertPausedPersistentWrites(token: PersistentMutationToken): void {
-        if (this.activePausedWriteToken !== token) throw new PersistentMutationFencedError()
-    }
-
-    /** Chat variables may change under a preparation, as under the running send: native merges them by name. */
-    assertNativeGenerationPreparationCurrent(token: PersistentMutationToken): void {
-        this.assertPersistentMutationAllowed()
-        this.assertPausedPersistentWrites(token)
-        if (token.revision !== this.revision || token.mutationGeneration + this.pausedVariableEdits !== this.dirtyGeneration) {
-            throw new PersistentMutationFencedError()
-        }
-    }
-
-    /** The store revision of the windowed selected conversation's baseline, when it is the given one. */
-    windowedSelectedConversationBaselineRevision(characterId: string, conversationId: string): DataRevision | null {
-        const authority = this.windowedCharacterBaseline?.authority
-        return authority?.characterId === characterId && authority.conversationId === conversationId ? authority.storeRevision : null
-    }
-
-    captureReceiveConversationEdits(characterId: string, conversationId: string, baselineRevision: DataRevision): CapturedReceiveConversationEdits {
-        this.dependencies.beforeCapture?.()
-        const windowed = this.windowedCharacterBaseline?.authority.characterId === characterId &&
-            this.windowedCharacterBaseline.authority.conversationId === conversationId ? this.windowedCharacterBaseline : null
-        const baseline = windowed?.shell ?? this.materializedBaselines.get(characterId)
-        const live = this.dependencies.captureCharacter(characterId)
-        const original = baseline?.chats.find(chat => chat.id === conversationId)
-        const conversation = live?.chats.find(chat => chat.id === conversationId)
-        if (!baseline || !live || !original || !conversation || this.revision !== baselineRevision) {
-            throw new ConversationJournalConflictError('missing-history')
-        }
-        const navigation = this.dependencies.getNavigationGeneration?.()
-        const capturedAuthority = windowed ? this.dependencies.captureSelectedConversationAuthority?.() : null
-        const authority = capturedAuthority ? { ...capturedAuthority } : null
-        const overlayVersion = authority?.overlay?.version
-        const selectedPending = () => this.pendingConversationMutations.filter(({ event }) =>
-            event.characterId === characterId && event.conversationId === conversationId)
-        const pending = selectedPending()
-        // A streamed edit can replace an entry's event without extending the queue.
-        const events = pending.map(entry => entry.event)
-        const activation = this.pendingWindowedActivationChange
-        const recency = this.pendingCharacterRecency
-        const chatList = this.pendingWindowedChatListChange
-        const beforeCharacter = cloneOwnPropertiesExcept(baseline as unknown as Record<string, unknown>, 'chats')
-        const afterCharacter = cloneOwnPropertiesExcept(live as unknown as Record<string, unknown>, 'chats')
-        const beforeConversation = cloneOwnPropertiesExcept(original as unknown as Record<string, unknown>, 'message')
-        const afterConversation = cloneOwnPropertiesExcept(conversation as unknown as Record<string, unknown>, 'message')
-        const fields = (prefix: string[], before: object, after: object, excluded: Set<string>): NativeConflictCopyField[] =>
-            diffFields(prefix, before, after, excluded).map(mutation => {
-                const field = (JSON.parse(mutation.key) as string[]).at(-1)!
-                return mutation.type === 'set' ? { type: 'set', field, value: mutation.value } : { type: 'delete', field }
-            })
-        let ranges: CapturedReceiveConversationEdits['ranges']
-        let originalMessageCount: number
-        let messageCount: number
-        let materializedMessages: Message[] | undefined
-        if (windowed) {
-            if (!authority || !validWindowedAuthority(authority) || windowed.authority.storeRevision !== baselineRevision ||
-                authority.characterId !== characterId || authority.conversationId !== conversationId ||
-                authority.storeRevision !== baselineRevision || authority.overlay !== windowed.authority.overlay ||
-                authority.sessionToken !== windowed.authority.sessionToken || authority.persistedSessionVersion !== windowed.authority.persistedSessionVersion) {
-                throw new ConversationJournalConflictError('journal-owner-changed')
-            }
-            let version = authority.persistedSessionVersion
-            for (const { event } of pending) {
-                if (event.characterId !== characterId || event.conversationId !== conversationId || event.sessionToken !== authority.sessionToken ||
-                    event.previousVersion !== version || event.mutations.some(range => range.completeOwner)) {
-                    throw new ConversationJournalConflictError('journal-owner-changed')
-                }
-                version = event.sessionVersion
-            }
-            if (!authority.overlay && version !== authority.sessionVersion) throw new ConversationJournalConflictError('journal-version-changed')
-            ranges = authority.overlay ? authority.overlay.captureJournalRanges().map(({ start, deleteCount, messages }) => ({ start, deleteCount, messages: safeStructuredClone(messages) })) : pending.flatMap(({ event }) => event.mutations.map(range => ({ start: range.start, deleteCount: range.deleteCount, messages: safeStructuredClone(range.messages) })))
-            originalMessageCount = windowed.authority.totalMessages
-            messageCount = originalMessageCount + ranges.reduce((count, range) => count + range.messages.length - range.deleteCount, 0)
-            if (messageCount !== authority.totalMessages) throw new ConversationJournalConflictError('journal-count-changed')
-        } else {
-            if (isConversationSummaryStub(original as Chat) || isConversationSummaryStub(conversation) || isMetadataOnlySelectedConversation(conversation) ||
-                !Object.hasOwn(original, 'message') || !Array.isArray((original as Chat).message) || !Array.isArray(conversation.message)) {
-                throw new ConversationJournalConflictError('missing-history')
-            }
-            materializedMessages = safeStructuredClone(conversation.message)
-            const range = messageReplaceRange((original as Chat).message, materializedMessages)
-            ranges = range.deleteCount || range.messages.length ? [range] : []
-            originalMessageCount = (original as Chat).message.length
-            messageCount = materializedMessages.length
-        }
-        const assertPrefixCurrent = () => {
-            if (this.revision !== baselineRevision || this.dependencies.getNavigationGeneration?.() !== navigation ||
-                this.dependencies.captureCharacter(characterId) !== live || live.chats.find(chat => chat.id === conversationId) !== conversation ||
-                (windowed ? this.windowedCharacterBaseline !== windowed || windowed.shell !== baseline : this.materializedBaselines.get(characterId) !== baseline)) {
-                throw new ConversationJournalConflictError('journal-owner-changed')
-            }
-            const currentPending = selectedPending()
-            if (pending.some((entry, index) => currentPending[index] !== entry)) throw new ConversationJournalConflictError('journal-owner-changed')
-            if (windowed) {
-                const current = this.dependencies.captureSelectedConversationAuthority?.()
-                if (!current || current.sessionToken !== authority!.sessionToken || current.persistedSessionVersion !== authority!.persistedSessionVersion) {
-                    throw new ConversationJournalConflictError('journal-owner-changed')
-                }
-            }
-        }
-        const isCurrent = () => {
-            try { assertPrefixCurrent() } catch { return false }
-            const current = this.dependencies.captureSelectedConversationAuthority?.()
-            return this.dependencies.captureSelectedCharacter() === live && live.chats[live.chatPage ?? 0] === conversation &&
-                selectedPending().length === pending.length && pending.every((entry, index) => entry.event === events[index]) &&
-                canonicalJson(cloneOwnPropertiesExcept(live as unknown as Record<string, unknown>, 'chats')) === canonicalJson(afterCharacter) &&
-                canonicalJson(cloneOwnPropertiesExcept(conversation as unknown as Record<string, unknown>, 'message')) === canonicalJson(afterConversation) &&
-                (windowed ? !!current && sameWindowedAuthority(current, authority!) && current.overlay?.version === overlayVersion &&
-                    this.pendingWindowedActivationChange === activation && this.pendingCharacterRecency === recency && this.pendingWindowedChatListChange === chatList
-                    : !current && canonicalJson(conversation.message) === canonicalJson(materializedMessages))
-        }
-        const characterFields = fields(['character', characterId], beforeCharacter, afterCharacter, new Set(['chaId', 'chatPage']))
-        const conversationFields = fields(['conversation', characterId, conversationId], beforeConversation, afterConversation, new Set(['id']))
-        const discardScopeCurrent = () => {
-            if (this.pendingWindowedChatListChange || this.pendingWindowedNotification || this.pendingWindowedRewrites ||
-                this.pendingWindowedMetadata !== undefined || (activation && (!windowed || !sameWindowedAuthority(activation.authority, windowed.authority))) ||
-                (recency && (recency.characterId !== characterId || recency.conversationId !== conversationId ||
-                    recency.sessionToken !== authority?.sessionToken || recency.after !== live.lastInteraction)) ||
-                characterFields.some(change => change.field !== 'lastInteraction' || !recency) ||
-                conversationFields.some(change => change.field === 'folderId') ||
-                this.pendingConversationMutations.some(({ event }) => event.characterId === characterId && event.conversationId !== conversationId)) return false
-            return live.chats.length === baseline.chats.length && live.chats.every((chat, index) => {
-                const before = baseline.chats[index]
-                if (chat.id !== before.id) return false
-                if (chat.id === conversationId) return chat === conversation && before === original
-                return isConversationSummaryStub(chat)
-                    ? canonicalJson(cloneOwnPropertiesExcept(chat as unknown as Record<string, unknown>, 'message')) === canonicalJson(before)
-                    : conversationJsonEquals(chat, before as Chat)
-            })
-        }
-        const hasEdits = pending.length > 0 || ranges.length > 0 || conversationFields.length > 0 || !!authority?.overlay?.dirty
-        const canDiscard = hasEdits && isCurrent() && discardScopeCurrent()
-        return {
-            characterId, conversationId, baselineRevision, originalMessageCount, messageCount,
-            characterFields, conversationFields, canDiscard,
-            ranges, character: afterCharacter as CharacterDetail, conversation: afterConversation as Omit<Chat, 'message'>,
-            assertPrefixCurrent,
-            isCurrent,
-            prepareDiscard: () => {
-                const covered = new Set(pending)
-                const assertCurrent = () => {
-                    if (!isCurrent()) throw new ConversationJournalConflictError('journal-changed')
-                    if (!canDiscard || !discardScopeCurrent()) throw new ConversationJournalConflictError('concurrent-conversation-list')
-                }
-                assertCurrent()
-                return {
-                    assertCurrent,
-                    assertRemovalCovered: (characterIds, conversations) => {
-                        assertCurrent()
-                        if (this.pendingConversationMutations.some(entry => !covered.has(entry) &&
-                            (characterIds.has(entry.event.characterId) || conversations.some(target =>
-                                target.characterId === entry.event.characterId && target.conversationId === entry.event.conversationId)))) {
-                            throw new ConversationJournalConflictError('journal-owner-changed')
-                        }
-                    },
-                    publish: (persisted, nextAuthority) => {
-                        this.pendingConversationMutations = this.pendingConversationMutations.filter(entry => !covered.has(entry))
-                        if (!windowed) return
-                        if (persisted && nextAuthority) {
-                            const shell = captureWindowedCharacterShell(persisted)
-                            this.windowedCharacterBaseline = { shell, shellCanonical: shellCanonical(shell), authority: { ...nextAuthority } }
-                            const before = cloneOwnPropertiesExcept(persisted as unknown as Record<string, unknown>, 'chats') as CharacterDetail
-                            const selectedIndex = (nextAuthority.characterId === characterId ? live : persisted).chats
-                                .findIndex(chat => chat.id === nextAuthority.conversationId)
-                            const after = { ...safeStructuredClone(before), chatPage: selectedIndex }
-                            this.pendingWindowedActivationChange = selectedIndex >= 0 && before.chatPage !== selectedIndex
-                                ? { authority: { ...nextAuthority }, change: { character: { before, after } } } : null
-                        } else {
-                            this.windowedCharacterBaseline = null
-                            this.pendingWindowedActivationChange = null
-                        }
-                        this.pendingCharacterRecency = null
-                        this.windowedDirtySince = undefined
-                        this.pendingWindowedNotification = null
-                        this.pendingWindowedMetadata = undefined
-                        this.pendingWindowedRewrites = undefined
-                    },
-                }
-            },
-        }
-    }
-
-    assertReceiveRemovalHasNoPendingEdits(characterIds: ReadonlySet<string>, conversations: ReadonlyArray<{ characterId: string; conversationId: string }>): void {
-        const authority = this.windowedCharacterBaseline?.authority
-        const live = this.dependencies.captureSelectedConversationAuthority?.()
-        if (authority && (authority.overlay?.dirty || live?.sessionVersion !== live?.persistedSessionVersion ||
-            this.pendingWindowedActivationChange || this.pendingCharacterRecency || this.pendingWindowedChatListChange) &&
-            (characterIds.has(authority.characterId) ||
-            conversations.some(target => target.characterId === authority.characterId && target.conversationId === authority.conversationId))) {
-            throw new ConversationJournalConflictError('journal-owner-changed')
-        }
-        if (this.pendingConversationMutations.some(({ event }) => characterIds.has(event.characterId) ||
-            conversations.some(target => target.characterId === event.characterId && target.conversationId === event.conversationId))) {
-            throw new ConversationJournalConflictError('journal-owner-changed')
-        }
-    }
-
-    captureWindowedJournalPublicationGuard(): () => void {
-        const baseline = this.windowedCharacterBaseline
-        const pending = [...this.pendingConversationMutations]
-        const activation = this.pendingWindowedActivationChange
-        const recency = this.pendingCharacterRecency
-        const chatList = this.pendingWindowedChatListChange
-        return () => {
-            if (this.windowedCharacterBaseline !== baseline || this.pendingConversationMutations.length !== pending.length ||
-                pending.some((entry, index) => this.pendingConversationMutations[index] !== entry) ||
-                this.pendingWindowedActivationChange !== activation || this.pendingCharacterRecency !== recency || this.pendingWindowedChatListChange !== chatList) {
-                throw new ConversationJournalConflictError('journal-changed')
-            }
-        }
-    }
-
-    async prepareWindowedJournalRebase(baselineLease: PersistentRevisionLease | undefined, currentLease: PersistentRevisionLease,
-        history: { changed: boolean; verifyMetadataHistory: boolean }): Promise<WindowedJournalRebasePlan | null> {
-        const baseline = this.windowedCharacterBaseline
-        const authority = this.dependencies.captureSelectedConversationAuthority?.()
-        if (!baseline || !authority) return null
-        const pending = [...this.pendingConversationMutations]
-        const hasEdits = pending.length > 0 || authority.sessionVersion !== authority.persistedSessionVersion ||
-            this.pendingWindowedActivationChange !== null || this.pendingCharacterRecency !== null || this.pendingWindowedChatListChange !== null
-        if (!authority.overlay && !hasEdits) return null
-        const navigation = this.dependencies.getNavigationGeneration?.()
-        const capturedAuthority = { ...authority }
-        const activation = this.pendingWindowedActivationChange
-        const recency = this.pendingCharacterRecency
-        const chatList = this.pendingWindowedChatListChange
-        const assertCurrent = () => {
-            const current = this.dependencies.captureSelectedConversationAuthority?.()
-            if (this.windowedCharacterBaseline !== baseline || !current || !sameWindowedAuthority(current, capturedAuthority) ||
-                this.dependencies.getNavigationGeneration?.() !== navigation || this.pendingConversationMutations.length !== pending.length ||
-                this.pendingWindowedActivationChange !== activation || this.pendingCharacterRecency !== recency || this.pendingWindowedChatListChange !== chatList ||
-                pending.some((entry, index) => this.pendingConversationMutations[index] !== entry)) {
-                throw new ConversationJournalConflictError('journal-changed')
-            }
-        }
-        if (chatList) throw new ConversationJournalConflictError('concurrent-conversation-list')
-        if (baseline.authority.sessionToken !== authority.sessionToken ||
-            baseline.authority.persistedSessionVersion !== authority.persistedSessionVersion) throw new ConversationJournalConflictError('missing-history')
-        let version = authority.persistedSessionVersion
-        for (const { event } of pending) {
-            if (event.characterId !== authority.characterId || event.conversationId !== authority.conversationId ||
-                event.sessionToken !== authority.sessionToken || event.previousVersion !== version ||
-                event.mutations.some(range => range.completeOwner)) throw new ConversationJournalConflictError('journal-owner-changed')
-            version = event.sessionVersion
-        }
-        if (!authority.overlay && version !== authority.sessionVersion) throw new ConversationJournalConflictError('journal-version-changed')
-        const metadata = await currentLease.readConversationMetadata(authority.characterId, authority.conversationId)
-        if (!metadata || metadata.revision !== currentLease.revision) throw new ConversationJournalConflictError('missing-history')
-        assertCurrent()
-        const count = baseline.authority.totalMessages
-        const sameRevision = baseline.authority.storeRevision === currentLease.revision
-        const unchanged = count === metadata.value.totalMessages && (sameRevision || !history.changed)
-        const verify = !sameRevision && hasEdits && (history.verifyMetadataHistory || !unchanged)
-        const mapping = verify
-            ? baselineLease?.revision === baseline.authority.storeRevision
-                ? await this.dependencies.store.rebaseConversationHistory?.({
-                    baseline: baselineLease, current: currentLease, characterId: authority.characterId, conversationId: authority.conversationId,
-                }) : undefined
-            : unchanged
-                ? { kind: 'mapped' as const, originalCount: count, currentCount: count,
-                    spans: count ? [{ originalStart: 0, currentStart: 0, count }] : [] }
-                : { kind: 'conflict' as const, reason: 'ambiguous-history' as const }
-        if (!mapping) throw new ConversationJournalConflictError('missing-history')
-        const overlayRebase = authority.overlay?.prepareJournalRebase(currentLease.revision, metadata.value.totalMessages, mapping)
-        const ranges = pending.flatMap(({ event }) => event.mutations)
-        const rebased = ranges.length ? rebaseConversationJournal(mapping, ranges.map(range => ({
-            start: range.start, deleteCount: range.deleteCount, insertCount: range.messages.length,
-        }))) : []
-        if ((mapping.kind === 'mapped' && (mapping.originalCount !== baseline.authority.totalMessages ||
-            mapping.currentCount !== metadata.value.totalMessages)) ||
-            (!authority.overlay && baseline.authority.totalMessages + ranges.reduce((delta, range) => delta + range.messages.length - range.deleteCount, 0) !== authority.totalMessages)) {
-            throw new ConversationJournalConflictError('journal-count-changed')
-        }
-        const original = baseline.shell.chats.find(chat => chat.id === authority.conversationId)
-        if (!original) throw new ConversationJournalConflictError('missing-history')
-        const rebaseFields = (before: Record<string, unknown>, after: Record<string, unknown>, candidate: Record<string, unknown>) => {
-            const updated = safeStructuredClone(candidate)
-            for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-                if (canonicalValuesEqual(before[key], after[key])) continue
-                if (Object.hasOwn(after, key)) updated[key] = safeStructuredClone(after[key])
-                else delete updated[key]
-            }
-            return updated
-        }
-        let previous: WindowedMetadata = original
-        let projected = metadata.value.conversation as WindowedMetadata
-        const rebasedActivation = activation ? { authority: { ...activation.authority }, change: safeStructuredClone(activation.change) } : null
-        const detail = activation?.change.character || recency ? await currentLease.readCharacter(authority.characterId) : null
-        if ((activation?.change.character || recency) && !detail) throw new ConversationJournalConflictError('missing-history')
-        if (rebasedActivation) {
-            rebasedActivation.authority = { ...baseline.authority, storeRevision: currentLease.revision, totalMessages: metadata.value.totalMessages }
-            if (rebasedActivation.change.character && detail) {
-                const change = rebasedActivation.change.character
-                change.after = rebaseFields(change.before as Record<string, unknown>, change.after as Record<string, unknown>, detail.value as Record<string, unknown>) as CharacterDetail
-                change.before = safeStructuredClone(detail.value)
-            }
-            if (rebasedActivation.change.conversation) {
-                const change = rebasedActivation.change.conversation
-                previous = change.after
-                projected = mergeWindowedMetadata(change.before, change.after, projected)
-                change.before = safeStructuredClone(metadata.value.conversation)
-                change.after = safeStructuredClone(projected) as Omit<Chat, 'message'>
-            }
-        }
-        const rebasedRecency = recency && detail ? { ...safeStructuredClone(recency), before: detail.value.lastInteraction } : null
-        let rangeIndex = 0
-        const events = pending.map(({ event }) => {
-            const next = event.conversation as WindowedMetadata
-            const updated = mergeWindowedMetadata(previous, next, projected)
-            previous = next
-            projected = updated
-            return { ...safeStructuredClone(event), conversation: safeStructuredClone(updated),
-                mutations: event.mutations.map(range => ({ ...safeStructuredClone(range), start: rebased[rangeIndex++].start })) }
         })
-        assertCurrent()
-        return {
-            authority: capturedAuthority, revision: currentLease.revision,
-            historyUnchanged: mapping.kind === 'mapped' && mapping.originalCount === mapping.currentCount &&
-                (mapping.originalCount === 0 || mapping.spans.length === 1 && mapping.spans[0].originalStart === 0 &&
-                    mapping.spans[0].currentStart === 0 && mapping.spans[0].count === mapping.originalCount),
-            assertCurrent: () => { assertCurrent(); overlayRebase?.assertCurrent() },
-            adopt: persisted => {
-                assertCurrent()
-                overlayRebase?.publish()
-                this.installWindowedMetadata(baseline, metadata.value.conversation)
-                const shell = withSelectedMetadata(captureWindowedCharacterShell(persisted), metadata.value.conversation)
-                this.windowedCharacterBaseline = {
-                    shell, shellCanonical: shellCanonical(shell), authority: { ...baseline.authority,
-                        storeRevision: currentLease.revision, totalMessages: metadata.value.totalMessages },
-                }
-                this.pendingConversationMutations = events.map((event, index) => ({
-                    event, recordedAt: pending[index].recordedAt, versions: [...pending[index].versions], captures: 0,
-                }))
-                this.pendingWindowedActivationChange = rebasedActivation
-                this.pendingCharacterRecency = rebasedRecency
-            },
-        }
-    }
-
-    /** Recorded edits carry the conversation's metadata, which adopted native changes were just merged into. */
-    refreshPendingConversationMetadata(characterId: string, conversationId: string): void {
-        const pending = this.pendingConversationMutations.filter(({ event }) =>
-            event.characterId === characterId && event.conversationId === conversationId)
-        const live = pending.length ? this.dependencies.captureCharacter(characterId)?.chats.find((chat) => chat.id === conversationId) : undefined
-        if (!live || isConversationSummaryStub(live)) return
-        for (const entry of pending) {
-            entry.event = { ...entry.event, conversation: cloneOwnPropertiesExcept(live as unknown as Record<string, unknown>, 'message') as ActiveConversationMutationEvent['conversation'] }
-        }
     }
 
     captureMaterializedBaseline(): CompleteCharacter[] {
@@ -6732,15 +5982,18 @@ export class SaveCoordinator {
         }
     }
 
-    commitPersistentUnitIntent(reason: string, unitMutations: readonly PersistentUnitMutation[], conversations: readonly ConversationMutation[] = [], wholeMessages: readonly WholeMessageIntent[] = [], onCommitted?: (revision: DataRevision) => Promise<void>, check?: PluginStorageWriteCheck): Promise<DataRevision> {
+    commitPersistentUnitIntent(reason: string, unitMutations: readonly PersistentUnitMutation[], conversations: readonly ConversationMutation[] = [], wholeMessages: readonly WholeMessageIntent[] = [], onCommitted?: (revision: DataRevision, units: readonly PersistentUnitMutation[]) => Promise<void>, check?: PluginStorageWriteCheck): Promise<DataRevision> {
         this.assertPersistentMutationAllowed()
-        const mutations = canonicalClone([...unitMutations])
+        let mutations = canonicalClone([...unitMutations])
         const ranges = canonicalClone([...conversations])
-        const messages = canonicalClone([...wholeMessages])
-        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
+        let messages = canonicalClone([...wholeMessages])
+        return this.enqueue(async () => {
+            storeWrittenFirstChats(mutations)
+            for (const { characterId } of [...ranges, ...messages]) storeFirstChat(characterId)
             await this.flushForWrite(reason, check?.saveFailed)
+            ;({ units: mutations, messages } = await fitWriteToStore(this.dependencies.store, mutations, messages))
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
-            return (await this.commitUnitIntentAttempts(reason, async (revision) => {
+            return (await this.commitUnitIntentAttempts(async (revision) => {
                 const replacements: ConversationMutation[] = []
                 for (const target of messages) {
                     const metadata = this.windowedCharacterBaseline?.authority.overlay
@@ -6753,46 +6006,34 @@ export class SaveCoordinator {
                         start: 0, deleteCount: metadata?.value.totalMessages ?? 0, messages: target.messages })
                 }
                 return { unitMutations: mutations, conversations: [...ranges, ...replacements] }
-            }, onCommitted, check))!
-        }))
+            }, onCommitted && ((revision) => onCommitted(revision, mutations)), check))!
+        })
     }
 
     /**
      * Builds the commit at each attempt's revision after pending data is flushed, so
      * checks made while preparing hold for the commit that lands. `null` commits nothing.
      */
-    commitPreparedUnitIntent(reason: string, prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision, rebaseEdits?: (session: ActiveConversationSession) => void) => Promise<void>, flushAfterCommit = false, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null> {
+    commitPreparedUnitIntent(reason: string, prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision) => Promise<void>, flushAfterCommit = false, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null> {
         this.assertPersistentMutationAllowed()
-        let result: DataRevision | null | undefined
-        const run = () => this.enqueue(async () => {
+        return this.enqueue(async () => {
             const flush = () => this.flushForWrite(reason, lifecycle?.saveFailed)
-            if (result !== undefined) {
-                await flush()
-                return result
-            }
             await flush()
             let accepted: PreparedUnitIntent | null = null
-            result = await this.commitUnitIntentAttempts(reason, async (revision) => {
+            const result = await this.commitUnitIntentAttempts(async (revision) => {
                 const prepared = await prepare(revision)
                 accepted = prepared && canonicalClone({ unitMutations: [...prepared.unitMutations], conversations: [...prepared.conversations] })
                 return accepted
             }, async revision => {
-                const mergePendingMessage = lifecycle?.nativeGenerationPatch?.mergePendingMessage
-                const patch = accepted
-                await onCommitted?.(revision, patch && mergePendingMessage
-                    ? session => this.acknowledgeCompleteGenerationPatch(patch, revision, { session, mergePendingMessage }) : undefined)
+                await onCommitted?.(revision)
                 if (flushAfterCommit && accepted) this.acknowledgeCompleteGenerationPatch(accepted, revision)
             }, undefined, flushAfterCommit ? flush : undefined, lifecycle)
             if (flushAfterCommit && result !== null) await flush()
             return result
         })
-        // Even an unrelated pending flush can encounter this ticket. Its callback must
-        // leave the queue without waiting for the generation that is waiting on it.
-        return lifecycle?.nativeGenerationPatch ? run() : this.parkNativeGenerationHolds(run)
     }
 
-    private async commitUnitIntentAttempts(reason: string, prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision) => Promise<void>, check?: PluginStorageWriteCheck, beforeRetry?: () => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null> {
-        const patch = lifecycle?.nativeGenerationPatch
+    private async commitUnitIntentAttempts(prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision) => Promise<void>, check?: PluginStorageWriteCheck, beforeRetry?: () => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null> {
         while (true) {
             const revision = this.revision
             let committedRevision: DataRevision | undefined
@@ -6806,20 +6047,11 @@ export class SaveCoordinator {
                     }
                     return prepared ? revision : null
                 }
-                if (!patch) this.holdNativeGenerationWrite(prepared, reason.startsWith('plugin-') ? 'plugin' : 'edit')
                 check?.validate()
                 saving = true
                 this.traceRootSave(prepared)
-                const input = { expectedRevision: revision, unitMutations: [...prepared.unitMutations], conversations: [...prepared.conversations] }
-                this.operationTrace?.phase('write-entry', revision)
-                let result: { revision: DataRevision }
-                if (patch) {
-                    if (!this.dependencies.commitNativeGenerationPatch) throw new PersistentMutationFencedError()
-                    result = await this.dependencies.commitNativeGenerationPatch(patch, input)
-                } else result = await this.dependencies.store.commit(input)
-                this.operationTrace?.phase('write-outcome', result.revision)
+                const result = await this.commitAtRevision({ expectedRevision: revision, unitMutations: [...prepared.unitMutations], conversations: [...prepared.conversations] })
                 committedRevision = result.revision
-                this.recordLocalCommit(input, result)
                 this.currentRevision = result.revision
                 check?.committed()
                 const stored = this.storedWindowedRows(prepared.unitMutations.map((value) => value.key), prepared.conversations)
@@ -6840,17 +6072,11 @@ export class SaveCoordinator {
                 this.settleRootSave(result.revision)
                 return result.revision
             } catch (error) {
-                if (patch && committedRevision !== undefined) {
-                    // Retain recovery before acknowledging the mutation ID. The request
-                    // host checks this fence before it can return the callback result.
-                    if (this.committedRefreshRevision === null) this.markCommittedWorkingSetRefreshRequired(committedRevision, error)
-                    return committedRevision
-                }
                 if (committedRevision !== undefined || !(error instanceof RevisionConflictError) || error.actualRevision <= revision) {
                     if (saving) (check?.saveFailed ?? lifecycle?.saveFailed)?.(error)
                     throw error
                 }
-                await this.observeNewHead(error.actualRevision, true)
+                await this.observeNewHead(error.actualRevision)
                 await beforeRetry?.()
             }
         }
@@ -7222,49 +6448,6 @@ export class SaveCoordinator {
         if (this.selectedConversationTransitionActive) {
             throw new SelectedConversationTransitionInProgressError()
         }
-    }
-
-    /** The renderer supplies live rows and scriptstate separately. Never flush identity mirrors on a read. */
-    peekDisplayRecordRevision(characterId: string, conversationId: string, preset?: { id: string; digest: string } | null): DataRevision | null {
-        const revision = this.currentRevision
-        if (revision === null || this.committedRefreshRevision !== null || this.destructiveReplacementFence ||
-            this.selectedConversationTransitionActive || this.pendingCommittedProjections.length) return null
-        const authority = this.dependencies.captureSelectedConversationAuthority?.()
-        const windowed = this.windowedCharacterBaseline
-        if (windowed || authority) {
-            if (!windowed || !authority || authority.characterId !== characterId || authority.conversationId !== conversationId ||
-                authority.storeRevision !== revision || windowed.authority.storeRevision !== revision ||
-                windowed.authority.sessionToken !== authority.sessionToken || windowed.authority.overlay !== authority.overlay) return null
-        }
-        const baseline = windowed?.shell ?? this.materializedBaselines.get(characterId)
-        const canonical = this.dependencies.canonicalCapture
-        if (!canonical || !baseline || baseline.chaId !== characterId) return null
-        if (!this.presetsMatchBaseline(canonical.presets())) return null
-        if (preset) {
-            const stored = this.presetRecordBaselines.get(preset.id)
-            if (!stored) return null
-            let digest = this.displayPresetDigests.get(stored)
-            if (!digest) {
-                digest = canonicalJsonDigest(canonicalJson(stored))
-                this.displayPresetDigests.set(stored, digest)
-            }
-            if (digest !== preset.digest) return null
-        }
-        const capture = canonical.display
-        if (capture && (capture.live.chaId !== characterId || capture.chat.id !== conversationId)) return null
-
-        // Compare immutable snapshots once per change, even when rendering many rows together.
-        const cached = capture && this.displayShellChecks.get(capture)
-        const checked = cached && cached.root === this.rootBaseline ? cached.matches.get(baseline) : undefined
-        if (checked !== undefined) return checked ? revision : null
-        if (!capture || !this.rootMatchesBaseline(capture.rootEntries())) return null
-        const { live, chat } = capture
-        const stored = baseline.chats.find(value => value.id === conversationId)
-        const matches = !!stored &&
-            !diffFields([], baseline, live, new Set(['chats', 'chatPage', 'lastInteraction'])).length &&
-            !diffFields([], stored, chat, new Set(['message', 'scriptstate', 'isStreaming'])).length
-        this.displayShellChecks.set(capture, { root: capture.rootEntries(), matches: new WeakMap([[baseline, matches]]) })
-        return matches ? revision : null
     }
 
     private captureMatchesBaseline(): boolean {

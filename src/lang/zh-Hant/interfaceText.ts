@@ -97,8 +97,6 @@ export const interfaceText = {
         historyLimitMultiplierHelp: "載入訊息的上限為設定的最大上下文長度乘以指定倍數。使用 HypaMemory 時，尚未摘要的訊息一律會載入。如果模組或外掛程式等需要更多舊訊息，請提高此值。",
         pluginOutputCurrentChatOnly: "只將目前的對話紀錄傳給外掛程式",
         pluginOutputCurrentChatOnlyHelp: "生成回覆時，只將目前的對話紀錄傳給外掛程式，略過此角色的其他對話紀錄，以減少記憶體用量。需要讀取其他對話紀錄的外掛程式可能無法正常運作。",
-        nativeOllamaGeneration: "在應用程式中生成回覆",
-        nativeOllamaGenerationHelp: "在 Ollama、直接連線的 Claude，以及 OpenAI 相容或 Anthropic Messages 格式的 Custom API 中，設定受支援時由應用程式生成回覆。",
     },
     ui: {
         title: "使用者介面",

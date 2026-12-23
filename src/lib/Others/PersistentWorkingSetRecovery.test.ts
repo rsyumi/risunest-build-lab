@@ -2,9 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
 import type { Writable } from 'svelte/store'
-import type { CommittedApplyOutcome, PersistentReceiveConflict } from 'src/ts/storage/persistentDataRuntime'
+import type { CommittedApplyOutcome } from 'src/ts/storage/persistentDataRuntime'
 
-const mocks = vi.hoisted(() => ({ retry: vi.fn(), retryExternal: vi.fn(), resolveConflict: vi.fn() }))
+const mocks = vi.hoisted(() => ({ retry: vi.fn(), retryExternal: vi.fn(), retryServer: vi.fn() }))
 vi.mock('src/ts/storage/sync/external/applicationRecovery', async () => {
     const { writable } = await import('svelte/store')
     return {
@@ -16,22 +16,16 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => {
     const { writable } = await import('svelte/store')
     return {
         persistentWorkingSetRefreshRevision: writable<number | null>(null),
-        persistentReceiveConflict: writable<PersistentReceiveConflict | null>(null),
-        resolveStoredReceiveConflict: mocks.resolveConflict,
         retryCommittedWorkingSetRefresh: mocks.retry,
     }
 })
 
 import { externalApplicationRecovery } from 'src/ts/storage/sync/external/applicationRecovery'
 import Recovery from './PersistentWorkingSetRecovery.svelte'
-import { persistentReceiveConflict, persistentWorkingSetRefreshRevision } from 'src/ts/storage/persistentDataRuntime.svelte'
+import { persistentWorkingSetRefreshRevision } from 'src/ts/storage/persistentDataRuntime.svelte'
 import { languageEnglish } from 'src/lang/en'
-import { languageKorean } from 'src/lang/ko'
 
 const external = externalApplicationRecovery as Writable<{ jobId: string; confirmationPending: boolean } | null>
-const conflict = persistentReceiveConflict as Writable<PersistentReceiveConflict | null>
-const held = { id: 'first', kind: 'history-conflict', canDiscard: true, canSaveSeparateCopy: false } satisfies PersistentReceiveConflict
-const receive = languageEnglish.risuNest.receiveConflict
 const revision = persistentWorkingSetRefreshRevision as Writable<number | null>
 const copy = languageEnglish.risuNest.persistentData
 
@@ -40,8 +34,6 @@ describe('committed working-set recovery', () => {
     let target: HTMLDivElement
 
     beforeEach(() => {
-        conflict.set(null)
-        mocks.resolveConflict.mockReset()
         mocks.retry.mockReset()
         mocks.retryExternal.mockReset()
         external.set(null)
@@ -67,12 +59,8 @@ describe('committed working-set recovery', () => {
         expect(mocks.retry).not.toHaveBeenCalled()
     })
 
-    it('explains paused editing without claiming held edits were saved and focuses recovery', async () => {
+    it('explains the committed result and focuses the recovery dialog', async () => {
         await setup(8)
-        expect(copy.refreshTitle).toBe('Editing is paused')
-        expect(copy.refreshHelp).toBe('Editing is paused. Reload the stored data to continue.')
-        expect(languageKorean.risuNest.persistentData.refreshTitle).toBe('편집이 일시 중단되었습니다')
-        expect(languageKorean.risuNest.persistentData.refreshHelp).toBe('편집이 일시 중단되었습니다. 계속하려면 저장된 데이터를 다시 불러오세요.')
         expect(target.textContent).toContain(copy.refreshTitle)
         expect(target.textContent).toContain(copy.refreshHelp)
         expect(document.activeElement).toBe(target.querySelector('[role="dialog"]'))
@@ -108,54 +96,6 @@ describe('committed working-set recovery', () => {
         expect(target.querySelector('[role="dialog"]')).not.toBeNull()
         expect(target.querySelector('button')!.disabled).toBe(false)
         expect(mocks.retry).toHaveBeenCalledOnce()
-    })
-
-    it('leaves a replacement at the same revision actionable after a stale retry fails', async () => {
-        let reject!: (error: Error) => void
-        mocks.retry.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
-        conflict.set(held)
-        await setup(8)
-        const retry = () => Array.from(target.querySelectorAll('button')).find(button => button.textContent?.trim() === languageEnglish.retry)!
-        retry().click()
-        await tick()
-        expect(Array.from(target.querySelectorAll('button')).every(button => button.disabled)).toBe(true)
-        conflict.set({ ...held, id: 'second', kind: 'archived-owner' })
-        await tick()
-        reject(new Error('old retry'))
-        await vi.waitFor(() => expect(retry().disabled).toBe(false))
-        expect(target.textContent).toContain(receive.archived)
-        expect(target.querySelector('[role="alert"]')).toBeNull()
-        mocks.retry.mockResolvedValueOnce({ kind: 'committed', revision: 8, projection: 'refresh-required' })
-        retry().click()
-        await vi.waitFor(() => expect(target.querySelector('[role="alert"]')?.textContent).toBe(receive.failed))
-        expect(retry().disabled).toBe(false)
-        conflict.set(null)
-        await tick()
-        expect(target.textContent).toContain(copy.refreshHelp)
-        expect(target.querySelector('[role="alert"]')).toBeNull()
-        expect(mocks.resolveConflict).not.toHaveBeenCalled()
-    })
-
-    it('gives external confirmation exclusive control and drops the prior discard confirmation', async () => {
-        conflict.set(held)
-        await setup(8)
-        const discard = () => Array.from(target.querySelectorAll('button')).find(button => button.textContent?.trim() === receive.discard)!
-        discard().click()
-        await tick()
-        expect(target.textContent).toContain(receive.discardConfirm)
-        external.set({ jobId: 'synthetic', confirmationPending: true })
-        await tick()
-        expect(target.querySelectorAll('[role="dialog"]')).toHaveLength(1)
-        expect(target.textContent).toContain(copy.confirmApplicationTitle)
-        expect(target.textContent).not.toContain(receive.title)
-        external.set(null)
-        await tick()
-        expect(target.textContent).toContain(receive.title)
-        expect(target.textContent).not.toContain(receive.discardConfirm)
-        revision.set(null)
-        await tick()
-        expect(target.querySelector('[role="dialog"]')).toBeNull()
-        expect(mocks.resolveConflict).not.toHaveBeenCalled()
     })
 
     it('distinguishes an unconfirmed operation from a confirmed commit and retries its owner', async () => {
