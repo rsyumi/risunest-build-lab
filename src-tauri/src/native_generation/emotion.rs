@@ -155,7 +155,7 @@ impl Pending {
         if let Ok(Plan::Image(Ok(request))) = &mut self.plan { request.set_guard(check); }
     }
 
-    /// Whether the page answers part of this view: MiniLM vectors, or a plugin its request uses.
+    /// Whether the page can have to answer part of this view: MiniLM vectors, a plugin its request uses, or an image to store.
     pub(super) fn page_calls(&self) -> bool {
         match &self.plan {
             Ok(Plan::Model(model)) => model.page_calls(),

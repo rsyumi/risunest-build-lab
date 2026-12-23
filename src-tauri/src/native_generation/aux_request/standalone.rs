@@ -32,6 +32,8 @@ pub(crate) enum Response {
         result: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ReplyImage>,
     },
     Multiline {
         #[serde(rename = "type")]
@@ -153,7 +155,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && target.attempt.intercepts_body();
     Ok(AuxPlan { guard: None, progress: None, risu_access: false, mode, direct: true, http_error_prefix, targets: vec![target],
-        blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters, schema: None, rules: RequestRules::None })
+        blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters, schema: None, rules: RequestRules::None, images: None })
 }
 
 pub(in crate::native_generation) struct Prepared {
@@ -195,7 +197,6 @@ impl Request {
     }
 
     pub(in crate::native_generation) fn needs_host(&self) -> bool {
-        if self.options.stores_images { return true; }
         if self.options.direct { self.host.has_body_intercepters() || self.host.has_request_provider() }
         else { self.options.risu_access || self.host.needs_aux_exchange() }
     }
@@ -289,16 +290,19 @@ impl Prepared {
     }
 
     pub(in crate::native_generation) async fn execute(mut self, cancel: &Cancellation, plugin_port: Option<Arc<HostPort>>) -> Response {
+        let images = Arc::<ReplyImages>::default();
+        if plugin_port.is_none() { self.plan.images = Some(images.clone()); }
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &self.budget, user_name: &self.user_name,
             character_name: self.character_name.as_ref(), hypa_v3: false, plugin_port };
         let answer = run_targets(&mut self.plan, &self.request, context, cancel, None, None).await;
         if cancel.is_cancelled() { return Response::aborted(); }
+        let images = std::mem::take(&mut *images.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         // No post-dispatch error can re-enter the WebView's request loop.
         match answer {
             Ok(Answer { reply: HostReply::Llm(Ok(output)), model, .. }) => match (output.shape, output.texts.as_slice()) {
-                (OutputShape::Text, [text]) => Response::Success { kind: "success", result: saved_text(text), model },
+                (OutputShape::Text, [text]) => Response::Success { kind: "success", result: saved_text(text), model, images },
                 // The progress view may have shown part of this text. The reply always carries all of it.
-                (OutputShape::Streamed, [text]) => Response::Success { kind: "streaming", result: saved_text(text), model },
+                (OutputShape::Streamed, [text]) => Response::Success { kind: "streaming", result: saved_text(text), model, images },
                 (OutputShape::Multiline(roles), texts) if roles.len() == texts.len() =>
                     Response::Multiline { kind: "multiline", result: roles.into_iter().zip(texts.iter().map(saved_text)).collect(), model },
                 _ => Response::fail("Unexpected response type".into(), false),

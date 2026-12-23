@@ -13,13 +13,12 @@ pub(in crate::native_generation) fn model_id<'a>(mode: &str, snapshot: &'a Prepa
     snapshot.preset.get("subModel").filter(|model| !model.is_null()).unwrap_or(&*DEFAULT_SUB_MODEL)
 }
 
-/// Whether a request in `mode` can reach a Gemini model that answers with images.
-pub(in crate::native_generation) fn answers_with_images(mode: &str, snapshot: &PreparationSnapshot, db: &Value) -> bool {
+/// Whether a request in `mode` can reach a Gemini model, any of which can answer with images.
+pub(in crate::native_generation) fn may_answer_with_images(mode: &str, snapshot: &PreparationSnapshot, db: &Value) -> bool {
     let host = snapshot.host.as_ref();
     profile::ordered_targets(array(&db["fallbackModels"][mode]), None)
         .filter_map(|id| id.or_else(|| model_id(mode, snapshot, db).as_str()))
-        .any(|id| Profile::select_model(id, &snapshot.preset, &snapshot.root, host).transport(&snapshot.root) == Profile::Gemini
-            && profile::gemini_output(id, &snapshot.preset, &snapshot.root, host).0)
+        .any(|id| Profile::select_model(id, &snapshot.preset, &snapshot.root, host).transport(&snapshot.root) == Profile::Gemini)
 }
 
 /// The request mode of a stored name. TypeScript finds no settings for any other name and takes the sub-model.
@@ -72,7 +71,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && targets.iter().any(|target| target.attempt.intercepts_body());
     Ok(AuxPlan { guard: None, progress: None, risu_access: overrides.risu_access, mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
         before_request: host.is_some_and(HostCapture::has_before_request), after_request, body_intercepters, schema: None,
-        rules: if request_triggers::may_apply(snapshot) { RequestRules::Pending } else { RequestRules::None } })
+        rules: if request_triggers::may_apply(snapshot) { RequestRules::Pending } else { RequestRules::None }, images: None })
 }
 
 pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,

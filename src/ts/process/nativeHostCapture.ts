@@ -1,5 +1,5 @@
 import { get } from 'svelte/store'
-import { getModelInfo, getRegisteredModel, LLMFlags } from '../model/modellist'
+import { getRegisteredModel } from '../model/modellist'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
@@ -85,12 +85,6 @@ export function captureNativeEnvironment(now: number) {
         timeZone: localTimeZone(now),
         regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
     }
-}
-
-/** Whether a request can reach a model that answers with images, which the page stores for a request of its own. */
-export function selectsImageModel(requested?: string, db: Database = getDatabase()): boolean {
-    const ids = requested ? [requested] : [...selectedModelIds(db)]
-    return ids.some(id => getModelInfo(id).flags?.includes(LLMFlags.hasImageOutput))
 }
 
 /** Every model the settings select, for each request mode. `requested` is a model a caller names itself. */

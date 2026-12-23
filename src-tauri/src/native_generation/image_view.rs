@@ -68,7 +68,7 @@ pub(super) struct Claim {
 impl Claim {
     pub(super) fn capture(snapshot: &PreparationSnapshot, user_agent: &str, renamed: Option<&Text>) -> Self {
         let page_calls = snapshot.host.as_ref().is_some_and(HostCapture::needs_view_exchange)
-            || effective_settings(snapshot).is_ok_and(|db| aux_request::answers_with_images("submodel", snapshot, &db));
+            || effective_settings(snapshot).is_ok_and(|db| aux_request::may_answer_with_images("submodel", snapshot, &db));
         Self { host: snapshot.host.clone(), user_agent: user_agent.into(), settings: expected_settings(snapshot, renamed).ok(), page_calls }
     }
 

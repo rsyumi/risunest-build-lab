@@ -18,6 +18,7 @@ import {
     ANSWER_BYTES, DIAGNOSTIC_UNITS, documentConsumer, safeEnd, failureAnswer, encodeAnswer, waitWhileLive,
     replacerAnswer, textReplacerAnswer, type Exchange,
 } from './nativePluginHostWire'
+import { storeReplyImage } from './nativeReplyImage'
 import type { NativePreviewHost } from './nativePluginHostPreview'
 
 const EMBEDDING_MAX_ROWS = 64
@@ -422,12 +423,9 @@ async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<strin
     }
 }
 
-/** Stores an image a model answered with, which the reply names as `key`. */
 async function storeInlay(call: Extract<NativeHostCall, { kind: 'storeInlay' }>, signal: AbortSignal): Promise<string> {
     try {
-        const { writeInlayImage } = await import('./files/inlays')
-        signal.throwIfAborted()
-        await writeInlayImage(new Image(), { id: call.key, data: Buffer.from(call.data, 'base64') })
+        await storeReplyImage(call, signal)
         return '{"ok":true}'
     } catch (error) {
         signal.throwIfAborted()

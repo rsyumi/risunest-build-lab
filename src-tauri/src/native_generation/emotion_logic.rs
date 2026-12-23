@@ -55,7 +55,7 @@ impl Plan {
 
     pub(super) fn aux_mut(&mut self) -> &mut AuxPlan { &mut self.aux }
 
-    pub(super) fn page_calls(&self) -> bool { self.aux.needs_plugin_port() }
+    pub(super) fn page_calls(&self) -> bool { self.aux.uses_plugin_port() }
 
     pub(super) async fn run(&mut self, result: &Text, names: &[String], recent: &[String], rng: &mut (dyn Rng + Send),
         operation: &Operation, plugin_port: Option<Arc<HostPort>>) -> Result<Option<String>, Failure> {
