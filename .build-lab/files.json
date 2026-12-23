@@ -603,8 +603,8 @@
     {
       "path": "benchmarks/ios/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 198183,
-      "sha256": "589f24adc98623c07e38d8d1b0c0cf3d2fd06e493e7b35f5ec2a54751695865b"
+      "bytes": 198206,
+      "sha256": "3d67fbdde33c259f7d865a2851dcab8941bda8e0d7a54308a383ce56939a5176"
     },
     {
       "path": "benchmarks/ios/native/Cargo.toml",
@@ -1041,8 +1041,8 @@
     {
       "path": "benchmarks/macos/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197917,
-      "sha256": "4632b8e203bcc7cf45bf67da128e77b2224f7b5782fbb89fb97a6d1be190fc91"
+      "bytes": 197940,
+      "sha256": "ce7f1b1bc082004d40aeab42778f39d580db6df7026b6899d76d95f9d3142e15"
     },
     {
       "path": "benchmarks/macos/native/Cargo.toml",
@@ -3387,8 +3387,8 @@
     {
       "path": "crates/core/Cargo.lock",
       "mode": "100644",
-      "bytes": 36662,
-      "sha256": "0fa852ea91c5a8f8a3ddd24d994231559b2535aabe563c7cfb5a6e4773e5c931"
+      "bytes": 36685,
+      "sha256": "31645b3dda8ab55f227992553ff8ffef2be22d009d13b73416ff30d4bac4d990"
     },
     {
       "path": "crates/core/Cargo.toml",
@@ -5355,8 +5355,20 @@
     {
       "path": "crates/core/tokenizer/Cargo.toml",
       "mode": "100644",
-      "bytes": 1038,
-      "sha256": "cb3b426811d89c4cc3f2f8ddd037071c6909748ffa5f4d57dfa5092b1cf24b8e"
+      "bytes": 1175,
+      "sha256": "be8c037513a0a92bfab31cb7179148eed08ef0a5f66f7a72d795f198c1221b33"
+    },
+    {
+      "path": "crates/core/tokenizer/build.rs",
+      "mode": "100644",
+      "bytes": 773,
+      "sha256": "1c60fe6689f07c11a968870d4015e2d5f1cd396cd5f2a41bec124c86dd63feaf"
+    },
+    {
+      "path": "crates/core/tokenizer/src/bpe.rs",
+      "mode": "100644",
+      "bytes": 2646,
+      "sha256": "c3a5b153a74cd1267969d694c50b06f17114eb5e84fabed4c8c1553a85307aa8"
     },
     {
       "path": "crates/core/tokenizer/src/counter.rs",
@@ -5421,20 +5433,26 @@
     {
       "path": "crates/core/tokenizer/src/lib.rs",
       "mode": "100644",
-      "bytes": 109,
-      "sha256": "3947490932dee6b82d2f3b560ada7f4cbdc5b280f1a1953eccac1db97cdd2c58"
+      "bytes": 134,
+      "sha256": "9bf7a65fe08f016b73b3879d0fd7f4c98ea5dfac9534002def61858c0310e371"
     },
     {
       "path": "crates/core/tokenizer/src/tiktoken.rs",
       "mode": "100644",
-      "bytes": 3631,
-      "sha256": "b3f4a7037eef823ab90fc01c34033b8b7a951930fa3a433eb62dc6ec31bb8bd8"
+      "bytes": 4421,
+      "sha256": "f6edb7e4eb7982a20e0a475de87d560d1c0ab60aa78cdd0740ddec5984822e36"
     },
     {
       "path": "crates/core/tokenizer/src/unicode.rs",
       "mode": "100644",
       "bytes": 3933,
       "sha256": "aa33dfa9c9953518d05053de8d40b6268c5994d56442c8879da8b91c57f04d6c"
+    },
+    {
+      "path": "crates/core/tokenizer/src/vocabulary.rs",
+      "mode": "100644",
+      "bytes": 3047,
+      "sha256": "24b7a217ce96ee235345595b0ec1ddff7c79ccf8aff264a98ff6283c8f3a8a15"
     },
     {
       "path": "crates/core/tokenizer/tests/common/mod.rs",
@@ -5445,8 +5463,8 @@
     {
       "path": "crates/core/tokenizer/tests/corpus.rs",
       "mode": "100644",
-      "bytes": 7287,
-      "sha256": "81b7924200e842eefb035bd1eba7f1ab2f7cef06d5654bf915bd6d49b5b40184"
+      "bytes": 8327,
+      "sha256": "e5a7a4626b5f53d9b3f18839c2c770c58041973fe18d3eca8a655b3248339cbc"
     },
     {
       "path": "crates/core/tokenizer/tests/counter.rs",
@@ -11355,8 +11373,8 @@
     {
       "path": "src-tauri/Cargo.lock",
       "mode": "100644",
-      "bytes": 201958,
-      "sha256": "c2d14c0464c30089a93133c472145615fa20774cdfb48ee620b01a6f2358bd4a"
+      "bytes": 201981,
+      "sha256": "50b9c08ca9e52afaedecd94f9f0df45f81f6a61d9d28eefc8e1a95653b8acefc"
     },
     {
       "path": "src-tauri/Cargo.toml",
@@ -34051,28 +34069,16 @@
       "sha256": "e8724cce4849b080a25d90eabece8bb75a1209a61e39855e3c312163a34dc1ab"
     },
     {
-      "path": "tests/native/app-run/android.mjs",
-      "mode": "100644",
-      "bytes": 12834,
-      "sha256": "f9871666ddfa49511ff61491c976060d994b8e11b678f91db126b19da77af82c"
-    },
-    {
-      "path": "tests/native/app-run/androidChecks.mjs",
-      "mode": "100644",
-      "bytes": 16397,
-      "sha256": "8fd785415d0c1ea86e6ae188bd3ac47b6661702a09af3ab95138bf5e8e9bb184"
-    },
-    {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 16346,
-      "sha256": "1a3eb9efba5e6edd508d3e010b9828bc3cac5c6216acc3a0ded04f855a075ed5"
+      "bytes": 16168,
+      "sha256": "0c985e49d1b230c4b2897f1fa8df65652fe5bf76c47c4c4f31c5c79b8f7c466d"
     },
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 66811,
-      "sha256": "19fd8aea03191d24b72edabb0cfdb7f9a1e477dc56e72074ab427768e09d08d9"
+      "bytes": 66776,
+      "sha256": "bdbb2b45ee12eff4fa8f61e124e85581db7985cc4db3fa2b12a8391c317eeef8"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",
@@ -34095,14 +34101,14 @@
     {
       "path": "tests/native/app-run/provider.mjs",
       "mode": "100644",
-      "bytes": 9083,
-      "sha256": "9e7d1e3a316ef9219501a1af181195957a78e2e0a38c68ce0b69f3748177b2de"
+      "bytes": 8528,
+      "sha256": "f7afcf5481df6d1d99e5b01a9e00f9e9bc699e71d4392395dcfff33ffb9c6c6f"
     },
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 9219,
-      "sha256": "6a54c8535308ac7cf04e35af9ff982ddace388d0a0d9a43f492d93d2c8d98d0c"
+      "bytes": 8095,
+      "sha256": "4a3c344a32760dc53b40482e404274045fc08b294ae389a6685d0900646dada5"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",
@@ -34113,8 +34119,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 13452,
-      "sha256": "0fd531284e03109922213aa28a1399581234bf6a72002a021d94203c5a63cb2f"
+      "bytes": 13082,
+      "sha256": "1df9ee2c77508b87bd2a5959958dc317f0526f2e1bc1f4f30999d21678033241"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
@@ -34197,8 +34203,8 @@
     {
       "path": "tests/native/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197895,
-      "sha256": "b37c538d2f0c0b6cd43f4644563bf23f39cfa93c3440f9fcd1105fd958d45150"
+      "bytes": 197918,
+      "sha256": "be5e88264eea53892dfe8081f1d29c41a7cf8eb049ce91c3e04b97df5d14284e"
     },
     {
       "path": "tests/native/native/Cargo.toml",
@@ -35756,8 +35762,8 @@
     {
       "path": "tests/README.md",
       "mode": "100644",
-      "bytes": 4587,
-      "sha256": "65cfb857916c22a5cc21949ba90d5fa8d0806ec7cc88bf3e8dcbaa63f761cd0f",
+      "bytes": 4012,
+      "sha256": "305d526059404b3084757e03e7ba0ae8565ebadb582e022e7a2a91de6a08b6b9",
       "reason": "explanatory-document"
     },
     {

@@ -1,8 +1,16 @@
 //! The cl100k and o200k encoders.
 
+use crate::bpe::Bpe;
 use crate::id::{CL100K_FINGERPRINT, O200K_FINGERPRINT};
 use crate::unicode;
-use tiktoken_rs::{cl100k_base_singleton, o200k_base_singleton, CoreBPE};
+use std::sync::LazyLock;
+
+/// The patterns of tiktoken-rs, which split a text as `@dqbd/tiktoken` does.
+const CL100K_PATTERN: &str = r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}++|\p{N}{1,3}+| ?[^\s\p{L}\p{N}]++[\r\n]*+|\s++$|\s*[\r\n]|\s+(?!\S)|\s";
+const O200K_PATTERN: &str = concat!(
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|",
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|",
+    r"\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+");
 
 /// A `@dqbd/tiktoken` encoding, encoded the way `Tiktoken.encode(text)` does with its default arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,10 +34,12 @@ pub enum Refusal {
 }
 
 impl Encoding {
-    fn bpe(self) -> &'static CoreBPE {
+    fn bpe(self) -> &'static Bpe {
+        static CL100K: LazyLock<Bpe> = LazyLock::new(|| Bpe::new(include_bytes!(concat!(env!("OUT_DIR"), "/cl100k_base")), 100_256, CL100K_PATTERN));
+        static O200K: LazyLock<Bpe> = LazyLock::new(|| Bpe::new(include_bytes!(concat!(env!("OUT_DIR"), "/o200k_base")), 199_998, O200K_PATTERN));
         match self {
-            Self::Cl100kBase => cl100k_base_singleton(),
-            Self::O200kBase => o200k_base_singleton(),
+            Self::Cl100kBase => &CL100K,
+            Self::O200kBase => &O200K,
         }
     }
     pub fn fingerprint(self) -> &'static str {
@@ -64,17 +74,17 @@ impl Encoding {
     /// convert such text lossily first.
     pub fn encode(self, text: &str) -> Result<Vec<u32>, Refusal> {
         self.admit(text)?;
-        Ok(self.bpe().encode_ordinary(text))
+        Ok(self.bpe().encode(text))
     }
     /// `encode(text).length`.
     pub fn count(self, text: &str) -> Result<usize, Refusal> {
         self.admit(text)?;
-        Ok(self.bpe().count_ordinary(text))
+        Ok(self.bpe().encode(text).len())
     }
     /// [`Encoding::count`] of text at any length. Text it declines is counted in pieces, which can add a few tokens at
     /// each cut.
     pub fn count_in_pieces(self, text: &str) -> Result<usize, DisallowedSpecial> {
         self.check(text)?;
-        Ok(unicode::pieces(text, &unicode::tiktoken_cuts(text)).map(|piece| self.bpe().count_ordinary(piece)).sum())
+        Ok(unicode::pieces(text, &unicode::tiktoken_cuts(text)).map(|piece| self.bpe().encode(piece).len()).sum())
     }
 }
