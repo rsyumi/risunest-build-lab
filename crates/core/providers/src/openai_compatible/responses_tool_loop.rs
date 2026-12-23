@@ -290,16 +290,20 @@ impl ResponsesToolLoop {
         Ok(Step::Read)
     }
 
+    fn prefixed(&self, snapshot: &Text, budget: &Budget) -> Result<Text, Error> {
+        if self.prefix.len_units() == 0 { snapshot.copy(budget) } else { js::join(&[&self.prefix, snapshot], "\n\n", budget) }
+    }
+
     /// Shows the next pending snapshot, or reads on; at the end of the body, runs the tools the last snapshot carried.
     fn show(&mut self, ended: bool, budget: &Budget) -> Result<Step, BuildError> {
         if let Some(snapshot) = self.pending.pop_front() {
-            let shown = if self.prefix.len_units() == 0 { snapshot.copy(budget)? } else { js::join(&[&self.prefix, &snapshot], "\n\n", budget)? };
+            let shown = self.prefixed(&snapshot, budget)?;
             self.last_shown = snapshot;
             self.state = State::Showing { ended };
             return Ok(Step::Show(shown));
         }
         if !ended { self.state = State::Reading; return Ok(Step::Read); }
-        let calls: Vec<J> = self.session.last_calls().iter().map(|call| js::clone_j(call, budget)).collect::<Result<_, _>>()?;
+        let calls = self.session.last_calls(budget)?;
         if calls.is_empty() { return Ok(Step::Done(Outcome::Closed)); }
         let mut output = Vec::new();
         for call in &calls {
@@ -369,14 +373,15 @@ impl ToolLoop for ResponsesToolLoop {
             (State::Body { .. }, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Raised(error.copy(budget)?))),
             (State::Reading, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Errored(error.copy(budget)?))),
             (State::Reading, Reply::Chunk(chunk)) => {
-                if self.paced { self.pending.extend(self.session.feed_latest(chunk, budget)?); }
-                else { self.pending.extend(self.session.feed(chunk, budget)?); }
+                if !self.paced { self.pending.extend(self.session.feed(chunk, budget)?); }
+                else if self.session.push(chunk, budget)? { self.pending.push_back(self.session.snapshot(budget)?); }
                 self.show(false, budget)
             }
             (State::Reading, Reply::Ended) => {
                 let end = if self.paced { self.session.finish_latest(budget)? } else { self.session.finish(budget)? };
                 // A paced consumer already has the current snapshot until another data event arrives.
                 if !self.paced || end.final_event { self.pending.extend(end.snapshots); }
+                else if let Some(last) = end.snapshots.into_iter().next_back() { self.last_shown = last; }
                 self.show(true, budget)
             }
             (State::Showing { ended }, Reply::Ack) => self.show(ended, budget),
@@ -385,6 +390,13 @@ impl ToolLoop for ResponsesToolLoop {
             _ => Err(out_of_order()),
         }
     }
+
+    fn read_chunk(&mut self, chunk: &[u8], budget: &Budget) -> Result<bool, BuildError> {
+        if !matches!(self.state, State::Reading) { return Err(out_of_order()); }
+        self.session.push(chunk, budget)
+    }
+
+    fn stream_text(&self, budget: &Budget) -> Result<Text, BuildError> { Ok(self.prefixed(&self.session.snapshot(budget)?, budget)?) }
 
     fn spec(&self) -> &HttpRequestSpec { &self.request.spec }
 

@@ -16,7 +16,7 @@ const provenance = await readFile(new URL('../../crates/regress/UPSTREAM.toml', 
 const forkFiles = [...provenance.matchAll(/^"([^"\r\n]+)" = "[a-f0-9]{64}"$/gm)].map(match => match[1])
 assert.equal(forkFiles.length, 39, 'Pinned upstream file manifest')
 const localFiles = /local_files = \[([^\]]*)\]/.exec(provenance)?.[1].match(/"[^"]+"/g)?.map(value => JSON.parse(value)) ?? []
-assert.deepEqual(localFiles, ['src/control.rs', 'src/hints.rs'], 'Authored fork source manifest')
+assert.deepEqual(localFiles, ['src/control.rs'], 'Authored fork source manifest')
 forkFiles.push(...localFiles, 'UPSTREAM.toml', 'Cargo.lock')
 const forkHash = createHash('sha256')
 for (const file of forkFiles.sort()) {

@@ -7,12 +7,14 @@ use risunest_ir::{Budget, Value};
 #[derive(Default)]
 pub struct HistoryWindowMemos {
     floor: usize,
+    marked: bool,
     memos: Vec<String>,
     indices: Vec<usize>,
 }
 
 pub struct HistoryWindowPlan {
     pub effective_memos: Vec<String>,
+    pub greeting: bool,
     /// The absolute row to include, or no extension when a preserved boundary is missing.
     pub extend_to: Option<usize>,
 }
@@ -20,6 +22,7 @@ pub struct HistoryWindowPlan {
 impl HistoryWindowMemos {
     pub fn reset(&mut self, index: usize) {
         self.floor = index;
+        self.marked = true;
         self.memos.clear();
         self.indices.clear();
     }
@@ -33,6 +36,9 @@ impl HistoryWindowMemos {
 
     pub fn into_effective_memos(self) -> Vec<String> { self.memos }
 
+    /// Whether the whole conversation's prompt starts with the greeting. A marker leaves it out.
+    pub fn greeting(&self) -> bool { !self.marked }
+
     /// `planHistoryWindowHypaV3` over stored metadata and the raw `hypaV3Data` value.
     pub fn plan(self, hypa_v3_data: Option<&Value>, preserve_orphaned: bool, budget: &Budget)
         -> Result<HistoryWindowPlan, StageError>
@@ -42,7 +48,7 @@ impl HistoryWindowMemos {
             None => &[],
         };
         let extend_to = self.boundary(summaries, preserve_orphaned, Some(self.floor), budget)?;
-        Ok(HistoryWindowPlan { effective_memos: self.memos, extend_to })
+        Ok(HistoryWindowPlan { greeting: self.greeting(), effective_memos: self.memos, extend_to })
     }
 
     /// First absolute body row and its preceding summary memo. Only enabled rows count toward
@@ -69,8 +75,8 @@ impl HistoryWindowMemos {
         let mut boundary = fallback;
         for (index, summary) in summaries.iter().enumerate() {
             let Some(memos) = summary.get(b"chatMemos", budget)?.and_then(Value::array) else { return Ok(fallback) };
-            // The greeting's undefined memo serializes as null. It survives cleanup in the
-            // prompt prelude, but only a stored message can locate the start of the tail.
+            // The greeting's undefined memo serializes as null. It survives cleanup where the
+            // prompt has a greeting, but only a stored message can locate the start of the tail.
             let memos = match memos {
                 [Value::Null, rest @ ..] if fallback.is_none() && index == 0 => rest,
                 _ => memos,
@@ -82,6 +88,11 @@ impl HistoryWindowMemos {
             let mut last = fallback;
             let mut seen = KeyIndex::new();
             for memo in memos {
+                if matches!(memo, Value::Null) && fallback.is_some() {
+                    survives &= self.greeting();
+                    last = fallback;
+                    continue;
+                }
                 let Value::Text(text) = memo else { return Ok(fallback) };
                 let key = Key::text(text, budget)?;
                 last = positions.get(&key, budget)?;

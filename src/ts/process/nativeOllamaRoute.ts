@@ -53,6 +53,9 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     if (category === 'type' && stage === 'request' && (field === 'header-name' || field === 'header-value')) {
         return language.risuNest.nativeGeneration.requestHeader
     }
+    // The provider had begun to answer, so no setting or content of the chat is at fault.
+    const limited = category === 'limit' || field === 'lua-host-limit'
+    if (limited && (stage === 'body' || stage === 'output')) return language.risuNest.nativeGeneration.replyLimit
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
         return language.risuNest.nativeGeneration.unsupported
     }

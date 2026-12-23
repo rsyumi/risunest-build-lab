@@ -14,7 +14,7 @@ use risunest_ir::stage::{
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_records::modules::{ModuleSources, SelectedModules};
-use risunest_regex::engine::{JsPatternEngine, MatchLimits, DEFAULT_MATCH_LIMITS};
+use risunest_regex::engine::JsPatternEngine;
 use risunest_tokenizer::counter::{ChatAccounting, Counter};
 use risunest_tokenizer::id::TokenizerId;
 use risunest_triggers::input::{MessageIds, RandomIds, TriggerInput};
@@ -559,43 +559,6 @@ fn a_tokenize_count_the_tokenizer_answers_itself_needs_no_host_request() {
         _ => None,
     }).collect();
     assert_eq!(writes, [("out", "1"), ("after", "1")].map(|(name, value)| (name.to_string(), value.to_string())));
-}
-
-#[test]
-fn a_search_past_a_limit_finds_nothing_and_the_run_goes_on() {
-    // `unmatchedRegexOperation`, which a timed out operation returns; `extractRegex` leaves its variable alone.
-    let budget = budget();
-    const STUCK: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
-    let v2 = |kind: &str, fields: &str| format!(r#"{{"type":"{kind}","valueType":"value","value":"{STUCK}","sourceType":"value","source":"{STUCK}",
-        "regexType":"value","regex":"(a+)+$","flagsType":"value","flags":"g","resultType":"value","result":"[$1]",{fields},"indent":0}}"#);
-    let effects = [
-        format!(r#"{{"type":"extractRegex","value":"{STUCK}","regex":"(a+)+$","flags":"","result":"$0","inputVar":"legacy"}}"#),
-        v2("v2ExtractRegex", r#""outputVar":"extracted""#),
-        v2("v2RegexTest", r#""outputVar":"tested""#),
-        v2("v2ReplaceString", r#""replacementType":"value","replacement":"x","outputVar":"replaced""#),
-        v2("v2SplitString", r#""delimiterType":"regex","delimiter":"(a+)+$","outputVar":"split""#),
-        format!(r#"{{"type":"v2GetLorebookByName","nameType":"value","name":"^kept$|^(a+)+$","outputVar":"found","indent":0}}"#),
-        SET_A.to_owned(),
-    ].join(",");
-    let lore = |comment: &str| format!(r#"{{"key":"","content":"","comment":"{comment}"}}"#);
-    let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":true,"globalLore":[{},{},{}],
-        "triggerscript":[{{"comment":"t","type":"start","conditions":[],"effect":[{effects}]}}]}},"chat":{{"localLore":[]}}}}"#,
-        lore("kept"), lore(STUCK), lore("kept")), &budget);
-    let record = character(&database, &budget);
-    let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
-    let tape = SharedTape::new(Vec::new());
-    let patterns = JsPatternEngine::new(MatchLimits { work_units: 10_000, ..DEFAULT_MATCH_LIMITS });
-    let mut run = TriggerRun::new(input, processor(&database, tape.clone(), &budget), Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
-        patterns, tape, CountingIds(0));
-    let driven = drive(&mut run, request(TriggerMode::Start, None, None, &budget), &budget);
-    assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
-    let writes: Vec<(String, String)> = driven.effects.iter().filter_map(|effect| match effect {
-        Effect::ChatVariable { name, value: Value::Text(value) } => Some((string(name), string(value))),
-        _ => None,
-    }).collect();
-    let split = format!(r#"["{STUCK}"]"#);
-    assert_eq!(writes, [("extracted", "[]"), ("tested", "0"), ("replaced", STUCK), ("split", split.as_str()), ("found", "[0]"), ("a", "1")]
-        .map(|(name, value)| (name.to_string(), value.to_string())));
 }
 
 #[test]

@@ -27,8 +27,8 @@ use text::{sanitize, separator, split, whitespace_only};
 
 /// The history the caller prepared (`HypaV3PreparedHistory`).
 pub enum HypaV3PreparedHistory {
-    /// A history window: orphan cleanup also counts the memos of the whole conversation.
-    Window { effective_memos: Vec<Text> },
+    /// A history window: orphan cleanup also counts the memos of the whole conversation, and its `greeting`, which has none.
+    Window { effective_memos: Vec<Text>, greeting: bool },
     /// A summary-aware history that already starts after `boundary_memo`.
     Boundary { boundary_memo: Text, effective_memos: Vec<Text>, history_start_index: usize },
 }
@@ -286,12 +286,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             if let Some(key) = key { memos.first(key, position, budget)?; }
         }
         let effective: &[Text] = match &config.prepared {
-            Some(HypaV3PreparedHistory::Window { effective_memos } | HypaV3PreparedHistory::Boundary { effective_memos, .. }) => effective_memos,
+            Some(HypaV3PreparedHistory::Window { effective_memos, .. } | HypaV3PreparedHistory::Boundary { effective_memos, .. }) => effective_memos,
             None => &[],
         };
         if !config.preserve_orphaned_memory {
             let mut additional = KeyIndex::new();
             for memo in effective { additional.first(Key::text(memo, budget)?, 0, budget)?; }
+            if matches!(config.prepared, Some(HypaV3PreparedHistory::Window { greeting: true, .. })) { additional.first(Key::memo(None, budget)?, 0, budget)?; }
             memory.clean(&memos, &additional, budget)?;
         }
         let tokens = input.current_tokens - config.max_response;
@@ -370,10 +371,10 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
     }
 
     fn paragraphs(state: &mut State, recent: &[usize], budget: &Budget) -> Result<Next, StageError> {
-        let mut delimiter = separator(&text("\n\n", budget)?, budget)?;
+        let delimiter = separator(&text("\n\n", budget)?, budget)?;
         let n = recent.len() as f64;
         for (i, &position) in recent.iter().enumerate() {
-            let pieces = split(&state.chats[position].content, &mut delimiter, budget)?;
+            let pieces = split(&state.chats[position].content, &delimiter, budget)?;
             let first = state.queries.as_slice().len();
             for piece in pieces.as_slice() {
                 // Whitespace-only paragraphs are skipped. Whitespace inside a query is part of its identity.
@@ -499,13 +500,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                     state.reserved_similar = (state.available * config.similar_memory_ratio).floor();
                     if !(config.similar_memory_ratio > 0.0) { state.phase = Phase::RandomStart; continue; }
                     if random_ratio <= 0.0 { state.reserved_similar += state.reserved_recent - state.consumed_recent; }
-                    let mut separator = state.separator.take().ok_or_else(|| invalid("hypa-v3-separator"))?;
+                    let separator = state.separator.take().ok_or_else(|| invalid("hypa-v3-separator"))?;
                     Self::unused(state, budget)?;
                     state.chunks = OwnedVec::new(budget)?;
                     let mut groups = config.contextual_embedding.then(|| OwnedVec::new(budget)).transpose()?;
                     for &index in state.order.as_slice() {
                         let start = state.chunks.as_slice().len();
-                        let pieces = split(&*state.memory.text(index, budget)?, &mut separator, budget)?;
+                        let pieces = split(&*state.memory.text(index, budget)?, &separator, budget)?;
                         for piece in pieces.as_slice() {
                             let trimmed = piece.trim(budget)?;
                             if trimmed.len_units() != 0 { state.chunks.push((trimmed, index))?; }

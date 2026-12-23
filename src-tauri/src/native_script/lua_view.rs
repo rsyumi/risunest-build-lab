@@ -63,7 +63,7 @@ impl From<String> for Assigned { fn from(value: String) -> Self { Self::Text(val
 impl Assigned {
     pub(super) fn argument(argument: Option<&Scalar>) -> Self {
         match argument {
-            None => Self::Undefined,
+            None | Some(Scalar::Other) => Self::Undefined,
             Some(Scalar::Nil) => Self::Null,
             Some(Scalar::Boolean(value)) => Self::Bool(*value),
             Some(Scalar::Number(value)) => Self::Number(*value),

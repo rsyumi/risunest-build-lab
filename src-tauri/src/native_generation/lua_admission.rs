@@ -7,7 +7,7 @@ use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, Pre
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use futures::{executor::block_on, future::LocalBoxFuture, FutureExt};
 use crate::native_script::lua_thread::{ConversationSnapshot, Deadlines, Gate, HostAnswer, HostCall, LuaFailure, LuaJob,
-    LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, CALL_QUEUE, HOST_API, LIMITS, OWNER_API, RECORD_WRITE_API, REDRAW_API,
+    LuaResponse, LuaThread, LuaThreadConfig, ModelReplyForm, NestedCall, RequestListenerNoticeSink, CALL_QUEUE, HOST_API, LIMITS, OWNER_API, RECORD_WRITE_API, REDRAW_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
@@ -683,6 +683,8 @@ pub(super) struct Services<'a> {
     pub cancel: &'a Cancellation,
     pub request: Option<&'a LuaRequest>,
     pub page: Option<&'a HostPort>,
+    /// The run had a page that is gone.
+    pub page_gone: bool,
     pub embedding: Option<&'a HostPort>,
     pub cache: Option<&'a NativeCache>,
     pub transport: TransportLimits,
@@ -706,15 +708,56 @@ fn page_host(call: &PageCall) -> &'static str {
     }
 }
 
-fn page_reply(answer: host_port::HostAnswer) -> Result<HostAnswer, StageError> {
+/// Which answer a call of a script that cannot be made or read gets. A script may go on without it, and what it was paid
+/// for or wrote before is not lost with it.
+#[derive(Clone, Copy)]
+enum Unanswered { Page, Request, Tokens, Similarity, Model(ModelReplyForm) }
+
+impl Unanswered {
+    fn of(call: &HostCall) -> Option<Self> {
+        Some(match call {
+            HostCall::Page(_) => Self::Page,
+            HostCall::Request(_) => Self::Request,
+            HostCall::Tokens(_) => Self::Tokens,
+            HostCall::Similarity { .. } => Self::Similarity,
+            HostCall::Model(call) => Self::Model(call.form),
+            HostCall::Sleep { .. } | HostCall::Redraw(_) | HostCall::OutputWait(..) => return None,
+        })
+    }
+
+    /// Only a stop still ends the run.
+    fn answer(self, error: StageError, budget: &Budget) -> Result<HostAnswer, StageError> {
+        let reason = match error {
+            StageError::Cancelled => return Err(error),
+            StageError::Host(message) => String::from_utf16_lossy(&message),
+            StageError::Unsupported(name) => match name.strip_prefix("lua-host:") {
+                Some(host) => format!("{host} is not available here"),
+                None => format!("not available here ({name})"),
+            },
+            StageError::Invalid(name) => format!("cannot be read ({name})"),
+            StageError::Limit(name) => format!("too large ({name})"),
+            _ => "it failed".to_owned(),
+        };
+        let text = |text: &str| Text::from_str(text, budget);
+        Ok(match self {
+            Self::Page => HostAnswer::Page(HostReply::Failed { message: text(&reason)? }),
+            Self::Request => HostAnswer::Request(text(r#"{"status":400,"data":"internal error"}"#)?),
+            Self::Tokens => HostAnswer::TokensError(text(&reason)?),
+            Self::Similarity => HostAnswer::SimilarityError(text(&reason)?),
+            Self::Model(form) => lua_models::failed(form, text(&format!("Error: {reason}"))?, budget)?,
+        })
+    }
+}
+
+fn page_reply(answer: host_port::HostAnswer, budget: &Budget) -> Result<HostAnswer, StageError> {
     use host_port::HostAnswer as Reply;
     Ok(HostAnswer::Page(match answer {
         Reply::Unchanged => HostReply::Value(Ir::Undefined),
         Reply::Value(value) => HostReply::Value(value),
         Reply::Failed { message } => HostReply::Failed { message },
         Reply::Cancelled | Reply::Lost => return Err(StageError::Cancelled),
-        Reply::Limit => return Err(StageError::Limit("page-call".into())),
-        _ => return Err(StageError::Invalid("page-call-result".into())),
+        Reply::Limit => return Unanswered::Page.answer(StageError::Limit("page-call".into()), budget),
+        _ => return Unanswered::Page.answer(StageError::Invalid("page-call-result".into()), budget),
     }))
 }
 
@@ -724,6 +767,22 @@ impl<'a> Services<'a> {
     }
 
     pub(super) fn serve_until(&self, call: HostCall, output_trigger: Option<&'a OutputLua<'a>>) -> Served<'a> {
+        let Some(unanswered) = Unanswered::of(&call) else { return self.start(call, output_trigger); };
+        let budget = self.budget;
+        let answered = move |operation: Pending<'a>| -> Pending<'a> { Box::pin(async move {
+            match operation.await { Ok(answer) => Ok(answer), Err(error) => unanswered.answer(error, budget) }
+        }) };
+        match self.start(call, output_trigger) {
+            // Going on without the page could store the error of its call in place of a reply.
+            Served::Failed(StageError::Unsupported(name)) if self.page_gone && name.starts_with("lua-host:") => Served::Failed(StageError::Unsupported(name)),
+            Served::Failed(error) => match unanswered.answer(error, budget) { Ok(answer) => Served::Now(answer), Err(error) => Served::Failed(error) },
+            Served::Pending(operation) => Served::Pending(answered(operation)),
+            Served::PagePending(operation) => Served::PagePending(answered(operation)),
+            served => served,
+        }
+    }
+
+    fn start(&self, call: HostCall, output_trigger: Option<&'a OutputLua<'a>>) -> Served<'a> {
         let page = match call {
             HostCall::Page(page) => page,
             HostCall::Sleep { .. } => return serve_timers(call),
@@ -775,7 +834,7 @@ impl<'a> Services<'a> {
                 Err(error) => return Served::Failed(error.into()),
             }
         };
-        match page_reply(reply) {
+        match page_reply(reply, self.budget) {
             Ok(reply) => Served::Now(reply),
             Err(error) => Served::Failed(error),
         }
@@ -875,7 +934,7 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
                 let (_, output_trigger, answer) = dialogs.swap_remove(index);
                 // Let the page finish an open question on Stop, but do not resume the output trigger.
                 if output_trigger.is_some_and(OutputLua::stop_requested) { return Err(StageError::Cancelled); }
-                let _ = answer.send(page_reply(reply)?);
+                let _ = answer.send(page_reply(reply, budget)?);
             }
         }
         // Poll counts and remote requests independently, even when an earlier promise has not been awaited.
@@ -974,7 +1033,7 @@ pub(super) fn answer_in_test(request: HostRequest, snapshot: &PreparationSnapsho
 mod tests {
     use super::*;
     use crate::persistent_store::generation::preparation_tests::{database, stored};
-    use risunest_ir::stage::{LuaCall, LuaDeadline, LuaView, TriggerMode};
+    use risunest_ir::stage::{LuaCall, LuaDeadline, LuaReply, LuaView, TriggerMode};
     use risunest_ir::Text;
     use serde_json::json;
 
@@ -1115,15 +1174,15 @@ mod tests {
         let cancel = Cancellation::new();
         let app = crate::test_app::mock_app();
         let host = super::super::owner::OwnerHost::new("Synthetic").unwrap().with_lua_request(app.handle().clone());
-        let services = Services { snapshot: &snapshot, budget: &budget, cancel: &cancel, request: host.lua_request.as_ref(),
+        let services = Services { snapshot: &snapshot, budget: &budget, cancel: &cancel, request: host.lua_request.as_ref(), page_gone: false,
             page: None, embedding: None, cache: None,
             transport: super::super::owner::OwnerLimits::production().transport, redraw: None, models: None };
         for low_level in [false, true] {
             let thread = Mutex::new(spawn(Limits::default()).ok());
             for (name, _, gate) in HOST_API {
-                // `logMain` and the prompt helpers raise on what `JSON.parse` throws on.
                 let arguments = match gate {
-                    Gate::LowLevel if name == "generateImage" => "id, 'sky', '', {orientation='square'}",
+                    Gate::LowLevel if name == "generateImage" => "id, 'sky', ''",
+                    Gate::LowLevel if name == "simpleLLM" => "id, 'Hi.'",
                     Gate::LowLevel if name == "similarity" => "id, 'query', {'text'}",
                     Gate::LowLevel if name == "request" => "id, 'invalid'",
                     Gate::Safe if name == "alertSelect" => "id, {'choice'}",
@@ -1131,25 +1190,36 @@ mod tests {
                     Gate::Served if name == "hash" => "id, 'text'",
                     Gate::Served if name == "cbs" => "'{{user}}'",
                     Gate::Served if name == "getLoreBooksMain" => "id, 'key'",
-                    Gate::Log => "'1'", Gate::ParsedPrompt => "id, '{'", _ => "id" };
-                let code = format!("function onStart(id) {name}({arguments}) end");
+                    Gate::Log => "'1'", Gate::ParsedPrompt => "id, '[]'", _ => "id" };
+                let code = format!("onStart = async(function(id)
+                    local ok, result = pcall(function()
+                        local reply = {name}({arguments})
+                        if type(reply) == 'userdata' then reply = reply:await() end
+                        return type(reply) == 'table' and reply.result or reply
+                    end)
+                    return tostring(ok) .. '|' .. tostring(result)
+                end)");
                 let (reply, ran) = answer_on(&thread, call(&code, low_level, &budget), &snapshot, &mut records, &[], &budget, None,
                     true, &mut |call| match call {
-                        HostCall::Page(PageCall::GetMainImage { .. }) =>
-                            Served::Now(HostAnswer::Page(HostReply::Value(Ir::Text(Text::from_str("", &budget).unwrap())))),
-                        HostCall::Page(_) => Served::Now(HostAnswer::Page(HostReply::Value(Ir::Undefined))),
-                        HostCall::Similarity { .. } => Served::Now(HostAnswer::Similarity(HostReply::Value(Ir::Undefined))),
+                        HostCall::Page(_) => Served::Now(HostAnswer::Page(HostReply::Value(Ir::Text(Text::from_str("", &budget).unwrap())))),
+                        HostCall::Similarity { .. } => Served::Now(HostAnswer::Similarity(HostReply::Value(
+                            Ir::Array(risunest_ir::OwnedVec::new(&budget).unwrap())))),
                         _ => services.serve(call),
                     }).unwrap();
+                let HostReply::Lua(LuaReply { value: Ir::Text(result), .. }) = &reply else { panic!("{name} low_level={low_level}: {reply:?}") };
+                let result = source_text(result);
                 assert!(ran, "{name}");
-                if matches!(name, "cbs" | "getPersonaDescription" | "getLoreBooksMain" | "loadLoreBooksMain") {
-                    assert!(matches!(&reply, HostReply::Lua(_)), "{name} low_level={low_level}: {reply:?}");
+                match name {
+                    // No model host serves this run, and a script reads that as a failed reply.
+                    "simpleLLM" | "LLMMain" | "axLLMMain" if low_level =>
+                        assert!(result.starts_with("true|") && result.contains("Error: LLMMain is not available here"), "{name}: {result}"),
+                    "request" if low_level => assert!(result.contains("Only https requests are allowed"), "{result}"),
+                    _ => assert!(!result.contains("is not available here"), "{name} low_level={low_level}: {result}"),
                 }
-                assert!(!matches!(&reply, HostReply::Unsupported(name) if name.starts_with("lua-host:")), "{name} low_level={low_level}: {reply:?}");
             }
         }
-        // A missing part of the library or a log argument that cannot be parsed raises inside the handler, which logs the error.
-        for code in ["string.dump(print)", "os.remove('x')", "require('socket')", "logMain('{')", "logMain(0/0)", "logMain()"] {
+        // A missing part of the library or an argument that cannot be parsed raises inside the handler, which logs the error.
+        for code in ["LLMMain(id, '{')", "string.dump(print)", "os.remove('x')", "require('socket')", "logMain('{')", "logMain(0/0)", "logMain()"] {
             let (reply, _) = answer_in_test(call(&format!("function onStart(id) {code} end"), false, &budget), &snapshot, &mut records,
                 &[], &budget).unwrap();
             assert!(matches!(&reply, HostReply::Lua(_)), "{code}: {reply:?}");

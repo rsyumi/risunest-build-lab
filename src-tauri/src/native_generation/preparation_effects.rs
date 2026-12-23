@@ -1,5 +1,5 @@
 use super::inputs::{PreparationError, PreparationSnapshot};
-use crate::persistent_store::generation::GenerationScriptVariables;
+use crate::persistent_store::generation::{move_partial_row, GenerationScriptVariables};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, MessageEdit};
 use risunest_ir::{Budget, Text, Value as Ir};
@@ -647,7 +647,10 @@ impl SavedResponse {
         let last = slots.len() - end;
         Ok(Some(ReplyEdits { base_count: offset + base.len(), start: offset + start, delete_count: base.len() - start - end,
             rows: slots.drain(start..last).map(|Slot { origin, mut changes }| match origin {
-                Origin::New => EditedRow::New(Value::Object(changes)),
+                Origin::New => {
+                    move_partial_row(&mut changes, |index| Some(offset + (*places.get(index.checked_sub(offset)?)?)?));
+                    EditedRow::New(Value::Object(changes))
+                }
                 Origin::Reply => EditedRow::Reply,
                 Origin::History(index) => match places[index] {
                     Some(at) => {
@@ -657,7 +660,10 @@ impl SavedResponse {
                     // A replaced list can bring back a message whose removal is stored.
                     None => {
                         let mut row = rows[index].clone();
-                        if let Some(fields) = row.as_object_mut() { fields.extend(changes); }
+                        if let Some(fields) = row.as_object_mut() {
+                            move_partial_row(fields, |_| None);
+                            fields.extend(changes);
+                        }
                         EditedRow::New(row)
                     }
                 },

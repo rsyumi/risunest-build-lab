@@ -1099,6 +1099,8 @@ fn a_restored_character_arrives_with_its_chats_in_whatever_order_its_older_archi
                     let next = page(&store, id, "server", None, cursor, changes.clone());
                     deliver(&mut store, &next, vec![]);
                 }
+                let arrived = read_unit(&store.connection, &records[1].key).unwrap().is_some();
+                assert!(!arrived || store.materialize(None).unwrap()["characters"][0]["chats"][0]["id"] == "chat", "no page takes the chat away");
             }
             assert_received_chat(&store);
         }
@@ -1167,11 +1169,13 @@ fn rows_that_come_with_a_record_that_waits_for_a_picture_appear_with_it() {
                 value: incoming_message_value(&store, "char", "chat", "received-text") };
             stage_kernel_rows(&mut store, "server-page", std::iter::once(picture_unit(body)).chain(waits.iter().cloned()).collect());
             let (before, with): (Vec<_>, Vec<_>) = if *together { (vec![], vec![message]) } else { (vec![message], vec![]) };
-            kernel_receive(&mut store, "messages", 1, before);
-            kernel_receive(&mut store, "between", 2, vec![change(&["root", "language"], 6, serde_json::json!("ko"))]);
-            kernel_receive(&mut store, "records", 3, records.iter().cloned().chain(with).collect());
-            let staged = "SELECT count(*) FROM lww_receive_rows WHERE status='staged' AND request_id<>'server-page'";
-            assert_eq!(library_count(&store, staged), 0, "a receive that ended has looked at its rows");
+            let pages = [("messages", before), ("between", vec![change(&["root", "language"], 6, serde_json::json!("ko"))]),
+                ("records", records.iter().cloned().chain(with).collect())];
+            for (cursor, (id, changes)) in pages.into_iter().enumerate() {
+                kernel_receive(&mut store, id, cursor as u64 + 1, changes);
+                let staged = "SELECT count(*) FROM lww_receive_rows WHERE status='staged' AND request_id<>'server-page'";
+                assert_eq!(library_count(&store, staged), 0, "a receive that ended has looked at its rows");
+            }
             if left_behind {
                 store.connection.execute("UPDATE lww_receive_rows SET status='staged' WHERE status='held'", []).unwrap();
                 store.device_store().unwrap().connection().execute("DELETE FROM lww_receive", []).unwrap();

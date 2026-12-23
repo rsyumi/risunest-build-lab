@@ -37,7 +37,7 @@ mod older_rows;
 
 pub(crate) use admission::*;
 pub(crate) use response_admission::*;
-pub(crate) use older_rows::{cbs_rows, older_rows};
+pub(crate) use older_rows::{cbs_rows, cbs_stored_rows, names_stored_rows, older_rows};
 pub(super) use lowering::*;
 pub(super) use tokens::*;
 pub(super) use schema::*;
