@@ -7,7 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // `1` builds the frontend with the native siblings and `0` without them. Unset, a frontend built for the app follows
 // `onByDefault`, and the web build never uses them.
 export const nativeSiblingsVariable = 'RISUNEST_NATIVE_SIBLINGS'
-const onByDefault = true
+const onByDefault = false
 
 // The Tauri CLI sets TAURI_ENV_PLATFORM for the dev server and the frontend build it starts.
 export function usesNativeSiblings(env = process.env) {
@@ -36,10 +36,7 @@ export function nativeSiblings(source = join(root, 'src')) {
   return siblings
 }
 
-/**
- * Answers an import of `X.ts` with `X.native.ts`.
- * @returns {import('vite').Plugin}
- */
+/** Answers an import of `X.ts` with `X.native.ts`. */
 export function nativeSiblingPlugin(siblings = nativeSiblings()) {
   const names = [...siblings.keys()].map(module => basename(module, '.ts').replaceAll('.', '\\.'))
   return {

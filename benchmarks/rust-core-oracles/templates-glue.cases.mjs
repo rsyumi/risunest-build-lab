@@ -11,7 +11,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreignMessages } from './foreignMessages.mjs'
 
 const dir = fileURLToPath(new URL('../../tests/fixtures/rust-core/templates/', import.meta.url))
 mkdirSync(dir, { recursive: true })
@@ -42,7 +41,6 @@ const sets = {
     'with-function': [m('user', 'u'), m('function', 'tool output'), m('assistant', 'a')],
     'only-system': [m('system', 'sys only')],
     empty: [],
-    ...foreignMessages,
     multiline: [m('user', 'line one\nline two\n'), m('assistant', '  padded  \n'), m('user', 'tab\tand "quotes" and \\ backslash')],
 }
 for (const type of ['llama3', 'llama2', 'chatml', 'gpt2', 'gemma', 'mistral', 'vicuna', 'alpaca']) {
@@ -64,7 +62,6 @@ chat('jinja-invalid', sets.alternating, { type: 'jinja', custom: '{% if %}' })
 chat('jinja-raise', sets.alternating, { type: 'jinja', custom: "{% if messages|length > 2 %}{{ raise_exception('Too many: ' ~ messages|length) }}{% endif %}" })
 chat('jinja-no-char-name', sets.alternating, { type: 'jinja', custom: '[{{ risu_char }}][{{ risu_char is defined }}]', charName: undefined })
 chat('jinja-function-skipped', sets['with-function'], { type: 'jinja', custom: '{{ messages|length }}{{ messages|map(attribute="role")|join(",") }}' })
-chat('jinja-content-parts', foreignMessages['content-lists'], { type: 'jinja', custom: "{% for m in messages %}{% if m.content is string %}{{ m.content }}{% else %}{% for part in m.content %}{% if part.type == 'text' %}<{{ part.text }}>{% endif %}{% endfor %}{% endif %}{% endfor %}" })
 chat('jinja-message-keys', [{ role: 'user', content: 'x', name: 'n', memo: 'm' }], { type: 'jinja', custom: '{{ messages[0]|tojson }}' })
 chat('jinja-context-keys', sets.empty, { type: 'jinja', custom: '{% for m in messages %}{% endfor %}{{ add_generation_prompt }} {{ risu_user|length }}' })
 chat('jinja-unicode-names', sets.alternating, { type: 'jinja', custom: '{{ risu_char }}/{{ risu_user }}', charName: '캐릭터 😀', userName: '사용자' })

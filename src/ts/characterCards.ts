@@ -42,7 +42,6 @@ import { filterBlockedRealmCards, isRealmCreatorBlocked } from './realmBlocking'
 import { normalizeOnboarding } from './onboarding'
 import { UPDATE_BASE_EXTENSION_KEY } from './contentUpdate/merge'
 import { fillShownDetail } from './storage/shownDefaults'
-import { fillLorebookText } from './storage/lorebookText'
 
 
 const EXTERNAL_HUB_URL = 'https://sv.risuai.xyz';
@@ -1007,15 +1006,10 @@ export async function exportChar(charaID:number):Promise<string> {
                     characterId: chaId,
                     suggestedName: `${name || 'character'}.png`,
                     format: 'png-card-v2',
-                    projectCharacter: (leasedDetail) => {
-                        const leasedCharacter = {
-                            ...safeStructuredClone(leasedDetail),
-                            chats: [],
-                        } as character
-                        fillShownDetail(leasedCharacter)
-                        fillLorebookText(leasedCharacter.globalLore)
-                        return createBaseV2(leasedCharacter) as unknown as Record<string, unknown>
-                    },
+                    projectCharacter: (leasedDetail) => createBaseV2({
+                        ...safeStructuredClone(leasedDetail),
+                        chats: [],
+                    } as character) as unknown as Record<string, unknown>,
                 })
                 if(nativeResult !== undefined){
                     return ''

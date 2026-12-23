@@ -370,23 +370,6 @@ function officialPublisherFake() {
     return { publish, pin }
 }
 
-/** Mounted rows at indexes 0, 1, ... that each read one chat variable; `rendered()` says which rendered again since. */
-function watchDisplayRows(keys: readonly string[]) {
-    const rows = keys.map((key, index) => {
-        const display = registerDisplayRow(() => index)
-        const record = new DisplayReadRecord()
-        record.note(key)
-        display.track('body', record)
-        return display
-    })
-    const reloads = () => keys.map((_, index) => get(ReloadChatPointer)[index] ?? 0)
-    const before = reloads()
-    return {
-        rendered: () => reloads().map((value, index) => value !== before[index]),
-        dispose: () => { for (const display of rows) display.dispose() },
-    }
-}
-
 describe('native generation guard in the save path', () => {
     it('rejects changed, foreign and expired preparation tokens while preserving edits', async () => {
         const { runtime, store } = await nativeRuntime()
@@ -781,32 +764,6 @@ describe('native generation guard in the save path', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    it('shows a failed cancel, which leaves the reply running, and only logs a failed release of its baseline', async () => {
-        const { store, runtime, native, backgroundErrors } = await nativeRuntime({ windowed: true })
-        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
-        try {
-            const unreleased = new Error('Synthetic lost release')
-            const uncancelled = new Error('Synthetic lost cancel')
-            const acquire = store.acquireRevision.bind(store)
-            store.acquireRevision = async revision => {
-                store.acquireRevision = acquire
-                const lease = await acquire(revision)
-                vi.spyOn(lease, 'release').mockRejectedValue(unreleased)
-                return lease
-            }
-            native.port.cancel = async () => { throw uncancelled }
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const closing = runtime.closeNativeGenerations(60_000)
-            await vi.waitFor(() => expect(backgroundErrors).toEqual([uncancelled]))
-
-            native.proofs.set('1', proofAt((await store.readRoot()).revision, 'cancelled', []))
-            await expect(runtime.settleNativeGeneration(routeStatus('cancelled', 'none'))).resolves.toBe('released')
-            await expect(closing).resolves.toEqual({ released: [ticket()], fenced: [] })
-            await vi.waitFor(() => expect(log.mock.calls.map(call => call.at(-1))).toContain(unreleased))
-            expect(backgroundErrors).toEqual([uncancelled])
-        } finally { log.mockRestore() }
-    })
-
     it('PLUG: stores the messages a plugin sets beside the running send, and the reply below them', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
@@ -975,25 +932,6 @@ describe('native generation guard in the save path', () => {
             expect(await selectedRows(runtime)).toEqual([...expected, ['p3', 'last row']])
             expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
             expect(native.cancels).toEqual([])
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each([false, true])('shows what a start trigger stored before its wait, and renders the rows that read it (windowed=%s)', async windowed => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const changes = indexChanges(store)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const rows = watchDisplayRows(['waiting', 'steady'])
-            try {
-                const revision = await nativeCommit(store, native, changes,
-                    { unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $waiting: 'yes' } }] }, [])
-                native.proofs.set('1', proofAt(revision, 'preparing', []))
-                runtime.followNativeGenerationCommit(ticket(), revision)
-                await vi.waitFor(() => expect(rows.rendered()).toEqual([true, false]))
-            } finally {
-                rows.dispose()
-            }
-            expect(liveConversation().scriptstate).toEqual({ $waiting: 'yes' })
             expect(saveFailures).toEqual([])
             expect(backgroundErrors).toEqual([])
         })
@@ -3164,6 +3102,22 @@ describe('native script commit adoption', () => {
     /** Records recency of the windowed target, which only a save places. */
     const recordRecency = (runtime: PersistentDataRuntime) =>
         expect(runtime.recordSelectedCharacterLastInteraction(runtime.captureSelectedConversationAuthority()!, getDatabase().characters[1].lastInteraction, 1234)).toBe(true)
+    /** Mounted rows at indexes 0, 1, ... that each read one chat variable; `rendered()` says which rendered again since. */
+    function watchDisplayRows(keys: readonly string[]) {
+        const rows = keys.map((key, index) => {
+            const display = registerDisplayRow(() => index)
+            const record = new DisplayReadRecord()
+            record.note(key)
+            display.track('body', record)
+            return display
+        })
+        const reloads = () => keys.map((_, index) => get(ReloadChatPointer)[index] ?? 0)
+        const before = reloads()
+        return {
+            rendered: () => reloads().map((value, index) => value !== before[index]),
+            dispose: () => { for (const display of rows) display.dispose() },
+        }
+    }
     /** A chat variable of the fixture conversation as a script reads it: through the session, which a windowed conversation has not. */
     const readVariable = (runtime: PersistentDataRuntime, key: string) => {
         const session = runtime.getActiveConversationSession()

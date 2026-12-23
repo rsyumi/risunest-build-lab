@@ -1,10 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import { language } from 'src/lang'
 import { alertError } from '../alert'
-import { nativeTurns } from '../nativeTurns'
 import { read, resumeWithAnswer, takeKept, wire, type ServiceResponse, type WireText } from '../nativeServices'
 import { getDatabase, type character, type Database } from '../storage/database.svelte'
-import { cacheState, thrown, webViewTranslator, wireSettings } from '../translator/nativeTranslation'
+import { cacheState, nativeTranslationRoute, thrown, webViewTranslator, wireSettings } from '../translator/nativeTranslation'
 import { rememberLiveTranslation, runTranslator, translateVox } from '../translator/translator'
 import { asBuffer } from '../util'
 
@@ -17,14 +16,6 @@ type Playback = {
 type Speech = { alerts: WireText[], playback: Playback | null, translations: { text: WireText, result: WireText }[] }
 type Voices = { returned: WireText | null } | { threw: WireText }
 const commands = { resume: 'speech_resume', resumeRaw: 'speech_resume_raw' }
-const turn = nativeTurns(3)
-let stopping = new AbortController()
-
-/** Drops the speeches that have not reached their service yet. */
-export function stopWaitingSpeech(): void {
-    stopping.abort()
-    stopping = new AbortController()
-}
 
 /** A failed IPC may leave a pending need or unclaimed audio in the app core. */
 async function inSession<T>(session: number, operation: Promise<T>): Promise<T> {
@@ -36,13 +27,15 @@ async function inSession<T>(session: number, operation: Promise<T>): Promise<T> 
     }
 }
 
-async function speechCommand<T>(request: object): Promise<T> {
+/** Only a start that ran no request can hand the operation back to the page. */
+async function speechCommand<T>(request: object): Promise<T | undefined> {
     let response: ServiceResponse<T>
     try {
         response = await invoke<ServiceResponse<T>>('speech_start', { request })
     } catch {
-        throw new Error('Speech request failed')
+        return undefined
     }
+    if ('declined' in response) return undefined
     while ('need' in response) {
         const { session, need } = response
         response = await inSession(session, resumeWithAnswer<T>(commands, session, need))
@@ -79,44 +72,35 @@ function speechSettings(char: character, db: Database) {
 
 type Play = (audio: ArrayBuffer, mimeType: string, ctx: { ttsMode: string, characterId: string }, gain?: number) => Promise<void>
 
-export async function nativeSpeech(char: character, db: Database, text: string, play: Play): Promise<void> {
+export async function nativeSpeech(
+    char: character, db: Database, text: string, play: Play,
+): Promise<{ handled: boolean, translated?: string }> {
+    if (!nativeTranslationRoute()) return { handled: false }
     const fields = speechSettings(char, db)
-    if (!fields) return
-    const stop = stopping.signal
+    if (!fields) return { handled: false }
+    const translation = wireSettings(db)
+    if (!translation) return { handled: false }
+
     const ttsMode = char.ttsMode
-    const translates = ttsMode === 'VOICEVOX' || ttsMode === 'huggingface' && char.hfTTS.language !== 'en'
-    const translation = wireSettings(db, translates)
     const target = ttsMode === 'VOICEVOX' ? 'ja' : char.hfTTS?.language
     const settings = wire(JSON.stringify({ ttsMode, ...fields }))
     if (typeof text !== 'string') text = typeof text === 'object' ? '' : String(text)
     let translated: string | undefined
-    if (translates && webViewTranslator(db)) {
-        translated = await (ttsMode === 'VOICEVOX' ? translateVox(text) : runTranslator(text, false, 'en', target))
-    }
-    let end: () => void
-    try {
-        end = await turn(stop)
-    } catch {
-        return
+    if (webViewTranslator(db)) {
+        if (ttsMode === 'VOICEVOX') translated = await translateVox(text)
+        if (ttsMode === 'huggingface' && char.hfTTS.language !== 'en') {
+            translated = await runTranslator(text, false, 'en', char.hfTTS.language)
+        }
     }
     const cache = cacheState()
-    let outcome: Speech
-    let audio: Uint8Array | undefined
-    let audioError: unknown
-    try {
-        outcome = await speechCommand<Speech>({
-            kind: 'say', settings, text: wire(text), translated: translated === undefined ? undefined : wire(translated),
-            httpError: wire(language.errors.httpError), translation, cache,
-        })
-        // The app core counts the session until the page has its audio.
-        const kept = outcome.playback?.audio
-        if (kept) await inSession(kept.session, takeKept('speech_take', kept.session)).then(bytes => { audio = bytes }, error => { audioError = error })
-    } finally {
-        end()
-    }
+    const outcome = await speechCommand<Speech>({
+        kind: 'say', settings, text: wire(text), translated: translated === undefined ? undefined : wire(translated),
+        httpError: wire(language.errors.httpError), translation, cache,
+    })
+    if (!outcome) return { handled: false, translated }
     // Speech may finish long after translation, when the page is already using another translator.
     if (outcome.translations.length && cache.generation === cacheState().generation
-        && JSON.stringify(translation) === JSON.stringify(wireSettings(getDatabase(), translates))) {
+        && JSON.stringify(translation) === JSON.stringify(wireSettings(getDatabase()))) {
         for (const pair of outcome.translations) {
             rememberLiveTranslation(read(pair.text), read(pair.result), ttsMode === 'VOICEVOX', 'en', target)
         }
@@ -125,20 +109,25 @@ export async function nativeSpeech(char: character, db: Database, text: string, 
     const playback = outcome.playback
     if (playback) {
         try {
-            if (!audio) throw audioError
+            const { session } = playback.audio
+            const audio = await inSession(session, takeKept('speech_take', session))
             const gain = playback.gain === 'nonfinite' ? NaN : playback.gain ?? undefined
             await play(asBuffer(audio.buffer), read(playback.mime), { ttsMode, characterId: char.chaId }, gain)
         } catch (error) {
             alertError(read(playback.failurePrefix) + String(error))
         }
     }
+    return { handled: true }
 }
 
 export async function nativeVoiceList(list: 'elevenlab' | 'voicevox' | 'fishspeech', db: Database) {
-    // Read before awaiting so the settings screen tracks key and URL edits.
-    const settings = wire(JSON.stringify(voiceSettings(list, db)))
+    // Read before awaiting even on the page route so the settings screen tracks key and URL edits.
+    const fields = voiceSettings(list, db)
+    if (!nativeTranslationRoute()) return undefined
+    const settings = wire(JSON.stringify(fields))
     const outcome = await speechCommand<Voices>({ kind: 'voices', list, settings })
+    if (!outcome) return undefined
     if ('threw' in outcome) throw thrown(read(outcome.threw))
     // ElevenLabs may successfully return a document with no voices member.
-    return outcome.returned === null ? undefined : JSON.parse(read(outcome.returned))
+    return { value: outcome.returned === null ? undefined : JSON.parse(read(outcome.returned)) }
 }

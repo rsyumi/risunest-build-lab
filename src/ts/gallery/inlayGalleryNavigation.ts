@@ -1,7 +1,7 @@
 import { get } from 'svelte/store'
 import { language } from 'src/lang'
 import { DBState, selIdState, settingsOpen } from '../stores.svelte'
-import { isNavigationRefusedByGeneration } from '../process/generationState'
+import { doingChat } from '../process/generationState'
 import { isArchivedCharacter } from '../storage/workingSetCatalog'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
 import { captureSelectedConversationTarget } from '../storage/persistentDataRuntime.svelte'
@@ -30,7 +30,7 @@ export async function readGalleryOrigin(item: GalleryItem): Promise<GalleryOrigi
     return conversation ? { ...base, conversationName: conversation.value.conversation.name } : null
 }
 export async function jumpToGalleryLocation(location: GalleryLocation, closeViewer: () => void, origin = false): Promise<boolean> {
-    if (isNavigationRefusedByGeneration()) { alertToast(language.navigationBlockedWhileGenerating); return false }
+    if (get(doingChat)) { alertToast(language.navigationBlockedWhileGenerating); return false }
     const strings = galleryText()
     const missing = origin ? strings.conversationMissing : strings.messageMissing
     const index = DBState.db.characters.findIndex(value => value.chaId === location.characterId)
@@ -40,7 +40,7 @@ export async function jumpToGalleryLocation(location: GalleryLocation, closeView
     }
     const [{ changeChar }, { changeChatTo, foldChatToMessage }] = await Promise.all([import('../characters'), import('../globalApi.svelte')])
     // Imports can yield while generation starts, including on the current target.
-    if (isNavigationRefusedByGeneration()) { alertToast(language.navigationBlockedWhileGenerating); return false }
+    if (get(doingChat)) { alertToast(language.navigationBlockedWhileGenerating); return false }
     closeViewer()
     settingsOpen.set(false)
     if (!await changeChar(index)) return false

@@ -528,12 +528,6 @@ pub(super) fn cancel_before_reply(store: &mut PersistentStore, ticket: &Ticket) 
     finish_cancel(store, &scope, ticket, CancelReason::User, presence, closing).map(Some)
 }
 
-/// Cancels a send whose request has not left. The decision comes first, because the signal would stop a request that has.
-pub(super) fn cancel_before_dispatch(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Option<Status>> {
-    if !store.generation_cancel_unsent(ticket, reason)? { return Ok(None); }
-    cancel_generation_for(store, ticket, reason).map(Some)
-}
-
 fn finish_cancel(store: &mut PersistentStore, scope: &str, ticket: &Ticket, reason: CancelReason,
     presence: owner::Presence, closing: Option<(Owner, StreamClosing)>) -> StoreResult<Status> {
     let status = store.generation_cancel_with_output(ticket, reason, closing.as_ref())?;
@@ -1000,38 +994,6 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
     result
 }
 
-/// How long a start trigger tries to store its variables while other commits hold it up, beside the wait for a receive.
-const START_STORE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn start_store(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::ReceiveWait>, session: &PreparingSession,
-    page: Option<owner::HypaProgressSink>) -> super::preparation_owner::StartStore {
-    let (owner, stop) = (session.owner.clone(), session.lifecycle.preparing_cancel());
-    let keep = {
-        let (access, receive, owner) = (access.clone(), receive.clone(), owner.clone());
-        move |variables: &[_]| {
-            let started = std::time::Instant::now();
-            loop {
-                match receive.run(&*access, |store, _| store.generation_keep_waiting_variables(&owner, variables)) {
-                    Ok(Some(kept)) => {
-                        // The page can then show the button that ends the wait.
-                        if let Some(page) = &page { page(Some(owner::HypaProgress::Stored(kept.after))); }
-                        return Some(kept);
-                    }
-                    Err(error) if super::interaction::passes(&error) => {}
-                    Ok(None) => {}
-                    Err(_) => return None,
-                }
-                if stop.is_cancelled() || started.elapsed() >= START_STORE_LIMIT { return None; }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
-    };
-    let access = access.clone();
-    let read = move |seen: i64, messages: Option<&_>, fences: &[_]| owner::run_segment(&*access, |store|
-        store.generation_waited(&owner, seen, messages, fences)).ok().flatten();
-    super::preparation_owner::StartStore { keep: Arc::new(keep), read: Arc::new(read) }
-}
-
 async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
     embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
     // Later segments carry paid summaries and script effects, so each waits for a receive to end.
@@ -1090,8 +1052,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     };
     // A document change loses the page's dialog; the send then ends as when the page gives up its authority.
     let page_lost = Arc::new(session.lifecycle.hard_stopper(CancelReason::Authority));
-    let resources = resources.with_embedding_port(embedding.clone()).with_plugin_port(plugins).with_page_loss(page_lost)
-        .with_start_store(start_store(&access, &receive, &session, host.hypa_progress_sink()));
+    let resources = resources.with_embedding_port(embedding.clone()).with_plugin_port(plugins).with_page_loss(page_lost);
     let (value, retention) = super::preparation_owner::prepare(snapshot, resources).await.into_parts();
     let payload = PreparationPayload { value, retention };
     let diagnostic = completion_diagnostic(&payload.value);
