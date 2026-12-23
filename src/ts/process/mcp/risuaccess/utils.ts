@@ -12,8 +12,8 @@ export function resolveCharacterId(id: string): string | null {
   return summary?.chaId ?? null
 }
 
-export async function getCharacter(id: string, defaultId?: string): Promise<CharacterDetail | null> {
-  const characterId = !id && defaultId !== undefined ? defaultId : resolveCharacterId(id)
+export async function getCharacter(id: string): Promise<CharacterDetail | null> {
+  const characterId = resolveCharacterId(id)
   if (!characterId) return null
   return readPersistentCharacterDetail(characterId, 'risuaccess-character-detail-read')
 }
