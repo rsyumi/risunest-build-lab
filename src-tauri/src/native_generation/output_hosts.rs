@@ -130,7 +130,7 @@ impl OutputHosts {
         let view = RequestView { writes, in_trigger: true,
             records: Some(ViewRecords::Reply { character: copy(stage.character(), budget)?, conversation: copy(stage.conversation(), budget)? }) };
         plan.capture_conversation(snapshot, &Draws::Fresh, view, budget).map_err(|_| config())?;
-        let page = services.page.filter(|_| plan.needs_plugin_port());
+        let page = services.page.filter(|_| plan.uses_plugin_port());
         let mut config = AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?;
         let port = services.page.filter(|port| port.page_available()).map(HostPort::follow_up);
         let call = preparation_owner::script_request(request, &mut config, services.transport, &self.operation, port.as_ref(), host, None);

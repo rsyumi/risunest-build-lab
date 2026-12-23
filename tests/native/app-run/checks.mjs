@@ -11,9 +11,9 @@ import { emotions, hookPlugin, localToolModule, token, tokenPattern, toolModule 
 import { picture } from './provider.mjs'
 
 const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
-const last = messages => messages.at(-1)
+export const last = messages => messages.at(-1)
 /** The earlier messages stay as they were. A difference names the messages, which a dump of 2,000 would hide. */
-function unchanged(message, before) {
+export function unchanged(message, before) {
     const changed = before.flatMap((value, index) => {
         const now = message[index] ?? {}
         const fields = [...new Set([...Object.keys(value), ...Object.keys(now)])].filter(key => JSON.stringify(value[key]) !== JSON.stringify(now[key]))
@@ -21,13 +21,13 @@ function unchanged(message, before) {
     })
     assert.equal(changed.length, 0, `${changed.length} earlier messages changed: ${JSON.stringify(changed.slice(0, 3)).slice(0, 1200)}`)
 }
-const total = (messages, text) => messages.filter(({ data }) => data.includes(text)).length
+export const total = (messages, text) => messages.filter(({ data }) => data.includes(text)).length
 
 /**
  * Sends one question whose planned reply ends in full, and checks that it is stored once and shown once. A send stores
  * the evaluated CBS of the earlier messages: `evaluated` gives the text one has afterwards.
  */
-async function exchange(s, { character = 'long', chat = 'long-a', question, label, plan = { parts: words(label, 6) }, expected = plan.parts.join('').trim(),
+export async function exchange(s, { character = 'long', chat = 'long-a', question, label, plan = { parts: words(label, 6) }, expected = plan.parts.join('').trim(),
     evaluated = text => text }) {
     await s.at(character, chat)
     const before = (await s.conversation(character, chat)).message
@@ -162,8 +162,10 @@ const start = [
     ['1.3 older messages load while scrolling up', async s => {
         await s.at('long', 'long-a')
         await scrollUp(s, 1900)
-        const rows = (await s.rows()).filter(({ index }) => index >= 0)
-        for (const { index, text } of rows) assert.ok(text.includes(token('A', index)), `message ${index} shows its own text`)
+        const rows = await until(async () => {
+            const shown = (await s.rows()).filter(({ index }) => index >= 0)
+            return shown.every(({ index, text }) => text.includes(token('A', index))) && shown
+        }, 'every message with its own text')
         await scrollDown(s)
         return { rows: rows.length, ...await held(s, 'A') }
     }],
@@ -196,7 +198,7 @@ const start = [
 ]
 
 /** Sends a question whose streamed reply stops in the middle until the provider releases it. */
-async function heldReply(s, question, label) {
+export async function heldReply(s, question, label) {
     await s.at('long', 'long-a')
     const { message } = await s.conversation('long', 'long-a')
     const from = s.main().length
@@ -516,6 +518,8 @@ const sends = [
         await s.submit('Question eleven.')
         const request = await s.request(from)
         await until(() => request.held, 'the held stream')
+        // Until the page shows the reply, the app refuses to leave the chat.
+        await s.shown('LEFTCHAT')
         const native = s.route === 'native'
         const done = s.expect()
         const leaving = s.mark()

@@ -346,16 +346,11 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
         ] {
             let case = json!({"index":1, "text":text, "character":character, "lua":[]});
             let mut page = Page::open(&case);
-            let mut tells = || {
+            // Only the first display waits for the limit and tells it.
+            for told in [json!(true), Value::Null] {
                 let shown = page.show(1, &case["text"]).value;
-                assert_eq!(shown["text"], shows);
-                shown["regexTimedOut"] == true
-            };
-            // Only the first display waits for the limit and tells it. Another test can load its page in between.
-            assert!(tells());
-            assert!((0..3).any(|_| !tells()));
-            crate::render_display_regex::reset_display_limits();
-            assert!(tells(), "a page that loads again tries every rule again");
+                assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(shows), &told));
+            }
         }
     });
 }

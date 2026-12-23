@@ -155,6 +155,10 @@ impl Tools {
         self.slots.iter().any(|slot| !self.call_only.contains(&slot.key))
     }
 
+    pub(super) fn has_risu_access(&self) -> bool {
+        self.slots.iter().any(|slot| slot.key == RISU_ACCESS)
+    }
+
     pub(super) fn begin_calls(&mut self, hard_cancel: &Cancellation) {
         self.cancel = hard_cancel.clone();
         for slot in &mut self.slots {
@@ -548,7 +552,7 @@ mod tests {
         let (_, only) = scripted(&log, "access", true, r#"[{"name":"only_access"}]"#);
         let mut single = Tools::with_executors(McpOwner::default(), vec![key.clone()], vec![(key.clone(), only)]);
         single.call_only = vec![key.clone()];
-        assert!(!single.has_selected_entries(), "an implicit Claude client is not a selected Gemini client");
+        assert!(single.has_risu_access() && !single.has_selected_entries(), "an implicit Claude client is not a selected Gemini client");
         single.call_only.clear();
         assert!(single.has_selected_entries(), "explicit RisuAccess is a selected client");
 

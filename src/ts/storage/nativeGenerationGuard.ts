@@ -389,9 +389,10 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
     }
 
     /**
-     * Cancels every guarded ticket for an app lifecycle end and waits for settlement and
-     * adoption up to the bound, then fences the tickets that are still open. A ticket that
-     * native no longer runs cannot settle here and stays guarded as it is.
+     * Cancels every guarded ticket for an app lifecycle end and waits up to the bound for
+     * their settlement, then fences the tickets that are still open. An adoption that has
+     * begun is awaited to its end. A ticket that native no longer runs cannot settle here
+     * and stays guarded as it is.
      */
     close(boundMs: number): Promise<NativeGenerationCloseResult> {
         const entries = [...this.guarded.values()].filter((entry) => !stalledEntry(entry))
@@ -413,7 +414,7 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
             }
             const handle = this.clock.setTimeout(() => {
                 for (const entry of waiting) {
-                    if (outcomes.has(entry) || this.guarded.get(entry.id) !== entry || entry.state === 'fenced') continue
+                    if (outcomes.has(entry) || this.guarded.get(entry.id) !== entry || entry.state !== 'holding') continue
                     if (stalledEntry(entry)) outcomes.set(entry, 'stalled')
                     else this.fenceEntry(entry, 'close-timeout')
                 }

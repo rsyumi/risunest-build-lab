@@ -532,7 +532,7 @@ export async function nativeGenerationExecute(
 export async function nativeGenerationEmotion(
     ticket: NativeGenerationTicket,
     recentEmotions: string[] | null,
-): Promise<{ name?: string; image?: { prompt: string; negative: string }; error?: string; thrown?: true; cancelled?: true }> {
+): Promise<{ name?: string; image?: { prompt: string; negative: string }; images?: { key: string; data: string }[]; error?: string; thrown?: true; cancelled?: true }> {
     requireTauri()
     return invoke('native_generation_emotion', { ticket, recentEmotions })
 }

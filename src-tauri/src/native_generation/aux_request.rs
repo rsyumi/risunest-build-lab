@@ -2,7 +2,7 @@ use super::{
     anthropic_transport,
     cbs::{Draws, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
-    gemini_transport::GeminiConfig,
+    gemini_transport::{GeminiConfig, ReplyImage, ReplyImages},
     host_port::{HostCall, HostPort},
     inputs::{array, budget_error, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     memory,
@@ -48,7 +48,7 @@ use std::{
     future::Future,
     mem::{size_of, size_of_val},
     pin::Pin,
-    sync::{atomic::AtomicBool, Arc, LazyLock, Mutex},
+    sync::{atomic::AtomicBool, Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
 use super::{inputs, novellist_transport, provider_http, request_triggers::{self, RequestView}, service};
@@ -152,8 +152,6 @@ pub(super) struct Overrides {
     pub(super) ban_characterset: Vec<String>,
     /// Offers the tools of `internal:risuai`, which the page lists and runs.
     pub(super) risu_access: bool,
-    /// The page holds a model that answers with images, which it stores.
-    pub(super) stores_images: bool,
     /// A schema the caller names in place of the stored one. It reads the whole reply.
     pub(super) schema: Option<String>,
 }
@@ -238,6 +236,8 @@ pub(super) struct AuxPlan {
     /// What renders a deferred schema, for a caller without a prompt in progress to lend it.
     schema: Option<prepare::RequestSchema>,
     rules: RequestRules,
+    /// Takes the images of the reply when the request has no port through which the page could store them.
+    images: Option<Arc<ReplyImages>>,
 }
 
 /// The request triggers of the attempts. A caller captures them with the conversation as it stands at each request.
@@ -376,9 +376,25 @@ impl AuxPlan {
             || self.targets.iter().any(|target| match &target.attempt {
                 Attempt::Compatible(CompatibleProvider::Plugin(_)) => true,
                 // The page stores the images of the reply.
-                Attempt::Compatible(CompatibleProvider::Gemini(config)) => config.answers_with_images(),
+                Attempt::Compatible(CompatibleProvider::Gemini(config)) => config.answers_with_images() && self.images.is_none(),
                 _ => false,
             })
+    }
+
+    /// Keeps the images of the reply for a caller without a port, which passes them on with its result.
+    pub(super) fn keep_images(mut self) -> Self {
+        self.images = Some(Arc::default());
+        self
+    }
+
+    pub(super) fn take_images(&self) -> Vec<ReplyImage> {
+        self.images.as_ref().map(|images| std::mem::take(&mut *images.lock().unwrap_or_else(PoisonError::into_inner))).unwrap_or_default()
+    }
+
+    /// Whether the request calls the page if it can. A Gemini model can answer with an image that no setting announces.
+    pub(super) fn uses_plugin_port(&self) -> bool {
+        self.needs_plugin_port() || self.targets.iter().any(|target|
+            matches!(&target.attempt, Attempt::Compatible(CompatibleProvider::Gemini(config)) if !config.is_streaming()))
     }
 
     /// The heap the plan holds outside any budget.
@@ -416,7 +432,7 @@ impl AuxPlan {
             user_agent: user_agent.into(), cloud: None, additional: None, format: None });
         Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)], schema: None,
             blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false,
-            rules: RequestRules::None }
+            rules: RequestRules::None, images: None }
     }
 
     #[cfg(test)]
