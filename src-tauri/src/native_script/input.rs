@@ -14,7 +14,7 @@ use crate::native_generation::operation::{history_id_vacant, StoredHistory};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
-use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, PREPARATION_LIMITS};
+use crate::native_generation::prepare::{cbs_rows, PREPARATION_LIMITS};
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::service::{history_window_selector, GenerationError};
@@ -350,6 +350,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
                 match reply.value {
                     Ir::Text(text) => lua.text = Some(lossy(&text)),
                     Ir::Undefined | Ir::Null => {}
+                    // TypeScript's send ends with an error too.
                     _ => return Err(StageError::Invalid(Cow::Borrowed("lua-edit-result"))),
                 }
                 effects.extend(reply.effects);
@@ -387,11 +388,11 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     if let Some(messages) = plan.messages {
         let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
         let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
-            .filter(|start| start.saturating_add(messages.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
-        drop(records.snapshot.history.messages.splice(start..start + messages.base.len(), messages.rows.iter().cloned()));
+            .filter(|start| start.saturating_add(messages.delete_count) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
+        drop(records.snapshot.history.messages.splice(start..start + messages.delete_count, messages.rows.iter().cloned()));
         set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
         triggered.splice = Some(Splice { start: i64::try_from(messages.start).map_err(|_| invalid())?,
-            delete_count: i64::try_from(messages.base.len()).map_err(|_| invalid())?, messages: messages.rows });
+            delete_count: i64::try_from(messages.delete_count).map_err(|_| invalid())?, messages: messages.rows });
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {
@@ -554,9 +555,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
         // A blank input runs no CBS and reads only the last row's role.
         let start = if request.blank() { total.saturating_sub(1) } else { 0 };
         let bytes = if cbs_rows(&request.text) { max_bytes } else { complete_bytes };
-        let whole = cbs_stored_rows(&request.text)
-            || names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation]);
-        match store.generation_read_rows(character_id, conversation_id, lease, start..total, whole, bytes) {
+        match store.generation_message_range(character_id, conversation_id, lease, start..total, bytes) {
             Ok(messages) => {
                 snapshot.history.messages = messages;
                 return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));

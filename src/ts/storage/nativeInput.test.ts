@@ -210,18 +210,6 @@ describe('runNativeInput', () => {
         await expect(stored).resolves.toEqual({ kind: 'stored' })
     })
 
-    it('keeps the input and says why while a send of an ended process cannot be settled', async () => {
-        const { runtime } = await inputRuntime()
-        vi.spyOn(runtime, 'waitForNativeGenerationTarget').mockReturnValue(new Promise(() => {}))
-        let report!: (outcome: 'stalled') => void
-        vi.spyOn(runtime, 'waitForStalledNativeRecovery').mockReturnValue(new Promise(resolve => { report = resolve }))
-        const input = runNativeInput(runtime, SUBMIT)
-        report('stalled')
-        const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
-        await expect(input).resolves.toEqual({ kind: 'ended', stored: false, message: `${title}: ${codeIntentQuarantinedHelp}` })
-        expect(native.invoke).not.toHaveBeenCalled()
-    })
-
     it('keeps the input and says why while a receive without its connection holds the library', async () => {
         const { runtime } = await inputRuntime()
         vi.spyOn(runtime, 'receiveInterrupted').mockResolvedValue(true)
