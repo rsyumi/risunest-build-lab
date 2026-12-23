@@ -23,6 +23,7 @@ export const callerPatterns = [
     { id: 'command', shape: "command('x') in image geometry", callee: /(?<![\w$.])command(?![\w$])/g, file: 'src/ts/storage/imageGeometry.ts' },
     { id: 'stage', shape: "stage('x') in the persistent store", callee: /(?<![\w$.])stage(?![\w$])/g, file: 'src/ts/storage/sqlitePersistentDataStore.ts' },
     { id: 'read', shape: "read('x') in the platform blob store", callee: /(?<![\w$.])read(?![\w$])/g, file: 'src/ts/storage/platformBlobStore.ts' },
+    { id: 'text service', shape: "command('x') and call('x') in the text service", callee: /(?<![\w$.])(?:command|call)(?![\w$])/g, file: 'src/ts/text/textService.ts' },
 ]
 /** Commands handed to a caller as a value: `handoffCleanupCommand: 'x'`, `directCommand: 'x'`, `X_COMMAND = 'x'`. */
 export const commandFieldPattern = {
