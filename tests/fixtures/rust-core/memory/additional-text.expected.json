@@ -1,0 +1,737 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
+  "fixtureSha256": "7378615ced13107c569b0219b25d27c8dfa7ce670fed08f32505ecc582f37bc0",
+  "tsSourceSha256": {
+    "src/ts/process/index.svelte.ts": "457458acf98ea125a3af733a4cbccf01d2f83011fdc1a5c1616dd52c17d3bff6",
+    "src/ts/process/embedding/addinfo.ts": "f9d38f3e7145e2ff2251430528843ac725dda22882cd0d0de0089f881f1816ad",
+    "src/ts/storage/deviceSettings.ts": "f19f2f58695e7121f105f3eadb44a4034675f2f5def7dbf8fd85a19ee9569513",
+    "src/ts/process/historyWindowGeneration.ts": "e65dfe7fb4bc57ecc47463bd6faa6da0752285af83576128598db4dd4aea913e",
+    "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",
+    "src/ts/process/memory/hypamemory.ts": "f133bfd98587aa38a3fa91baa92e7077a21b8e9608dbd006191aa81d28726837",
+    "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74",
+    "src/ts/globalApi.svelte.ts": "d9b774917e8250fee2fba8c5c3e93dde81b6068948da55f5a243d6146efbe54d",
+    "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
+    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/generationState.ts": "d8feaef2afc7d3b7e0b30119dbb64bdb977bbe2cd2fe07e66204e8c07f8ccc95",
+    "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
+    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
+    "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
+    "src/ts/storage/persistentDataRuntime.svelte.ts": "b906d9931eafa4701fcb6796b9fe3f81e72ff7757361082fdb867cbc7a91fafc",
+    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
+    "src/ts/plugins/apiV3/v3.svelte.ts": "5240346961622ca6f126e3e3f179f5c351455e2a8482348e40934ae948509be4",
+    "src/ts/plugins/plugins.svelte.ts": "4cd6d08950133d5d4a7e1a58a4cf116b5f6304564f9c3ea3bbd53ea087a5eee7",
+    "benchmarks/generation-send/pluginOracleSupport.ts": "b3a4bc1ac5b3cc2a921a666a83496330fbcad5943dbec31ad06e72e63b0a35e8",
+    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "de1663372447ed186ad5c8f68dd6418384709a7abbcd9f441e53abfcb3f79cd7"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "additional-ranked",
+      "result": {
+        "id": "additional-ranked",
+        "trace": [
+          {
+            "phase": "embedding",
+            "url": "https://embeddings.synthetic.invalid/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-embedding-key"
+              ]
+            ],
+            "body": "{\"input\":[\"Discarded.\",\"Third for {{user}}.\",\"First for {{char}}.\",\"Second.\"],\"model\":\"synthetic-embedding-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            }
+          },
+          {
+            "phase": "embedding",
+            "url": "https://embeddings.synthetic.invalid/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-embedding-key"
+              ]
+            ],
+            "body": "{\"input\":\"River: Start.\\n\\nVale: Reply.\\n\\nGuest: Aside.\\n\\nVale: Fourth.\",\"model\":\"synthetic-embedding-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            }
+          },
+          {
+            "phase": "main",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Guide Vale.\\n\\nFirst for Vale.\\n\\nSecond.\\n\\nThird for River.\\n\\nDescription of Vale: Calm.\"},{\"role\":\"system\",\"content\":\"[Start a new chat]\"},{\"role\":\"assistant\",\"content\":\"Recent.\"},{\"role\":\"user\",\"content\":\"Latest.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "NewChat"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "NewChat"
+              }
+            }
+          }
+        ],
+        "before": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": false
+          }
+        },
+        "historyTextTokens": [
+          {
+            "id": "message-1",
+            "count": 2
+          },
+          {
+            "id": "message-2",
+            "count": 2
+          },
+          {
+            "id": "message-3",
+            "count": 2
+          },
+          {
+            "id": "message-4",
+            "count": 2
+          },
+          {
+            "id": "message-5",
+            "count": 2
+          },
+          {
+            "id": "message-6",
+            "count": 2
+          },
+          {
+            "id": "message-7",
+            "count": 2
+          }
+        ],
+        "outcome": {
+          "kind": "returned",
+          "value": true
+        },
+        "alerts": [],
+        "afterFlush": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "NewChat"
+          }
+        },
+        "output": {
+          "role": "char",
+          "data": "Synthetic final response.",
+          "inputTokens": 42,
+          "outputTokens": 8
+        },
+        "afterReload": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "NewChat"
+          }
+        },
+        "afterReloadStored": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "NewChat"
+          }
+        },
+        "embeddingCache": [
+          "1df8b0b9bec23a852878704b307e557b62ca0ac909e216654a90bd993f470dd0",
+          "68225e57170153662429ee5d93668f77e2a3265bff33addf1a4083d1958bd7a8",
+          "8a2a46e63ef5b22487876ae594c35d20e6a9be600748b6551e82866b54e1bc12",
+          "c9685063309b824d1803385f319d1be58946d7030b3ebb2efce36fe3a27caf2d"
+        ],
+        "violations": []
+      }
+    },
+    {
+      "id": "additional-query-error",
+      "result": {
+        "id": "additional-query-error",
+        "trace": [
+          {
+            "phase": "embedding",
+            "url": "https://embeddings.synthetic.invalid/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-embedding-key"
+              ]
+            ],
+            "body": "{\"input\":[\"Discarded.\",\"Third for {{user}}.\",\"First for {{char}}.\",\"Second.\"],\"model\":\"synthetic-embedding-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            }
+          },
+          {
+            "phase": "embedding",
+            "url": "https://embeddings.synthetic.invalid/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-embedding-key"
+              ]
+            ],
+            "body": "{\"input\":\"River: Start.\\n\\nVale: Reply.\\n\\nGuest: Aside.\\n\\nVale: Fourth.\",\"model\":\"synthetic-embedding-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            }
+          }
+        ],
+        "before": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": false
+          }
+        },
+        "historyTextTokens": [
+          {
+            "id": "message-1",
+            "count": 2
+          },
+          {
+            "id": "message-2",
+            "count": 2
+          },
+          {
+            "id": "message-3",
+            "count": 2
+          },
+          {
+            "id": "message-4",
+            "count": 2
+          },
+          {
+            "id": "message-5",
+            "count": 2
+          },
+          {
+            "id": "message-6",
+            "count": 2
+          },
+          {
+            "id": "message-7",
+            "count": 2
+          }
+        ],
+        "outcome": {
+          "kind": "thrown",
+          "error": {
+            "name": "string",
+            "message": "{\"error\":\"Synthetic additional query failure.\"}"
+          }
+        },
+        "alerts": [],
+        "afterFlush": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": false
+          }
+        },
+        "output": null,
+        "afterReload": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": false
+          }
+        },
+        "afterReloadStored": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": false
+          }
+        },
+        "embeddingCache": [
+          "1df8b0b9bec23a852878704b307e557b62ca0ac909e216654a90bd993f470dd0",
+          "68225e57170153662429ee5d93668f77e2a3265bff33addf1a4083d1958bd7a8",
+          "8a2a46e63ef5b22487876ae594c35d20e6a9be600748b6551e82866b54e1bc12",
+          "c9685063309b824d1803385f319d1be58946d7030b3ebb2efce36fe3a27caf2d"
+        ],
+        "violations": []
+      }
+    },
+    {
+      "id": "additional-window",
+      "result": {
+        "id": "additional-window",
+        "trace": [
+          {
+            "phase": "embedding",
+            "url": "https://embeddings.synthetic.invalid/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-embedding-key"
+              ]
+            ],
+            "body": "{\"input\":[\"Discarded.\",\"Third for {{user}}.\",\"First for {{char}}.\",\"Second.\"],\"model\":\"synthetic-embedding-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            }
+          },
+          {
+            "phase": "embedding",
+            "url": "https://embeddings.synthetic.invalid/v1/embeddings",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-embedding-key"
+              ]
+            ],
+            "body": "{\"input\":\"River: Boundary.\\n\\nVale: Recent River.\\n\\nRiver: Latest.\",\"model\":\"synthetic-embedding-model\"}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": false
+              }
+            }
+          },
+          {
+            "phase": "main",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Guide Vale.\\n\\nFirst for Vale.\\n\\nSecond.\\n\\nThird for River.\\n\\nDescription of Vale: Calm.\"},{\"role\":\"system\",\"content\":\"[Start a new chat]\"},{\"role\":\"assistant\",\"content\":\"Recent River.\"},{\"role\":\"user\",\"content\":\"Latest.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "NewChat"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "NewChat"
+              }
+            }
+          }
+        ],
+        "before": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": false
+          }
+        },
+        "historyTextTokens": [
+          {
+            "id": "message-1",
+            "count": 2
+          },
+          {
+            "id": "message-2",
+            "count": 2
+          },
+          {
+            "id": "message-3",
+            "count": 2
+          },
+          {
+            "id": "message-4",
+            "count": 2
+          },
+          {
+            "id": "message-5",
+            "count": 2
+          },
+          {
+            "id": "message-6",
+            "count": 5
+          },
+          {
+            "id": "message-7",
+            "count": 2
+          }
+        ],
+        "outcome": {
+          "kind": "returned",
+          "value": true
+        },
+        "alerts": [],
+        "afterFlush": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "NewChat"
+          }
+        },
+        "output": {
+          "role": "char",
+          "data": "Synthetic final response.",
+          "inputTokens": 43,
+          "outputTokens": 8
+        },
+        "afterReload": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "NewChat"
+          }
+        },
+        "afterReloadStored": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "NewChat"
+          }
+        },
+        "embeddingCache": [
+          "1df8b0b9bec23a852878704b307e557b62ca0ac909e216654a90bd993f470dd0",
+          "68225e57170153662429ee5d93668f77e2a3265bff33addf1a4083d1958bd7a8",
+          "8a2a46e63ef5b22487876ae594c35d20e6a9be600748b6551e82866b54e1bc12",
+          "c9685063309b824d1803385f319d1be58946d7030b3ebb2efce36fe3a27caf2d"
+        ],
+        "parsedHistory": [
+          {
+            "role": "user",
+            "data": "Start.",
+            "chatId": "message-1"
+          },
+          {
+            "role": "char",
+            "data": "Reply.",
+            "chatId": "message-2"
+          },
+          {
+            "role": "user",
+            "data": "Aside.",
+            "chatId": "message-3",
+            "saying": "Guest"
+          },
+          {
+            "role": "char",
+            "data": "Fourth.",
+            "chatId": "message-4"
+          },
+          {
+            "role": "user",
+            "data": "Boundary.",
+            "chatId": "message-5",
+            "disabled": "allBefore"
+          },
+          {
+            "role": "char",
+            "data": "Recent River.",
+            "chatId": "message-6"
+          },
+          {
+            "role": "user",
+            "data": "Latest.",
+            "chatId": "message-7"
+          }
+        ],
+        "violations": []
+      }
+    }
+  ]
+}

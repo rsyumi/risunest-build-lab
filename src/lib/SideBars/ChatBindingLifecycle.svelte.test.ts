@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     acquireComplete: vi.fn(),
     openWindow: vi.fn(),
     flush: vi.fn(async () => {}),
+    waitForNativeGeneration: vi.fn<() => Promise<'released' | 'fenced'>>(),
     error: vi.fn(),
     // The preset binding the effect last applied, resolved as the database module does.
     bound: undefined as string | null | undefined,
@@ -40,6 +41,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     captureSelectedConversationTarget: () => ({ characterId: 'character', conversationId: 'chat', navigationGeneration: 1 }),
     flushPendingData: mocks.flush,
     persistentWorkingSetInputBlocked: writable(false),
+    waitForNativeGenerationTarget: mocks.waitForNativeGeneration,
 }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error }))
 
@@ -84,6 +86,7 @@ beforeEach(() => {
     mocks.acquireComplete.mockReset()
     mocks.openWindow.mockReset()
     mocks.flush.mockClear()
+    mocks.waitForNativeGeneration.mockReset().mockResolvedValue('released')
     mocks.error.mockReset()
     mocks.bound = undefined
 })
@@ -99,9 +102,12 @@ afterEach(() => {
 it.each([
     ['its recorded start', 99, [98]],
     ['an earlier place after messages before it were deleted', 160, [100, 84]],
-])('recovers an interrupted reroll at %s without loading the conversation', async (_name, startIndex, expectedStarts) => {
+])('recovers an interrupted reroll of the adopted native tail at %s without loading the conversation', async (_name, startIndex, expectedStarts) => {
     const { stored, shell } = interruptedConversation()
-    shell().rerollRecovery!.startIndex = startIndex
+    const recovery = { ...structuredClone($state.snapshot(shell().rerollRecovery!)), startIndex }
+    shell().rerollRecovery = { ...recovery, startIndex: 100, outputs: {} }
+    let settle!: (result: 'released') => void
+    mocks.waitForNativeGeneration.mockReturnValueOnce(new Promise(resolve => { settle = resolve }))
     const starts: number[] = []
     const released = vi.fn()
     mocks.acquireComplete.mockImplementation(async () => ({ session: null, release: released }))
@@ -131,6 +137,10 @@ it.each([
     })
 
     instance = mount(ChatBindingLifecycle, { target: document.body })
+    flushSync()
+    expect(mocks.openWindow).not.toHaveBeenCalled()
+    shell().rerollRecovery = recovery
+    settle('released')
     await vi.waitFor(() => expect(mocks.flush).toHaveBeenCalledWith('recover-reroll'))
     await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(expectedStarts.length))
 
@@ -161,6 +171,33 @@ it('recovers over the complete conversation when the loading limit does not appl
     expect(mocks.acquireComplete).toHaveBeenCalledWith('recover-reroll', expect.objectContaining({ conversationId: 'chat' }))
     expect(shell().message.map((entry) => entry.data).slice(-2)).toEqual(['m98', 'original'])
     expect(shell().rerollRecovery).toBeUndefined()
+    expect(mocks.flush).toHaveBeenCalledWith('recover-reroll')
+})
+
+it('defers reroll rollback when the page hides while waiting for native settlement', async () => {
+    mocks.windowed = false
+    const { stored, shell } = interruptedConversation()
+    let settle!: (result: 'released') => void
+    const guard = new Promise<'released'>(resolve => { settle = resolve })
+    mocks.waitForNativeGeneration.mockReturnValueOnce(guard)
+    mocks.acquireComplete.mockImplementation(async () => {
+        shell().message = structuredClone(stored)
+        return { session: null, release: () => {} }
+    })
+
+    instance = mount(ChatBindingLifecycle, { target: document.body })
+    flushSync()
+    window.dispatchEvent(new Event('pagehide'))
+    settle('released')
+    await guard
+    flushSync()
+    expect(mocks.acquireComplete).not.toHaveBeenCalled()
+    expect(shell().rerollRecovery?.attemptId).toBe('attempt')
+
+    window.dispatchEvent(new Event('pageshow'))
+    flushSync()
+    await vi.waitFor(() => expect(shell().rerollRecovery).toBeUndefined())
+    expect(shell().message.at(-1)?.data).toBe('original')
     expect(mocks.flush).toHaveBeenCalledWith('recover-reroll')
 })
 
