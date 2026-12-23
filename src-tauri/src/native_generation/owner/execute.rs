@@ -831,9 +831,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         diagnostic = Some(value);
         TerminalDecision::Failed { failure }
     };
-    let receiving = sink.accepted;
     let transport_failed = |settlement: &Settlement| match settlement {
-        Settlement::Failed(failure) => reply_failure(failure, receiving),
+        Settlement::Failed(failure) => transport_failure(failure),
         _ => Diagnostic { failure: descriptor("consumer", Some("output-missing"), Some("offer")), message: None, prefix: None },
     };
     let decision = match std::mem::replace(&mut sink.state, OfferState::Idle) {
