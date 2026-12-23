@@ -2,9 +2,8 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { alertError } from '../alert'
 import { hubURL } from '../characterCards'
 import { read, resumeWithAnswer, wire, type ServiceResponse, type WireText } from '../nativeServices'
-import { isTauri } from '../platform'
+import { nativeTurns } from '../nativeTurns'
 import type { character, Database } from '../storage/database.svelte'
-import { getNativeOllamaGeneration } from '../storage/deviceSettings'
 import { CharEmotion } from '../stores.svelte'
 import type { ImageOrientation } from './stableDiff'
 
@@ -25,9 +24,7 @@ interface Generated {
 
 const commands = { resume: 'native_image_resume', resumeRaw: 'native_image_resume_raw' }
 
-export function nativeImageRoute(): boolean {
-    return isTauri && getNativeOllamaGeneration()
-}
+const turn = nativeTurns(3)
 
 function imageSettings(db: Database) {
     return JSON.stringify(Object.fromEntries(databaseKeys.map(key => [key, db[key]])))
@@ -55,13 +52,19 @@ function failed(): false {
     return false
 }
 
-/** Undefined lets the caller generate in TypeScript only before any provider request. */
+/** A provider may have been paid once the app core has the request, so nothing here sends it again. */
 export async function nativeGenerateImage(
     db: Database, prompt: string, currentChar: Pick<character, 'chaId' | 'image'>, negative: string, returnSdData: string,
     orientation: ImageOrientation | undefined, fallbackToken: string | null, signal?: AbortSignal,
     ownsReply?: () => Promise<boolean>,
-): Promise<string | false | undefined> {
-    signal?.throwIfAborted()
+): Promise<string | false> {
+    const request = {
+        settings: imageSettings(db),
+        prompt: wire(prompt), negative: wire(negative), returnSdData: wire(returnSdData), orientation,
+        characterImage: currentChar.image == null ? null : wire(currentChar.image),
+        hubUrl: wire(hubURL), fallbackToken: fallbackToken === null ? null : wire(fallbackToken),
+    }
+    const endTurn = await turn(signal)
     let active: number | undefined
     let cancelled = false
     let cancelRequested = false
@@ -78,18 +81,12 @@ export async function nativeGenerateImage(
     signal?.addEventListener('abort', cancel, { once: true })
     let response: ServiceResponse<Generated>
     try {
+        if (ownsReply && !await ownsReply()) return false
+        signal?.throwIfAborted()
         try {
-            const request = {
-                settings: imageSettings(db),
-                prompt: wire(prompt), negative: wire(negative), returnSdData: wire(returnSdData), orientation,
-                characterImage: currentChar.image == null ? null : wire(currentChar.image),
-                hubUrl: wire(hubURL), fallbackToken: fallbackToken === null ? null : wire(fallbackToken),
-            }
             response = await invoke<ServiceResponse<Generated>>('native_image_start', { request, onStarted: new Channel<number>(started) })
         } catch {
             signal?.throwIfAborted()
-            // Inlays and one-shot views can lose both the session ID and the reply after native dispatch.
-            if (active === undefined && !ownsReply && (!signal || returnSdData !== 'inlay')) return undefined
             cancel()
             if (ownsReply && !await ownsReply()) return false
             return failed()
@@ -113,10 +110,10 @@ export async function nativeGenerateImage(
         }
         signal?.throwIfAborted()
         if (ownsReply && !await ownsReply()) return false
-        if ('declined' in response) return ownsReply ? failed() : undefined
         if (!('done' in response)) return failed()
     } finally {
         signal?.removeEventListener('abort', cancel)
+        endTurn()
     }
 
     const { alerts, emotion, outcome } = response.done

@@ -57,7 +57,11 @@ pub(crate) struct LuaJob {
     pub reread: bool,
     /// Drops when the request ends, before the thread sends its response.
     pub calls: Option<HostCalls>,
+    /// Whether the listeners after the one that has just ended no longer run.
+    pub stopped: Option<StopSignal>,
 }
+
+pub(crate) type StopSignal = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A native failure: the request ended without a reply. `effects` are the writes the request made before it, which TS
 /// keeps; the owner applies them once and never retries the request.
@@ -284,7 +288,7 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
         }
     }
     let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, interactions, output_waits,
-        reread, calls } = turn.job;
+        reread, calls, stopped: _ } = turn.job;
     let processor = processor.map(|processor| Rc::new(RefCell::new(processor)));
     let records = match &processor {
         _ if record_writes => Records::Preparation(&snapshot, processor.as_ref()),
@@ -324,7 +328,7 @@ fn listener(host: &mut LuaHost, mode: EditMode, index: Option<i64>, mut turn: Bo
     let status = host.run_listeners(&batch, job.request_listener_notice.as_ref(), job.output_waits, &mut turn.listeners);
     job.calls = host.calls.take().map(|owner| owner.calls);
     turn.index += 1;
-    if !matches!(status, Ok(None)) || turn.index == job.triggers.len() {
+    if !matches!(status, Ok(None)) || turn.index == job.triggers.len() || job.stopped.as_ref().is_some_and(|stopped| stopped()) {
         let result = turn.listeners.finish(batch.content, status);
         return ControlFlow::Break(edit_reply(result, &*source, None, true, false).map_err(LuaFailure::from_edit));
     }
@@ -398,7 +402,7 @@ mod tests {
     fn job(code: &str, deadline: LuaDeadline, budget: &Budget) -> LuaJob {
         LuaJob { request: request(code, deadline, budget), owner: "char-b".into(), triggers: Vec::new(),
             snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None,
-            record_writes: false, interactions: false, output_waits: false, reread: false, calls: None }
+            record_writes: false, interactions: false, output_waits: false, reread: false, calls: None, stopped: None }
     }
 
     fn config() -> LuaThreadConfig { LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: 4 } }
@@ -466,7 +470,7 @@ mod tests {
                     owner: "listener-notice".into(), triggers: vec![code, continuation.clone()],
                     snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(),
                     request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))),
-                    record_writes: false, interactions: false, output_waits: false, reread: false, calls: None,
+                    record_writes: false, interactions: false, output_waits: false, reread: false, calls: None, stopped: None,
                 };
                 let reply = response_once(thread.submit(job).ok().unwrap());
                 assert_eq!(text(&reply), Some(expected), "{registration}: {reply:?}");

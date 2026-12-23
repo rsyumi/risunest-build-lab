@@ -194,7 +194,7 @@ fn validate_edit(effect: &Effect, records: bool) -> Result<(), StageError> {
         Effect::ChatVariable { .. } | Effect::Message(MessageEdit::SetData { data: Value::Text(_), .. } | MessageEdit::SetRole { .. }
             | MessageEdit::Cut { .. } | MessageEdit::Remove { .. } | MessageEdit::Append { .. } | MessageEdit::Insert { .. }
             | MessageEdit::Replace { .. }) => Ok(()),
-        Effect::CharacterField { field, .. } if records && ["name", "desc", "firstMessage", "backgroundHTML"].iter()
+        Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } if records && ["name", "desc", "firstMessage", "backgroundHTML"].iter()
             .any(|name| field.equals_ascii(name.as_bytes())) => Ok(()),
         Effect::ChatField { field, .. } if records && field.equals_ascii(b"localLore") => Ok(()),
         _ => Err(invalid("response-edit-effect")),
@@ -501,16 +501,30 @@ impl ResponseStage {
             let own = copy(own, budget)?;
             return Ok(self.conversation.define(Text::from_str("GLGlobalVariables", budget)?, own, budget)?);
         }
-        if matches!(effect, Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. }) {
-            if self.pending.iter().any(|own| matches!(own, ResponseEffect::Conversation(own) if same_name(own, effect))) {
-                self.pending.push(ResponseEffect::Conversation(effect.copy(budget)?));
-            }
-            return apply_character_effect(&mut self.character, effect, budget);
-        }
         // The trigger still holds its own edits.
         if matches!(effect, Effect::Message(edit) if !matches!(edit, MessageEdit::Replace { .. })) { return Ok(()); }
-        apply_conversation_effect(&mut self.conversation, effect, budget)?;
+        self.take_over(effect, budget)?;
         if moves_messages(effect) { self.retarget(budget) } else { Ok(()) }
+    }
+
+    /// What another writer stored while an output script waited, as [`Self::observe`] takes it for the trigger, which reads
+    /// it too. `shown` is unset for a persona that no macro reads.
+    pub fn observe_script(&mut self, effect: &Effect, shown: bool, budget: &Budget) -> Result<(), StageError> {
+        if matches!(effect, Effect::ChatVariable { .. }) { return self.apply_committed_variable(effect, budget); }
+        if !matches!(self.phase, Phase::Script { .. }) { return Err(invalid("response-observe")); }
+        if let Some(triggers) = self.stages.triggers.as_mut() { triggers.apply_record(effect, budget)?; }
+        if shown { self.share(effect, budget)?; }
+        self.take_over(effect, budget)
+    }
+
+    fn take_over(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        if !matches!(effect, Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. }) {
+            return apply_conversation_effect(&mut self.conversation, effect, budget);
+        }
+        if self.pending.iter().any(|own| matches!(own, ResponseEffect::Conversation(own) if same_name(own, effect))) {
+            self.pending.push(ResponseEffect::Conversation(effect.copy(budget)?));
+        }
+        apply_character_effect(&mut self.character, effect, budget)
     }
 
     /// Whether the output trigger waits only to let others go on, and stores nothing.

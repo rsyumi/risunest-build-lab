@@ -734,6 +734,25 @@ async fn v3_base_image_reaches_the_overridden_openai_request() {
 }
 
 #[tokio::test]
+async fn a_send_holds_as_many_files_as_the_user_is_told() {
+    use super::{aux_request::tests::{parted_limits, PROMISED_FILES}, openai_transport::tests::completion};
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
+            "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
+        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}} {{inlay::photo}}"}]
+    }));
+    harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
+        mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
+    let ready = harness.ready().await;
+    let execution = finish(harness.execute_with(ready, parted_limits())).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
+    assert_eq!(files, 2, "{} bytes", requests[0].body.len());
+}
+
+#[tokio::test]
 #[ignore = "requires the fresh model settings TypeScript Send capture"]
 async fn live_model_settings_send_matches_fresh_typescript_oracle() {
     use openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply};
@@ -765,6 +784,7 @@ async fn live_model_settings_send_matches_fresh_typescript_oracle() {
         if id == "override-custom" { database["customModels"][0]["url"] = local(&db["root"]["customModels"][0]["url"]); }
         if id == "override-kobold" { database["botPresets"][0]["koboldURL"] = local(&db["preset"]["koboldURL"]); }
         let mut harness = setup_database(database);
+        harness.intent.host = Some(page_host());
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
         let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap_or_else(|error| panic!("{id}: {error:?}"));
@@ -2620,10 +2640,14 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             // The page function arrived with the changed card and this send has no page, so the call raises in the handler,
             // which keeps what it set before.
             "host" => (Phase::Completed, "First reply.", None),
-            "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
+            "init" => (Phase::Failed, "First reply.", failure("sdk", Some("trigger-error"), Some("output"))),
             _ => unreachable!(),
         };
         assert_eq!(phase(&execution), expected, "{case}: {:?}", execution.diagnostic);
+        if case == "init" {
+            let shown = execution.diagnostic.as_ref().unwrap().message.as_deref().map(String::from_utf16_lossy).unwrap();
+            assert!(shown.ends_with("Synthetic initialization error"), "{shown}");
+        }
         assert_eq!(harness.evidence(&ticket).failure, failure, "{case}");
         match case {
             "complete" | "dialog-stop" => assert_eq!(execution.stream_emotions, emotion, "{case}"),
@@ -6108,7 +6132,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
             // A start trigger's Lua that fails to load fails the send, as TS's trigger error does.
             ReadyPreparation::Failed { error, .. } => assert!(match outcome {
                 "context-failure" => error == PreparationError::ContextLimit,
-                "trigger-error" => error == PreparationError::Invalid("trigger-error".into()),
+                "trigger-error" => matches!(&error, PreparationError::Trigger { cause, .. } if cause == "trigger-error"),
                 _ => false,
             }, "{id}: {error:?}"),
             // The start trigger stopped the send before the request: Cancelled, with no error.
@@ -6399,6 +6423,13 @@ fn page_cbs() -> crate::cbs_records::CbsHost {
         screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "en".into(), browser_language: "en-US".into(),
         trigger_id: None, locale_formats: None,
     }
+}
+
+// What a page captures with every send.
+fn page_host() -> super::cbs::HostCapture {
+    let mut host = output_host(false);
+    host.cbs = Some(page_cbs());
+    host
 }
 
 fn output_records(store: &PersistentStore) -> Value {
@@ -7259,11 +7290,13 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     ];
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
-        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
+        // The page the send kept is gone.
+        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lost")),
+        (search, "MiniLM", Some("lost")),
         // This send never had a page for dialogs. The alert is not shown and nothing waits for it.
         ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", None),
-        // The local model went with the page.
-        (search, "MiniLM", Some("embedding-host")),
+        // The send kept no page for a search.
+        (search, "nomic", Some("embedding-host")),
         // The custom model has no URL, which raises inside the handler.
         (search, "custom", None),
     ].into_iter().map(|(code, model, refusal)| {
@@ -7283,7 +7316,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
             let captured = harness.intent.host.as_mut().unwrap();
             captured.page_calls = true;
         }
-        if refusal == Some("lua-host:alertNormal") {
+        if refusal == Some("lost") {
             // Keep a page port at reservation so the late listener also exercises a lost document.
             let initial = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua",
                 "code":"listenEdit('editOutput', function(id, s) alertError(id, 'initial') return s end)"}]}]);
@@ -7297,7 +7330,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
             ready.attach_host_port(|| Some(Arc::new(HostPort::for_page(reset.clone()))));
             let embedding = Arc::new(HostPort::default());
             embedding.close();
-            ready.attach_lua_search(Some(harness.access.memory_cache().unwrap()), Some(embedding));
+            ready.attach_lua_search(Some(harness.access.memory_cache().unwrap()), (model != Some("nomic")).then_some(embedding));
         }
         let task = harness.execute(ready);
         server.seen().await;
@@ -7318,7 +7351,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         assert_eq!(evidence.dispatch, DispatchState::Issued);
         if let Some(name) = refusal {
             assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
-            let category = if matches!(name, "igp.chatML" | "embedding-host" | "viewScreen") { "invalid" } else { "unsupported-output" };
+            let category = if name == "lost" { "plugin" } else { "invalid" };
             assert_eq!(evidence.failure, failure(category, Some(name), Some("output")));
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             assert_eq!(&harness.messages()[..before.len()], &before);
@@ -7439,8 +7472,9 @@ async fn multiline_same_text_receipt_cannot_acknowledge_a_failed_refresh_before_
     assert_eq!(first.source_sequence, 1);
     assert_eq!(first.output_hash, risunest_sync_wire::hash(b"A"));
     assert_eq!(chat["message"][harness.message_count]["data"], "A");
-    // B adds a variable and variants without changing A's text. Fail that write before it enters the store.
-    harness.faults(vec![Some(Fault::Unavailable)]);
+    // B reads the store after its dialog, then adds a variable and variants without changing A's text. Fail that write
+    // before it enters the store.
+    harness.faults(vec![None, Some(Fault::Unavailable)]);
     assert!(plugin_editoutput::answer(&port, consumer, id, r#"{"ok":true,"value":"second"}"#).await.is_none());
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");

@@ -351,7 +351,7 @@ impl SavedEdits {
         let (Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. }) = stored else { return Ok(()) };
         let due = self.due.iter_mut().filter_map(|due| match due { Due::Record(effect) => Some(effect), _ => None });
         for own in self.effects.iter_mut().chain(due) {
-            if matches!(own, Effect::CharacterField { field: own, .. } if own == field) { *own = stored.copy(budget)?; }
+            if matches!(own, Effect::CharacterField { field: own, .. } | Effect::CharacterValue { field: own, .. } if own == field) { *own = stored.copy(budget)?; }
         }
         Ok(())
     }
@@ -2171,7 +2171,7 @@ impl LuaHost {
             let key = (call.owner.to_owned(), call.entry.to_owned(), call.code.to_owned(), call.deadline);
             match self.initialize(&key, call.source, call.cancellation, &mut edits, &journal)? {
                 Init::Ready => {}
-                Init::Failed(message) => return Ok((Value::Undefined, CallStatus::InitFailed(script_error(&self.wrapper.0, &message)))),
+                Init::Failed(message) => return Ok((Value::Undefined, CallStatus::InitFailed(shown_error(&self.wrapper.0, &message)))),
                 Init::Cancelled => return Ok((Value::Undefined, CallStatus::Cancelled)),
                 Init::Panicked => return Err(PANICKED.into()),
                 Init::Unexpected => return Err(UNEXPECTED.into()),

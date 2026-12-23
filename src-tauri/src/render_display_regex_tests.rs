@@ -296,7 +296,7 @@ pub(crate) fn stored_module_display(store: &crate::persistent_store::PersistentS
     let job = LuaJob {
         request, owner: "character".into(), triggers: listeners.lua.as_slice().iter().map(|(code, _)| string(code)).collect(),
         snapshot: Default::default(), processor: None, budget: budget.clone(), request_listener_notice: None,
-        record_writes: false, interactions: false, output_waits: false, reread: false, calls: None,
+        record_writes: false, interactions: false, output_waits: false, reread: false, calls: None, stopped: None,
     };
     let reply = thread.submit(job).ok().unwrap().recv().unwrap().unwrap();
     let Step::Done(output) = scripts.resume(reply, &budget).unwrap() else { panic!("unexpected second display callback") };

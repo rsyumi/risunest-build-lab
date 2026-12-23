@@ -7,7 +7,7 @@ use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, Pre
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use futures::{executor::block_on, future::LocalBoxFuture, FutureExt};
 use crate::native_script::lua_thread::{ConversationSnapshot, Deadlines, Gate, HostAnswer, HostCall, LuaFailure, LuaJob,
-    LuaResponse, LuaThread, LuaThreadConfig, ModelReplyForm, NestedCall, RequestListenerNoticeSink, CALL_QUEUE, HOST_API, LIMITS, OWNER_API, RECORD_WRITE_API, REDRAW_API,
+    LuaResponse, LuaThread, LuaThreadConfig, ModelReplyForm, NestedCall, RequestListenerNoticeSink, StopSignal, CALL_QUEUE, HOST_API, LIMITS, OWNER_API, RECORD_WRITE_API, REDRAW_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
@@ -467,6 +467,8 @@ pub(crate) struct LuaRecords {
     start_waits: bool,
     failed_records: Option<Vec<Effect>>,
     seed: Option<super::cbs::LuaSeed>,
+    /// Ends a batch of listeners after the one that runs.
+    pub(super) stopped: Option<StopSignal>,
 }
 
 impl LuaRecords {
@@ -485,6 +487,12 @@ impl LuaRecords {
         self.cached = None;
         let read: Vec<_> = stored.iter().copied().filter(|effect| !matches!(effect, Effect::PersonaPrompt { .. })).collect();
         match &mut self.seed { Some(seed) => seed.apply(&read, budget), None => Ok(()) }
+    }
+
+    /// The next job reads the records again once others changed one, also when no macro reads it. The variables come with
+    /// each call.
+    pub(super) fn outdate(&mut self, stored: &[Effect]) {
+        if stored.iter().any(|effect| !matches!(effect, Effect::ChatVariable { .. })) { self.cached = None; }
     }
 
     pub(crate) fn set_seed(&mut self, seed: super::cbs::LuaSeed) {
@@ -932,7 +940,7 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
     };
     // A script reads on in the conversation as it is after each wait.
     let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
-        record_writes: records.record_writes, interactions, reread: output_waits, calls: Some(calls) };
+        record_writes: records.record_writes, interactions, reread: output_waits, calls: Some(calls), stopped: records.stopped.clone() };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure("lua-host:thread".into()), false)) };
     // Drain deliveries before taking the result. The closed job channel drops any unawaited
@@ -1315,7 +1323,7 @@ mod tests {
                     assert!(turn.messages.iter().any(|message| message.role == "user" && message.content == "Second question."),
                         "{code}: {:?}", turn.messages);
                 }
-                Err(PreparationError::Invalid(name)) if !sends && name == "trigger-error" => {}
+                Err(PreparationError::Trigger { cause, .. }) if !sends && cause == "trigger-error" => {}
                 other => panic!("{code}: {other:?}"),
             }
             assert!(attempt.variables.assignments.is_empty(), "{code}: {:?}", attempt.variables);
@@ -1590,7 +1598,7 @@ mod tests {
         let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
         let job = LuaJob { request: call(code, false, &budget), owner: "character".into(), triggers: Vec::new(),
             snapshot: LuaRecords::default().get(&snapshot, &budget).unwrap(), processor: None, budget: budget.clone(),
-            request_listener_notice: None, record_writes: false, interactions: false, output_waits: false, reread: false, calls: Some(calls) };
+            request_listener_notice: None, record_writes: false, interactions: false, output_waits: false, reread: false, calls: Some(calls), stopped: None };
         let response = thread.lock().unwrap().as_ref().unwrap().submit(job).ok().unwrap();
         let held = nested.recv_timeout(Duration::from_secs(30)).unwrap();
         stop.store(true, std::sync::atomic::Ordering::Release);

@@ -184,7 +184,8 @@ fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner
     if previous.is_some() != text.is_some() { return Err(evidence()); }
     let choice = previous.as_ref().zip(text);
     let result = receive.run_held(access, save, |store, late| {
-        let written = if cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
+        let stopped = late && store.generation_execution(&owner.ticket)?.is_some_and(|run| run.cancel.is_some());
+        let written = if stopped || cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
             else { store.generation_commit_listener(owner, effects, choice, records, inlays) };
         // Stop drops the script's write that a receive held up, not the reply.
         refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || matches!(written, Err(StoreError::CommitBusy)));
@@ -419,7 +420,8 @@ impl CheckpointSink {
             Refusal::Cancelled => OfferResult::Rejected(ConsumerStop::Cancelled),
             Refusal::Failed(failure) => {
                 // A failed plugin call leaves what the route shows for it.
-                self.refusal = Some(Diagnostic { failure, message: self.failure_message.take(), prefix: None });
+                let message = self.failure_message.take().or_else(|| owner_response::lost_message(&failure));
+                self.refusal = Some(Diagnostic { failure, message, prefix: None });
                 OfferResult::Rejected(ConsumerStop::Failed)
             }
         }
@@ -457,6 +459,10 @@ impl CheckpointSink {
             };
             let mut preview = preview.expect("a stream observes through a ready preview");
             let result = preview.process(&snapshot.value, maximum, previous.as_deref(), graph.as_deref());
+            // A page that is gone costs the scripts, not the rest of the paid stream. The last pass reports it.
+            if matches!(&result, Err(Refusal::Failed(failure)) if owner_response::lost_page(failure)) {
+                return owner_response::withheld_text(preview.into_prefix(), &snapshot.value, limits, &cancel, maximum).map(Err);
+            }
             Ok(Ok((preview, result)))
         }).await?;
         let pass = match processed {

@@ -567,6 +567,9 @@ impl SavedResponse {
         changed
     }
 
+    /// The value of a variable as this response or another writer stored it since the snapshot.
+    pub(super) fn variable(&self, name: &str) -> Option<Option<&Value>> { self.variables.get(&format!("${name}")).map(Option::as_ref) }
+
     /// The value of a record as this response stored it last, or read it.
     pub(super) fn record(&self, snapshot: &PreparationSnapshot, unit: &RecordUnit) -> Option<Value> {
         self.records.get(unit).cloned().unwrap_or_else(|| read_record(snapshot, unit).cloned())

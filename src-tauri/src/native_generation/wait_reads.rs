@@ -1,7 +1,7 @@
 //! What other writers stored while a run waited, as the changes the run reads from then on.
 
 use super::inputs::PreparationSnapshot;
-use super::preparation_effects::{edit_rows, selected_persona_id, stored, RecordUnit, CHARACTER_RECORD_FIELDS};
+use super::preparation_effects::{edit_rows, saved_text, selected_persona_id, stored, RecordUnit, CHARACTER_RECORD_FIELDS};
 use crate::persistent_store::{generation::{Waited, WaitedMessages}, script_access::UnitFence};
 use crate::native_script::cloned_field;
 use risunest_ir::{chat::copy_value, json::parse_json, stage::{Effect, MessageEdit, StageError}, Budget, OwnedVec, Text, Value as Ir};
@@ -30,6 +30,19 @@ pub(super) fn variable(key: &str, value: Option<&Value>, budget: &Budget) -> Res
     let Some(name) = key.strip_prefix('$') else { return Ok(None) };
     let value = match value { Some(value) => ir(value, budget)?, None => Ir::Undefined };
     Ok(Some(Effect::ChatVariable { name: Text::from_str(name, budget)?, value }))
+}
+
+/// The variables that a script stored at a wait and wrote again after it, as the store holds them. The trigger reads them
+/// before the last writes of the script, since it drops a write of the value it has.
+pub(super) fn rewritten<'a>(script: &[Effect], held: impl Fn(&str) -> Option<Option<&'a Value>>, budget: &Budget) -> Result<Vec<Effect>, StageError> {
+    let mut last = HashMap::new();
+    for effect in script { if let Effect::ChatVariable { name, value } = effect { last.insert(saved_text(name), stored(value)); } }
+    let mut effects = Vec::new();
+    for (name, value) in last {
+        let Some(held) = held(&name).filter(|held| *held != value.as_ref()) else { continue };
+        effects.extend(variable(&format!("${name}"), held, budget)?);
+    }
+    Ok(effects)
 }
 
 /// What the macros of a trigger's scripts take over from `changed`. The variables and the trigger's own edits come with
