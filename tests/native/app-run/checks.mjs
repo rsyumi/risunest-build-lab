@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from './app.mjs'
-import { emotions, hookPlugin, localToolModule, pixel, token, tokenPattern, toolModule } from './fixture.mjs'
+import { emotions, feeling, hookPlugin, localToolModule, notePlugin, pixel, token, tokenPattern, toolModule } from './fixture.mjs'
 import { picture } from './provider.mjs'
 
 export const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
@@ -1186,6 +1186,39 @@ function damageReceive(s) {
     } finally { library.close() }
 }
 
+/** Each write works on the whole chat, which the page must let go of again. */
+const writes = [
+    ['10.1 commands and a plugin write to a chat of 2,000 messages, without and with an emotion view', async s => {
+        await until(() => s.app.evaluate(() => document.querySelectorAll('iframe[data-risu-plugin-frame]').length === 1), 'the plugin')
+        const kinds = [
+            ['/send', () => s.submit('/send COMMANDNOTE without a reply.'), texts => [...texts, 'COMMANDNOTE without a reply.']],
+            ['/cut', () => s.submit('/cut 1-9999'), texts => texts.slice(1)],
+            ['a plugin', () => s.menu('Append a note'), texts => [...texts, 'PLUGINNOTE without a reply.']],
+        ]
+        const found = {}
+        for (const [character, chat, prefix] of [['long', 'long-a', 'A'], ['feeling', 'feeling-long', 'L']]) for (const [kind, write, expected] of kinds) {
+            await s.at('second', 'second-c')
+            await s.at(character, chat)
+            await atRest(s)
+            const texts = expected((await s.conversation(character, chat)).message.map(({ data }) => data))
+            const opened = await held(s, prefix)
+            const done = s.expect()
+            await write()
+            if (kind === 'a plugin' && character === 'long') await s.dialog('requesting permission to modify your database', () => s.choose('YES'))
+            const { message } = await s.stored(character, chat, value => value.length === texts.length && last(value).data === texts.at(-1), `the write of ${kind}`)
+            await done()
+            assert.deepEqual(message.map(({ data }) => data), texts)
+            await s.shown(texts.at(-1))
+            await s.idle()
+            await atRest(s)
+            found[`${character}, ${kind}`] = { opened, written: await held(s, prefix) }
+        }
+        const kept = Object.entries(found).filter(([, { opened, written }]) => opened.held >= 400 || written.held >= 400)
+        if (s.route === 'native') assert.equal(kept.length, 0, `the page still holds a chat: ${JSON.stringify(kept)}`)
+        return found
+    }],
+]
+
 const hypa = origin => ({
     hypaV3: true, hypaV3PresetId: 0, hypaModel: 'custom', hypaCustomSettings: { url: `${origin}/v1/embeddings`, key: 'sk-synthetic', model: 'app-run-embedding' },
     hypaV3Presets: [{ name: 'Synthetic memory', settings: { summarizationModel: 'subModel', summarizationPrompt: 'SUMMARY-PROMPT: summarize the history.',
@@ -1208,5 +1241,6 @@ export const groups = [
     { id: 'cards', short: true, options: origin => ({ root: { modules: [toolModule(origin)], enabledModules: ['app-run-tools'] } }), checks: cards },
     { id: 'local', options: () => ({ root: { modules: [localToolModule], enabledModules: ['app-run-tools'] } }), checks: localTools },
     { id: 'receive', checks: receives },
+    { id: 'writes', options: () => ({ root: { plugins: [notePlugin] }, more: [feeling()] }), checks: writes },
     { id: 'memory', options: origin => ({ root: hypa(origin), preset: { maxContext: 1200 } }), checks: memory },
 ]
