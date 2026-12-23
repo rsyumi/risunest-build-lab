@@ -36,7 +36,7 @@
     let indexedRows = $derived(
         isWorkingSetCharacterStub(chara)
             ? { folders: [], ungrouped: [] }
-            : indexSideChatListRows(chara.chats, chara.chatFolders ?? []),
+            : indexSideChatListRows(chara.chats, chara.chatFolders),
     )
 
     let chatsStb: Sortable[] = []
@@ -462,8 +462,9 @@
                 <!-- chats in folder -->
                 <!-- An empty folder keeps no child element, so its whole area takes a dropped chat. -->
                 <div data-risu-chat-empty-label={language.editorText.empty} class="risu-chat flex flex-col w-full text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md {folder.folded ? 'hidden' : ''}">
-                    {#each folderRow.chats as chat (chat.id)}
-                    {@const chatIndex = chat.index}
+                    {#each folderRow.chats as chatRow (chatRow.chat.id)}
+                    {@const chat = chatRow.chat}
+                    {@const chatIndex = chatRow.index}
                     <button data-risu-chat-idx={chatIndex} onclick={async () => {
                         if(!editMode){
                             await changeChatTo(chat.id)
@@ -511,8 +512,9 @@
         </div>
         <!-- chat without folder div -->
         <div class="risu-chat risu-chat-ungrouped flex flex-col">
-            {#each indexedRows.ungrouped as chat (chat.id)}
-            {@const i = chat.index}
+            {#each indexedRows.ungrouped as chatRow (chatRow.chat.id)}
+            {@const chat = chatRow.chat}
+            {@const i = chatRow.index}
             <button data-risu-chat-idx={i} onclick={async () => {
                 if(!editMode){
                     await changeChatTo(chat.id)
