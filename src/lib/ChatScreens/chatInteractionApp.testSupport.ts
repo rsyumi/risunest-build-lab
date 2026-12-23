@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { vi } from 'vitest'
-import type { Database, Message, character } from 'src/ts/storage/database.svelte'
+import type { Chat, Database, Message, character } from 'src/ts/storage/database.svelte'
 
 export const interactionCharacterId = 'synthetic-interaction-owner'
 export const interactionConversationId = 'synthetic-interaction-chat'
@@ -12,6 +12,7 @@ interface BootOptions {
     messageCount?: number
     messages?: Message[]
     sibling?: Message[]
+    variables?: Chat['scriptstate']
     root?: Partial<Database>
     hypaV3?: boolean
     hypaV3Summary?: boolean
@@ -130,7 +131,8 @@ async function bootApp(options: BootOptions) {
             ...(options.hypaV3Summary && { fmIndex: -1, hypaV3Data: { summaries: [{
                 text: 'Synthetic opening exchange', chatMemos: [null, ...messages.slice(0, 2).map(row => row.chatId)], isImportant: false,
             }] } }),
-            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages },
+            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages,
+            ...(options.variables ? { scriptstate: options.variables } : {}) },
             ...(options.sibling ? [{ id: interactionSiblingId, name: 'Synthetic sibling', note: '', localLore: [], message: options.sibling }] : [])],
     } as unknown as character
     const seededCharacters = [owner, ...(options.extraCharacters ?? []).map(({ characterId, conversationId }): character => ({
@@ -186,7 +188,7 @@ async function bootApp(options: BootOptions) {
     vi.spyOn(runtime.store, 'acquireRevision').mockImplementation(async (revision) => {
         const lease = await acquireRevision(revision)
         const read = lease.readConversation.bind(lease)
-        return Object.assign(lease, {
+        return Object.assign(Object.create(lease), {
             readConversation: (characterId: string, conversationId: string) => {
                 fullReads.push(`${characterId}/${conversationId}`)
                 return read(characterId, conversationId)

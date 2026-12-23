@@ -437,7 +437,6 @@ async function runRowDisplayScripts(
     const { data } = await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
         captureContext: scriptContext,
         projectedChatID,
-        rowPart: true,
         cache: captureContext ? 'bypass' : 'normal',
         signal,
         nativeDisplay,

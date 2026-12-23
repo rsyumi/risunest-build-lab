@@ -11309,7 +11309,8 @@
       "character": {
         "name": "No lore"
       },
-      "now": 1767225600123
+      "now": 1767225600123,
+      "decline": "globalLore"
     },
     {
       "id": "export-lore-key-number",
@@ -16188,7 +16189,8 @@
       "character": {
         "name": "x"
       },
-      "now": 1767225601234
+      "now": 1767225601234,
+      "decline": "globalLore"
     },
     {
       "id": "charx-proto-key",
