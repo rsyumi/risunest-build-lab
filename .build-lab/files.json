@@ -15087,8 +15087,8 @@
     {
       "path": "src-tauri/src/native_generation/plugin_editoutput_owner_tests.rs",
       "mode": "100644",
-      "bytes": 59066,
-      "sha256": "b023a86b299b20088b3cf27b7f27ce870be76b0475a67e4f89038d1be2764bf9"
+      "bytes": 59124,
+      "sha256": "d4428be407a6703e6d96a37e97296e674e6594aa62caf337427ba6fba93f7605"
     },
     {
       "path": "src-tauri/src/native_generation/plugin_editprocess_owner_tests.rs",
