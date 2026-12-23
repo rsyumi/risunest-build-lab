@@ -341,7 +341,7 @@ fn config(input: &Ir, b: &Budget) -> HypaV3Config {
         match field(prepared, "historyStartIndex", b) {
             Some(start) => HypaV3PreparedHistory::Boundary { effective_memos, history_start_index: number(start) as usize,
                 boundary_memo: match field(prepared, "boundaryMemo", b) { Some(Ir::Text(text)) => text.copy(b).unwrap(), _ => panic!("boundary") } },
-            None => HypaV3PreparedHistory::Window { effective_memos, greeting: false },
+            None => HypaV3PreparedHistory::Window { effective_memos },
         }
     });
     let page_model = matches!(field(settings, "summarizationModel", b), Some(Ir::Text(model)) if !model.equals_ascii(b"subModel"));

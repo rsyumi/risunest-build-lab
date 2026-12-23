@@ -990,6 +990,19 @@ pub(super) fn receive_projection(db: &Connection, change: &Change, was_unproject
     let update_unit = decision == LwwDecision::ApplyRemote || new_retirement;
     Ok(ReceiveProjection { update_unit, project: update_unit || (was_unprojected && decision == LwwDecision::Identical) })
 }
+/// Makes the chat of `key` again when its unit is here and the library has lost it. Earlier versions could apply
+/// an old archive beside the restore of a character that had just arrived, which took the chats that came with it.
+pub(super) fn restore_lost_chat(tx: &Transaction<'_>, generation: &str, key: &UnitKey) -> StoreResult<Option<UnitKey>> {
+    let p = key.components();
+    if !matches!(p[0].as_str(), "conversation" | "messages")
+        || super::query::record_exists(tx, generation, super::query::conversation_owner(&p[1], &p[2]))? {
+        return Ok(None);
+    }
+    let chat = unit_key(&["exists", "conversation", &p[1], &p[2]])?;
+    let Some((_, value)) = read_unit(tx, &chat)? else { return Ok(None) };
+    projection::apply_received(tx, generation, &chat, &value)?;
+    Ok(Some(chat))
+}
 pub(super) fn apply_receive_projection(db: &Transaction<'_>, generation: &str, request_id: &str,
     change: &Change, plan: &ReceiveProjection, binding: DecimalU64) -> StoreResult<bool> {
     let changed = if plan.project { projection::apply_received(db, generation, &change.key, &change.value)? } else { false };
@@ -3409,6 +3422,9 @@ impl PersistentStore {
                 }
                 v
             };
+            // The newest row of a key goes first, so an older one changes nothing: an archive removes the chats of
+            // a character that has just arrived, and the restore after it would not bring them back.
+            changes.sort_by(|(_, a, _), (_, b, _)| a.key.as_str().cmp(b.key.as_str()).then_with(|| b.stamp.cmp(&a.stamp)));
             changes.sort_by_key(|(_, c, _)| {
                 if c.key.components()[0] == "exists" {
                     0
@@ -3474,6 +3490,7 @@ impl PersistentStore {
                     {
                         continue;
                     }
+                    if plan.project { result.affected_keys.extend(restore_lost_chat(&tx, &generation, &change.key)?); }
                     if apply_receive_projection(&tx, &generation, &id, &change, &plan, current_authority)? {
                         result.plugin_storage_changed_keys.push(change.key.clone());
                     }
@@ -3603,17 +3620,16 @@ impl PersistentStore {
         if superseded.is_empty() {
             return Ok(());
         }
-        let mut proofs = BTreeSet::new();
-        for db in [&self.connection, self.device_store()?.connection()] {
-            let mut statement = db.prepare(
-                "SELECT DISTINCT request_id FROM lww_receive_rows WHERE status IN ('held','deferred')",
-            )?;
-            for request_id in statement.query_map([], |r| r.get::<_, String>(0))? {
-                proofs.insert(request_id?);
-            }
-        }
         let device = self.device_store()?.connection();
-        for request_id in superseded.iter().filter(|id| !proofs.contains(*id)) {
+        for request_id in &superseded {
+            let mut waits = false;
+            for db in [&self.connection, device] {
+                // `+status` keeps the search on the rows of this one receive.
+                waits = waits || db.prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE request_id=?1 AND +status IN ('held','deferred'))",
+                )?.query_row([request_id], |r| r.get(0))?;
+            }
+            if waits { continue; }
             device.execute(
                 "DELETE FROM lww_receive WHERE request_id=?1 AND finished=1",
                 [request_id],
