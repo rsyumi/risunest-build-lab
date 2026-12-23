@@ -4,17 +4,17 @@ import type { ActiveConversationSession } from './storage/activeConversationSess
 import type { WindowedConversationMutationController } from './storage/activeWorkingSet.svelte'
 import { cloneConversationMetadata } from './storage/selectedConversationLifecycle'
 import type { Chat, Message } from './storage/database.svelte'
+import type { NativeGenerationFinishRerollResult } from './storage/nativeGeneration'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
 import { safeStructuredClone } from './safeStructuredClone'
 import { toAbsoluteIndex } from './process/historyWindowIndex'
 import {
-    addResponseCandidate,
     captureResponseVariants,
-    holdsRerollStart,
     projectResponseVariant,
     recoverRerollMessages,
     rerollStart,
     responseRange,
+    snapshotResponse,
     type RerollRecovery,
 } from './responseVariants'
 
@@ -105,14 +105,30 @@ export function moveResponseCandidate(
     return true
 }
 
+export interface RerollPage {
+    readonly departure: AbortSignal
+    readonly hidden: boolean
+    readonly suspended: Promise<void> | undefined
+    readonly aborted: boolean
+}
+
+/** Auto-Continue and resend replace the parent ticket on the same reroll attempt. */
+export interface NativeRerollAttempt {
+    readonly attemptId: string
+    readonly page?: RerollPage
+    isCurrent(): boolean
+    finish?: (action: 'commit' | 'release') => Promise<NativeGenerationFinishRerollResult>
+}
+
 interface GenerateResponseCandidateOptions {
     chat: Chat
+    page?: RerollPage
     currentChat?(): Chat | undefined | Promise<Chat | undefined>
     session(): ResponseTailWriter
     isCurrent(): boolean
     createId(): string
     flush(): Promise<void>
-    generate(): Promise<boolean>
+    generate(nativeReroll?: NativeRerollAttempt): Promise<boolean>
     aborted(): boolean
 }
 
@@ -129,7 +145,7 @@ export async function generateResponseCandidate(options: GenerateResponseCandida
 
 async function runResponseCandidate(options: GenerateResponseCandidateOptions): Promise<boolean> {
     let chat = options.chat
-    if (chat.rerollRecovery || !options.isCurrent()) return false
+    if (chat.rerollRecovery || options.page?.departure.aborted || !options.isCurrent()) return false
     const range = responseRange(chat.message)
     if (!range) return false
     const variants = captureResponseVariants(chat.message.slice(range.start, range.end), options.createId)
@@ -150,15 +166,38 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
     replaceResponseTail(chat, options.session(), range.start, original, recovery)
     // A failed checkpoint leaves the original projection and candidates intact.
     await options.flush()
-    if (!options.isCurrent()) return false
+    if (options.page?.departure.aborted || !options.isCurrent()) return false
     chat = (await options.currentChat?.()) ?? chat
-    const prepared = chat.rerollRecovery!
+    const prepared = chat.rerollRecovery
+    if (prepared?.attemptId !== recovery.attemptId || prepared.phase !== 'prepared'
+        || options.page?.departure.aborted || !options.isCurrent()) return false
     const preparedStart = rerollStart(chat, prepared)
     if (JSON.stringify(chat.message.slice(preparedStart)) !== JSON.stringify(prepared.original)) return false
     replaceResponseTail(chat, options.session(), preparedStart, [], { ...prepared, phase: 'generating' })
     let success = false
+    const native: NativeRerollAttempt = {
+        attemptId: recovery.attemptId,
+        page: options.page,
+        isCurrent: () => !options.aborted() && options.isCurrent(),
+    }
+    let outcome: NativeGenerationFinishRerollResult | undefined
     try {
-        success = await options.generate()
+        try {
+            success = await options.generate(native)
+        } finally {
+            if (native.finish) {
+                const commit = success && native.isCurrent()
+                outcome = await native.finish(commit ? 'commit' : 'release')
+                if (outcome.kind === 'pending') throw new PersistentMutationFencedError()
+            }
+        }
+        if (outcome) {
+            if (options.page?.suspended) await options.page.suspended
+            if (outcome.kind !== 'projected' || !success || options.page?.hidden || !native.isCurrent()) return false
+            // Reopen a window only after adopting the projected revision.
+            if (options.currentChat && !await options.currentChat()) return false
+            return !options.page?.hidden && native.isCurrent()
+        }
         chat = (await options.currentChat?.()) ?? chat
         if (!success || options.aborted() || !options.isCurrent()) return false
         const active = chat.rerollRecovery
@@ -169,14 +208,36 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
         const suffix = chat.message.slice(start)
         const generated = suffix.filter(message => !followingIds.has(message.chatId))
         const following = suffix.filter(message => followingIds.has(message.chatId))
-        // A script can answer the finished reply. The rows from its answer on follow the candidate.
-        if (!responseRange(generated)) {
-            const last = generated.findLastIndex(message => message.role === 'char' && !message.isComment && !message.disabled)
-            following.unshift(...generated.splice(last + 1))
+        if (
+            !generated.some(
+                (message) =>
+                    message.role === 'char' &&
+                    !message.isComment &&
+                    !message.disabled &&
+                    message.data.length > 0,
+            )
+        )
+            return false
+        const generatedRange = responseRange(generated)
+        if (!generatedRange) return false
+        const generatedVariants = captureResponseVariants(
+            generated.slice(generatedRange.start, generatedRange.end),
+            options.createId,
+        )
+        for (const candidate of generatedVariants.candidates) {
+            variants.candidates.push({
+                id: options.createId(),
+                messages: snapshotResponse([
+                    ...generated.slice(0, generatedRange.start),
+                    ...candidate.messages,
+                    ...generated.slice(generatedRange.end),
+                ]),
+            })
         }
-        const projected = addResponseCandidate(variants, generated, options.createId)
-        if (!projected) return false
+        variants.selectedId =
+            variants.candidates[variants.candidates.length - generatedVariants.candidates.length].id
         const trailing = original.slice(recovery.responseCount)
+        const projected = projectResponseVariant(variants, variants.selectedId)
         replaceResponseTail(
             chat,
             options.session(),
@@ -199,10 +260,13 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
         }
         return true
     } finally {
-        chat = (await options.currentChat?.()) ?? chat
-        if (chat.rerollRecovery?.attemptId === recovery.attemptId) {
-            recoverInterruptedReroll(chat, options.session())
-            await options.flush()
+        // A lost acknowledgement can hide a successful projection. Only a confirmed release allows rollback.
+        if (!native.finish || outcome?.kind === 'released') {
+            chat = (await options.currentChat?.()) ?? chat
+            if (chat.rerollRecovery?.attemptId === recovery.attemptId) {
+                recoverInterruptedReroll(chat, options.session())
+                await options.flush()
+            }
         }
     }
 }
@@ -239,22 +303,6 @@ export async function openResponseTail(open: OpenResponseTail): Promise<Response
             || (!range && messages.some((message) => !message.isComment && !message.disabled))
         ) return window
         count = Math.max(count, messages.length) * 2
-        window.release()
-    }
-}
-
-/**
- * Opens a tail window that holds everything the recovery of a reroll rewrites. Messages removed before the reroll
- * leave its recorded start too high, so the window widens until it holds the row that marks the start.
- */
-export async function openRerollTail(open: OpenResponseTail, recovery: RerollRecovery): Promise<ResponseTailWindow | null> {
-    let count = 0
-    for (;;) {
-        const window = await open((total) => Math.max(Math.min(recovery.startIndex - 1, total - count), 0))
-        if (!window) return null
-        const stored = window.chat.rerollRecovery
-        if (!stored || window.controller.absoluteStartIndex === 0 || holdsRerollStart(window.chat, stored)) return window
-        count = Math.max(count, window.chat.message.length, RESPONSE_TAIL_MESSAGES) * 2
         window.release()
     }
 }
@@ -299,10 +347,7 @@ interface GenerateWindowedResponseCandidateOptions
 export interface WindowedResponseCandidateResult {
     completed: boolean
     lastMessage?: string
-    /**
-     * The generation succeeded but the tail could not be opened again to store
-     * the candidate. The stored recovery restores the previous response.
-     */
+    /** Generation succeeded but the selected tail could not be reopened. */
     reopenFailed?: boolean
 }
 
@@ -334,19 +379,19 @@ export async function generateWindowedResponseCandidate(
                 // A failed reopen is not retried, so the recovery stays stored as it is.
                 if (reopenFailed || !options.isCurrent()) return undefined
                 window = await options.open(total => Math.max(0, Math.min(start, total - windowLength)))
-                const recovery = window?.chat.rerollRecovery
-                if (window && recovery && !holdsRerollStart(window.chat, recovery)) {
+                const boundary = window?.chat.rerollRecovery?.startIndex
+                if (window && boundary !== undefined && window.controller.absoluteStartIndex > boundary) {
                     window.release()
-                    window = await openRerollTail(options.open, recovery)
+                    window = await options.open(() => Math.max(0, boundary - 1))
                 }
                 if (!window) reopenFailed = true
                 return window?.chat
             },
             session: () => window?.controller ?? null,
-            generate: async () => {
+            generate: async nativeReroll => {
                 window?.release()
                 window = null
-                generated = await options.generate()
+                generated = await options.generate(nativeReroll)
                 return generated
             },
         })
