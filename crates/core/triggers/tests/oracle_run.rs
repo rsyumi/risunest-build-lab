@@ -275,7 +275,6 @@ struct Conversation {
     messages: Vec<(serde_json::Value, serde_json::Value, String)>,
     note: serde_json::Value,
     scriptstate: Vec<(String, serde_json::Value)>,
-    writes: Vec<(String, serde_json::Value)>,
 }
 
 /// The `earlier` writes, then the `earlierEdits`, of a case as the effects an earlier stage returns.
@@ -323,14 +322,11 @@ fn apply(chat: &Value, history_start: usize, earlier: &[Effect], effects: &[Effe
     let mut note = field(chat, "note", budget).map_or(serde_json::Value::Null, |note| json(note, budget));
     let mut scriptstate: Vec<(String, serde_json::Value)> = field(chat, "scriptstate", budget).and_then(Value::object).unwrap_or(&[]).iter()
         .map(|(key, value)| (string(key), json(value, budget))).collect();
-    let mut writes = Vec::new();
-    for (at, effect) in earlier.iter().chain(effects).enumerate() {
+    for effect in earlier.iter().chain(effects) {
         match effect {
             Effect::ChatVariable { name, value } => {
                 let value = recorded(value, budget);
                 let key = format!("${}", string(name));
-                // The earlier writes are stored before the run, which records only its own.
-                if at >= earlier.len() { writes.push((string(name), value.clone())); }
                 match scriptstate.iter_mut().find(|(existing, _)| *existing == key) {
                     Some((_, slot)) => *slot = value,
                     None => scriptstate.push((key, value)),
@@ -382,7 +378,7 @@ fn apply(chat: &Value, history_start: usize, earlier: &[Effect], effects: &[Effe
         let id = if known.contains(&id) { id } else { "new".into() };
         (role, data, id)
     }).collect();
-    Ok(Conversation { messages, note, scriptstate, writes })
+    Ok(Conversation { messages, note, scriptstate })
 }
 
 /// The records as the oracle's `records()` reads them, including the character name for Lua character writes.
@@ -472,7 +468,7 @@ fn replays_the_typescript_trigger_oracle() {
         let request = request(mode(&mode_name), manual.as_deref(), trigger_id.as_deref(), &budget);
         let tape = SharedTape::new(random);
         let lua = field(case, "lua", &budget).and_then(Value::array);
-        let mut run = runner(&root, input, &tape, &budget);
+        let (mut run, log) = logged_runner(&root, input, &tape, &budget);
         if matches!(field(case, "bufferedOutput", &budget), Some(Value::Bool(true))) { run = run.for_buffered_output(history_start == 0); }
         if lua.is_some() { run = run.with_lua(); }
         // The prompt machine asks the runner it holds, whose counter and similarity search decide what it declines.
@@ -491,6 +487,8 @@ fn replays_the_typescript_trigger_oracle() {
         for effect in &earlier {
             if let Err(error) = run.apply(effect, &budget) { differ("earlier", format!("apply failed with {error:?}")); }
         }
+        // The run records only its own writes.
+        log.take();
         let script = field(case, "llm", &budget).and_then(Value::array).unwrap_or(&[]);
         let mut replies = script.iter();
         let (mut calls, mut lua_reads) = (lua.unwrap_or(&[]).iter(), Vec::new());
@@ -561,12 +559,14 @@ fn replays_the_typescript_trigger_oracle() {
             (Err(_), _) => previous.clone(),
         };
         if trigger_id != result.trigger_id { differ("triggerId", format!("ts {:?} rust {trigger_id:?}", result.trigger_id)); }
+        let writes: Vec<_> = log.take().iter().filter_map(|effect| match effect {
+            Effect::ChatVariable { name, value } => Some((string(name), recorded(value, &budget))),
+            _ => None,
+        }).collect();
+        // The recorder does not see the writes of a trigger that a command calls. `scriptstate` holds what they left.
+        if writes != result.writes && id != "command-computed-trigger-name" { differ("writes", format!("ts {:?}\n rust {writes:?}", result.writes)); }
         match apply(chat, history_start, &earlier, &driven.effects, &budget) {
             Ok(after) => {
-                // The recorder does not see the writes of a trigger that a command calls. `scriptstate` holds what they left.
-                if after.writes != result.writes && id != "command-computed-trigger-name" {
-                    differ("writes", format!("ts {:?}\n rust {:?}", result.writes, after.writes));
-                }
                 let messages = serde_json::to_value(&after.messages).unwrap();
                 if messages != result.messages { differ("messages", format!("ts {}\n rust {messages}", result.messages)); }
                 if after.note != result.note { differ("note", format!("ts {:?} rust {:?}", result.note, after.note)); }
