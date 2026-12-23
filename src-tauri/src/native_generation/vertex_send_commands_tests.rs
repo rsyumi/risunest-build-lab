@@ -309,7 +309,7 @@ async fn vertex_image_round(with_tool: bool, asked: bool) {
     // An image model never streams.
     root["useStreaming"] = json!(asked);
     root["risunestInlayFormat"] = json!("original");
-    let sent_model = if asked { "gemini-2.5-flash-image" } else { "gemini-3.8-flash" };
+    let sent_model = if asked { "gemini-2.5-flash-image" } else { "gemini-2.5-flash" };
     let model = format!("{sent_model}-vertex");
     let mut harness = widened_harness(json!({"aiModel":model}), root);
     let _app = bind_image_writer(&mut harness);

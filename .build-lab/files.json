@@ -15442,7 +15442,7 @@
       "path": "src-tauri/src/native_generation/vertex_send_commands_tests.rs",
       "mode": "100644",
       "bytes": 25525,
-      "sha256": "64f44138822058b3712c9f4a2c4b10c271e8e47cb76af3cb505f78dfc4685ec1"
+      "sha256": "4e6abe562aaa84e224feb085b5142de930c584f7ec3172e3bdb753010ef9fd78"
     },
     {
       "path": "src-tauri/src/native_generation/view_hooks_tests.rs",
