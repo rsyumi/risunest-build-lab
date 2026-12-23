@@ -1,6 +1,7 @@
 use super::{encode_inlay_image, EncodedInlayImage, InlayEncodeOptions, InlayImageMetadata};
+use super::persona::{self, PersonaCard};
 use crate::persistent_store::PersistentStoreState;
-use crate::native_log::logged;
+use crate::native_log::{logged, logged_without_detail};
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -12,20 +13,31 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 pub(crate) const NATIVE_MEDIA_IPC_CHUNK_BYTES: usize = 64 * 1024;
-const MAX_NATIVE_MEDIA_TRANSFER_BYTES: u64 = 512 * 1024 * 1024;
+pub(super) const MAX_NATIVE_MEDIA_TRANSFER_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CONCURRENT_NATIVE_MEDIA_TRANSFERS: usize = 4;
 const MAX_TOTAL_NATIVE_MEDIA_TRANSFER_BYTES: u64 = 1024 * 1024 * 1024;
 
 enum EncodeRequest {
     Inlay { id: String, name: String, options: Option<InlayEncodeOptions> },
     CanvasWebp { width: u32, height: u32, quality: f32 },
+    CanvasPng,
 }
 
-impl EncodeRequest {
+trait MediaRequest: Send + 'static {
+    type Metadata: Send + 'static;
+
+    fn label(&self) -> &'static str;
+    fn encode(self, data: &[u8]) -> Result<EncodedInlayImage<'_, Self::Metadata>, String>;
+}
+
+impl MediaRequest for EncodeRequest {
+    type Metadata = InlayImageMetadata;
+
     fn label(&self) -> &'static str {
         match self {
             Self::Inlay { .. } => "Inlay",
             Self::CanvasWebp { .. } => "canvas WebP",
+            Self::CanvasPng => "canvas PNG",
         }
     }
 
@@ -33,7 +45,46 @@ impl EncodeRequest {
         match self {
             Self::Inlay { id, name, options } => encode_inlay_image(&id, data, &name, options),
             Self::CanvasWebp { width, height, quality } => super::canvas::encode_webp(data, width, height, quality),
+            Self::CanvasPng => super::canvas::reencode_png(data),
         }
+    }
+}
+
+struct PersonaPng {
+    card_bytes: Option<usize>,
+    default_icon: bool,
+}
+
+impl MediaRequest for PersonaPng {
+    type Metadata = ();
+
+    fn label(&self) -> &'static str {
+        "persona PNG"
+    }
+
+    fn encode(self, data: &[u8]) -> Result<EncodedInlayImage<'_, ()>, String> {
+        // Card JSON can itself span many chunks, so it travels in the bounded byte stream.
+        let output = match self.card_bytes {
+            Some(size @ 1..=persona::MAX_PERSONA_METADATA_BYTES) if size <= data.len() => {
+                let (json, image) = data.split_at(size);
+                if self.default_icon != image.is_empty() {
+                    return Err("invalid persona PNG icon selection".to_owned());
+                }
+                let card: PersonaCard = serde_json::from_slice(json).map_err(|_| "invalid persona data")?;
+                let icon = (!self.default_icon).then_some(image);
+                persona::export_png(icon, &card)?
+            }
+            None if !self.default_icon => {
+                let card = persona::import_png(data)?;
+                let json = serde_json::to_vec(&card).map_err(|_| "cannot serialize persona data")?;
+                if json.len() > persona::MAX_PERSONA_METADATA_BYTES {
+                    return Err("persona data exceeds the maximum size".to_owned());
+                }
+                json
+            }
+            _ => return Err("invalid persona PNG request".to_owned()),
+        };
+        Ok(EncodedInlayImage { data: Cow::Owned(output), metadata: () })
     }
 }
 
@@ -44,13 +95,13 @@ pub(crate) struct NativeMediaInputOpened {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EncodedInlayIpcResult {
+pub(crate) struct EncodedInlayIpcResult<M = InlayImageMetadata> {
     data: Option<Vec<u8>>,
     output_id: Option<String>,
     output_size: u64,
     /// The renderer already holds these bytes, so none are sent back.
     source_kept: bool,
-    metadata: InlayImageMetadata,
+    metadata: M,
 }
 
 struct Uploading {
@@ -461,13 +512,19 @@ pub(crate) struct NativeMediaIpcState {
     pool: Mutex<TransferPool>,
     spool_root: Mutex<Option<PathBuf>>,
     processing: Mutex<()>,
+    pub(super) send_images: Mutex<super::send_image::ImageCache>,
 }
 
 impl NativeMediaIpcState {
+    /// In-process encoders share the memory-intensive work slot with IPC
+    /// without needing an upload, download, or renderer session.
+    pub(super) fn lock_processing(&self) -> Result<MutexGuard<'_, ()>, String> {
+        self.processing.lock().map_err(|error| format!("native media processing mutex poisoned: {error}"))
+    }
+
     fn admit_processing(&self, id: &str) -> Result<MutexGuard<'_, ()>, String> {
         let result = (|| {
-            let guard = self.processing.lock()
-                .map_err(|error| format!("native media processing mutex poisoned: {error}"))?;
+            let guard = self.lock_processing()?;
             let pool = self.pool.lock()
                 .map_err(|error| format!("native media transfer mutex poisoned: {error}"))?;
             if !matches!(pool.transfers.get(id), Some(Transfer::Processing(processing))
@@ -551,6 +608,27 @@ impl NativeMediaIpcState {
         pool.assign_owner(&id, owner.map(str::to_owned));
         Ok(())
     }
+
+    /// The transfers the pool holds and the bytes it reserves for them.
+    #[cfg(test)]
+    pub(crate) fn held_transfers(&self) -> (usize, u64) {
+        let pool = self.pool.lock().unwrap();
+        (pool.transfers.len(), pool.reserved_bytes)
+    }
+
+    /// Reads a spooled output in IPC chunks and releases it, as the page does.
+    #[cfg(test)]
+    pub(crate) fn take_output(&self, id: &str, total_bytes: u64) -> Result<Vec<u8>, String> {
+        let mut pool = self.pool.lock().unwrap();
+        let mut bytes = Vec::new();
+        while (bytes.len() as u64) < total_bytes {
+            let start = bytes.len() as u64;
+            let end = total_bytes.min(start + NATIVE_MEDIA_IPC_CHUNK_BYTES as u64);
+            bytes.extend(pool.read_download(id, start, end)?);
+        }
+        pool.cancel_renderer(id);
+        Ok(bytes)
+    }
 }
 
 fn read_processing_input(mut input: ProcessingInput) -> Result<(ProcessingInput, Vec<u8>), String> {
@@ -569,13 +647,25 @@ fn read_processing_input(mut input: ProcessingInput) -> Result<(ProcessingInput,
     Ok((input, data))
 }
 
-fn finish_encoded_result(
+fn finish_encoded_result<M>(
     state: &NativeMediaIpcState,
     id: String,
     generation: u64,
-    encoded: EncodedInlayImage<'_>,
-) -> Result<EncodedInlayIpcResult, String> {
+    encoded: EncodedInlayImage<'_, M>,
+) -> Result<EncodedInlayIpcResult<M>, String> {
     let EncodedInlayImage { data, metadata } = encoded;
+    finish_output(state, id, generation, data, metadata)
+}
+
+/// Sends the output of processing transfer `id` back inline when it fits one
+/// IPC chunk, or as a spooled download the renderer reads in chunks.
+fn finish_output<M>(
+    state: &NativeMediaIpcState,
+    id: String,
+    generation: u64,
+    data: Cow<'_, [u8]>,
+    metadata: M,
+) -> Result<EncodedInlayIpcResult<M>, String> {
     let output_size = data.len() as u64;
     let data = match data {
         Cow::Borrowed(_) => {
@@ -782,9 +872,59 @@ pub(crate) async fn native_media_encode_canvas_webp(
     }.await)
 }
 
-async fn encode_uploaded(
-    app: AppHandle, upload_id: String, request: EncodeRequest,
+/// A picture the canvas has to draw is routine, so declining it is not a failure.
+fn logged_unless_declined(command: &str, result: Result<EncodedInlayIpcResult, String>) -> Result<EncodedInlayIpcResult, String> {
+    match result {
+        Err(code) if code == super::canvas::PNG_DECLINED => Err(code),
+        result => logged(command, result),
+    }
+}
+
+#[tauri::command(async)]
+pub(crate) async fn native_media_reencode_png_finish(
+    app: AppHandle, upload_id: String,
 ) -> Result<EncodedInlayIpcResult, String> {
+    logged_unless_declined("native_media_reencode_png_finish", encode_uploaded(app, upload_id, EncodeRequest::CanvasPng).await)
+}
+
+#[tauri::command(async)]
+pub(crate) async fn native_media_reencode_png(
+    app: AppHandle, data: Vec<u8>, document: Option<String>,
+) -> Result<EncodedInlayIpcResult, String> {
+    logged_unless_declined("native_media_reencode_png", encode_inline(app, data, document, EncodeRequest::CanvasPng).await)
+}
+
+#[tauri::command(async)]
+pub(crate) async fn native_media_persona_png(
+    app: AppHandle, data: Vec<u8>, document: Option<String>, card_bytes: Option<usize>, default_icon: bool,
+) -> Result<EncodedInlayIpcResult<()>, String> {
+    let request = PersonaPng { card_bytes, default_icon };
+    logged_without_detail("native_media_persona_png", encode_inline(app, data, document, request).await)
+}
+
+#[tauri::command(async)]
+pub(crate) async fn native_media_persona_png_finish(
+    app: AppHandle, upload_id: String, card_bytes: Option<usize>, default_icon: bool,
+) -> Result<EncodedInlayIpcResult<()>, String> {
+    let request = PersonaPng { card_bytes, default_icon };
+    logged_without_detail("native_media_persona_png_finish", encode_uploaded(app, upload_id, request).await)
+}
+
+async fn encode_inline<R: tauri::Runtime, E: MediaRequest>(
+    app: AppHandle<R>, data: Vec<u8>, document: Option<String>, request: E,
+) -> Result<EncodedInlayIpcResult<E::Metadata>, String> {
+    let label = request.label();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<PersistentStoreState>();
+        let _operation = store.admit_renderer_operation().map_err(|error| error.to_string())?;
+        let requester = TransferRequester { store: &store, document };
+        encode_direct_request(&app.state::<NativeMediaIpcState>(), &data, request, Some(requester))
+    }).await.map_err(|error| format!("failed to join native {label} encoder: {error}"))?
+}
+
+async fn encode_uploaded<R: tauri::Runtime, E: MediaRequest>(
+    app: AppHandle<R>, upload_id: String, request: E,
+) -> Result<EncodedInlayIpcResult<E::Metadata>, String> {
     let cleanup_app = app.clone();
     let cleanup_id = upload_id.clone();
     let label = request.label();
@@ -914,9 +1054,9 @@ pub(super) fn encode_direct(
     encode_direct_request(state, data, EncodeRequest::Inlay { id: id.to_owned(), name: name.to_owned(), options }, requester)
 }
 
-fn encode_direct_request(
-    state: &NativeMediaIpcState, data: &[u8], request: EncodeRequest, requester: Option<TransferRequester<'_>>,
-) -> Result<EncodedInlayIpcResult, String> {
+fn encode_direct_request<E: MediaRequest>(
+    state: &NativeMediaIpcState, data: &[u8], request: E, requester: Option<TransferRequester<'_>>,
+) -> Result<EncodedInlayIpcResult<E::Metadata>, String> {
     let label = request.label();
     if data.len() > NATIVE_MEDIA_IPC_CHUNK_BYTES {
         return Err(format!("native {label} direct encoder input exceeds one IPC chunk"));
@@ -952,8 +1092,123 @@ fn encode_direct_request(
     finish_encoded_result(state, output_id, generation, encoded)
 }
 
+/// Processing whose input the renderer did not send. It runs alone, as every
+/// encoder does, and a renderer that changes session or replaces the page
+/// that asked stops its output from being delivered.
+pub(super) struct DirectProcessing<'a> {
+    state: &'a NativeMediaIpcState,
+    id: String,
+    generation: u64,
+    _admission: MutexGuard<'a, ()>,
+}
+
+impl<'a> DirectProcessing<'a> {
+    pub(super) fn begin(
+        state: &'a NativeMediaIpcState,
+        requester: Option<TransferRequester<'_>>,
+    ) -> Result<Self, String> {
+        let (id, generation) = {
+            let mut pool = state
+                .pool
+                .lock()
+                .map_err(|error| format!("native media transfer mutex poisoned: {error}"))?;
+            let owner = requester.map(TransferRequester::admit).transpose()?.flatten();
+            let begun = pool.begin_direct_processing(0)?;
+            pool.assign_owner(&begun.0, owner);
+            begun
+        };
+        let admission = state.admit_processing(&id)?;
+        Ok(Self { state, id, generation, _admission: admission })
+    }
+
+    pub(super) fn deliver<M>(self, data: Vec<u8>, metadata: M) -> Result<EncodedInlayIpcResult<M>, String> {
+        finish_output(self.state, self.id.clone(), self.generation, Cow::Owned(data), metadata)
+    }
+}
+
+impl Drop for DirectProcessing<'_> {
+    fn drop(&mut self) {
+        // A delivered output already left the processing state, so this only ends undelivered work.
+        if let Ok(mut pool) = self.state.pool.lock() {
+            pool.finish_processing(&self.id);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn persona_png_streams_the_card_in_both_directions() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState::default());
+        app.manage(NativeMediaIpcState::default());
+        let state = app.state::<NativeMediaIpcState>();
+        state.configure(directory.path().to_owned()).unwrap();
+        let store = app.state::<PersistentStoreState>();
+        store.claim_renderer_document("picker").unwrap();
+
+        let transfer = |source: &[u8], request: PersonaPng| {
+            let upload_id = uuid::Uuid::new_v4().to_string();
+            {
+                let mut pool = state.pool.lock().unwrap();
+                pool.open(upload_id.clone(), source.len() as u64, state.create_spool().unwrap()).unwrap();
+                pool.assign_owner(&upload_id, Some("picker".to_owned()));
+                for (index, chunk) in source.chunks(NATIVE_MEDIA_IPC_CHUNK_BYTES).enumerate() {
+                    pool.append(&upload_id, (index * NATIVE_MEDIA_IPC_CHUNK_BYTES) as u64, chunk).unwrap();
+                }
+            }
+            let result = tauri::async_runtime::block_on(encode_uploaded(app.handle().clone(), upload_id, request)).unwrap();
+            assert!(result.data.is_none() && !result.source_kept);
+            let id = result.output_id.unwrap();
+            let mut output = Vec::new();
+            let mut pool = state.pool.lock().unwrap();
+            while (output.len() as u64) < result.output_size {
+                let start = output.len() as u64;
+                let end = (start + NATIVE_MEDIA_IPC_CHUNK_BYTES as u64).min(result.output_size);
+                output.extend(pool.read_download(&id, start, end).unwrap());
+            }
+            pool.cancel_renderer(&id);
+            assert_eq!(pool.reserved_bytes, 0);
+            output
+        };
+
+        let card = serde_json::json!({
+            "name": "다람쥐",
+            "personaPrompt": "🌰".repeat(NATIVE_MEDIA_IPC_CHUNK_BYTES / 4),
+        });
+        let json = serde_json::to_vec(&card).unwrap();
+        let png = transfer(&json, PersonaPng { card_bytes: Some(json.len()), default_icon: true });
+        let icon = image::load_from_memory(&png).unwrap().into_rgb8();
+        assert_eq!(icon.dimensions(), (256, 256));
+        assert!(icon.pixels().all(|pixel| pixel.0 == [100, 116, 139]));
+        let imported = transfer(&png, PersonaPng { card_bytes: None, default_icon: false });
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&imported).unwrap(), card);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn persona_png_separates_the_card_from_the_selected_icon() {
+        let state = NativeMediaIpcState::default();
+        let icon = super::super::tests::encoded_fixture(ImageFormat::Png, 6, 4);
+        let invoke = |data: &[u8], card_bytes, default_icon| {
+            encode_direct_request(&state, data, PersonaPng { card_bytes, default_icon }, None)
+        };
+        assert_eq!(invoke(&icon, None, false).unwrap().data.unwrap(), b"null");
+        let json = r#"{"name":"다람쥐","personaPrompt":"🌰","note":"memo"}"#.as_bytes();
+        let input = [json, &icon].concat();
+        let png = invoke(&input, Some(json.len()), false).unwrap().data.unwrap();
+        assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8().dimensions(), (6, 4));
+        let imported = invoke(&png, None, false).unwrap().data.unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&imported).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(json).unwrap());
+        assert!(invoke(&input, Some(json.len()), true).is_err());
+        assert!(invoke(&input, Some(json.len() - 1), false).is_err());
+        assert!(invoke(&input, Some(input.len() + 1), false).is_err());
+        assert!(invoke(&icon, None, true).is_err());
+        assert_eq!(state.pool.lock().unwrap().reserved_bytes, 0);
+    }
+
     #[test]
     fn canvas_encoding_returns_webp_and_releases_invalid_inputs() {
         let state = super::NativeMediaIpcState::default();
@@ -964,6 +1219,23 @@ mod tests {
         assert_eq!(decoded.dimensions(), (1, 1));
         assert_eq!(decoded.get_pixel(0, 0)[3], 128);
         assert!(super::encode_direct_request(&state, &[0; 3], request(), None).is_err());
+        assert!(state.pool.lock().unwrap().transfers.is_empty());
+        assert_eq!(state.pool.lock().unwrap().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn canvas_png_encoding_returns_png_and_releases_declined_inputs() {
+        let state = super::NativeMediaIpcState::default();
+        let jpeg = super::super::tests::encoded_fixture(image::ImageFormat::Jpeg, 6, 4);
+        let result = super::encode_direct_request(&state, &jpeg, super::EncodeRequest::CanvasPng, None).unwrap();
+        let png = result.data.as_ref().unwrap();
+        assert_eq!(image::guess_format(png).unwrap(), image::ImageFormat::Png);
+        assert_eq!(image::load_from_memory(png).unwrap().into_rgba8().dimensions(), (6, 4));
+        let gif = super::super::tests::encoded_fixture(image::ImageFormat::Gif, 6, 4);
+        assert_eq!(
+            super::encode_direct_request(&state, &gif, super::EncodeRequest::CanvasPng, None).err().as_deref(),
+            Some(super::super::canvas::PNG_DECLINED),
+        );
         assert!(state.pool.lock().unwrap().transfers.is_empty());
         assert_eq!(state.pool.lock().unwrap().reserved_bytes, 0);
     }

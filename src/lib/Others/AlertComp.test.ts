@@ -38,6 +38,7 @@ vi.mock('./Help.svelte', async () => (await import('./AlertComp.testSupport')).c
 
 import { language } from 'src/lang'
 import { alertGenerationInfoStore } from '../../ts/alert'
+import { tokenize } from 'src/ts/tokenizer'
 import AlertComp from './AlertComp.svelte'
 import versionData from '../../../version.json'
 import { appVer } from 'src/ts/appVersion'
@@ -291,6 +292,11 @@ describe('AlertComp branch view', () => {
         expect(target.textContent).toContain('message-a')
         expect(target.textContent).toContain('speaker-a')
         // The token row counts the detached message, and the tokenizer stand-in counts characters.
-        expect(target.textContent?.replace(/\s+/g, ' ')).toContain(`Tokens ${message.length}`)
+        const shown = () => target.textContent?.replace(/\s+/g, ' ')
+        expect(shown()).toContain(`Tokens ${message.length}`)
+
+        vi.mocked(tokenize).mockRejectedValueOnce(new Error('unreadable'))
+        alertGenerationInfoStore.update(info => ({ ...info!, message: { ...info!.message, data: 'a text the tokenizer cannot read' } }))
+        await vi.waitFor(() => expect(shown()).toContain('Tokens ?'))
     })
 })
