@@ -1,34 +1,27 @@
 import { get } from "svelte/store"
-import { untilAborted } from '../abortSignals'
 import { CbsHistoryAccessError } from '../cbsHistoryAccess'
-import { applyMarkdownToNode, parseChatML, risuChatParser } from "../text/webParser"
-import { splitChatML } from "../parser/chatMLSplit";
+import { parseChatML } from "../parser/chatML";
 import { getCurrentCharacter, getDatabase, type character, type customscript, type Database } from "../storage/database.svelte"
 import {
     defaultTranslatorPrompt,
     getCurrentTranslatorPresetFromState,
     type TranslatorPreset,
 } from "./presets";
+import { fetchNative, globalFetch } from "../globalApi.svelte"
 import { isTauri } from "src/ts/platform"
 import { alertError } from "../alert"
 import { requestChatData } from "../process/request/request"
 import { doingChat, type OpenAIChat } from "../process/index.svelte"
-import type { CbsConditions, simpleCharacterArgument } from "../parser/parser.svelte"
-import { displayContextFor, displayPluginModel } from "../parser/displayContext"
-import { routesDisplayNatively } from "../parser/nativeDisplayRouting"
+import { applyMarkdownToNode, risuChatParser, type CbsConditions, type simpleCharacterArgument } from "../parser/parser.svelte"
 import { selectedCharID } from "../stores.svelte"
-import { displayScriptRunner, evaluateText, evaluateTexts, renderMarkdownTexts, runEditDisplay, selectedTextTarget } from "../text/textService"
 import { getModuleRegexScripts } from "../process/modules"
-import { getNodetextToSentence } from "../util"
-import type { ProcessScriptCaptureContext } from "../process/scripts"
-import type { BoundedLiveChatParserProjection } from "../selectedConversationLiveParserProjection"
+import { getNodetextToSentence, sleep } from "../util"
+import { processScriptFull, type ProcessScriptCaptureContext } from "../process/scripts"
 import { displayRecoveryTarget, withDisplayWork } from "../displayRecovery.svelte"
 import localforage from "localforage"
 import sendSound from '../../etc/send.mp3'
 import { ByteBudgetLru } from "../util/byteBudgetLru"
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from "../runtimePerformanceProfile"
-import { nativeRunTranslator, nativeTranslationRoute } from "./nativeTranslation"
-import { webTranslate } from "./webTranslator"
 
 // Translations made this session. A key carries the settings the request
 // depends on, so a changed language, translator or DeepLX server translates again.
@@ -42,17 +35,9 @@ function cachedTranslations(): ByteBudgetLru<string, string> {
     )
 }
 
-// A composer entry and its reverse can depend on several LLM cache keys.
-let llmSessionRevision = 0
-let llmLastClear = 0
-
-function llmRevision(db: Database): number | undefined {
-    return db.translatorType === 'llm' ? llmSessionRevision : undefined
-}
-
 function translationCacheKey(db: Database, from: string, target: string, reverse: boolean, text: string): string {
-    const source = db.translatorType === 'deeplX' ? db.deeplXOptions?.url : llmRevision(db)
-    return JSON.stringify([reverse, db.translatorType, db.translatorInputLanguage, from, target, source, !!db.useExperimentalGoogleTranslator]) + text
+    const server = db.translatorType === 'deeplX' ? db.deeplXOptions?.url ?? null : null
+    return JSON.stringify([reverse, db.translatorType, db.translatorInputLanguage, from, target, server, !!db.useExperimentalGoogleTranslator]) + text
 }
 
 function rememberTranslation(key: string, value: string): void {
@@ -63,23 +48,8 @@ function rememberTranslation(key: string, value: string): void {
 // Requests still in flight, so overlapping parses of one row pay for a text once.
 // A translation reports its failure in one error mode, so its key carries the mode;
 // an LLM request returns its failure for each caller to report.
-interface PendingTranslation {
-    result: Promise<string>
-    waiters?: (AbortSignal | undefined)[]
-}
-const pendingTranslations = new Map<string, PendingTranslation>()
-interface LLMConsumer {
-    resolve: (value?: string | Promise<string>) => void
-    reject: (error: unknown) => void
-}
-
-interface PendingLLMTranslation {
-    controller: AbortController
-    consumers: Set<LLMConsumer>
-    refresh: boolean
-}
-
-const pendingLLMTranslations = new Map<string, PendingLLMTranslation>()
+const pendingTranslations = new Map<string, Promise<string>>()
+const pendingLLMTranslations = new Map<string, Promise<string>>()
 
 let bergamotTranslate: (text: string, from: string, to: string, html?: boolean) => Promise<string>|null = null
 
@@ -87,10 +57,15 @@ export const LLMCacheStorage = localforage.createInstance({
     name: "LLMTranslateCache"
 })
 
+let waitTrans = 0
+
+// Google refuses some client names with 429 in some regions while it still answers others.
+const googleTranslateClients = ['dict-chrome-ex', 'at', 'gtx']
+// The client that answered last, which later requests ask first.
+let googleTranslateClient = 0
+
 export interface TranslateHTMLContext {
     scriptContext: ProcessScriptCaptureContext
-    /** The row the app core displays the translated text against. */
-    parserProjection?: BoundedLiveChatParserProjection
     projectedChatID?: number
     chara?: character | string
     cbsConditions?: CbsConditions
@@ -100,18 +75,6 @@ export interface TranslateHTMLContext {
 
 function sharesLiveTranslation(captureContext?: TranslateHTMLContext): boolean {
     return !captureContext || captureContext.liveProjection === true
-}
-
-/** Keeps a translation of the live chat for this session, in both directions. */
-export function rememberLiveTranslation(text: string, result: string, reverse: boolean, from: string, target: string, captureContext?: TranslateHTMLContext): void {
-    if(!sharesLiveTranslation(captureContext)){
-        return
-    }
-    const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
-    const origin = reverse ? result : text
-    const translated = reverse ? text : result
-    rememberTranslation(translationCacheKey(db, from, target, false, origin), translated)
-    rememberTranslation(translationCacheKey(db, from, target, true, translated), origin)
 }
 
 export function getCurrentTranslatorPreset(database: Database = getDatabase()): TranslatorPreset {
@@ -126,52 +89,36 @@ function sessionTranslation(db: Database, reverse: boolean, text: string): strin
     return cachedTranslations().get(translationCacheKey(db, db.translator, target, reverse, text))
 }
 
-export async function translate(text:string, reverse:boolean, captureContext?: TranslateHTMLContext, errorMode: 'alert' | 'throw' = 'alert', signal?: AbortSignal) {
-    const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
+export async function translate(text:string, reverse:boolean, captureContext?: TranslateHTMLContext, errorMode: 'alert' | 'throw' = 'alert') {
+    let db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
     const target = db.aiModel.startsWith('novellist') ? 'ja' : 'en'
-    const live = sharesLiveTranslation(captureContext)
-    if(live){
+    if(sharesLiveTranslation(captureContext)){
         const cached = sessionTranslation(db, reverse, text)
         if(cached !== undefined){
             return cached
         }
+        const key = errorMode + translationCacheKey(db, db.translator, target, reverse, text)
+        let pending = pendingTranslations.get(key)
+        if(!pending){
+            pending = runTranslator(text, reverse, db.translator, target, undefined, captureContext, errorMode)
+                .finally(() => pendingTranslations.delete(key))
+            pendingTranslations.set(key, pending)
+        }
+        return pending
     }
 
-    const key = live ? errorMode + translationCacheKey(db, db.translator, target, reverse, text) : undefined
-    const pending = key && pendingTranslations.get(key)
-    if(pending){
-        pending.waiters?.push(signal)
-        return pending.result
-    }
-
-    // A cancelled export can share its request with a live row that still needs the alert.
-    const waiters: (AbortSignal | undefined)[] | undefined = signal && errorMode === 'alert' ? [signal] : undefined
-    let result = runTranslator(text, reverse, db.translator, target, undefined, captureContext, waiters ? 'throw' : errorMode)
-    if(key) result = result.finally(() => pendingTranslations.delete(key))
-    if(waiters){
-        result = result.catch((error: unknown) => {
-            if(!(error instanceof Error && error.message.startsWith('ERR::'))) throw error
-            if(waiters.some(waiter => !waiter?.aborted)) alertError(error.message)
-            return text
-        })
-    }
-    if(key) pendingTranslations.set(key, { result, waiters })
-    return result
+    return runTranslator(
+        text,
+        reverse,
+        db.translator,
+        target,
+        undefined,
+        captureContext,
+        errorMode,
+    )
 }
 
 export async function runTranslator(text:string, reverse:boolean, from:string,target:string, exarg?:{translatorNote?:string}, captureContext?: TranslateHTMLContext, errorMode: 'alert' | 'throw' = 'alert') {
-    const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
-    const revision = llmRevision(db)
-    const cleared = () => revision !== undefined && revision < llmLastClear
-    if(nativeTranslationRoute()){
-        const native = await nativeRunTranslator(text, reverse, from, target, db, sharesLiveTranslation(captureContext), errorMode)
-        if(native !== undefined){
-            if(native.translated && revision === llmRevision(db)){
-                rememberLiveTranslation(text, native.value, reverse, from, target, captureContext)
-            }
-            return native.value
-        }
-    }
     const arg = {
 
         from: reverse ? from : target,
@@ -209,9 +156,7 @@ export async function runTranslator(text:string, reverse:boolean, from:string,ta
                 fullResult.push(chunk[0])
                 continue
             }
-            if(cleared()) return text
             const result = await translateMain(trimed, arg, captureContext);
-            if(cleared()) return text
 
             if(result.startsWith('ERR::')){
                 if (errorMode === 'throw') throw new Error(result)
@@ -229,9 +174,14 @@ export async function runTranslator(text:string, reverse:boolean, from:string,ta
 
     const result = fullResult.join("\n").trim()
 
-    if(revision === llmRevision(db)){
-        rememberLiveTranslation(text, result, reverse, from, target, captureContext)
+    if(sharesLiveTranslation(captureContext)){
+        const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
+        const origin = reverse ? result : text
+        const translated = reverse ? text : result
+        rememberTranslation(translationCacheKey(db, from, target, false, origin), translated)
+        rememberTranslation(translationCacheKey(db, from, target, true, translated), origin)
     }
+
 
     return result
 
@@ -243,6 +193,59 @@ async function translateMain(text:string, arg:{from:string, to:string, host:stri
         const tr = arg.to || 'en'
         return translateLLM(text, {to: tr, from: arg.from, translatorNote: arg.translatorNote}, captureContext)
     }
+    if(db.translatorType === 'deepl'){
+        const body = {
+            text: [text],
+            target_lang: arg.to.toLocaleUpperCase(),
+        }
+        let url = db.deeplOptions.freeApi ? "https://api-free.deepl.com/v2/translate" : "https://api.deepl.com/v2/translate"
+        const f = await globalFetch(url, {
+            headers: {
+                "Authorization": "DeepL-Auth-Key " + db.deeplOptions.key,
+                "Content-Type": "application/json"
+            },
+            body: body
+        })
+
+        if(!f.ok){
+            return 'ERR::DeepL API Error' + (await f.data)
+        }
+        return f.data.translations[0].text
+
+    }
+    if(db.translatorType === 'deeplX'){
+        if(!db.noWaitForTranslate){
+            if(waitTrans - Date.now() > 0){
+                const waitTime = waitTrans - Date.now()
+                waitTrans = Date.now() + 3000
+                await sleep(waitTime)
+            }
+        }
+
+        let url = db.deeplXOptions.url ?? 'http://localhost:1188'
+
+        if(url.endsWith('/')){
+            url = url.slice(0, -1)
+        }
+
+        if(!url.endsWith('/translate')){
+            url += '/translate'
+        }
+
+        let headers = { "Content-Type": "application/json" }
+
+        const body = {text: text, target_lang: arg.to.toLocaleUpperCase(), source_lang: arg.from.toLocaleUpperCase()}
+
+    
+        if(db.deeplXOptions.token.trim() !== '') { headers["Authorization"] = "Bearer " + db.deeplXOptions.token}
+        
+        //Since the DeepLX API is non-CORS restricted, we can use the plain fetch function
+        const f = await globalFetch(url, { method: "POST", headers: headers, body: body, plainFetchForce:true })
+
+        if(!f.ok){ return 'ERR::DeepLX API Error' + (await f.data) }
+
+        return f.data.data;
+    }
     if(db.translatorType == "bergamot") {
         if(!bergamotTranslate){
             const bergamotTranslator = await import('./bergamotTranslator')
@@ -251,7 +254,99 @@ async function translateMain(text:string, arg:{from:string, to:string, host:stri
 
         return bergamotTranslate(text, arg.from, arg.to, false);
     }
-    return webTranslate(text, arg, db)
+    if(db.useExperimentalGoogleTranslator){
+
+        const hqAvailable = isTauri || userScriptFetch
+
+        if(hqAvailable){
+            try {
+                const ua = navigator.userAgent
+                const d = await globalFetch(`https://translate.google.com/m?tl=${arg.to}&sl=${arg.from}&q=${encodeURIComponent(text)}`, {
+                    headers: {
+                        "User-Agent": ua,
+                        "Accept": "*/*",
+                    },
+                    method: "GET",
+                    // The page is HTML, which the default JSON response would fail to parse.
+                    rawResponse: true,
+                })
+                if(d.ok){
+                    const parser = new DOMParser()
+                    const dom = parser.parseFromString(new TextDecoder().decode(d.data), 'text/html')
+                    const result = dom.querySelector('.result-container')?.textContent?.trim()
+                    if(result){
+                        return result
+                    }
+                }
+            } catch (error) {
+                
+            }
+        }
+    }
+
+
+    // The text goes in the body, which has no URL length limit.
+    const request = {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body: 'q=' + encodeURIComponent(text),
+    }
+    let f: Response | null = null
+    let networkError: unknown
+    // Another translation may change the remembered client while this one walks the list.
+    const firstClient = googleTranslateClient
+    for(let attempt = 0; attempt < googleTranslateClients.length; attempt++){
+        // Release the refused response before asking the next client.
+        await f?.body?.cancel().catch(() => {})
+        f = null
+        const client = (firstClient + attempt) % googleTranslateClients.length
+        const url = `https://${arg.host}/translate_a/single?client=${googleTranslateClients[client]}&dt=t&sl=${db.translatorInputLanguage}&tl=${arg.to}`
+        // Google can refuse one HTTP client while it still answers another, and a refusal
+        // may reach the WebView only as a network error.
+        try {
+            f = await fetch(url, request)
+        } catch (error) {
+            networkError = error
+        }
+        if(isTauri && (f === null || f.status === 429)){
+            await f?.body?.cancel().catch(() => {})
+            try {
+                f = await fetchNative(url, { ...request, logFetch: false })
+            } catch (error) {
+                networkError = error
+            }
+        }
+        if(f !== null && f.status !== 429){
+            googleTranslateClient = client
+            break
+        }
+    }
+    if(f === null){
+        throw networkError
+    }
+
+    if(!f.ok){
+        // An unread native body keeps its response open until the idle timeout.
+        await f.body?.cancel().catch(() => {})
+        return `ERR::Google Translate Error ${f.status}`
+    }
+
+    const res = await f.json()
+
+    
+
+    if(typeof(res) === 'string'){
+
+        return res as unknown as string
+
+    }
+
+    if((!res[0]) || res[0].length === 0){
+        return text
+    }
+
+    const result = (res[0].map((s) => s[0]).filter(Boolean).join('') as string).replace(/\* ([^*]+)\*/g, '*$1*').replace(/\*([^*]+) \*/g, '*$1*');
+    return result
 }
 
 export async function translateVox(text:string) {    
@@ -266,31 +361,6 @@ async function jaTrans(text:string) {
 export function isExpTranslator(database: Database = getDatabase()){
     const db = database
     return db.translatorType === 'llm' || db.translatorType === 'deepl' || db.translatorType === 'deeplX'
-}
-
-/** The `editdisplay` scripts over a translated part of a message. */
-async function runRowDisplayScripts(
-    text: string, char: character | simpleCharacterArgument, chatID: number, captureContext?: TranslateHTMLContext, signal?: AbortSignal,
-): Promise<string> {
-    const { scriptContext, parserProjection, projectedChatID, cbsConditions } = captureContext ?? {}
-    let nativeDisplay: ReturnType<typeof displayScriptRunner> | undefined
-    if (routesDisplayNatively(text)) {
-        const renderContext = { scriptContext, parserProjection, projectedChatID }
-        const context = displayContextFor(char, chatID, renderContext, cbsConditions ?? {})
-        // The page holds only a part of a conversation the app core reads, so its own scripts would run on that part.
-        if (!context && scriptContext?.parserContext.displayHistory) return text
-        nativeDisplay = context && displayScriptRunner(text, context, displayPluginModel(renderContext), signal)
-    }
-    const { processScriptFull } = await import('../process/scripts')
-    const { data } = await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
-        captureContext: scriptContext,
-        projectedChatID,
-        rowPart: true,
-        cache: captureContext ? 'bypass' : 'normal',
-        signal,
-        nativeDisplay,
-    })
-    return data
 }
 
 export async function translateHTML(
@@ -330,16 +400,18 @@ export async function translateHTML(
     }
     let DoingChat = sharesLiveTranslation(captureContext) ? get(doingChat) : false
     const parser = captureContext?.scriptContext.parserContext
-    if (!isTauri && parser?.prepareHistory) {
-        const historyAccess = await parser.prepareHistory(edittransPatterns(alwaysExistChar, captureContext).join('\n'), chatID, false)
+    if (parser?.prepareHistory) {
+        const historyAccess = await parser.prepareHistory([
+            ...captureContext.scriptContext.presetRegex, ...captureContext.scriptContext.moduleRegexScripts,
+            ...(alwaysExistChar.customscript ?? []),
+        ].filter((script) => script.type === 'edittrans' && /<[^>]*\bcbs\b[^>]*>/.test(script.flag ?? '')).map((script) => script.in).join('\n'), chatID, false)
         captureContext = { ...captureContext, scriptContext: { ...captureContext.scriptContext,
             parserContext: { ...parser, historyAccess } } }
     }
     let sessionTranslationsOnly = false
     if(DoingChat){
         if(isExpTranslator(db)){
-            const joining = db.translatorType === 'llm' && !regenerate && pendingLLMTranslations.has(normalizeLLMCacheKey(html))
-            if(!joining && !(db.translatorType === 'llm' && await getLLMCache(html) !== null)){
+            if(!(db.translatorType === 'llm' && await getLLMCache(html) !== null)){
                 if(db.translatorType === 'llm' || !captureContext){
                     return html
                 }
@@ -351,7 +423,7 @@ export async function translateHTML(
     if(db.translatorType === 'llm'){
         const tr = db.translator || 'en'
         const from = db.translatorInputLanguage
-        let r = await translateLLM(html, {to: tr, from: from, regenerate}, captureContext, signal)
+        let r = await translateLLM(html, {to: tr, from: from, regenerate}, captureContext)
         signal?.throwIfAborted()
         if(r.startsWith('ERR::')){
             alertError(r)
@@ -362,7 +434,7 @@ export async function translateHTML(
             audio.play().catch(() => {});
         }
 
-        return runEdittransRegex(r, charArg, alwaysExistChar, chatID, captureContext, signal)
+        return applyEdittransRegex(r, charArg, alwaysExistChar, chatID, captureContext)
     }
     if(db.translatorType == "bergamot" && db.htmlTranslation) {
         const from = db.aiModel.startsWith('novellist') ? 'ja' : 'en'
@@ -375,12 +447,12 @@ export async function translateHTML(
  
         const translated = await bergamotTranslate(html, from, to, true)
         signal?.throwIfAborted()
-        return runEdittransRegex(translated, charArg, alwaysExistChar, chatID, captureContext, signal)
+        return applyEdittransRegex(translated, charArg, alwaysExistChar, chatID, captureContext)
     }
     let missedSessionTranslation = false
     const translateText = async (text: string) => {
         if(!sessionTranslationsOnly){
-            return translate(text, reverse, captureContext, 'alert', signal)
+            return translate(text, reverse, captureContext)
         }
         const cached = sessionTranslation(db, reverse, text)
         if(cached === undefined){
@@ -390,41 +462,39 @@ export async function translateHTML(
         return cached
     }
     const dom = new DOMParser().parseFromString(html, 'text/html');
+    console.log(html)
+
     let promises: Promise<void>[] = [];
     const batchDeepLX = needSuperChunkedTranslate(db)
     const separator = '\n■\n'
-    const batch: Node[] = []
+    let batch: Node[] = []
     let batchLength = 0
 
-    function translateBatchText(text: string) {
-        signal?.throwIfAborted()
-        const pending = translateText(text)
-        return signal ? untilAborted(pending, signal) : pending
-    }
-
     async function flushDeepLX() {
-        if (!batch.length) return
-        const text = batch.map(node => node.textContent).join(separator)
-        const translated = await translateBatchText(text)
-        if (translated !== text) {
-            const parts = batch.length === 1 ? [translated] : translated.split('■')
-            if (parts.length === batch.length) {
-                batch.forEach((node, index) => { node.textContent = parts[index] })
-            } else {
-                // The server changed the separators. Translate the original nodes individually.
-                for (const node of batch) {
-                    node.textContent = await translateBatchText(node.textContent)
-                }
-            }
-        }
-        batch.length = 0
+        const nodes = batch
+        batch = []
         batchLength = 0
+        if(nodes.length === 0) return
+        const text = nodes.map(node => node.textContent).join(separator)
+        const translated = await translateText(text)
+        signal?.throwIfAborted()
+        if(translated === text) return
+        const parts = nodes.length === 1 ? [translated] : translated.split('■')
+        if(parts.length === nodes.length){
+            nodes.forEach((node, index) => { node.textContent = parts[index] })
+            return
+        }
+        // The text or the server's answer holds other separators, so the nodes are translated one by one.
+        for(const node of nodes){
+            node.textContent = await translateText(node.textContent)
+            signal?.throwIfAborted()
+        }
     }
 
     async function translateNodeText(node:Node, reprocessDisplayScript:boolean = false) {
         if(node.textContent.trim().length !== 0){
-            if (batchDeepLX) {
-                if (batchLength + node.textContent.length >= 5000) await flushDeepLX()
+            if(batchDeepLX){
+                if(batchLength + node.textContent.length >= 5000) await flushDeepLX()
                 batchLength += (batch.length ? separator.length : 0) + node.textContent.length
                 batch.push(node)
                 return
@@ -445,16 +515,27 @@ export async function translateHTML(
                 return;
             }
             
-            const processedTranslated = await withDisplayWork(
+            const { data: processedTranslated } = await withDisplayWork(
                 displayRecoveryTarget(() => getCurrentCharacter(), alwaysExistChar.chaId),
-                () => isTauri && !charArg && !captureContext
-                    ? runEditDisplay(translated, undefined, signal)
-                    : runRowDisplayScripts(translated, alwaysExistChar, chatID, captureContext, signal),
+                () => processScriptFull(
+                    alwaysExistChar,
+                    translated,
+                    "editdisplay",
+                    chatID,
+                    captureContext?.cbsConditions,
+                    {
+                        captureContext: captureContext?.scriptContext,
+                        projectedChatID: captureContext?.projectedChatID,
+                        rowPart: true,
+                        cache: captureContext ? 'bypass' : 'normal',
+                        signal,
+                    },
+                ),
             );
             // If the translation is the same, don't replace the node
             if (translated == processedTranslated) {
                 node.textContent = processedTranslated;
-                await renderNodeMarkdown(node)
+                applyMarkdownToNode(node)
                 return;
             }
 
@@ -464,7 +545,7 @@ export async function translateHTML(
             );
             newNode.innerHTML = processedTranslated;
             node.parentNode.replaceChild(newNode, node);
-            await renderNodeMarkdown(newNode);
+            applyMarkdownToNode(newNode);
         }
     }
 
@@ -477,8 +558,8 @@ export async function translateHTML(
                 if(parentName === 'script' || parentName === 'style'){
                     return
                 }
-                // A full batch must finish before traversal appends another node.
-                if (batchDeepLX) return translateNodeText(node)
+                // A full batch is sent before the next node joins one.
+                if(batchDeepLX) return translateNodeText(node)
                 if(promises.length > 10){
                     await Promise.all(promises)
                     promises = []
@@ -538,7 +619,7 @@ export async function translateHTML(
     // Start translation from the body element
     await translateNode(dom.body);
 
-    if (batchDeepLX) await flushDeepLX()
+    await flushDeepLX()
 
     await Promise.all(promises)
     signal?.throwIfAborted()
@@ -551,40 +632,12 @@ export async function translateHTML(
     // Remove the outer <html|body|head> tags
     translatedHTML = translatedHTML.replace(/<\/?(html|body|head)[^>]*>/g, '');
 
-    translatedHTML = await runEdittransRegex(translatedHTML, charArg, alwaysExistChar, chatID, captureContext, signal);
+    translatedHTML = applyEdittransRegex(translatedHTML, charArg, alwaysExistChar, chatID, captureContext);
 
+    // console.log(html)
+    // console.log(translatedHTML)
     // Return the translated HTML, excluding the outer <body> tags if needed
     return translatedHTML
-}
-
-async function renderNodeMarkdown(node: Node): Promise<void> {
-    if (!isTauri) return applyMarkdownToNode(node)
-    const texts: Node[] = []
-    const collect = (node: Node) => {
-        if (node.nodeType !== Node.TEXT_NODE) node.childNodes.forEach(collect)
-        else if (node.textContent) texts.push(node)
-    }
-    collect(node)
-    const rendered = await renderMarkdownTexts(texts.map((text) => text.textContent))
-    texts.forEach((text, index) => {
-        if (rendered[index] === text.textContent) return
-        const span = text.ownerDocument.createElement('span')
-        span.innerHTML = rendered[index]
-        // The text keeps the inline style of its parent.
-        const parentStyle = (text.parentNode as HTMLElement | null)?.style
-        for (let i = 0; i < (parentStyle?.length ?? 0); i++) {
-            span.style.setProperty(parentStyle[i], parentStyle.getPropertyValue(parentStyle[i]))
-        }
-        ;(text as ChildNode).replaceWith(span)
-    })
-}
-
-async function parsePromptChatML(prompt: string): Promise<OpenAIChat[] | null> {
-    if (!isTauri) return parseChatML(prompt)
-    const messages = splitChatML(prompt)
-    if (!messages) return null
-    const evaluated = await evaluateTexts(messages.map(({ content }) => ({ text: content })))
-    return messages.map((message, index) => ({ ...message, content: evaluated[index].text }))
 }
 
 function needSuperChunkedTranslate(database: Database = getDatabase()){
@@ -601,89 +654,48 @@ function normalizeLLMCacheKey(key:string):string{
 }
 
 /** The translation, or an `ERR::` message that the caller reports like the other translators' errors. */
-function translateLLM(text:string, arg:{to:string, from:string, regenerate?:boolean,translatorNote?:string}, captureContext?: TranslateHTMLContext, signal?: AbortSignal):Promise<string>{
-    signal?.throwIfAborted()
+function translateLLM(text:string, arg:{to:string, from:string, regenerate?:boolean,translatorNote?:string}, captureContext?: TranslateHTMLContext):Promise<string>{
+    if(arg.regenerate){
+        return requestLLMTranslation(text, arg, captureContext)
+    }
     const key = normalizeLLMCacheKey(text)
     let pending = pendingLLMTranslations.get(key)
-    if(!pending || arg.regenerate){
-        if(arg.regenerate) llmSessionRevision++
-        const previous = pending
-        const controller = new AbortController()
-        // A retranslation refreshes the cache even if its initiating row is replaced.
-        pending = { controller, consumers: previous?.consumers ?? new Set(), refresh: !!arg.regenerate }
+    if(!pending){
+        pending = requestLLMTranslation(text, arg, captureContext)
+            .finally(() => pendingLLMTranslations.delete(key))
         pendingLLMTranslations.set(key, pending)
-        previous?.controller.abort()
-        const finish = (deliver: (consumer: LLMConsumer) => void) => {
-            if(pendingLLMTranslations.get(key) !== pending) return
-            pendingLLMTranslations.delete(key)
-            pending.consumers.forEach(deliver)
-        }
-        requestLLMTranslation(text, arg, captureContext, controller.signal).then(
-            result => finish(consumer => consumer.resolve(result)),
-            error => finish(consumer => consumer.reject(error)),
-        )
     }
-
-    return new Promise<string>((resolve, reject) => {
-        const abort = () => {
-            pending.consumers.delete(consumer)
-            reject(signal.reason)
-            if(!pending.refresh && !pending.consumers.size){
-                if(pendingLLMTranslations.get(key) !== pending) return
-                pendingLLMTranslations.delete(key)
-                pending.controller.abort()
-            }
-        }
-        const consumer: LLMConsumer = {
-            resolve(value) {
-                signal?.removeEventListener('abort', abort)
-                resolve(value ?? text)
-            },
-            reject(error) {
-                signal?.removeEventListener('abort', abort)
-                reject(error)
-            },
-        }
-        pending.consumers.add(consumer)
-        signal?.addEventListener('abort', abort, { once: true })
-    })
+    return pending
 }
 
-function replaceLLMTranslation(key: string, value?: Promise<string>) {
-    const pending = pendingLLMTranslations.get(key)
-    if(!pending) return
-    pendingLLMTranslations.delete(key)
-    pending.controller.abort()
-    pending.consumers.forEach(consumer => consumer.resolve(value))
-}
-
-function cancelPendingLLMTranslations() {
-    llmLastClear = ++llmSessionRevision
-    for(const key of pendingLLMTranslations.keys()) replaceLLMTranslation(key)
-}
-
-if(typeof window !== 'undefined') window.addEventListener('pagehide', cancelPendingLLMTranslations)
-
-async function requestLLMTranslation(text:string, arg:{to:string, from:string, regenerate?:boolean,translatorNote?:string}, captureContext: TranslateHTMLContext | undefined, signal: AbortSignal):Promise<string>{
-    const cacheKey = normalizeLLMCacheKey(text)
+async function requestLLMTranslation(text:string, arg:{to:string, from:string, regenerate?:boolean,translatorNote?:string}, captureContext?: TranslateHTMLContext):Promise<string>{
     if(!arg.regenerate){
-        const cacheMatch = await LLMCacheStorage.getItem(cacheKey)
-        signal.throwIfAborted()
+        const cacheMatch = await LLMCacheStorage.getItem(normalizeLLMCacheKey(text))
         if(cacheMatch !== null){
             return cacheMatch as string
         }
     }
-    const styleDecodeRegex = /<risu-style>.+?<\/risu-style>/gs
-    const styleDecodes:string[] = []
-    text = text.replace(styleDecodeRegex, (match) => {
-        styleDecodes.push(match)
+    const styleDecodeRegex = /\<risu-style\>(.+?)\<\/risu-style\>/gms
+    let styleDecodes:string[] = []
+    text = text.replace(styleDecodeRegex, (match, p1) => {
+        styleDecodes.push(p1)
         return `<style-data style-index="${styleDecodes.length-1}"></style-data>`
     })
 
     const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
     const charIndex = captureContext?.scriptContext.parserContext.selectedCharID ?? get(selectedCharID)
     const currentChar = db.characters[charIndex]
-    const translatorNote = arg.translatorNote || (currentChar?.translatorNote ?? "")
+    let translatorNote = ""
+    console.log(arg.translatorNote)
+    if(arg.translatorNote){
+        translatorNote = arg.translatorNote
+    }
+    else if (!!currentChar) {
+        translatorNote = currentChar.translatorNote ?? ""
+    } else {
+        translatorNote = ""
+    }
+    console.log(translatorNote)
 
     let formated:OpenAIChat[] = []
     const preset = captureContext
@@ -693,7 +705,7 @@ async function requestLLMTranslation(text:string, arg:{to:string, from:string, r
         })
         : getCurrentTranslatorPreset(db)
     let prompt = preset.prompt || defaultTranslatorPrompt
-    let parsedPrompt = await parsePromptChatML(prompt.replaceAll('{{slot::from}}', arg.from).replaceAll('{{slot}}', arg.to).replaceAll('{{solt::content}}', text).replaceAll('{{slot::content}}', text).replaceAll('{{slot::tnote}}', translatorNote))
+    let parsedPrompt = parseChatML(prompt.replaceAll('{{slot::from}}', arg.from).replaceAll('{{slot}}', arg.to).replaceAll('{{solt::content}}', text).replaceAll('{{slot::content}}', text).replaceAll('{{slot::tnote}}', translatorNote))
     if(parsedPrompt){
         formated = parsedPrompt
     }
@@ -711,14 +723,12 @@ async function requestLLMTranslation(text:string, arg:{to:string, from:string, r
         ]
     }
     const rq = await requestChatData({
-        nativeAux: true,
         formated,
         bias: {},
         useStreaming: false,
         noMultiGen: true,
         maxTokens: preset.maxResponse,
-    }, 'translate', signal)
-    signal.throwIfAborted()
+    }, 'translate')
 
     if(rq.type === 'fail'){
         return 'ERR::' + rq.result
@@ -729,7 +739,7 @@ async function requestLLMTranslation(text:string, arg:{to:string, from:string, r
     const result = rq.result.replace(/<style-data style-index="(\d+)" ?\/?>/g, (match, p1) => {
         return styleDecodes[parseInt(p1)] ?? ''
     }).replace(/<\/style-data>/g, '')
-    await LLMCacheStorage.setItem(cacheKey, result)
+    await LLMCacheStorage.setItem(normalizeLLMCacheKey(text), result)
     return result
 }
 
@@ -748,11 +758,7 @@ export async function searchLLMCache(partialKey:string):Promise<{key: string, va
 }
 
 export async function setLLMCache(key:string, value:string):Promise<void>{
-    const cacheKey = normalizeLLMCacheKey(key)
-    llmSessionRevision++
-    const write = LLMCacheStorage.setItem(cacheKey, value)
-    replaceLLMTranslation(cacheKey, write)
-    await write
+    await LLMCacheStorage.setItem(normalizeLLMCacheKey(key), value)
 }
 
 export async function exportLLMCacheAsJSON():Promise<Record<string, string>>{
@@ -768,7 +774,7 @@ export async function importLLMCacheFromJSON(data:Record<string, string>):Promis
     let failed = 0
     for(const [key, value] of Object.entries(data)){
         try{
-            await setLLMCache(key, value)
+            await LLMCacheStorage.setItem(normalizeLLMCacheKey(key), value)
             count++
         }catch{
             failed++
@@ -778,7 +784,6 @@ export async function importLLMCacheFromJSON(data:Record<string, string>):Promis
 }
 
 export async function clearLLMCache():Promise<void>{
-    cancelPendingLLMTranslations()
     await LLMCacheStorage.clear()
 }
 
@@ -790,72 +795,23 @@ interface pEdittransScript {
     actions: string[]
 }
 
-function regexScripts(alwaysExistChar: character | simpleCharacterArgument, captureContext?: TranslateHTMLContext): customscript[] {
-    const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
-    return [
-        ...(captureContext?.scriptContext.presetRegex ?? db.presetRegex ?? []),
-        ...(captureContext?.scriptContext.moduleRegexScripts ?? getModuleRegexScripts() ?? []),
-        ...(alwaysExistChar?.customscript ?? []),
-    ]
-}
-
-/** The patterns of the translation scripts whose CBS runs first. */
-function edittransPatterns(alwaysExistChar: character | simpleCharacterArgument, captureContext?: TranslateHTMLContext): string[] {
-    return regexScripts(alwaysExistChar, captureContext)
-        .filter((script) => script.type === 'edittrans' && /<[^>]*\bcbs\b[^>]*>/.test(script.flag ?? '')).map((script) => script.in)
-}
-
-/** `applyEdittransRegex`. In the app the core evaluates the patterns before. */
-async function runEdittransRegex(
-    text: string,
-    charArg: simpleCharacterArgument | character | string | null,
-    alwaysExistChar: character | simpleCharacterArgument,
-    chatID: number,
-    captureContext?: TranslateHTMLContext,
-    signal?: AbortSignal,
-): Promise<string> {
-    if (!isTauri || charArg === '') return applyEdittransRegex(text, charArg, alwaysExistChar, chatID, captureContext)
-    const parser = captureContext?.scriptContext.parserContext
-    const chat = parser?.character.chats[parser.character.chatPage]
-    const patterns = new Map<string, string>()
-    await Promise.all([...new Set(edittransPatterns(alwaysExistChar, captureContext))].map(async (pattern) => {
-        try {
-            patterns.set(pattern, await evaluateText(pattern, {
-                index: chatID,
-                conditions: captureContext?.cbsConditions,
-                target: parser && {
-                    ...selectedTextTarget(),
-                    characterId: parser.character.chaId,
-                    conversationId: chat?.id,
-                    currentTime: parser.currentTime,
-                    overrides: {
-                        userName: parser.userName,
-                        personaPrompt: parser.personaPrompt,
-                        // A row of the live chat follows the variables the chat has now.
-                        scriptstate: captureContext.liveProjection ? undefined : chat?.scriptstate,
-                    },
-                },
-            }))
-        } catch (error) {
-            console.error(error)
-        }
-    }))
-    signal?.throwIfAborted()
-    return applyEdittransRegex(text, charArg, alwaysExistChar, chatID, captureContext, patterns)
-}
-
-/** `patterns` holds the evaluated pattern of each script with CBS. A script without one is left out. */
 export function applyEdittransRegex(
       text: string,
       charArg: simpleCharacterArgument | character | string | null,
       alwaysExistChar: character | simpleCharacterArgument,
       chatID = -1,
       captureContext?: TranslateHTMLContext,
-      patterns?: ReadonlyMap<string, string>,
   ): string {
       if (charArg === '') return text
 
-      const scripts = regexScripts(alwaysExistChar, captureContext)
+      const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
+      let scripts: customscript[] = []
+      scripts = [
+          ...(captureContext?.scriptContext.presetRegex ?? db.presetRegex ?? []),
+          ...(captureContext?.scriptContext.moduleRegexScripts ?? getModuleRegexScripts() ?? []),
+          ...(alwaysExistChar?.customscript ?? []),
+      ]
+
       const parsedScripts: pEdittransScript[] = []
       let orderChanged = false
 
@@ -917,11 +873,7 @@ export function applyEdittransRegex(
               const script = pscript.script
 
               let input = script.in
-              if (pscript.actions.includes('cbs') && patterns) {
-                  input = patterns.get(input)
-                  if (input === undefined) continue
-              }
-              else if (pscript.actions.includes('cbs')) {
+              if (pscript.actions.includes('cbs')) {
                   const parser = captureContext?.scriptContext.parserContext
                   input = risuChatParser(input, parser ? {
                       chatID,
