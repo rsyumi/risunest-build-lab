@@ -6,7 +6,7 @@ use crate::native_generation::{lua_admission::LuaRecords, preparation_effects::{
     wait_reads::{beside_trigger, global_variables, globals, ir, variable, FieldReads, FieldsRead, Globals, OwnEdits, OwnFields, StoreWaits}};
 use crate::native_script::bound_elsewhere;
 use crate::persistent_store::generation::{MessagesRead, Waited, WaitedMessages};
-use risunest_ir::stage::{Effect, LuaView, StageError};
+use risunest_ir::stage::{Effect, HostReply, LuaView, StageError};
 use risunest_ir::{writes::same_name, Budget, Text, Value as Ir};
 use risunest_prompt::response::{ResponseEffect, ResponseStage};
 use risunest_records::root::copy;
@@ -123,6 +123,17 @@ impl<'a> OutputReads<'a> {
             FieldsRead { note: waited.note, presets: waited.note_presets, records: waited.records }, budget)?);
         for effect in &effects { self.changed.push(effect.copy(budget)?); }
         Ok(effects)
+    }
+
+    /// Reads the store once after the listeners of a stream, whose writes all come with their reply. What somebody else
+    /// wrote since is the later write.
+    pub(super) fn end_stream(&mut self, stage: &ResponseStage, snapshot: &PreparationSnapshot, writes: &mut ListenerWrites, reply: &mut HostReply,
+        budget: &Budget) -> Result<(), StageError> {
+        let HostReply::Lua(reply) = reply else { return Ok(()) };
+        let lore = !OwnFields::of(&reply.effects).lore;
+        let changed = self.listen(stage, snapshot, writes, lore, budget)?;
+        reply.effects.retain(|own| !changed.iter().any(|stored| same_name(own, stored)));
+        Ok(())
     }
 
     /// Hands the response and the listeners that follow what [`Self::listen`] found, before the writes of the listener.

@@ -65,20 +65,20 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     let mut harness = output_harness(origin, &json!({"second":case["second"],"root":root,"preset":preset,"character":character,
         "conversation":case["conversation"],"messages":messages}));
     if case["continue"] == true { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
-    if case["plugin"] == true {
-        harness.intent.host.as_mut().unwrap().plugins = Some(PluginCapture { settled: true, edit_output: 1, ..Default::default() });
-    }
+    let host = harness.intent.host.as_mut().unwrap();
+    if case["within"] == "plugin" { host.plugins = Some(PluginCapture { settled: true, edit_output: 1, ..Default::default() }); }
+    host.page_calls |= case["within"] == "dialog";
     harness
 }
 
-// Answers the plugin of a case, whose first call takes until somebody has changed the fields.
-async fn edit_output(case: &Value, store: &mut PersistentStore, port: &HostPort) {
+// Answers the plugin or the dialog of a case, whose first call takes until somebody has changed the fields.
+async fn answer_page(case: &Value, store: &mut PersistentStore, port: &HostPort) {
     use super::plugin_editoutput::{answer, next_call};
     let (consumer, mut delivered) = (uuid::Uuid::new_v4(), None);
     for at in 0..case["replies"][0]["multiline"].as_array().map_or(1, Vec::len) {
         let (id, call) = next_call(port, consumer, &mut delivered).await;
         if at == 0 { crate::native_generation::interaction::tests::assign(store, &case["during"]); }
-        let text = format!("{} Edited.", call["text"].as_str().unwrap());
+        let text = call["text"].as_str().map_or_else(|| "Edited.".into(), |text| format!("{text} Edited."));
         delivered = answer(port, consumer, id, &json!({"ok":true,"value":text}).to_string()).await;
     }
 }
@@ -212,12 +212,12 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     assert_eq!(record["preparation"]["window"]["start"].as_u64(), window.map(|start| start as u64), "{id}");
     let (ticket, execution) = loop {
         let ticket = next.ticket().clone();
-        let port = (case["plugin"] == true).then(Arc::<HostPort>::default);
+        let port = case["within"].is_string().then(Arc::<HostPort>::default);
         if let Some(port) = &port { next.attach_host_port(|| Some(port.clone())); }
         let task = harness.execute(next);
         if let Some(port) = &port {
             replying = false;
-            edit_output(case, &mut harness.store, port).await;
+            answer_page(case, &mut harness.store, port).await;
         }
         if let Some(release) = pressed.take() {
             use crate::native_generation::interaction::{tests::press, InteractionReply};
@@ -317,7 +317,8 @@ async fn a_waiting_start_trigger_goes_on_with_what_others_stored() {
         "start-wait-note-pressed", "start-wait-moved-twice", "start-wait-own-cut", "start-wait-moved",
         "start-wait-moved-front", "start-wait-continue", "start-wait-listener", "start-wait-listener-fields", "start-wait-listener-twice", "start-wait-fields-extended",
         "start-wait-script-extended", "start-reroll-added", "start-reroll-added-before", "start-reroll-added-after", "start-reroll-added-edit",
-        "start-reroll-asked-away", "start-reroll-taken-back"], |id, expected| {
+        "start-reroll-asked-away", "start-reroll-taken-back", "start-reroll-listener", "start-reroll-listener-after", "start-reroll-listener-char",
+        "start-reroll-listener-asked-away"], |id, expected| {
         keeps_both_lorebooks(id, expected);
         makes_the_cut(id, expected);
         // The macros of a script read the trigger's own description until another writer changes the stored one.
@@ -342,7 +343,7 @@ async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
         "output-wait-moved", "output-wait-moved-front", "output-wait-moved-twice", "output-wait-own-cut", "output-wait-continue",
         "output-wait-listener", "output-wait-listener-choices", "output-wait-listener-continue", "output-wait-listener-silent",
         "output-wait-listener-fields", "output-wait-listener-fields-choices", "output-wait-listener-lore", "output-wait-listener-persona",
-        "output-wait-plugin-fields", "output-wait-plugin-choices", "output-wait-plugin-stream",
+        "output-wait-plugin-fields", "output-wait-plugin-choices", "output-wait-plugin-stream", "output-wait-dialog-stream",
         "output-wait-fields-extended", "output-wait-script-extended"], |id, expected| {
         keeps_both_lorebooks(id, expected);
         makes_the_cut(id, expected);

@@ -902,8 +902,10 @@ impl Response {
                 }
                 mut request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } => {
                     let reply = if let Some(pass) = &mut stream {
-                        stream_lua::terminal(self, request, snapshot, &mut records, module_lua.as_slice(),
-                            pass.previous, pass.replay.take(), budget, hosts).map_err(stage_error)?
+                        let mut reply = stream_lua::terminal(self, request, snapshot, &mut records, module_lua.as_slice(),
+                            pass.previous, pass.replay.take(), budget, hosts).map_err(stage_error)?;
+                        reads.end_stream(&stage, snapshot, &mut writes, &mut reply, budget).map_err(stage_error)?;
+                        reply
                     } else {
                         let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                         listener_history.prepare(&stage, &mut records, snapshot, view, budget).map_err(stage_error)?;

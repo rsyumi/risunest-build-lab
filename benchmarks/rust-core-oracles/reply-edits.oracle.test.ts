@@ -16,10 +16,11 @@ vi.mock('svelte/internal/client', async (original) => {
         return () => dispose?.()
     } }
 })
-const alerts = vi.hoisted(() => ({ errors: [] as string[] }))
+const alerts = vi.hoisted(() => ({ errors: [] as string[], input: async () => '' }))
 vi.mock('../../src/ts/alert', async (original) => {
     const actual = await original<typeof import('../../src/ts/alert')>()
-    return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(message instanceof Error ? message.message : message) } }
+    return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(message instanceof Error ? message.message : message) },
+        alertInput: () => alerts.input() }
 })
 vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('../generation-send/happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
 
@@ -56,8 +57,8 @@ type Case = {
     lua?: string
     pressed?: RecordValue[]
     during?: During
-    /** A plugin edits the output, and `during` happens in its first call. */
-    plugin?: true
+    /** `during` happens in the first call of a plugin that edits the output, or while the first dialog of a script is open. */
+    within?: 'plugin' | 'dialog'
     records?: true
     replies: Reply[]
 }
@@ -177,13 +178,15 @@ it('records the stored conversation after output triggers that move messages', a
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)
         let returned: boolean | { error: string }
-        const press = entry.during && !entry.plugin && changeDuringWait(entry.during)
+        const press = entry.during && !entry.within && changeDuringWait(entry.during)
         let calls = 0
-        const plugin = async (text: string) => {
+        const within = async () => {
             if (calls++ === 0) await changeDuringWait(entry.during!, () => true)
-            return `${text} Edited.`
+            return 'Edited.'
         }
-        if (entry.plugin) pluginV2.editoutput.add(plugin)
+        alerts.input = within
+        const plugin = async (text: string) => `${text} ${await within()}`
+        if (entry.within === 'plugin') pluginV2.editoutput.add(plugin)
         const lease = entry.reroll && await runtime.acquireCompleteConversation(entry.id)
         const send = () => sendChat({ historyLimit: false, continue: entry.continue === true }, reservation)
         try {

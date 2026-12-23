@@ -362,18 +362,25 @@ add('output-wait-listener-fields-choices', { ...local, during: theirs, character
     lua: during("upsertLocalLoreBook(id, 'Mine', 'mine', {})", mineFirst, "setName(id, 'Mine') setBackgroundEmbedding(id, 'Mine again.')") })
 add('output-wait-listener-lore', { ...local, during: theirs, lua: during("upsertLocalLoreBook(id, 'Mine', 'mine', {}) setChatVar(id, 'seen', tostring(#getLoreBooks(id, 'Theirs')))",
     "upsertLocalLoreBook(id, 'First', 'mine', {})") })
-// The fields change while a plugin edits the output.
+// The fields change while a plugin edits the output, or while a listener of a stream asks.
 const readAndWrite = [...readFields, set('seen', '{{getvar::picked}} {{char}} {{description}} {{persona}} {{authornote}}'), ...writeFields((name) => `{{getvar::${name}}} mine`),
     { type: 'v2CreateLorebook', ...value('name', 'Mine'), ...value('key', 'mine'), ...value('content', 'mine'), ...value('insertOrder', '100'), indent: 0 }]
-add('output-wait-plugin-fields', { ...local, during: theirs, plugin: true, character: shown, effects: readAndWrite,
+add('output-wait-plugin-fields', { ...local, during: theirs, within: 'plugin', character: shown, effects: readAndWrite,
     lua: `onOutput = function(id) ${readByListener('read')} setName(id, 'Mine') upsertLocalLoreBook(id, 'Mine', 'mine', {}) end` })
-add('output-wait-plugin-choices', { ...local, during: theirs, plugin: true, character: shown, effects: readAndWrite, replies: [{ multiline: ['First.', 'Second.'] }],
+add('output-wait-plugin-choices', { ...local, during: theirs, within: 'plugin', character: shown, effects: readAndWrite, replies: [{ multiline: ['First.', 'Second.'] }],
     lua: `listenEdit('editOutput', function(id, value) ${readByListener('read')} return value .. ' ' .. getDescription(id) end)` })
-add('output-wait-plugin-stream', { ...local, during: theirs, plugin: true, character: shown, effects: readAndWrite, replies: [{ stream: ['Synthetic reply.'] }] })
+add('output-wait-plugin-stream', { ...local, during: theirs, within: 'plugin', character: shown, effects: readAndWrite, replies: [{ stream: ['Synthetic reply.'] }] })
+add('output-wait-dialog-stream', { ...local, during: { ...theirs, variables: { picked: 'yes', shared: 'theirs' } }, within: 'dialog', character: shown, effects: readAndWrite,
+    replies: [{ stream: ['Synthetic reply.'] }], lua: `listenEdit('editOutput', function(id, value)
+    if getChatVar(id, 'asked') ~= 'yes' then
+        setChatVar(id, 'asked', 'yes') setChatVar(id, 'shared', 'mine') ${mineFirst}
+        value = value .. ' ' .. alertInput(id, 'Question?'):await()
+    end
+    return value
+end)` })
 // The chat reads another persona than the selected one, which the button changes.
 add('output-wait-listener-persona', { ...local, during: theirs, character: shown, replies: [{ multiline: ['First.', 'Second.'] }],
-    root: { personas: [{ id: 'persona', name: 'User', personaPrompt: 'Selected persona.' }, { id: 'bound', name: 'Bound', personaPrompt: 'Bound persona.' }], selectedPersona: 'persona' },
-    conversation: { ...local.conversation, bindedPersona: 'bound' }, effects: [...readFields, set('cbs', '{{persona}}')], lua: during(readByListener('read')) })
+    conversation: { ...local.conversation, bindedPersona: 'persona-b' }, effects: [...readFields, set('cbs', '{{persona}}')], lua: during(readByListener('read')) })
 add('output-wait-listener-choices', { ...listener('editOutput'), replies: [{ multiline: ['First.', 'Second.'] }] })
 add('output-wait-listener-continue', { ...listener('editOutput'), continue: true, messages: continued, replies: [{ content: ' answer.' }] })
 // The listener writes nothing, so its second run finds only what the button wrote.
@@ -391,6 +398,18 @@ for (const [name, press, first, last] of [['added', added], ['added-before', add
     ['added-edit', added, undefined, { type: 'v2ModifyChat', index: '1', indexType: 'value', ...value('value', 'Edited.'), indent: 0 }],
     ['asked-away', [script(`_G['Synthetic button'] = async(function(id) removeChat(id, 2) end)`)]]]) {
     add(`start-reroll-${name}`, { ...rerolled, pressed: [...press, ...pick], start: [first, ...waiting, ...until('picked', 'yes'), last, set('after', 'yes')].filter(Boolean) })
+}
+// A listener of the request waits instead of the trigger, or after it.
+for (const [name, press, start] of [['listener', added], ['listener-after', added, [say('char', 'Said first.')]],
+    ['listener-char', [say('char', 'Answered by a button.')]], ['listener-asked-away', [script(`_G['Synthetic button'] = async(function(id) removeChat(id, 2) end)`)]]]) {
+    add(`start-reroll-${name}`, { ...rerolled, pressed: [...press, ...pick], ...(start && { start }), lua: `listenEdit('editRequest', function(id, value)
+    setChatVar(id, 'waiting', 'yes')
+    for i = 1, 100 do
+        sleep(id, 50):await()
+        if getChatVar(id, 'picked') == 'yes' then break end
+    end
+    return value
+end)` })
 }
 // The second press takes away what the first one added.
 add('start-reroll-taken-back', { ...rerolled, during: 'twice', start: [...waiting, ...until('added', 'yes'), set('waiting', 'again'), ...until('picked', 'yes'), set('after', 'yes')],

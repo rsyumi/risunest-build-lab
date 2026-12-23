@@ -11,6 +11,11 @@ pub(crate) struct MessagesRead { messages: Option<UnitFence>, count: i64 }
 #[derive(Debug)]
 pub(crate) struct WaitedMessages { pub start: usize, pub whole: bool, pub known: Option<MessagesRead> }
 
+impl WaitedMessages {
+    /// No rows, for a run that keeps the messages it has. The reply of a reroll still goes behind the stored ones.
+    pub(crate) fn none() -> Self { Self { start: usize::MAX, whole: false, known: None } }
+}
+
 /// The stored conversation as a waiting send reads it again.
 #[derive(Debug)]
 pub(crate) struct Waited {
