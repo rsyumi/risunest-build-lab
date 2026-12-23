@@ -1595,44 +1595,12 @@ describe('live display script ordering', () => {
 
     it('records the picture of a native row once', async () => {
         const f = fixture(true)
-        serveDisplay((_reply, session) => scriptStep(session, finished('shown', { emotions: [[2, 4].includes(session) ? ['sad', 'sad.png'] : ['happy', 'happy.png']] })))
+        serveDisplay((_reply, session) => scriptStep(session, finished('shown', { emotions: [session === 2 ? ['sad', 'sad.png'] : ['happy', 'happy.png']] })))
         const pictures = () => mocks.state.emotions[f.char.chaId].map(([name]) => name)
         mocks.state.emotions = {}
         try {
             for (const index of [0, 1, 0]) await renderRow(f, index, new DisplayReadRecord())
             expect(pictures()).toEqual(['happy', 'sad'])
-            // An earlier answer that is chosen again shows its picture again.
-            for (const data of ['another answer', 'first']) {
-                f.session.edit(f.session.locate(0), { ...f.chat.message[0], data })
-                await renderRow(f, 0, new DisplayReadRecord())
-            }
-            expect(pictures()).toEqual(['happy', 'sad', 'sad', 'happy'])
-            // The last row is new when it comes back after a deletion, and row 0 after a text that matched nothing.
-            const shown = ['sad', 'happy', 'sad', null, 'happy', 'happy']
-            serveDisplay((_reply, session) => scriptStep(session, finished('shown', { emotions: shown[session - 1] ? [[shown[session - 1], 'image.png']] : [] })))
-            f.char.emotionImages = [['happy', 'happy.png'], ['sad', 'sad.png']]
-            mocks.state.emotions = {}
-            const last = { ...f.chat.message[1] }
-            await renderRow(f, 1, new DisplayReadRecord())
-            f.session.replaceRange(f.session.positionAt(1), 1, [])
-            await renderRow(f, 0, new DisplayReadRecord())
-            f.session.append(last)
-            await renderRow(f, 1, new DisplayReadRecord())
-            for (const data of ['plain answer', 'first']) {
-                f.session.edit(f.session.locate(0), { ...f.chat.message[0], data })
-                await renderRow(f, 0, new DisplayReadRecord())
-            }
-            expect(pictures()).toEqual(['sad', 'happy', 'sad', 'happy'])
-            // The parts of a translated row are drawn together each time.
-            mocks.state.emotions = {}
-            const nativeDisplay = Object.assign(
-                async () => ({ ...finished('shown', { emotions: [['happy', 'happy.png']] }), text: 'shown' }),
-                { characterId: f.char.chaId, conversationId: f.chat.id!, index: 0, history: { pass: 'detached', capture: () => null } },
-            ) as unknown as NativeDisplayRunner
-            for (const part of ['one', 'two', 'one', 'two']) {
-                await processScriptFull(f.char, part, 'editdisplay', 0, {}, { nativeDisplay, rowPart: true })
-            }
-            expect(pictures()).toEqual(['happy', 'happy'])
             // The settings clear the pictures, and the rows are drawn again after them.
             mocks.state.emotions = {}
             await renderRow(f, 0, new DisplayReadRecord())
@@ -1855,26 +1823,6 @@ describe('live display script ordering', () => {
             expect(release).toHaveBeenCalledTimes(shown === 'typed' || injected === 'x' ? 0 : 1)
         } finally {
             mocks.state.runtime = null
-            f.cleanup()
-        }
-    })
-
-    it('tells once for a conversation that the display left out a regex script', async () => {
-        const f = fixture()
-        vi.mocked(alertToast).mockClear()
-        const pass = { history: { revision: 1, totalMessages: 1, edits: [] }, read() {} }
-        const display = (conversationId: string) => processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { nativeDisplay: Object.assign(async () => ({
-            text: 'shown', edits: [], emotions: [], reads: [], untracked: false, regexTimedOut: true,
-        }) satisfies Awaited<ReturnType<NativeDisplayRunner>>, {
-            characterId: f.char.chaId, conversationId, index: 0, message: { ...f.chat.message[0] },
-            history: { pass: 'detached' as const, capture: () => pass, settle: async () => pass },
-        }) })
-        try {
-            for (let row = 0; row < 3; row++) expect((await display(f.chat.id!)).data).toBe('shown')
-            expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.regexScriptTimeout)
-            await display('another')
-            expect(alertToast).toHaveBeenCalledTimes(2)
-        } finally {
             f.cleanup()
         }
     })

@@ -80,23 +80,15 @@ pub(super) fn dialog_start_card() -> Value {
         {"type":"v2ShowAlert","valueType":"value","value":"Synthetic alert.","indent":0}]}]})
 }
 
-/// The selected preset of a page that holds `root`, which has the sub-model of that preset.
-pub(crate) fn with_sub_model(root: &Value, mut preset: Value) -> Value {
-    if let (Some(model), None) = (root.get("subModel"), preset.get("subModel")) { preset["subModel"] = model.clone(); }
-    preset
-}
-
 pub(crate) fn database(case: &Value) -> Value {
-    let mut fixture = cases();
-    // The app has loaded this root, so it has no older form.
-    fixture["root"]["formatversion"] = json!(5);
+    let fixture = cases();
     let mut root = merge(&fixture["root"], &case["root"]);
     let mut character = merge(&fixture["character"], &case["character"]);
     let mut conversation = merge(&fixture["conversation"], &case["conversation"]);
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
     character["chats"] = json!([conversation]);
     root["characters"] = json!([character]);
-    root["botPresets"] = json!([with_sub_model(&case["root"], merge(&fixture["preset"], &case["preset"]))]);
+    root["botPresets"] = json!([merge(&fixture["preset"], &case["preset"])]);
     root
 }
 
@@ -199,8 +191,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(snapshot.history.revision, intent.target.expected_revision);
-    // The settings that the stored root lacks have their defaults.
-    for (key, value) in root.as_object().unwrap() { assert_eq!(&snapshot.root[key], value, "{key}"); }
+    assert_eq!(snapshot.root, root);
     assert_eq!(snapshot.preset, preset);
     assert_eq!(snapshot.history.character, character);
     assert_eq!(snapshot.history.messages, conversation["message"].as_array().unwrap().clone());
@@ -212,7 +203,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let mut host = lore_host();
     host.plugins = Some(Default::default());
     intent.host = Some(host);
-    let mut without_plugins = snapshot.root.clone();
+    let mut without_plugins = root.clone();
     without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
     assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
@@ -2007,8 +1998,6 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         character["chats"] = json!([view["conversation"]]);
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
-        // The page held this root, so its load is behind it.
-        root["formatversion"] = json!(5);
         let (_directory, mut store, intent) = stored(&root);
         let (snapshot, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
         if view["character"]["prebuiltAssetCommand"] == true {
@@ -2376,31 +2365,27 @@ fn a_lua_error_ts_raises_inside_the_handler_keeps_the_send() {
 }
 
 // Repeating an ordinary prompt section grows the assembled request after the stored rows have been read. A card
-// with only onStart still sends that entire request through Lua, so a request past the host's limits fails the owned
-// send.
+// with only onStart still sends that entire request through Lua, which has nothing to change in it, so a request past
+// the host's limits is sent as it is.
 #[test]
-fn an_oversized_edit_request_fails_the_owned_send() {
-    use crate::native_generation::operation::Phase;
+fn an_oversized_edit_request_is_sent_as_it_is() {
     use risunest_native_lua_experimental::Limits;
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let text = "Rewrite this paragraph while preserving the narrator's voice. ".repeat(8192);
     let cap = Limits::default().values.utf8_bytes;
-    let outcomes: Vec<_> = [cap / 2, cap].into_iter().map(|bytes| {
+    // Half the value cap exhausts the engine's memory in the JSON round trip, and the whole cap exceeds the edit's limits.
+    for bytes in [cap / 2, cap] {
         let card = json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
             {"type":"triggerlua","code":"function onStart(id) end"}]}]},
             "messages":[{"role":"user","data":text,"chatId":"last"}],
             "preset":{"maxContext":64_000_000,"formatingOrder":vec!["lastChat"; bytes / text.len() + 1]}});
         let (_directory, mut store, intent) = stored(&database(&card));
         let ticket = crate::native_generation::service::reserve_ollama(&mut store, &intent).unwrap();
-        match crate::native_generation::service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
-            crate::native_generation::service::PreparedGeneration::Failed { error, status } => Some((error, status.phase)),
-            _ => None,
-        }
-    }).collect();
-    // Half the value cap exhausts the engine's memory in the JSON round trip, and the whole cap exceeds the edit's
-    // limits: the Lua run reports either, and the send fails with its name.
-    assert_eq!(outcomes, [PreparationError::Unsupported("lua-memory".into()), PreparationError::Unsupported("lua-edit-limit".into())]
-        .map(|error| Some((error, Phase::Failed))));
+        let prepared = crate::native_generation::service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
+        let crate::native_generation::service::PreparedGeneration::Ready { prepared, .. } = prepared else { panic!("{bytes}: {prepared:?}") };
+        let sent: usize = prepared.messages.iter().filter(|message| message.content == text).count();
+        assert_eq!(sent, bytes / text.len() + 1, "{bytes}");
+    }
 }
 
 #[test]
@@ -2422,10 +2407,10 @@ fn an_edit_request_fits_after_normal_token_trimming() {
     assert!(prepared.messages.iter().all(|message| !message.content.contains("Older notes")));
 }
 
-// A long chat: at the host's node limit a reader of the whole history prepares, and one row past it the send fails.
+// A long chat: at the host's node limit a reader of the whole history prepares, and one row past it the script ends
+// there. Its earlier writes stay and the send goes on.
 #[test]
-fn a_whole_history_reader_fails_the_send_one_row_past_the_host_limit() {
-    use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
+fn a_whole_history_reader_ends_its_script_one_row_past_the_host_limit() {
     let card = |count: usize| {
         let mut card = lua_card("setChatVar(id, 'rows', #getFullChat(id))", json!({}));
         card["messages"] = (0..count).map(|index| json!({"role": if index % 2 == 0 { "user" } else { "char" }, "data": "m",
@@ -2435,11 +2420,8 @@ fn a_whole_history_reader_fails_the_send_one_row_past_the_host_limit() {
     // A row is nine nodes and the list one more, under the 16,384 nodes of the test chain's engines.
     let (state, _) = lua_send(&card(1820));
     assert_eq!(state["$rows"], json!(1820));
-    let (_directory, mut store, intent) = stored(&database(&card(1821)));
-    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    assert_eq!(admit_ollama(&snapshot).map(|_| ()), Ok(()));
-    // The script had already started, so the run failed and is not one that was declined before it did anything.
-    assert_eq!(prepare_ollama_owned(&snapshot).result.err(), Some(PreparationError::Invalid("lua-host-limit".into())));
+    let (state, _) = lua_send(&card(1821));
+    assert_eq!(state, json!({"$before": "kept"}));
 }
 
 // A function inside a table is left out of an object and written as null in an array, and a later read in the same

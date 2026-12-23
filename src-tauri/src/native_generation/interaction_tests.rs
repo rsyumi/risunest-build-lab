@@ -527,6 +527,29 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
 }
 
+/// A model that cannot be asked fails its call, after the script has already used another service, and the script goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_that_cannot_be_asked_fails_only_its_call() {
+    let _documents = DOCUMENTS.read().await;
+    let oracle = Oracle::read();
+    let (case, result) = oracle.find("button-model");
+    let mut database = oracle.database(result);
+    for settings in ["", "/botPresets/0"] { database.pointer_mut(settings).unwrap()["banCharacterset"] = json!(["NotAScript"]); }
+    database["characters"][0]["triggerscript"] = json!([{ "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code":
+        "onButtonClick = async(function(id)
+            setChatVar(id, 'answer', json.decode(request(id, 'https://example.com/'):await()).data)
+            local reply = LLM(id, { { role = 'user', content = 'Tea?' } })
+            setChatVar(id, 'model', tostring(reply.success) .. ':' .. reply.result)
+        end)" }] }]);
+    let (_directory, store) = stored_database(database);
+    let (mut page, action, capture) = page(&store, case);
+    page.requests = Some(Arc::new(|_| Box::pin(std::future::ready(r#"{"status":200,"data":"paid"}"#.to_owned()))));
+    let reply = page.press(&action, capture).await;
+    assert_eq!(outcome(ended(&reply)), "ran", "{reply:?}");
+    let state = conversation(&lock(&store))["scriptstate"].clone();
+    assert_eq!((&state["$answer"], &state["$model"]), (&json!("paid"), &json!("false:Error: cannot be read (banCharacterset)")), "{state}");
+}
+
 /// Stop during a dialog of a script lets it go on until its next call that can cost money, which is not made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_script_sends_no_request_after_stop() {

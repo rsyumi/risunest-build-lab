@@ -158,15 +158,6 @@ add('reroll-recovery-continue', {
     conversation: { rerollRecovery: { attemptId: 'attempt-b', phase: 'generating', startIndex: 3, original: [], responseCount: 1, outputs: { 'continue-base': { role: 'char', data: 'Old' } } } },
     reply: { content: ' more.' },
 })
-// The first output takes the ID of the continuation, once unchanged and once after someone edited it.
-for (const [id, data] of [['reroll-recovery-continue-first', 'Base'], ['reroll-recovery-continue-first-edited', 'Before the edit.']]) add(id, {
-    messages: continued('Base'), continue: true,
-    conversation: { rerollRecovery: {
-        attemptId: 'attempt-first', phase: 'generating', startIndex: 3, anchorId: 'message-c', original: [], responseCount: 1,
-        outputs: { 'continue-base': { ...continued(data).at(-1) } }, firstOutput: { id: 'continue-base', offset: 0 },
-    } },
-    reply: { content: ' more.' },
-})
 // History gained a row before the first output. The owner commits again under the oracle's pinned generation ID.
 const rebasedOutput = { ...continued('Base').at(-1), chatId: '00000000-0000-4000-8000-000000000001' }
 add('reroll-recovery-rebase', {

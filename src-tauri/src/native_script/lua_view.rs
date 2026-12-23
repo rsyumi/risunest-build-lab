@@ -63,7 +63,7 @@ impl From<String> for Assigned { fn from(value: String) -> Self { Self::Text(val
 impl Assigned {
     pub(super) fn argument(argument: Option<&Scalar>) -> Self {
         match argument {
-            None => Self::Undefined,
+            None | Some(Scalar::Other) => Self::Undefined,
             Some(Scalar::Nil) => Self::Null,
             Some(Scalar::Boolean(value)) => Self::Bool(*value),
             Some(Scalar::Number(value)) => Self::Number(*value),
@@ -977,7 +977,7 @@ impl OverlayRecords<'_> {
     fn lore(&self) -> Result<LoreInput, String> {
         let budget = self.budget;
         let root = self.project("root", &["username", "templateDefaultVariables", "loreBookDepth", "loreBookToken"])?;
-        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables", "firstMsgIndex"])?;
+        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables"])?;
         let mut chat = self.project("conversation", &["localLore", "fmIndex"])?;
         let mut variables = match self.field("conversation", "scriptstate")? {
             Some(value @ Value::Object(_)) => value,

@@ -336,22 +336,13 @@ fn the_greeting_reads_its_index_as_a_number_and_the_greetings_as_a_list() {
         (r#"},"chat":{"fmIndex":true"#, r#""Alt one""#),
         (r#"},"chat":{"fmIndex":{}"#, "unwritten"),
         (r#"},"chat":{"fmIndex":[0]"#, "unwritten"),
-        // A chat without an index shows the character's, and one of neither the first message.
-        (r#"},"chat":{"fmIndex":null"#, r#""Hello there""#),
-        (r#","firstMsgIndex":1},"chat":{"fmIndex":null"#, r#""Alt one""#),
-        (r#","firstMessage":null},"chat":{"fmIndex":null"#, r#""""#),
+        (r#"},"chat":{"fmIndex":null"#, "unwritten"),
         (r#","alternateGreetings":"Alt"},"chat":{"fmIndex":0"#, "unwritten"),
         (r#","alternateGreetings":null},"chat":{"fmIndex":0"#, "unwritten"),
         (r#","alternateGreetings":[5,{"k":"v"}]},"chat":{"fmIndex":1"#, r#"{"k":"v"}"#),
     ] {
         assert_eq!(written(&start_case(first, records), "first"), value, "{records}");
     }
-}
-
-#[test]
-fn a_character_without_a_description_reads_as_an_empty_one() {
-    let desc = r#"{"type":"v2GetCharacterDesc","outputVar":"desc","indent":0}"#;
-    assert_eq!(written(&start_case(desc, r#","desc":null"#), "desc"), r#""""#);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::persistent_store::{
     commands::{with_store, with_store_mut},
-    generation::{preparation_tests::with_sub_model, CancelReason},
+    generation::CancelReason,
     PersistentStore, PersistentStoreState, StoreResult,
 };
 use loopback::serve;
@@ -271,7 +271,7 @@ fn setup_character(origin: &str, root: Value, messages: Option<Value>, character
     let mut character = fixture["character"].clone();
     for (key, value) in character_fields.as_object().unwrap() { character[key] = value.clone(); }
     character["chats"] = json!([conversation]);
-    setup_database(database, with_sub_model(&root, fixture["preset"].clone()), character)
+    setup_database(database, fixture["preset"].clone(), character)
 }
 
 fn setup_database(database: Value, preset: Value, character: Value) -> Harness {
@@ -3395,22 +3395,21 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
         }
     }
 
-    // A script can build the name of a dialog, which only its run finds. Without the page the send then fails unsent and
-    // names the call. What the effects before it changed stays.
-    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
+    // A script can build the name of a dialog, which only its run finds. Without the page the call raises in the script
+    // and the send goes on.
+    let server = serve("200 OK", &reply(json!("Synthetic reply.")), false).await;
     let card = start_trigger(json!([
         {"type":"v2SetVar","var":"before","value":"yes","valueType":"value","operator":"=","indent":0},
-        {"type":"triggerlua","code":"function onStart(id) _G['alert' .. 'Input'](id, 'name') end"}
+        {"type":"triggerlua","code":"onStart = async(function(id) _G['alert' .. 'Input'](id, 'name'):await() setChatVar(id, 'after', 'yes') end)"}
     ]));
     let harness = setup_character(&server.origin, json!({}), None, card);
     let reservation = harness.reservation_with_host(page_host(false)).await;
     let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
     bounded(harness.execute(&ticket)).await;
     let status = harness.settled(&ticket).await;
-    let failure = status.failure.unwrap();
-    assert_eq!((status.phase, failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), server.requests()),
-        (Phase::Failed, "invalid", Some("lua-host:alertInput"), Some("preparation"), 0));
-    assert_eq!(harness.conversation()["scriptstate"]["$before"], "yes");
+    assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{:?}", status.failure);
+    let conversation = harness.conversation();
+    assert_eq!((&conversation["scriptstate"]["$before"], conversation["scriptstate"].get("$after")), (&json!("yes"), None));
 }
 
 fn set_before(effect: Value) -> Value {
@@ -5486,7 +5485,7 @@ fn setup_reroll(origin: &str, settings: Value) -> Harness {
     data["conversation"]["rerollRecovery"] = json!({"attemptId":"reroll","phase":"generating",
         "startIndex":3,"anchorId":"message-c","original":[original],"responseCount":1,"outputs":{}});
     data["character"]["chats"] = json!([data["conversation"]]);
-    let harness = setup_database(data["root"].clone(), with_sub_model(&settings, data["preset"].clone()), data["character"].clone());
+    let harness = setup_database(data["root"].clone(), data["preset"].clone(), data["character"].clone());
     harness.state().claim_renderer_document("1-live").unwrap();
     harness
 }

@@ -626,7 +626,6 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
         let needs = lua_admission::press_interactions(sources, name);
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Invalid("page-calls".into())); }
-        super::lua_models::admit(&needs.models, snapshot).map_err(admission_error)?;
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -851,6 +850,7 @@ impl Thread {
         match reply.value {
             Ir::Text(text) => Ok(lossy(&text)),
             Ir::Undefined | Ir::Null => Ok(input.text),
+            // TypeScript's send ends with an error too. Sending the text as typed could ask a model what the script refused.
             _ => Err(invalid("lua-edit-result")),
         }
     }
@@ -943,7 +943,7 @@ impl Thread {
         });
         let env = &*env;
         let services = Services { snapshot: &env.snapshot, budget, cancel: env.operation.cancel(), request: env.host.lua_request.as_ref(),
-            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None,
+            page: Some(&env.page), page_gone: false, embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None,
             models: Some(ModelHost { host: &env.host, port: Some(env.port.as_ref()), lost: None }) };
         let mut handed = Vec::new();
         lua_admission::answer_press(call, &env.snapshot, records, listeners, budget, notice, &mut |call| {
@@ -1262,7 +1262,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
 /// The records of the conversation at a leased revision, or the name they decline with.
 fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, revision: i64, fence: &MessageFence, preset: &str, host: HostCapture)
     -> StoreResult<Result<PreparationSnapshot, &'static str>> {
-    let root = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
+    let root = store.read_root(Some(lease))?.value;
     let Some(stored) = store.read_preset(preset, Some(lease))? else { return Ok(Err("preset")) };
     let character = store.read_character(&target.character_id, Some(lease))?.ok_or_else(|| error("missing-character"))?.value;
     let metadata = store.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?

@@ -144,7 +144,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let lua = super::lua_admission::interactions(&snapshot.history.character, evaluation.lua(),
         evaluation.module_manual_targets.as_slice());
     let local_lua = (lua.similarity || lua.dynamic_low_level) && local_model;
-    let model_page = super::lua_models::admit(&lua.models, snapshot)?;
+    let model_page = super::lua_models::needs_page(&lua.models, snapshot);
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
     let host_page = page_calls(snapshot);
