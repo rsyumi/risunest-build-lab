@@ -111,6 +111,16 @@ impl ReadView {
         Ok(result.value.messages)
     }
 
+    /// Every message as `generation_read_rows` reads it, or none when they hold more than `max_bytes`.
+    pub(crate) fn read_all(&self, target: &Target, whole: bool, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
+        let count = usize::try_from(self.messages.count).map_err(|_| error("history-gap"))?;
+        match super::generation::read_rows(&self.lease.connection, &self.lease.target.generation, &target.character_id,
+            &target.conversation_id, 0..count, whole, max_bytes) {
+            Err(failure) if failure == super::generation::invalid("history-limit") => Ok(None),
+            rows => rows.map(Some),
+        }
+    }
+
     /// Gives `rows` the stored fields back that were not read.
     fn complete(&self, target: &Target, rows: &[Value]) -> StoreResult<Vec<Value>> {
         let mut rows = rows.to_vec();
@@ -362,8 +372,8 @@ impl PersistentStore {
         Ok(resolved)
     }
 
-    /// `script_issue` for a commit that must not land in a conversation a native generation of this library owns: the
-    /// device journal stays locked from the check until the library commit ends, and an owned target refuses as
+    /// `script_issue` for a commit that waits for a native generation's own commit to the conversation: the device journal
+    /// stays locked from the check until the library commit ends, and a target with a commit open refuses as
     /// `protected-target` without a commit. Check cancellation after waiting for admission, before reserving the intent.
     pub(crate) fn script_issue_unprotected(&mut self, attempt: &FrozenAttempt, target: &Target,
         before_reserve: impl Fn() -> StoreResult<()>) -> StoreResult<Resolution> {
@@ -384,7 +394,7 @@ impl PersistentStore {
             rusqlite::Error::SqliteFailure(ref code, _) if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => StoreError::CommitBusy,
             failure => failure.into(),
         })?;
-        let owned = super::generation::protected_conversations(&db, &self.connection)?;
+        let owned = super::generation::committing_conversations(&db, &self.connection)?;
         if owned.iter().any(|owned| owned.character_id == target.character_id && owned.conversation_id == target.conversation_id) {
             return Err(error("protected-target"));
         }

@@ -272,9 +272,7 @@ impl Response {
         self.output_trigger_notice = trigger;
     }
 
-    pub(super) fn set_regex_notice(&mut self, notice: Arc<dyn Fn() + Send + Sync>) {
-        self.output_limits = Arc::new(OutputLimits::new(Some(notice)));
-    }
+    pub(super) fn set_output_limits(&mut self, limits: Arc<OutputLimits>) { self.output_limits = limits; }
 
     pub(super) fn output_limits(&self) -> Arc<OutputLimits> { self.output_limits.clone() }
 
@@ -993,7 +991,8 @@ impl Response {
                         let tail = snapshot.history.messages.get(applied.output).ok_or_else(missing_output)?;
                         if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
                             effects.messages = Some(preparation_effects::PreparedMessages { base_count: snapshot.history.total(),
-                                start: snapshot.history.offset() + applied.output, delete_count: 1, rows: vec![tail.clone()] });
+                                start: snapshot.history.offset() + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()], origins: vec![Some(0)],
+                                before: applied.output.checked_sub(1).and_then(|index| snapshot.history.messages[index]["chatId"].as_str()).map(str::to_owned) });
                         }
                     }
                     return Ok(StorageText { text: None, effects, failure: None, igp: false, resend_chat: applied.resend_chat, message: None,

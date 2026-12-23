@@ -21,7 +21,7 @@
     import { shouldSendMessage } from 'src/ts/ui/messageSendKey';
     import { type Chat as ChatRecord, type Database, type character, type Message } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
-    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, getNativeOllamaSendRoute, openSelectedHistoryWindow } from "../../ts/process/index.svelte";
+    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, getNativeOllamaSendRoute, openSelectedHistoryWindow, opensResponseTail } from "../../ts/process/index.svelte";
     import { beginGenerationEndRun, type GenerationEndRun, type GenerationEndStatus } from "../../ts/process/generationEnd";
     import { generationCancellation, reserveGeneration, type GenerationReservation } from '../../ts/process/generationState';
     import { getPersonaPrompt, parseKeyValue, sleep } from "../../ts/util";
@@ -419,7 +419,7 @@
         sending = true
         const submittedFiles = [...submittedComposer.composer.attachments]
         const releaseFiles = chatScreenState.holdSending(submittedFiles)
-        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const attempt = !candidateSteps || await candidateStepsSaved() ? reserveUserGeneration(reserveChatGeneration) : null
         const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
             releaseFiles()
@@ -760,7 +760,7 @@
         if (refuseGenerationWhilePluginsWait()) return
         if ($doingChat || rerollBusy || sending) return
         rerollBusy = true
-        const attempt = reserveUserGeneration(reserveChatGeneration)
+        const attempt = !candidateSteps || await candidateStepsSaved() ? reserveUserGeneration(reserveChatGeneration) : null
         const generation = attempt instanceof Promise ? await attempt : attempt
         if (!generation) {
             rerollBusy = false
@@ -770,12 +770,14 @@
         const page = watchRerollPage(generation)
         const endTarget = persistentRuntime.captureSelectedConversationTarget()
         const endRun = endTarget ? beginGenerationEndRun(endTarget, { reroll: true }) : null
+        let sendError: unknown
         const generate = (nativeReroll?: NativeRerollAttempt) => captureGeneration(endRun, () =>
             page.departure.aborted || page.aborted ? Promise.resolve(false) : sendChat({ signal, nativeIntent: 'ordinary', historyLimit: true, nativeReroll }, generation))()
+            .catch((error) => { sendError = error; throw error })
         let completed = false
         let windowed = false
         try {
-            if (historyLimitApplies()) {
+            if (opensResponseTail()) {
                 windowed = true
                 completed = await rerollWindowed(page, generate, expectedLastMessage)
                 return
@@ -813,7 +815,8 @@
                 }
             })
         } catch (error) {
-            if (!page.hidden && (!windowed || !(error instanceof PersistentMutationFencedError))) alertError(error)
+            // A lost history window has already been reported.
+            if (!page.hidden && (!windowed || error === sendError || !(error instanceof PersistentMutationFencedError))) alertError(error)
         } finally {
             page.release()
             rerollBusy = false
@@ -856,27 +859,66 @@
         return true
     }
 
+    // The presses of the reply arrows in one conversation that have not ended yet.
+    interface CandidateSteps {
+        target: NonNullable<ReturnType<typeof persistentRuntime.captureSelectedConversationTarget>>
+        last: Promise<void>
+        /** A press could not step, so the ones that still wait are dropped. */
+        stopped: boolean
+    }
+    let candidateSteps: CandidateSteps | null = null
+
+    async function candidateStepsSaved(): Promise<boolean> {
+        const steps = candidateSteps
+        if (!steps || !isSelectedConversationTarget(steps.target)) return true
+        await steps.last
+        return !steps.stopped && isSelectedConversationTarget(steps.target)
+    }
+
+    // A press waits until the former one is saved, because a window over a changing conversation does not open.
     async function moveCandidateWindowed(direction: -1 | 1) {
         const target = persistentRuntime.captureSelectedConversationTarget()
         if (!target) return null
+        const former = candidateSteps
+        const waits = !!former && isSelectedConversationTarget(former.target)
+        const steps = waits ? former : { target, last: former?.last ?? Promise.resolve(), stopped: false }
+        const turn = steps.last
+        let finish!: () => void
+        const saved = steps.last = new Promise<void>(resolve => { finish = resolve })
+        candidateSteps = steps
+        await turn
         try {
+            if (steps.stopped || $doingChat || !isSelectedConversationTarget(target)) {
+                steps.stopped = true
+                return null
+            }
             const move = await moveWindowedResponseCandidate(
                 openResponseTailWindow,
                 direction,
                 v4,
                 () => persistentRuntime.flushPendingData('select-response-candidate'),
             )
-            if (!move) reportUnopenedHistoryWindow(target)
-            return move
+            if (!move) {
+                steps.stopped = true
+                reportUnopenedHistoryWindow(target)
+                return null
+            }
+            // A press that had to wait was made to step, not to ask for a new response.
+            return waits ? { ...move, lastMessage: null } : move
         } catch (error) {
-            if (!(error instanceof PersistentMutationFencedError)) alertError(error)
+            steps.stopped = true
+            if (error instanceof PersistentMutationFencedError) reportUnopenedHistoryWindow(target)
+            else alertError(error)
             return null
+        } finally {
+            if (candidateSteps === steps && steps.last === saved) candidateSteps = null
+            finish()
         }
     }
 
     async function nextReroll() {
         if ($doingChat || rerollBusy || sending) return
-        if (historyLimitApplies()) {
+        if (opensResponseTail()) {
             const move = await moveCandidateWindowed(1)
             if (!move || move.moved || move.lastMessage === null) return
             if (await alertConfirm(language.confirmNewResponseCandidate)) await rerollCandidate(move.lastMessage)
@@ -904,7 +946,7 @@
 
     async function unReroll() {
         if ($doingChat || rerollBusy || sending) return
-        if (historyLimitApplies()) {
+        if (opensResponseTail()) {
             await moveCandidateWindowed(-1)
             return
         }
@@ -1048,7 +1090,8 @@
 
     // The send after the input is stored, under a generation the caller reserved.
     async function sendChatMainReserved(continued: boolean, generation: ChatGeneration, historyLimit = true) {
-        if ((historyLimit && historyLimitApplies()) || getSelectedBoundedGenerationFallbackReason() === null) {
+        // A send that leaves the app core loads what it needs itself.
+        if ((historyLimit && historyLimitApplies()) || nativeInputAvailable() || getSelectedBoundedGenerationFallbackReason() === null) {
             return await sendChatMainRaw(continued, generation, historyLimit)
         }
         return await runSelectedConversationOperation(

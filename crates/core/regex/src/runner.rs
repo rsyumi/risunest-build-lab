@@ -21,10 +21,9 @@
 
 use crate::cache::{PatternCache, PatternLimits, ResultCache, ResultLimits};
 use crate::directives::{self, Directive, MoveMatch};
-use crate::engine::{regress_engine, CompileError, CompiledPattern, DEFAULT_MATCH_LIMITS};
+use crate::engine::{regress_engine, CompileError, CompiledPattern, MatchLimits, DEFAULT_MATCH_LIMITS};
 use crate::replacement::UnitMatch;
 use crate::script::{self, ascii, has_cbs_syntax, has_cbs_syntax_str, mode_name, CustomScript, Held, PlanEntry, Units16};
-use regex_compat_experimental::js::MatchLimits;
 use risunest_ir::budget::Budget;
 use risunest_ir::profile::EngineClass;
 use risunest_ir::stage::{
@@ -271,7 +270,8 @@ enum Source { Text(Text), Other, Failed(Vec<u16>) }
 
 type DisplayTrigger<P> = fn(&mut P, &Text, &Budget) -> Result<Option<Text>, StageError>;
 
-/// The rules a limit stopped, shared by the runs of one send: they stay out of its later rows or stream updates.
+/// The rules and trigger patterns a limit stopped, shared by the runs of one send or by every display: they stay out of
+/// the later rows, stream updates and searches.
 #[derive(Default)]
 pub struct OutputLimits {
     skipped: OnceLock<Mutex<Vec<OutputRule>>>,
@@ -281,24 +281,50 @@ pub struct OutputLimits {
 
 // The configured rule, as in regexRuleKey. A dynamic expansion and the rule's position can both change.
 struct OutputRule {
+    /// `None` for a pattern that no script holds.
+    mode: Option<ScriptMode>,
     pattern: Vec<u16>,
     flags: String,
     replacement: Vec<u16>,
     actions: Vec<Vec<u16>>,
 }
 
+/// The rules that [`OutputLimits`] keeps, as many as the page's `RegexTimeoutMemory`.
+const MAX_SKIPPED: usize = 128;
+
 impl OutputLimits {
     pub fn new(notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Self { Self { notice, ..Self::default() } }
 
-    fn skipped(&self, entry: &PlanEntry) -> bool {
-        self.skipped.get().is_some_and(|rules| rules.lock().unwrap().iter().any(|rule|
-            rule.pattern == entry.pattern && rule.flags == entry.flags && rule.replacement == entry.replacement && rule.actions == entry.actions))
+    fn holds(&self, find: impl FnMut(&OutputRule) -> bool) -> bool {
+        self.skipped.get().is_some_and(|rules| rules.lock().unwrap().iter().any(find))
     }
 
-    fn record(&self, entry: &PlanEntry) {
-        self.skipped.get_or_init(Mutex::default).lock().unwrap().push(OutputRule { pattern: entry.pattern.clone(),
-            flags: entry.flags.clone(), replacement: entry.replacement.clone(), actions: entry.actions.clone() });
+    fn push(&self, rule: OutputRule) {
+        let mut rules = self.skipped.get_or_init(Mutex::default).lock().unwrap();
+        if rules.len() == MAX_SKIPPED { rules.remove(0); }
+        rules.push(rule);
+        drop(rules);
         self.tell();
+    }
+
+    fn skipped(&self, mode: ScriptMode, entry: &PlanEntry) -> bool {
+        self.holds(|rule| rule.mode == Some(mode) && rule.pattern == entry.pattern && rule.flags == entry.flags
+            && rule.replacement == entry.replacement && rule.actions == entry.actions)
+    }
+
+    fn record(&self, mode: ScriptMode, entry: &PlanEntry) {
+        self.push(OutputRule { mode: Some(mode), pattern: entry.pattern.clone(), flags: entry.flags.clone(),
+            replacement: entry.replacement.clone(), actions: entry.actions.clone() });
+    }
+
+    /// Whether [`Self::record_pattern`] was given this pattern.
+    pub fn skips_pattern(&self, pattern: &[u16], flags: &str) -> bool {
+        self.holds(|rule| rule.mode.is_none() && rule.pattern == pattern && rule.flags == flags)
+    }
+
+    /// Leaves out a pattern that no script holds.
+    pub fn record_pattern(&self, pattern: &[u16], flags: &str) {
+        self.push(OutputRule { mode: None, pattern: pattern.to_vec(), flags: flags.to_owned(), replacement: Vec::new(), actions: Vec::new() });
     }
 
     /// Gives the notice, once for these limits.
@@ -706,7 +732,7 @@ impl<P: TextProcessor> Run<'_, P> {
         let declined = self.config.skip_declined && matches!(error, StageError::Unsupported(_));
         if !declined && !skips_rule(&error) { return Err(error); }
         self.report.declined |= declined;
-        if let (Some(limits), StageError::Limit(_)) = (self.output_limits, &error) { limits.record(entry); }
+        if let (Some(limits), StageError::Limit(_)) = (self.output_limits, &error) { limits.record(self.mode, entry); }
         self.report.skipped.push(SkippedRule { rule: entry.source_index, mode: self.mode, error });
         Ok(())
     }
@@ -853,7 +879,7 @@ impl<P: TextProcessor> Run<'_, P> {
     /// `executeScript` for one plan entry.
     fn execute(&mut self, entry: &PlanEntry, data: &mut Data, chat_index: i64) -> Result<Outcome, StageError> {
         if entry.pattern.is_empty() { return Ok(Outcome::Keep); }
-        if self.output_limits.is_some_and(|limits| limits.skipped(entry)) { return Ok(Outcome::Keep); }
+        if self.output_limits.is_some_and(|limits| limits.skipped(self.mode, entry)) { return Ok(Outcome::Keep); }
         let budget = self.budget;
         let pattern = if entry.dynamic_pattern {
             let mut pattern = self.parse_pattern(&entry.pattern)?;
@@ -1709,10 +1735,10 @@ mod tests {
     fn a_search_limit_skips_its_rule_and_later_rules_run() {
         let budget = budget();
         let scripts = vec![plain("(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget), plain("!", "?", ScriptMode::EditOutput, "", &budget),
-            plain("(a|b)*c", "Y", ScriptMode::EditOutput, "", &budget)];
+            plain("(a|b)*[c-z]", "Y", ScriptMode::EditOutput, "", &budget)];
         let mut config = ScriptRunnerConfig::new(scripts);
-        // Allocation is charged cumulatively as the backtrack stack grows; the first rule stays shallow and runs out of work.
-        config.match_limits = MatchLimits { work_units: 100_000, allocation_bytes: 1 << 20, lookaround_depth: 16 };
+        // The first rule tries every way to divide a short run; the third keeps an entry for every character.
+        config.match_limits = MatchLimits { work_units: 100_000, allocation_bytes: 1 << 16, ..DEFAULT_MATCH_LIMITS };
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
         let input = format!("{}{}", catastrophic(), "ab".repeat(2000));
         let output = finish(runner.run(request(ScriptMode::EditOutput, &input, &budget), &budget));
@@ -1853,7 +1879,7 @@ mod tests {
         let notices = Arc::new(AtomicUsize::new(0));
         let observed = notices.clone();
         let limits = Arc::new(OutputLimits::new(Some(Arc::new(move || { observed.fetch_add(1, Ordering::Relaxed); }))));
-        let run = |pattern: &'static str, scripts| {
+        let run_as = |mode, pattern: &'static str, scripts| {
             let mut config = ScriptRunnerConfig::new(scripts);
             config.pattern_limits.compile.max_pattern_units = 4;
             config.skip_limited = true;
@@ -1861,6 +1887,7 @@ mod tests {
             runner.set_output_limits(limits.clone());
             lossy(&finish(runner.run(request(mode, "ab!", &budget), &budget)).text)
         };
+        let run = |pattern, scripts| run_as(mode, pattern, scripts);
         let dynamic = |out| plain("{{x}}", out, mode, "g<cbs>", &budget);
         let later = || plain("!", "?", mode, "", &budget);
         assert_eq!(run("(", vec![dynamic("X"), later()]), "ab?");
@@ -1873,6 +1900,9 @@ mod tests {
         assert_eq!(finish(runner.run(request(mode, "ab!", &budget), &budget)).effects.len(), 1);
         // The final pass has a different expansion and order. Only a changed rule can replace the text.
         assert_eq!(run("a", vec![later(), plain("b", "B", mode, "", &budget), dynamic("X"), dynamic("Z")]), "ZB?");
+        // A rule of another type is another rule.
+        let process = ScriptMode::EditProcess;
+        assert_eq!(run_as(process, "a", vec![plain("{{x}}", "X", process, "g<cbs>", &budget)]), "Xb!");
     }
 
     #[test]

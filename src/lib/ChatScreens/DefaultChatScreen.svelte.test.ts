@@ -14,6 +14,7 @@ import { doingChat } from 'src/ts/process/index.svelte'
 import { updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import { noteGenerationMessage, noteGenerationStarted, subscribeGenerationEnd, type GenerationEndRecord } from 'src/ts/process/generationEnd'
 import { ActiveConversationSession, ConversationSessionInactiveError } from 'src/ts/storage/activeConversationSession'
+import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator'
 import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
 
@@ -35,7 +36,8 @@ vi.mock('src/ts/stores.svelte', () => {
         ScriptDisplayRebuildPointer: writable(0), ScriptDisplayRefreshPointer: writable(0), ReloadChatPointer: writable({}) }
 })
 vi.mock('src/ts/process/index.svelte', async () => ({ doingChat: (await import('src/ts/process/generationState')).doingChat, chatProcessStage: writable(0), sendChat: mocks.generate, getSelectedBoundedGenerationFallbackReason: () => mocks.bounded ? null : 'test-complete-conversation',
-    getNativeOllamaSendRoute: () => mocks.native ? 'native' : 'unavailable', getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow, notifyGenerationCompletion: mocks.notify }))
+    getNativeOllamaSendRoute: () => mocks.native ? 'native' : 'unavailable', getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow,
+    opensResponseTail: () => mocks.historyLimit || mocks.native, notifyGenerationCompletion: mocks.notify }))
 vi.mock('src/ts/util', () => ({ sleep: async () => {}, getPersonaPrompt: () => '' }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertConfirm: mocks.confirm }))
 vi.mock('src/ts/translator/translator', () => ({ translate: mocks.translate, isExpTranslator: () => false }))
@@ -95,6 +97,18 @@ function type(value: string) {
 function send() {
     document.querySelector('textarea.input-text')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
 }
+async function chooseContinue() {
+    DBState.db.characters[0].chats[0].message = [
+        { role: 'user', data: 'Question', chatId: 'question' },
+        { role: 'char', data: 'Previous', chatId: 'previous' },
+    ]
+    await domSettled()
+    const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
+    menu.click()
+    await domSettled()
+    const continueAction = [...document.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)!.parentElement!
+    continueAction.click()
+}
 beforeEach(async () => {
     vi.clearAllMocks()
     onboardingModalStore.open = false
@@ -114,6 +128,7 @@ beforeEach(async () => {
     mocks.trigger.mockImplementation(() => new Promise(resolve => { finishTrigger = () => resolve(null) }))
     mocks.process.mockImplementation(async (_character, value) => value)
     mocks.generate.mockResolvedValue(true)
+    mocks.flush.mockReset().mockResolvedValue(undefined)
     DBState.db = {
         characters: [{ type: 'character', chaId: 'character', name: 'Synthetic', chatPage: 0, chats: [{ id: 'chat', message: [] }] }],
         sendWithEnter: true, username: 'User', userIcon: '', personas: [{ name: 'User', icon: '' }], selectedPersona: 0,
@@ -621,8 +636,9 @@ it('appends the says-nothing message over the window for an empty send', async (
     expect(store.at(-1)).toEqual(expect.objectContaining({ role: 'user', data: '*says nothing*' }))
 })
 
-it('rerolls over a tail window when the loading limit is on', async () => {
-    mocks.historyLimit = true
+it.each(['the loading limit is on', 'the app core sends'])('rerolls over a tail window when %s', async (when) => {
+    mocks.historyLimit = when === 'the loading limit is on'
+    mocks.native = !mocks.historyLimit
     const store: any[] = stored(40)
     mocks.openWindow.mockImplementation(async ({ tailStart }) => windowOver(store, tailStart(store.length)))
     mocks.generate.mockImplementation(async () => {
@@ -640,6 +656,30 @@ it('rerolls over a tail window when the loading limit is on', async () => {
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(mocks.error).not.toHaveBeenCalled()
     expect(mocks.notify).toHaveBeenCalledWith('new')
+
+    // The buttons beside the reply change the shown candidate in place.
+    mocks.openWindow.mockClear()
+    await mocks.chatsProps.unReroll()
+    expect(store).toHaveLength(40)
+    expect(store.at(-1).data).toBe('m39')
+    await mocks.chatsProps.onNextReroll()
+    expect(store).toHaveLength(40)
+    expect(store.at(-1).data).toBe('new')
+    expect(store.slice(0, 39)).toEqual(before)
+    for (const [options] of mocks.openWindow.mock.calls) expect(options.tailStart(store.length)).toBeGreaterThan(30)
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    expect(mocks.acquireComplete).not.toHaveBeenCalled()
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('continues where the app core sends without loading the conversation', async () => {
+    mocks.native = mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue({ kind: 'stored' })
+    await chooseContinue()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ continue: true, historyLimit: true }), expect.anything())
+    expect(mocks.acquireComplete).not.toHaveBeenCalled()
+    expect(mocks.error).not.toHaveBeenCalled()
 })
 
 it('tells the user when no history window opens for the input step', async () => {
@@ -674,6 +714,103 @@ it.each([
     expect(mocks.confirm).not.toHaveBeenCalled()
 })
 
+// Opening and saving a window take a while, and a window over a conversation that changed meanwhile does not open.
+function replyChoices(selected: number) {
+    mocks.historyLimit = true
+    const choice = (index: number) => ({ role: 'char', data: `choice ${index}`, chatId: `choice-${index}` })
+    const store: any[] = [...stored(3), { ...choice(selected), responseVariants: {
+        groupId: `choice-${selected}`, selectedId: `${selected}`,
+        candidates: Array.from({ length: 8 }, (_, index) => ({ id: `${index}`, messages: [choice(index)] })),
+    } }]
+    const wait = () => new Promise<void>(resolve => { setTimeout(resolve) })
+    let version = 0
+    mocks.openWindow.mockImplementation(async ({ tailStart }) => {
+        const opened = version
+        await wait()
+        if (version !== opened) return null
+        const window = windowOver(store, tailStart ? tailStart(store.length) : 0)
+        const applyRange = window.controller.applyRange
+        window.controller.applyRange = (...edit) => { version++; return applyRange(...edit) }
+        return window
+    })
+    mocks.flush.mockImplementation(wait)
+    mocks.trigger.mockResolvedValue(null)
+    return store
+}
+
+it.each(['send', 'reroll'])('steps once for every quick press of a reply arrow before a %s', async (action) => {
+    const store = replyChoices(7)
+    mocks.generate.mockImplementation(async () => { store.push({ role: 'char', data: 'new', chatId: 'new' }); return true })
+    type('Hello')
+    const presses = [1, 2, 3].map(() => mocks.chatsProps.unReroll())
+    if (action === 'send') send()
+    else mocks.chatsProps.onReroll()
+    await Promise.all(presses)
+    expect(store.at(-1).data).toBe('choice 4')
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    await vi.waitFor(() => expect(store.at(-1).data).toBe('new'))
+    expect(store.slice(3).map(message => message.data)).toEqual(action === 'send' ? ['choice 4', 'Hello', 'new'] : ['new'])
+    expect(mocks.generate).toHaveBeenCalledOnce()
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('asks for a new response only for a press that did not wait for another one', async () => {
+    const store = replyChoices(6)
+    await Promise.all([1, 2, 3].map(() => mocks.chatsProps.onNextReroll()))
+    expect(store.at(-1).data).toBe('choice 7')
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    await Promise.all([1, 2].map(() => mocks.chatsProps.onNextReroll()))
+    expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(language.confirmNewResponseCandidate)
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+const saveFailure = new Error('Synthetic save failure')
+it.each([
+    ['a failed save', 'choice 6', [[saveFailure]], 'choice 4'],
+    ['a refused write', 'choice 7', [[language.chatConversationActionFailed]], 'choice 5'],
+    ['another chat', 'choice 6', [], 'choice 4'],
+])('drops the presses and the send that wait after %s', async (reason, reached, messages, later) => {
+    const store = replyChoices(7)
+    const save = mocks.flush.getMockImplementation()!
+    const open = mocks.openWindow.getMockImplementation()!
+    if (reason === 'a refused write') mocks.openWindow.mockImplementationOnce(async (options) => {
+        const window = await open(options)
+        window.controller.applyRange = () => false
+        return window
+    })
+    else mocks.flush.mockImplementationOnce(async () => {
+        await save()
+        if (reason === 'a failed save') throw saveFailure
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+    })
+    const input = type('Hello')
+    const presses = [1, 2, 3].map(() => mocks.chatsProps.unReroll())
+    send()
+    await Promise.all(presses)
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')!.disabled).toBe(false))
+    expect(store.at(-1).data).toBe(reached)
+    expect(mocks.error.mock.calls).toEqual(messages)
+    expect(mocks.generate).not.toHaveBeenCalled()
+    expect(input.value).toBe('Hello')
+    await Promise.all([1, 2].map(() => mocks.chatsProps.unReroll()))
+    expect(store.at(-1).data).toBe(later)
+})
+
+it('steps in the next chat while the presses of the former one still wait', async () => {
+    const store = replyChoices(7)
+    const save = mocks.flush.getMockImplementation()!
+    const later: Promise<void>[] = []
+    mocks.flush.mockImplementationOnce(async () => {
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+        later.push(mocks.chatsProps.unReroll(), mocks.chatsProps.unReroll())
+        await save()
+    })
+    await Promise.all([1, 2, 3].map(() => mocks.chatsProps.unReroll()))
+    await Promise.all(later)
+    expect(store.at(-1).data).toBe('choice 4')
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
 it('creates the next response candidate when a chat variable commits while the user confirms', async () => {
     const conversation = DBState.db.characters[0].chats[0]
     conversation.message = [
@@ -691,6 +828,19 @@ it('creates the next response candidate when a chat variable commits while the u
     await mocks.chatsProps.onNextReroll()
     expect(mocks.confirm).toHaveBeenCalledWith(language.confirmNewResponseCandidate)
     expect(mocks.generate).toHaveBeenCalledOnce()
+})
+
+it('puts the former reply back and tells the user when the send of a reroll is refused', async () => {
+    mocks.native = true
+    const store: any[] = stored(40)
+    mocks.openWindow.mockImplementation(async ({ tailStart }) => windowOver(store, tailStart(store.length)))
+    const refused = new PersistentMutationFencedError()
+    mocks.generate.mockRejectedValue(refused)
+    type('').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalled())
+    expect(mocks.error.mock.calls).toEqual([[refused]])
+    expect(store).toHaveLength(40)
+    expect(store.at(-1).data).toBe('m39')
 })
 
 it('tells the user when the tail cannot be reopened after a reroll generated a reply', async () => {
@@ -795,16 +945,7 @@ it.each(['send', 'continue', 'reroll'] as const)('stops a pending %s after the c
         DBState.db.characters[0].chats[0].message = [{ role: 'char', data: 'Previous', chatId: 'previous' }]
         type('').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
     } else if (action === 'continue') {
-        DBState.db.characters[0].chats[0].message = [
-            { role: 'user', data: 'Question', chatId: 'question' },
-            { role: 'char', data: 'Previous', chatId: 'previous' },
-        ]
-        await domSettled()
-        const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
-        menu.click()
-        await domSettled()
-        const continueAction = [...document.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)!.parentElement!
-        continueAction.click()
+        await chooseContinue()
     } else {
         type('Pending response')
         send()

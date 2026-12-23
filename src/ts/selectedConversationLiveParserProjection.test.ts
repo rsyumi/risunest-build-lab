@@ -107,6 +107,7 @@ function harness(options: {
     metadataOnly?: boolean
     advanceRevisionDuringAcquire?: boolean
     navigateDuringAcquire?: boolean
+    whole?: boolean
     maxProjectionMessages?: number
 } = {}) {
     const messages = options.messages ?? Array.from({ length: 8 }, (_, index) => message(index))
@@ -121,8 +122,9 @@ function harness(options: {
             enumerable: false,
         })
     }
+    if (options.whole) currentChat = conversation(messages)
     let currentCharacter = owner(currentChat)
-    let windowed = true
+    let windowed = !options.whole
     let releases = 0
     const boundedContextMessageCounts: number[] = []
     const completeContextMessageCounts: number[] = []
@@ -210,6 +212,11 @@ function harness(options: {
         messages,
         acquire: dependencies.runtime.acquireCompleteConversation,
         releases: () => releases,
+        pageOut() {
+            windowed = true
+            currentChat = createMetadataOnlySelectedConversation(currentChat)
+            currentCharacter = owner(currentChat)
+        },
         boundedContextMessageCounts,
         completeContextMessageCounts,
         forbiddenHistoryReads: () => forbiddenHistoryReads,
@@ -1003,6 +1010,29 @@ describe('selected conversation live parser projection', () => {
             expect(h.reads).not.toHaveBeenCalled()
             expect(h.acquire).not.toHaveBeenCalled()
             expect(h.forbiddenHistoryReads()).toBe(0)
+        })
+
+        test('reads a chat held whole where it is, until the chat is paged out', async () => {
+            app.runtime = 'tauri'
+            const h = harness({ whole: true })
+            const onStale = vi.fn()
+            const request = { totalMessages: 8, onStale, signal: new AbortController().signal }
+            const row7 = await h.resolver.resolve({ ...request, row: row(7, h.messages[7]) })
+            const greeting = (await h.resolver.acquireConversationStart!({ ...request, greeting: 'plain' }))?.projection
+            const tail = await h.resolver.resolveTransientTail!({ ...request, message: message(8), storedTotalMessages: 8 })
+            if (row7.kind !== 'bounded') throw new Error('Expected a bounded projection')
+            const passes = [[row7, 7], [greeting!, -1], [tail, 8]] as const
+            const read = ([projection, index]: typeof passes[number], source: string) =>
+                projection.context.parserContext.prepareHistory!(source, index, false)
+
+            h.messages[3].data = 'edited in place'
+            for (const pass of passes) expect((await read(pass, '{{previouschatlog::3}}')).row(3)?.data).toBe('edited in place')
+            expect(h.acquire).not.toHaveBeenCalled()
+            expect(onStale).not.toHaveBeenCalled()
+
+            h.pageOut()
+            for (const pass of passes) await expect(read(pass, '{{previouschatlog::4}}')).rejects.toMatchObject({ name: 'ChatParserHistoryProjectionStaleError' })
+            await vi.waitFor(() => expect(onStale).toHaveBeenCalledTimes(passes.length))
         })
 
         test('asks for custom HTML once per row', async () => {

@@ -30,7 +30,7 @@ export function installPageTools() {
         return found[0]
     }
     const rowText = element => element.querySelector('.chattext')?.innerText.trim() ?? ''
-    let frames
+    let frames, builds
     globalThis.__appRun = {
         visible, text, all, dialogs, failures, modals,
         click(selector) { press(one(all(selector).filter(element => !element.disabled), selector)) },
@@ -72,5 +72,22 @@ export function installPageTools() {
             tick()
         },
         watched() { frames.stop = true; return frames.seen },
+        /** Counts how often the content of each message on the screen before this index is built again. */
+        watchRows(end) {
+            builds?.observer.disconnect()
+            const known = new Set(all('[data-chat-index]').map(element => element.dataset.chatIndex).filter(index => Number(index) < end))
+            const counts = {}
+            const add = row => { const { chatIndex } = row.dataset; if (known.has(chatIndex)) counts[chatIndex] = (counts[chatIndex] ?? 0) + 1 }
+            const observer = new MutationObserver(records => {
+                for (const { target, addedNodes } of records) for (const node of addedNodes) {
+                    if (!(node instanceof Element)) continue
+                    if (target instanceof Element && target.matches('[data-chat-index]')) add(target)
+                    for (const row of [...(node.matches('[data-chat-index]') ? [node] : []), ...node.querySelectorAll('[data-chat-index]')]) if (row.firstElementChild) add(row)
+                }
+            })
+            observer.observe(document.querySelector('.default-chat-screen'), { childList: true, subtree: true })
+            builds = { observer, counts, watched: known.size }
+        },
+        builtRows() { builds.observer.disconnect(); return { watched: builds.watched, counts: builds.counts } },
     }
 }

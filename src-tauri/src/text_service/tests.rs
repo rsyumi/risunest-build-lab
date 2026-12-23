@@ -480,6 +480,22 @@ fn lore_activates_once_the_page_has_counted_its_texts() {
     });
 }
 
+#[test]
+fn a_lore_key_past_a_search_limit_matches_nothing() {
+    on_stack(|| {
+        let (_directory, _, store) = opened(&database());
+        let entry = |key: &str, content: &str| json!({"key": key, "secondkey": "", "comment": content, "content": content, "mode": "normal",
+            "insertorder": 100, "alwaysActive": false, "selective": false, "useRegex": true, "id": content});
+        let lore = json!([entry(&format!("/{}/", crate::native_generation::stuck_pattern()), "Stuck"), entry("/!/", "Kept")]);
+        let messages = json!([{"start": 0, "deleteCount": null, "messages": [{"role": "user", "data": format!("{}!", "a".repeat(3000))}]}]);
+        let reply = run_lore(&store, unsaved(json!({"messages": messages, "character": {"globalLore": lore},
+            "settings": {"loreBookDepth": 5, "loreBookToken": 100}})), Json::Null, vec![0.1; 8]);
+        let Ok(TextLoreReply::Count { count, .. }) = reply else { panic!("{reply:?}") };
+        let counted = serde_json::to_string(&count).unwrap();
+        assert!(counted.contains("Kept") && !counted.contains("Stuck"), "{counted}");
+    });
+}
+
 /// The lore tool and a text get the same from lorebooks that stay out of the records, stored or typed on the page.
 #[test]
 fn a_text_and_the_lore_tool_read_long_lorebooks() {
