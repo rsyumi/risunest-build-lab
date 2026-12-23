@@ -734,6 +734,25 @@ async fn v3_base_image_reaches_the_overridden_openai_request() {
 }
 
 #[tokio::test]
+async fn a_send_holds_as_many_files_as_the_user_is_told() {
+    use super::{aux_request::tests::{parted_limits, PROMISED_FILES}, openai_transport::tests::completion};
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
+            "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
+        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}} {{inlay::photo}}"}]
+    }));
+    harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
+        mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
+    let ready = harness.ready().await;
+    let execution = finish(harness.execute_with(ready, parted_limits())).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
+    assert_eq!(files, 2, "{} bytes", requests[0].body.len());
+}
+
+#[tokio::test]
 #[ignore = "requires the fresh model settings TypeScript Send capture"]
 async fn live_model_settings_send_matches_fresh_typescript_oracle() {
     use openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply};
@@ -7259,11 +7278,13 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     ];
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
-        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
+        // The page the send kept is gone.
+        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lost")),
+        (search, "MiniLM", Some("lost")),
         // This send never had a page for dialogs. The alert is not shown and nothing waits for it.
         ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", None),
-        // The local model went with the page.
-        (search, "MiniLM", Some("embedding-host")),
+        // The send kept no page for a search.
+        (search, "nomic", Some("embedding-host")),
         // The custom model has no URL, which raises inside the handler.
         (search, "custom", None),
     ].into_iter().map(|(code, model, refusal)| {
@@ -7283,7 +7304,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
             let captured = harness.intent.host.as_mut().unwrap();
             captured.page_calls = true;
         }
-        if refusal == Some("lua-host:alertNormal") {
+        if refusal == Some("lost") {
             // Keep a page port at reservation so the late listener also exercises a lost document.
             let initial = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua",
                 "code":"listenEdit('editOutput', function(id, s) alertError(id, 'initial') return s end)"}]}]);
@@ -7297,7 +7318,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
             ready.attach_host_port(|| Some(Arc::new(HostPort::for_page(reset.clone()))));
             let embedding = Arc::new(HostPort::default());
             embedding.close();
-            ready.attach_lua_search(Some(harness.access.memory_cache().unwrap()), Some(embedding));
+            ready.attach_lua_search(Some(harness.access.memory_cache().unwrap()), (model != Some("nomic")).then_some(embedding));
         }
         let task = harness.execute(ready);
         server.seen().await;
@@ -7318,7 +7339,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         assert_eq!(evidence.dispatch, DispatchState::Issued);
         if let Some(name) = refusal {
             assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
-            let category = if matches!(name, "igp.chatML" | "embedding-host" | "viewScreen") { "invalid" } else { "unsupported-output" };
+            let category = if name == "lost" { "plugin" } else { "invalid" };
             assert_eq!(evidence.failure, failure(category, Some(name), Some("output")));
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             assert_eq!(&harness.messages()[..before.len()], &before);

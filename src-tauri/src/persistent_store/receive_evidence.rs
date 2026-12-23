@@ -1,6 +1,6 @@
-use super::{device_store::plugin_gc, lww, receive_batches::kernel_guard, sync_selection, PersistentStore, StoreError, StoreResult};
+use super::{device_store::plugin_gc, lww, sync_selection, PersistentStore, StoreError, StoreResult};
 use risunest_sync_wire::stamp::DecimalU64;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -46,8 +46,8 @@ impl PersistentStore {
         let (source, _) = self.read_view(Some(lease))?;
         let identity = sync_selection::identity(source)?;
         // Job stores have independent connections. Hold both writer boundaries only while sampling.
-        let device = kernel_guard(self.device_store()?.connection())?;
-        let library = kernel_guard(&self.connection)?;
+        let device = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Immediate)?;
+        let library = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let current = sync_selection::identity(&library)?;
         if identity.store_id != current.store_id || identity.library_epoch != current.library_epoch ||
             identity.generation != current.generation || identity.selection_epoch != current.selection_epoch {

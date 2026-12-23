@@ -37,7 +37,7 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import { ArchivedCharacterError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type LwwApplyResult, type NativeConflictCopyRequest, type NativeReceiveRecovery, type NativeReceiveSource, type PersistentDataStore, type PersistentRevisionReader, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { ArchivedCharacterError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type LwwApplyResult, type NativeConflictCopyRequest, type NativeReceiveRecovery, type NativeReceiveSource, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
@@ -53,7 +53,6 @@ import {
     getCatalogCharacterMetadata,
     isWorkingSetCharacterStub,
     getCatalogConversationCount,
-    isArchivedCharacter,
     isCatalogCharacterStub,
     isCatalogPresetLoaded,
     isCatalogPresetWorkingSet,
@@ -1397,7 +1396,7 @@ describe('preset chain override across a whole working-set replacement', () => {
         expect(getDatabase().botPresetsId).toBe(0)
     })
 
-    it.each([false, true])('reads the body of a binding the replacement holds as a summary, reporting no fenced read (fenced=%s)', async (fenced) => {
+    it.each([undefined, 'fenced', 'failed'] as const)('reads the body of a binding the replacement holds as a summary, reporting no fenced read (%s)', async (refusal) => {
         const initial = presetDatabase()
         const store = new IndexedDbPersistentDataStore(`binding-carry-read-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
         await store.open()
@@ -1409,14 +1408,17 @@ describe('preset chain override across a whole working-set replacement', () => {
         await applyConversationPresetBinding(getDatabase(), { id: 'chat', promptPresetId: 'preset-b' } as Chat)
         doingChat.set(true)
         const backgroundErrors: unknown[] = []
-        configurePersistentDataRuntime({ onBackgroundError: (error) => { backgroundErrors.push(error) } })
+        // Before the page has started, nothing shows the error and the log keeps it.
+        const failure = new Error('offline')
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        if (refusal !== 'failed') configurePersistentDataRuntime({ onBackgroundError: (error) => { backgroundErrors.push(error) } })
         let refused = false
-        const presets: PresetSource = { store, withPausedPersistentWrites: fenced
-            ? () => { refused = true; throw new PersistentMutationFencedError() }
+        const presets: PresetSource = { store, withPausedPersistentWrites: refusal
+            ? () => { refused = true; throw refusal === 'failed' ? failure : new PersistentMutationFencedError() }
             : (_reason, operation) => operation({ revision, mutationGeneration: 0 }) }
         try {
             createProductionStateAdapter({ presets: () => presets }).replaceDatabase(replacement, new Set(), false)
-            if (fenced) {
+            if (refusal) {
                 expect(refused).toBe(true)
                 await new Promise((resolve) => setTimeout(resolve, 0))
             } else {
@@ -1424,7 +1426,9 @@ describe('preset chain override across a whole working-set replacement', () => {
                 expect(getDatabase().mainPrompt).toBe('Prompt B')
             }
             expect(backgroundErrors).toEqual([])
+            expect(logged.mock.calls.filter((call) => call.includes(failure))).toHaveLength(refusal === 'failed' ? 1 : 0)
         } finally {
+            logged.mockRestore()
             configurePersistentDataRuntime({ onBackgroundError: undefined })
         }
     })
@@ -1745,7 +1749,6 @@ describe('received changes around the selected character or conversation', () =>
         })
         store.readNativeReceiveEvidence = async lease => {
             if (lease.revision !== before) refuse('projection')
-            else if (mode === 'drain') refuse('start')
             return nativeReceiveEvidence(lease.revision)
         }
         if (mode === 'drain') await runtime.drainLwwDeferred()
@@ -1754,7 +1757,7 @@ describe('received changes around the selected character or conversation', () =>
             expect(getDatabase().classicMaxWidth).toBe(width)
             expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? [] : [expect.objectContaining({ finished: true })])
         }, 5_000)
-        expect(Object.fromEntries(refused)).toEqual(Object.fromEntries([...steps, 'projection', ...(mode === 'drain' ? ['start'] : [])].map(step => [step, 2])))
+        expect(Object.fromEntries(refused)).toEqual(Object.fromEntries([...steps, 'projection'].map(step => [step, 2])))
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         getDatabase().username = 'Typed after a busy receive'
         await runtime.flushPendingDataLocally('after-busy-receive')
@@ -2281,7 +2284,7 @@ describe('received changes around the selected character or conversation', () =>
 
     it.each([
         [false, false, 'selected'], [true, false, 'selected'], [false, true, 'selected'], [false, true, 'sibling'], [false, true, 'journal'],
-    ] as const)('retains live edits when a received archive conflicts until the choice or the refresh gives them up (locally added=%s, native=%s, edit=%s)', async (introduced, native, edit) => {
+    ] as const)('retains live edits and the refresh fence when a received archive conflicts (locally added=%s, native=%s, edit=%s)', async (introduced, native, edit) => {
         const { store, runtime, conflict } = await receiveRuntime(edit === 'journal', 1)
         const controller = edit === 'journal' ? await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0,
             { role: 'char', data: 'b-chat-1 message', chatId: 'b-chat-1-message' }) : null
@@ -2292,15 +2295,10 @@ describe('received changes around the selected character or conversation', () =>
         let archived = false
         vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
             const lease = await acquire(revision)
-            const summary = lease.readCharacterSummary.bind(lease), query = lease.queryCharacters.bind(lease)
-            const mark = <T extends { id: string }>(value: T) => archived && value.id === targetId ? { ...value, archived: { archivedAt: 1, conversationCount: 2, messageCount: 2 } } : value
+            const summary = lease.readCharacterSummary.bind(lease)
             lease.readCharacterSummary = async id => {
                 const value = await summary(id)
-                return value && mark(value)
-            }
-            lease.queryCharacters = async input => {
-                const page = await query(input)
-                return { ...page, items: page.items.map(mark) }
+                return value && archived && id === targetId ? { ...value, archived: { archivedAt: 1, conversationCount: 2, messageCount: 2 } } : value
             }
             return lease
         })
@@ -2327,30 +2325,13 @@ describe('received changes around the selected character or conversation', () =>
         if (native) installNativeReceive(store, nativeReceiveIpc({
             revision: async () => (await store.readRoot()).revision, apply, delivered: () => { delivered = true },
         }))
-        const receive = () => runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'archive-dirty', incomingKeys: [JSON.stringify(['archive', targetId])] }, native ? undefined : apply)
-        const offersChoice = native && edit !== 'sibling'
-        await expect(receive()).rejects.toThrow(edit === 'journal' ? /journal-owner-changed|Received archive conflicts/ : 'Received archive conflicts with unsaved character edits')
-        if (offersChoice) await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'archive-dirty', incomingKeys: [JSON.stringify(['archive', targetId])] }, native ? undefined : apply)).rejects.toThrow(edit === 'journal' ? /journal-owner-changed|Received archive conflicts/ : 'Received archive conflicts with unsaved character edits')
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
         expect(delivered).toBe(false)
         expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
         if (edit !== 'journal') expect(getDatabase().characters.find(owner => owner.chaId === targetId)!.chats[index].note).toBe('Local note during archive')
-        if (!offersChoice) {
+        if (!native || edit === 'sibling') {
             expect(conflict()?.canDiscard ?? false).toBe(false)
-            // A reload would drop a reply that the page still writes.
-            const endReply = registerGeneratingConversation({ characterId: 'char-a', conversationId: 'a-chat' })
-            try { await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' }) }
-            finally { endReply() }
-            await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(getCatalogCharacterMetadata(getDatabase().characters.find(owner => owner.chaId === targetId)!)?.residency).toBe('archived')
-            getDatabase().username = 'Edit after the refresh'
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-archive-refresh')
-            expect((await store.readRoot()).value.username).toBe('Edit after the refresh')
-            if (native) {
-                await receive()
-                expect(delivered).toBe(true)
-            }
             return
         }
         expect(conflict()).toMatchObject({ kind: 'archived-owner', canDiscard: true })
@@ -2442,8 +2423,8 @@ describe('received changes around the selected character or conversation', () =>
         controller!.release()
     })
 
-    it('gives up the journal of a deleted selected chat and stores every other edit', async () => {
-        const { runtime, store, conflict, saveFailures } = await receiveRuntime(true, 1)
+    it('keeps a deleted selected journal out of archive recovery', async () => {
+        const { runtime, store, conflict } = await receiveRuntime(true, 1)
         const row = { role: 'char' as const, data: 'b-chat-1 message', chatId: 'b-chat-1-message' }
         const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, row)
         const key = '["exists","conversation","char-b","b-chat-1"]'
@@ -2453,20 +2434,14 @@ describe('received changes around the selected character or conversation', () =>
                 const result = await store.commit({ expectedRevision: runtime.revision, unitMutations: [{ type: 'delete', key }] })
                 expect(controller!.applyRange(0, 1, [{ ...row, data: 'Unsaved row' }], 'edit')).toBe(true)
                 controller!.release()
-                getDatabase().characters[1].chats[1].note = 'Edit of the other chat'
-                getDatabase().username = 'Edit elsewhere'
-                runtime.markPersistentDataDirty(1)
                 return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
             },
         }))
-        await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'native-deletion', incomingKeys: [key] })
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'native-deletion', incomingKeys: [key] }))
+            .rejects.toMatchObject({ reason: 'journal-owner-changed' })
         expect(conflict()).toBeNull()
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        await runtime.flushPendingDataLocally('after-native-deletion')
-        const stored = await store.materializeDatabase()
-        expect(stored.username).toBe('Edit elsewhere')
-        expect(stored.characters[1].chats.map(chat => [chat.id, chat.note])).toEqual([['b-chat-2', 'Edit of the other chat']])
-        expect(saveFailures).toEqual([])
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+        expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).toBe('Unsaved row')
     })
 
     it.each(['retry', 'selection', 'note', 'seal', 'scope', 'late-selection', 'ended', 'given up'] as const)('applies confirmed discard only to the current native history conflict after a %s change', async change => {
@@ -4264,152 +4239,6 @@ describe('received changes around the selected character or conversation', () =>
         await save()
         expect(await storedChats()).toEqual([id])
         expect(live().chats).toMatchObject([{ id }])
-        expect(saveFailures).toEqual([])
-    })
-
-    // What the native store answers once another device archived a character: its summary stays, its chats are gone,
-    // and a commit that writes its detail, a row or a field of a chat is refused as a whole.
-    const archiveReceives = ({ store, runtime }: Pick<Awaited<ReturnType<typeof receiveRuntime>>, 'store' | 'runtime'>, id = 'char-b') => {
-        let archivedFrom = Infinity
-        const refused = () => Object.assign(new Error(`Character ${id} is archived`), { code: 'validation' })
-        const mask = <T extends PersistentRevisionReader>(reader: T, archived: () => boolean): T => {
-            for (const name of ['readCharacter', 'queryConversations', 'readConversation', 'readConversationMetadata', 'readConversationSelection', 'readConversationWindow'] as const) {
-                const read = reader[name]?.bind(reader) as ((...input: unknown[]) => Promise<unknown>) | undefined
-                if (read) Object.assign(reader, { [name]: async (target: string | { characterId: string }, ...rest: unknown[]) => {
-                    const value = await read(target, ...rest)
-                    if (!archived() || !value || (typeof target === 'string' ? target : target.characterId) !== id) return value
-                    if (name === 'readCharacter') throw refused()
-                    return name === 'queryConversations' ? { revision: reader.revision, items: [] } : null
-                } })
-            }
-            const summary = reader.readCharacterSummary.bind(reader)
-            reader.readCharacterSummary = async (target) => {
-                const value = await summary(target)
-                return value && archived() && target === id
-                    ? { ...value, conversationCount: 0, archived: { archivedAt: 5, conversationCount: value.conversationCount, messageCount: 2 } } : value
-            }
-            return reader
-        }
-        const commit = store.commit.bind(store), acquire = store.acquireRevision.bind(store)
-        mask(store as unknown as PersistentRevisionReader, () => archivedFrom < Infinity)
-        store.acquireRevision = async (revision) => mask(await acquire(revision), () => revision >= archivedFrom)
-        store.commit = async (input) => {
-            if (input.expectedRevision < (await store.readRoot()).revision) return commit(input)
-            const owners = [input.character, ...(input.characterDetails ?? []), input.replaceCharacter, input.addCharacter].map((value) => value?.chaId)
-                .concat((input.conversations ?? []).map((value) => value.characterId))
-            if (archivedFrom < Infinity && owners.includes(id)) throw refused()
-            if (archivedFrom < Infinity && input.unitMutations?.some(({ key }) => { const [kind, owner] = JSON.parse(key); return kind === 'conversation' && owner === id })) {
-                throw Object.assign(new Error('parent-missing'), { code: 'validation' })
-            }
-            return commit(input)
-        }
-        const write = async (archived: boolean, units: PersistentUnitMutation[] = []) => {
-            const { revision } = await commit({ expectedRevision: (await store.readRoot()).revision,
-                unitMutations: [{ key: JSON.stringify(['character', id, 'archiveMark']), type: 'set', value: archived }, ...units] })
-            archivedFrom = archived ? revision : Infinity
-            return revision
-        }
-        const receive = async (archived: boolean, { meanwhile, keys = [], units = [] }: { meanwhile?: () => void; keys?: string[]; units?: PersistentUnitMutation[] } = {}) => {
-            store.lwwStageReceive = async () => undefined
-            store.lwwFinishReceive = async () => undefined
-            store.lwwApplyReceive = async () => {
-                meanwhile?.()
-                return { revision: await write(archived, units), affectedKeys: [JSON.stringify(['archive', id]), ...units.map(({ key }) => key), ...keys], heldKeys: [], deferredKeys: [] }
-            }
-            await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
-        }
-        return { write, archive: (options?: Parameters<typeof receive>[1]) => receive(true, options), restore: (options?: Parameters<typeof receive>[1]) => receive(false, options) }
-    }
-
-    it.each((['none', 'row', 'held row', 'chat field', 'character field'] as const).flatMap((edit) => [[true, edit], [false, edit]] as const))('closes the open character that another device archived and opens it after its restore (windowed=%s, edit=%s)', async (windowed, edit) => {
-        const { store, runtime, saveFailures, atProjection } = await receiveRuntime(windowed, 1)
-        const stored = (await store.readConversation('char-b', 'b-chat-1'))!.value
-        const { archive, restore } = archiveReceives({ store, runtime })
-        const open = () => getDatabase().characters[1]
-        const heldRow = edit === 'held row' ? await rowForOpenChat(runtime) : undefined
-        const rows = edit === 'row' && windowed ? (await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, stored.message[0]))! : undefined
-        const save = async (username: string) => {
-            getDatabase().username = username
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-archive')
-            expect((await store.readRoot()).value.username).toBe(username)
-        }
-        await archive({ meanwhile: () => {
-            if (rows) { expect(rows.applyRange(0, 1, [{ ...stored.message[0], data: 'edited' }], 'edit')).toBe(true); rows.release() }
-            else if (edit === 'row') runtime.getActiveConversationSession()!.edit(runtime.getActiveConversationSession()!.locate(0)!, { ...stored.message[0], data: 'edited' })
-            else if (edit === 'chat field') open().chats[0].note = 'edited'
-            else if (edit === 'character field') open().desc = 'edited'
-            heldRow?.()
-            getDatabase().mainPrompt = 'Typed meanwhile'
-            runtime.markPersistentDataDirty(1)
-        } })
-        expect(atProjection[0]).toEqual({ selected: -1, character: undefined, conversation: undefined })
-        expect(runtime.captureSelectedConversationTarget()).toBeNull()
-        expect(runtime.getSelectedConversationMode()).toBeNull()
-        expect(getDatabase().characters.map((value) => value.chaId)).toEqual(['char-a', 'char-b'])
-        expect([isArchivedCharacter(open()), open().chats, getCatalogConversationCount(open())]).toEqual([true, [], 2])
-        await save('First')
-        await save('Second')
-        expect((await store.readRoot()).value.mainPrompt).toBe('Typed meanwhile')
-        expect(saveFailures).toEqual([])
-
-        await restore()
-        expect([isCatalogCharacterStub(open()), getCatalogConversationCount(open())]).toEqual([true, 2])
-        expect(await runtime.activateCharacter('char-b')).toBe(true)
-        expect(open().chats.map((value) => value.id)).toEqual(['b-chat-1', 'b-chat-2'])
-        open().chats[0].note = 'After the restore'
-        await save('Third')
-        expect((await store.readConversation('char-b', 'b-chat-1'))!.value).toEqual({ ...stored, note: 'After the restore' })
-        expect((await store.readCharacter('char-b'))!.value).not.toHaveProperty('desc', 'edited')
-        await archive({ keys: ['["character","char-b","name"]', '["conversation","char-b","b-chat-1","note"]', '["messages","char-b","b-chat-1"]',
-            '["exists","conversation","char-b","b-chat-2"]', '["order","conversations","char-b"]'] })
-        expect([get(selectedCharID), isArchivedCharacter(open()), open().chats]).toEqual([-1, true, []])
-        await save('Fourth')
-        expect(saveFailures).toEqual([])
-    })
-
-    it.each([true, false])('takes a loaded character that is not open out with its unsaved edit when another device archives it (windowed=%s)', async (windowed) => {
-        const { store, runtime, saveFailures } = await receiveRuntime(windowed, 1)
-        getDatabase().characters[1].chats[0].isStreaming = true
-        await runtime.activateCharacter('char-a')
-        expect(getDatabase().characters[1].chats).toHaveLength(2)
-        const { archive, restore } = archiveReceives({ store, runtime })
-        await archive({ meanwhile: () => {
-            Object.assign(getDatabase().characters[1], { desc: 'edited' })
-            getDatabase().characters[1].chats[1].name = 'edited'
-            getDatabase().characters[0].chats[0].note = 'Mine'
-            runtime.markPersistentDataDirty(1)
-        } })
-        expect([get(selectedCharID), isArchivedCharacter(getDatabase().characters[1])]).toEqual([0, true])
-        await runtime.flushPendingDataLocally('after-archive')
-        expect((await store.readConversation('char-a', 'a-chat'))!.value.note).toBe('Mine')
-        await restore()
-        expect(await runtime.activateCharacter('char-b')).toBe(true)
-        expect(getDatabase().characters[1].chats.map(({ name }) => name)).toEqual(['b-chat-1', 'b-chat-2'])
-        await runtime.flushPendingDataLocally('after-restore')
-        expect((await store.readCharacter('char-b'))!.value).not.toHaveProperty('desc')
-        expect(saveFailures).toEqual([])
-    })
-
-    it.each([true, false])('ends the reply of a character whose archive a save meets first (windowed=%s)', async (windowed) => {
-        const { store, runtime, saveFailures } = await receiveRuntime(windowed, 1)
-        const { archive, write } = archiveReceives({ store, runtime })
-        const onLost = vi.fn()
-        const phase = openGenerationOutputPhase({ characterId: 'char-b', conversationId: 'b-chat-1' }, 'streaming', () => null, () => true, () => undefined as never, onLost)
-        onTestFinished(() => phase.close())
-        if (!windowed) runtime.getActiveConversationSession()!.append({ role: 'char', data: 'Streamed', chatId: 'reply' })
-        await write(true)
-        for (const username of ['First', 'Second']) {
-            getDatabase().username = username
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-archive')
-            expect((await store.readRoot()).value.username).toBe(username)
-            expect([get(selectedCharID), isArchivedCharacter(getDatabase().characters[1])]).toEqual([-1, true])
-        }
-        // The window of a windowed chat is gone with it, which ends the reply without a call.
-        if (!windowed) expect(onLost).toHaveBeenCalledOnce()
-        await archive()
-        expect(isArchivedCharacter(getDatabase().characters[1])).toBe(true)
         expect(saveFailures).toEqual([])
     })
 })

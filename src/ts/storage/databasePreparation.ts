@@ -1,7 +1,6 @@
 import { v4 as uuidv4 } from 'uuid'
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from './defaultPrompts'
 import { defaultSdDataFunc, normalizeDatabaseDefaults, type Database } from './database.svelte'
-import { uniqueCharacterOrder } from './characterOrderMutation'
 import { canonicalClone } from './saveCoordinatorHelpers'
 import type { PersistentRoot } from './persistentDataStore'
 import { isPlaygroundCharacter, PLAYGROUND_CHARACTER_ID } from '../playgroundCharacter'
@@ -203,8 +202,6 @@ export function checkCharOrder(database: Database): Database {
             }
         }
     }
-    const unique = uniqueCharacterOrder(database.characterOrder)
-    if (unique !== database.characterOrder) database.characterOrder = unique
     return database
 }
 
@@ -277,7 +274,7 @@ export async function preparePersistentRootForWorkingSet(
             candidate.formatversion = initialFormatVersion
         }
     }
-    candidate.characterOrder = uniqueCharacterOrder(characterOrder)
+    candidate.characterOrder = characterOrder
 
     const {
         characters: _characters,

@@ -242,31 +242,6 @@ charOrder('char-order-full', {
     ],
 })
 charOrder('char-order-duplicate-ids', { characters: [character('x'), character('x')], characterOrder: [] })
-// Repeated entries: a character listed again beside, inside and after a folder, and folders that share an ID.
-const folder = (id, ...data) => ({ ...(id === undefined ? {} : { id }), name: 'Folder', data })
-const live = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(id => character(id))
-charOrder('char-order-repeated-characters', {
-    characters: live,
-    characterOrder: [
-        'a', folder('one', 'b', 'a', 'b'), folder('two', 'b', 'a'), 'a', 'c', { data: ['c', 'd'], extra: 1, id: 'three' },
-        folder('emptied', 'gone'), 'd', { data: ['e', 'e'] }, 'f',
-    ],
-})
-charOrder('char-order-repeated-folders', {
-    characters: live,
-    characterOrder: [
-        folder('f-2', 'a'), folder('f', 'b'), folder('f', 'c'), { data: ['d'], id: 'f', color: 'red' }, folder('repeat', 'a'),
-        folder('repeat', 'e'), folder('gone', 'gone'), folder('gone', 'gone'), folder('캐릭터 🐿️ \ud800', 'f'), folder('캐릭터 🐿️ \ud800', 'g'),
-    ],
-})
-charOrder('char-order-repeated-folder-id-types', {
-    characters: live,
-    characterOrder: [
-        folder(undefined, 'a'), folder(undefined, 'b'), folder(null, 'c'), folder(null, 'd'), folder(5, 'e'), folder('5', 'f'), folder(5, 'g'),
-        folder('undefined-2', 'h'), folder(true, 'gone'), folder(true, 'gone'), folder([1], 'gone'), folder([1], 'gone'), folder({ x: 1 }, 'gone'),
-        folder({ x: 1 }, 'gone'), folder('', 'gone'), folder('', 'gone'),
-    ],
-})
 charOrder('char-order-trashed-zero', { characters: [character('a', { trashTime: 0 }), character('b', { trashTime: '' })], characterOrder: ['b'] })
 charOrder('char-order-compat', compat)
 charOrder('char-order-unicode', { characters: [character('캐릭터 🐿️ \ud800')], characterOrder: ['없음', { data: ['캐릭터 🐿️ \ud800'] }] })

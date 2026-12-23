@@ -1,17 +1,16 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/formats-risusave.oracle.test.ts",
-  "fixtureSha256": "56938b810809865413c6b33e5c39f827dc7bdd613190dcb7d3ccb3dc8d902bea",
+  "fixtureSha256": "62471fd03b2aa3e8a1960bbedab46e3bdbe8b1a3d90e014d732e7aa2ea0ea346",
   "tsSourceSha256": {
     "src/ts/storage/upstreamImport.ts": "07dda49abcd9dd8682d6b25e30f449513e6d179039687ecb81d84f8aa45794b7",
     "src/ts/storage/importedIdentity.ts": "4884e661a4649f1e827468af0b17bef7e7d3a09339d67520d4953020375f140a",
-    "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
-    "src/ts/storage/databasePreparation.ts": "673d34f412aa30243c220a691581d90d9a9e26a7fc8d128268b062d1f5ea3969",
-    "src/ts/storage/characterOrderMutation.ts": "86776cb09fb8b69c4754ef9c9992dafc15b16ff99b539c7e095afb054fa04139",
+    "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
+    "src/ts/storage/databasePreparation.ts": "61710f6737f152ed5ea4a16ad121afe5cf4341b8ff3d98e6b8a9d4b1b51ab0ea",
     "src/ts/storage/risuSaveFileRoute.ts": "3000f39e972db850d677527e213852084a6e0b72859b05b6e8707e695e7b9397",
     "src/ts/storage/risuSave.ts": "f5449f56cb409d25aa03b7c86f14129b00221bd04206c35c0a05c3d1ff93a034",
-    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
-    "src/ts/storage/saveCoordinatorHelpers.ts": "940363ed788bfb97a4b089d8e4d103d98ffc6ef0456ceecc1e20e28efd044b80",
+    "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223",
+    "src/ts/storage/saveCoordinatorHelpers.ts": "cc7678b2f01aaeced11b0cb05e7472b3656d8ed3a9e782b3eab2ccaf412d4880",
     "src/ts/process/coldPayloadExpansion.ts": "140b52adef6fd90f5a7376a876fbc8acd6b8482a98cb82de28f4541927b824bc"
   },
   "node": "v24.12.0",
@@ -687,25 +686,7 @@
     {
       "id": "char-order-duplicate-ids",
       "result": {
-        "ok": "{\"characters\":[{\"chaId\":\"x\",\"type\":\"character\",\"name\":\"Character x\",\"chats\":[]},{\"chaId\":\"x\",\"type\":\"character\",\"name\":\"Character x\",\"chats\":[]}],\"characterOrder\":[\"x\"]}"
-      }
-    },
-    {
-      "id": "char-order-repeated-characters",
-      "result": {
-        "ok": "{\"characters\":[{\"chaId\":\"a\",\"type\":\"character\",\"name\":\"Character a\",\"chats\":[]},{\"chaId\":\"b\",\"type\":\"character\",\"name\":\"Character b\",\"chats\":[]},{\"chaId\":\"c\",\"type\":\"character\",\"name\":\"Character c\",\"chats\":[]},{\"chaId\":\"d\",\"type\":\"character\",\"name\":\"Character d\",\"chats\":[]},{\"chaId\":\"e\",\"type\":\"character\",\"name\":\"Character e\",\"chats\":[]},{\"chaId\":\"f\",\"type\":\"character\",\"name\":\"Character f\",\"chats\":[]},{\"chaId\":\"g\",\"type\":\"character\",\"name\":\"Character g\",\"chats\":[]},{\"chaId\":\"h\",\"type\":\"character\",\"name\":\"Character h\",\"chats\":[]}],\"characterOrder\":[\"a\",{\"id\":\"one\",\"name\":\"Folder\",\"data\":[\"b\"]},\"c\",{\"data\":[\"d\"],\"extra\":1,\"id\":\"three\"},{\"id\":\"emptied\",\"name\":\"Folder\",\"data\":[]},{\"data\":[\"e\"]},\"f\",\"g\",\"h\"]}"
-      }
-    },
-    {
-      "id": "char-order-repeated-folders",
-      "result": {
-        "ok": "{\"characters\":[{\"chaId\":\"a\",\"type\":\"character\",\"name\":\"Character a\",\"chats\":[]},{\"chaId\":\"b\",\"type\":\"character\",\"name\":\"Character b\",\"chats\":[]},{\"chaId\":\"c\",\"type\":\"character\",\"name\":\"Character c\",\"chats\":[]},{\"chaId\":\"d\",\"type\":\"character\",\"name\":\"Character d\",\"chats\":[]},{\"chaId\":\"e\",\"type\":\"character\",\"name\":\"Character e\",\"chats\":[]},{\"chaId\":\"f\",\"type\":\"character\",\"name\":\"Character f\",\"chats\":[]},{\"chaId\":\"g\",\"type\":\"character\",\"name\":\"Character g\",\"chats\":[]},{\"chaId\":\"h\",\"type\":\"character\",\"name\":\"Character h\",\"chats\":[]}],\"characterOrder\":[{\"id\":\"f-2\",\"name\":\"Folder\",\"data\":[\"a\"]},{\"id\":\"f\",\"name\":\"Folder\",\"data\":[\"b\"]},{\"id\":\"f-3\",\"name\":\"Folder\",\"data\":[\"c\"]},{\"data\":[\"d\"],\"id\":\"f-4\",\"color\":\"red\"},{\"id\":\"repeat\",\"name\":\"Folder\",\"data\":[\"e\"]},{\"id\":\"gone\",\"name\":\"Folder\",\"data\":[]},{\"id\":\"gone-2\",\"name\":\"Folder\",\"data\":[]},{\"id\":\"캐릭터 🐿️ \\ud800\",\"name\":\"Folder\",\"data\":[\"f\"]},{\"id\":\"캐릭터 🐿️ \\ud800-2\",\"name\":\"Folder\",\"data\":[\"g\"]},\"h\"]}"
-      }
-    },
-    {
-      "id": "char-order-repeated-folder-id-types",
-      "result": {
-        "ok": "{\"characters\":[{\"chaId\":\"a\",\"type\":\"character\",\"name\":\"Character a\",\"chats\":[]},{\"chaId\":\"b\",\"type\":\"character\",\"name\":\"Character b\",\"chats\":[]},{\"chaId\":\"c\",\"type\":\"character\",\"name\":\"Character c\",\"chats\":[]},{\"chaId\":\"d\",\"type\":\"character\",\"name\":\"Character d\",\"chats\":[]},{\"chaId\":\"e\",\"type\":\"character\",\"name\":\"Character e\",\"chats\":[]},{\"chaId\":\"f\",\"type\":\"character\",\"name\":\"Character f\",\"chats\":[]},{\"chaId\":\"g\",\"type\":\"character\",\"name\":\"Character g\",\"chats\":[]},{\"chaId\":\"h\",\"type\":\"character\",\"name\":\"Character h\",\"chats\":[]}],\"characterOrder\":[{\"name\":\"Folder\",\"data\":[\"a\"]},{\"name\":\"Folder\",\"data\":[\"b\"],\"id\":\"undefined-2\"},{\"id\":null,\"name\":\"Folder\",\"data\":[\"c\"]},{\"id\":\"null-2\",\"name\":\"Folder\",\"data\":[\"d\"]},{\"id\":5,\"name\":\"Folder\",\"data\":[\"e\"]},{\"id\":\"5\",\"name\":\"Folder\",\"data\":[\"f\"]},{\"id\":\"5-2\",\"name\":\"Folder\",\"data\":[\"g\"]},{\"id\":\"undefined-2-2\",\"name\":\"Folder\",\"data\":[\"h\"]},{\"id\":true,\"name\":\"Folder\",\"data\":[]},{\"id\":\"true-2\",\"name\":\"Folder\",\"data\":[]},{\"id\":[1],\"name\":\"Folder\",\"data\":[]},{\"id\":[1],\"name\":\"Folder\",\"data\":[]},{\"id\":{\"x\":1},\"name\":\"Folder\",\"data\":[]},{\"id\":{\"x\":1},\"name\":\"Folder\",\"data\":[]},{\"id\":\"\",\"name\":\"Folder\",\"data\":[]},{\"id\":\"-2\",\"name\":\"Folder\",\"data\":[]}]}"
+        "ok": "{\"characters\":[{\"chaId\":\"x\",\"type\":\"character\",\"name\":\"Character x\",\"chats\":[]},{\"chaId\":\"x\",\"type\":\"character\",\"name\":\"Character x\",\"chats\":[]}],\"characterOrder\":[\"x\",\"x\"]}"
       }
     },
     {

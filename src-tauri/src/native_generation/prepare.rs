@@ -8,14 +8,14 @@ use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use super::profile::{self, Profile, SendTarget};
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::scripts::{edit_output_scripts, edit_process_scripts, ProcessEmotions, RouteScripts, SharedText};
-use risunest_ir::chat::{PromptMessage, Role};
+use risunest_ir::chat::PromptMessage;
 use risunest_ir::stage::{
     Effect, HostReply, HostRequest, MemoryStage, SimilaritySearch, StageError, Step, TextProcessor, TokenCounter, TokenInput,
 };
 use risunest_ir::{Budget, Limits, OwnedVec, Text, Value as Ir};
 use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
-use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages, TriggerWait};
+use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
 use risunest_records::{preset::Preset, root::Root, settings::Settings};
 use risunest_tokenizer::counter::google::{Answer, GoogleCloud};
 use serde::Serialize;
