@@ -264,6 +264,8 @@
                     <span class="text-textcolor2 mt-2 mb-2 text-sm">{tokens} {language.tokens}</span>
                 {:then e}
                     <span class="text-textcolor2 mt-2 mb-2 text-sm">{e} {language.tokens}</span>
+                {:catch}
+                    <span class="text-textcolor2 mt-2 mb-2 text-sm">? {language.tokens}</span>
                 {/await}
             {/if}
             <div class="flex items-center mt-4">

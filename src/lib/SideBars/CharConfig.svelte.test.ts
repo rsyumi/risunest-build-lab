@@ -324,8 +324,8 @@ it('resolves a large additional-asset list only while its submenu is open and ig
 })
 
 it('counts the changed fields together and shows the count of the latest text of each', async () => {
-    const counts: Array<{ texts: string[], resolve: (counts: number[]) => void }> = []
-    mocks.tokenizeAccurateList.mockImplementation((texts: string[]) => new Promise(resolve => counts.push({ texts, resolve })))
+    const counts: Array<{ texts: string[], resolve: (counts: number[]) => void, reject: (error: Error) => void }> = []
+    mocks.tokenizeAccurateList.mockImplementation((texts: string[]) => new Promise((resolve, reject) => counts.push({ texts, resolve, reject })))
     const labels = () => [...document.querySelectorAll('span.text-textcolor2.mb-6')].map(span => span.textContent?.trim())
     await setup(0)
     const character = DBState.db.characters[0] as any
@@ -342,6 +342,11 @@ it('counts the changed fields together and shows the count of the latest text of
     await vi.waitFor(() => expect(labels()).toEqual([
         `6 ${languageEnglish.tokens}`, `0 ${languageEnglish.tokens}`, `4 ${languageEnglish.tokens}`,
     ]))
+
+    character.desc = 'a text the tokenizer cannot read'
+    await tick()
+    counts[2].reject(new Error('unreadable'))
+    await vi.waitFor(() => expect(labels()[0]).toBe(`? ${languageEnglish.tokens}`))
 })
 
 it('offers the asset style with new image handling even when the asset prompt is off', async () => {

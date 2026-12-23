@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { foreignMessages } from './foreignMessages.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/cohere')
 const out = process.argv[2] ?? defaultOut
@@ -148,6 +149,7 @@ function writeRequests() {
     raw('raw-only-system-throws', [sys('S')])
     raw('raw-empty-contents', [sys(''), user(''), bot(''), user('')])
     add('other-format-declines', { model: 'gpt4o', messages: chat, declines: 'format' })
+    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     write('requests', cases)
 }
 

@@ -21,11 +21,14 @@ type Request = { operation: string, settings: Record<string, unknown>, input: st
 type Exchange = { operation: string, serve: boolean, holding: string | null, answer: { text: string } | null, close: boolean }
 
 let requests: Request[]
+/** How many of the calls that end the search are lost. */
+let lostCloses: number
 /** Answers the search. `page` offers the page a call and gives its answer, and `closed` settles once the page ends the call. */
 let native: (request: Request, page: (call: unknown) => Promise<string>, closed: Promise<void>) => unknown
 
 beforeEach(() => {
     requests = []
+    lostCloses = 0
     let offer: ((exchange: NativeHostExchange) => void) | undefined
     let answered: (text: string) => void
     const queue: NativeHostExchange[] = []
@@ -47,6 +50,7 @@ beforeEach(() => {
         const { operation, serve, answer, close } = sent as Exchange
         if (requests.length) expect(operation).toBe(requests.at(-1).operation)
         if (close) {
+            if (lostCloses-- > 0) throw new Error('Synthetic lost close')
             closed.resolve()
             return { state: 'closed' }
         }
@@ -128,7 +132,8 @@ it('ends the search when its signal aborts', async () => {
     expect(requests).toHaveLength(1)
 })
 
-it('fails the search when the page cannot serve it', async () => {
+it('fails the search when the page cannot serve it, also when the first calls that end it are lost', async () => {
+    lostCloses = 3
     native = async (_request, page, closed) => {
         void page({ kind: 'embed', model: 'unknown', texts: ['a'] })
         await closed

@@ -373,6 +373,8 @@ export async function nativeGenerationHostExchange(request: {
     banCharacterset?: string[]
     releaseBanUpdates?: true
     emotion?: true
+    /** Stops the reply from waiting for this page's plugins. `idle` says that it still could have. */
+    releasePlugins?: true
 }): Promise<NativeHostExchange> {
     requireTauri()
     const { ticket, consumer, serve, holding, answer, waitMs, preparation, releasePreparation, banCharacterset, releaseBanUpdates } = request
@@ -383,6 +385,7 @@ export async function nativeGenerationHostExchange(request: {
         ...(releasePreparation && { releasePreparation }),
         ...(banCharacterset && { banCharacterset }),
         ...(releaseBanUpdates && { releaseBanUpdates }),
+        ...(request.releasePlugins && { releasePlugins: true }),
     })
 }
 
@@ -450,6 +453,18 @@ export async function retryNativeGenerationRead<T>(read: () => Promise<T>, signa
             if (attempt === 2 || signal?.aborted || isUnknownNativeGenerationTicket(error)) throw error
             await new Promise(resolve => setTimeout(resolve, 50))
         }
+    }
+}
+
+// What stopped the earlier tries needs time to pass.
+const END_RETRY_MS = 1_000
+
+/** Repeats a call that ends native's wait for this page. When it is lost, only a reload ends the wait. */
+export async function retryNativeEnd<T>(end: () => Promise<T>): Promise<T> {
+    try { return await retryNativeGenerationRead(end) } catch (error) {
+        if (isUnknownNativeGenerationTicket(error)) throw error
+        await new Promise(resolve => setTimeout(resolve, END_RETRY_MS))
+        return retryNativeGenerationRead(end)
     }
 }
 
@@ -529,6 +544,12 @@ export async function nativeGenerationCancel(
 ): Promise<NativeGenerationStatus> {
     requireTauri()
     return invoke<NativeGenerationStatus>('native_generation_cancel', { ticket, reason, ...(beforeReply && { beforeReply }) })
+}
+
+/** Cancels a send whose request has not left. One that has goes on, and the answer says `issued`. */
+export async function nativeGenerationCancelUnsent(ticket: NativeGenerationTicket): Promise<NativeGenerationStatus> {
+    requireTauri()
+    return invoke<NativeGenerationStatus>('native_generation_cancel', { ticket, reason: 'authority', beforeDispatch: true })
 }
 
 /** Resolves after a phase or dispatch change, or once the wait (capped at 25 s) ends. */
@@ -640,6 +661,8 @@ export function createNativeGenerationPort(
     reportError?: (message: string) => void,
 ): NativeGenerationPort {
     const observed = new Map<string, string>()
+    // Whether the handoff of a restored ticket failed, which shows its own notice. A handoff ends once its ticket has settled.
+    const lostHosts = new Map<string, Promise<boolean>>()
     const key = (ticket: NativeGenerationTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
     const remember = (status: NativeGenerationStatus) => {
         const id = key(status.ticket)
@@ -658,13 +681,20 @@ export function createNativeGenerationPort(
         }
     }
     return {
-        handoffRestoredHost,
+        handoffRestoredHost: handoffRestoredHost && ((ticket, signal, onProviderStart) => {
+            const handoff = handoffRestoredHost(ticket, signal, onProviderStart)
+            lostHosts.set(key(ticket), handoff.then(() => false, () => true))
+            return handoff
+        }),
         reportRestoredToolAlert: reportError,
         reportRestoredHostFailure: reportError && ((status: NativeGenerationRouteStatus & { failure?: NativeGenerationFailure | null }) => {
             const failure = status.failure
             if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost') return
             const message = nativeGenerationFailureMessage(failure)
-            if (message) reportError(message)
+            if (!message) return
+            const lost = lostHosts.get(key(status.ticket))
+            if (!lost) return reportError(message)
+            void lost.then(reported => { if (!reported) reportError(message) })
         }),
         async active() {
             const statuses = await result(nativeGenerationActive())

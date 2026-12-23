@@ -199,7 +199,7 @@ fn projected_google_requests_match_oracle() {
     let mut table: Vec<_> = REFUSED.iter().map(|(id, _)| id.to_string()).collect();
     table.sort();
     assert_eq!(refused, table, "every refusal in the table is reached");
-    assert_eq!((built, thrown, declined, missing, invalid_url), (113, 7, 0, 2, 1), "the replayed cases changed");
+    assert_eq!((built, thrown, declined, missing, invalid_url), (119, 7, 0, 2, 1), "the replayed cases changed");
 }
 
 #[test]

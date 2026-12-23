@@ -7,7 +7,7 @@ import type { CapturedReceiveConversationEdits } from './saveCoordinator'
 import { CONTENT_CHANGE_PAGE_LIMIT, type ContentChangeKey, type PersistentRevisionReader, type PersistentRoot } from './persistentDataStore'
 import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { captureMaterializedCharacter, captureMaterializedConversation, diffFields, diffRecordCollection, isUneditedCharacter, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
-import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
+import { getCatalogCountMetadata, isArchivedCharacter, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { rootDraft, type RootEntries } from './entryBaselines'
 import { fillShownBaseline, fillShownDetail, isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
@@ -18,8 +18,8 @@ import { windowedTtsDefault } from './characterTtsConfig'
 type CompleteCharacter = character
 
 export class LwwWorkingSetConflictError extends Error {
-    constructor(readonly kind: 'archived-owner' | 'deleted-owner' | 'deleted-conversation', readonly characterId: string, readonly conversationId?: string) {
-        super(kind === 'archived-owner' ? 'Received archive conflicts with unsaved character edits' : 'Received deletion conflicts with unsaved local edits')
+    constructor(readonly kind: 'archived-owner', readonly characterId: string) {
+        super('Received archive conflicts with unsaved character edits')
         this.name = 'LwwWorkingSetConflictError'
     }
 }
@@ -295,9 +295,10 @@ export async function applyLwwWorkingSetUnits(
         .filter(([kind, , field, metadataField]) => allowLocalFields || (kind !== 'character' || CHARACTER_SHARED_FIELDS.has(field)) && (kind !== 'conversation' || CONVERSATION_SHARED_FIELDS.has(metadataField)))
         .sort((a, b) => Number(a[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(a[1])) - Number(b[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(b[1])))
     const summaries = new Map<string, Awaited<ReturnType<PersistentRevisionReader['readCharacterSummary']>>>()
-    for (const [kind, id] of keys) if (nativeReceive && (kind === 'archive' || kind === 'conversation-count')) summaries.set(id, await store.readCharacterSummary(id))
-    keys = keys.filter(([kind, id, owner]) => !summaries.get(kind === 'order' && id === 'conversations' ? owner : id)?.archived ||
-        !['character', 'conversation', 'messages'].includes(kind) && !(kind === 'order' && id === 'conversations'))
+    for (const [kind, id] of keys) if (kind === 'archive' || nativeReceive && kind === 'conversation-count') summaries.set(id, await store.readCharacterSummary(id))
+    // An archived character has only its summary left to read.
+    keys = keys.filter(([kind, id, owner]) => !(['character', 'conversation', 'messages'].includes(kind) && summaries.get(id)?.archived
+        || kind === 'order' && id === 'conversations' && summaries.get(owner)?.archived))
     const root = await readRootPlan(store, planUnitRootReads(keys, allowLocalFields))
     const member = <T>(field: 'personas' | 'modules' | 'plugins' | 'loadouts' | 'customModels', name: string): T | undefined => {
         const members = root?.members[field] as Record<string, T> | undefined
@@ -408,20 +409,6 @@ export async function applyLwwWorkingSetUnits(
         const live = charactersById.get(id), before = baselineById.get(id)
         if (live && !isWorkingSetCharacterStub(live) && (!before || !isUneditedCharacter(before, captureMaterializedCharacter(live)))) {
             throw new LwwWorkingSetConflictError('archived-owner', id)
-        }
-    }
-    for (const [kind, scope, characterId, conversationId] of keys) if (nativeReceive && kind === 'exists') {
-        const live = charactersById.get(characterId), before = baselineById.get(characterId)
-        if (!live || isWorkingSetCharacterStub(live)) continue
-        if (scope === 'character' && !summaries.get(characterId) && (!before || !isUneditedCharacter(before, captureMaterializedCharacter(live)))) {
-            throw new LwwWorkingSetConflictError('deleted-owner', characterId)
-        }
-        if (scope === 'conversation' && metadata.get(pair(characterId, conversationId)) === null) {
-            const current = captureMaterializedCharacter({ ...live, chats: live.chats.filter(chat => chat.id === conversationId) }).chats[0]
-            const original = before?.chats.find(chat => chat.id === conversationId)
-            if (current && (!original || canonicalJson(current) !== canonicalJson(original))) {
-                throw new LwwWorkingSetConflictError('deleted-conversation', characterId, conversationId)
-            }
         }
     }
     // A receive can see a native reply before the ticket adopts it. Rebase held edits before
@@ -643,10 +630,10 @@ export async function applyLwwWorkingSetUnits(
                 baselineRoot.botPresetsId = typeof fallbackId === 'string' ? fallbackId : database.botPresetsId
             }
             if (baseline.presets) baseline.presets = catalog.items.map((summary, index) => baseline.presets!.find((value) => value['id'] === summary.id) ?? canonicalClone(presets.get(summary.id)?.value ?? byId.get(summary.id) ?? database.botPresets[index]))
-        } else if (nativeReceive && kind === 'archive') {
+        } else if (kind === 'archive') {
             const summary = summaries.get(id)
             const index = database.characters.findIndex(value => value.chaId === id)
-            if (summary && index >= 0 && (summary.archived || getCatalogCharacterMetadata(database.characters[index])?.residency === 'archived')) {
+            if (summary && index >= 0 && (summary.archived || isArchivedCharacter(database.characters[index]))) {
                 database.characters[index] = createCatalogCharacterStub(summary)
                 baseline.characters = baseline.characters.filter(value => value.chaId !== id)
             }

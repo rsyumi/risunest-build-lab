@@ -631,9 +631,7 @@ pub(crate) fn sendable(message: &PromptMessage) -> bool {
     message.content.units().any(|unit| !js::is_space(unit)) || message.multimodals.as_ref().is_some_and(|values| !values.is_empty())
 }
 
-pub(crate) fn role_name(role: Role) -> &'static str {
-    match role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }
-}
+pub(crate) fn role_name(role: Role) -> &'static str { role.name() }
 
 /// The checks `sendChatInternal` makes on `aiModel`.
 #[derive(Debug, Clone, Copy)]
@@ -1021,7 +1019,10 @@ async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>, 
                     let projected = memo.stored_text(&budget)?.map_or(Value::Undefined, Value::Text);
                     value.define(Text::from_str("memo", &budget)?, projected, &budget)?;
                 }
-                output.push(prompt.add(PromptMessage::from_value(value, &budget)?));
+                let message = PromptMessage::from_request_value(value, &budget)?;
+                // `requestChatData` unescapes every content first, which fails for one that is not text.
+                if message.own_content().is_some() { return Err(risunest_ir::Error::Type { operation: "prompt-message-content" }.into()); }
+                output.push(prompt.add(message));
             }
             Ok(output)
         }

@@ -85,7 +85,7 @@ fn stamp(time: u64) -> Stamp {
         writer_id: "00000000-0000-4000-8000-000000000001".into(),
     }
 }
-fn receive(
+pub(super) fn receive(
     store: &mut PersistentStore,
     id: &str,
     changes: Vec<Change>,
@@ -116,7 +116,7 @@ fn receive(
     store.lww_finish_receive(&header).unwrap();
     result
 }
-fn change(parts: &[&str], time: u64, value: Value) -> Change {
+pub(super) fn change(parts: &[&str], time: u64, value: Value) -> Change {
     Change {
         key: UnitKey::new(parts).unwrap(),
         stamp: stamp(time),
@@ -5461,13 +5461,17 @@ fn receive_kernel_clock_survives_library_commit_source_removal_and_stale_retry()
         let cap = begin_kernel(&mut store);
         let request = |store: &PersistentStore| AdvanceRequest { capability: cap.clone(),
             expected_progress_token: store.read_native_receive_state(&cap).unwrap().progress_token, generating: vec![] };
+        let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
         // A peer write lock at either guard is retryable contention, before and after the clock observation.
         for held in [peer.device_store().unwrap().connection(), &peer.connection] {
             let request = request(&store);
             held.execute_batch("BEGIN IMMEDIATE").unwrap();
             assert!(matches!(store.advance_local_native_receive(&request), Err(StoreError::CommitBusy)));
+            assert!(matches!(store.read_native_receive_evidence(&lease), Err(StoreError::CommitBusy)));
             held.execute_batch("ROLLBACK").unwrap();
         }
+        store.read_native_receive_evidence(&lease).unwrap();
+        store.release_revision(&lease).unwrap();
         let held = peer.clone();
         batches::kernel_test::inspect(1, move || held.connection.execute_batch("BEGIN IMMEDIATE").unwrap());
         assert!((0..50).any(|_| match store.advance_local_native_receive(&request(&store)) {
