@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "lane": "sync",
-  "source_commit": "6a0fcd9f7cfac4ad9b7bc8d1c7e250310a5ff2c8",
-  "source_tree": "1901d48f46856f5a2b3340bb9d79070a20052962",
-  "file_list_sha256": "69b98623bb93d0bbe4f6a8656dac6c7d1e1d3a78d783ead64da8661d80d7396f",
+  "source_commit": "54b4b7b7e868fe39d5cf08101c3994a37b3201df",
+  "source_tree": "4d28662d4d518f393896a3492d479a1c342aca62",
+  "file_list_sha256": "b0c4f9f370cf6b3e08a4cfec6ab98cfafd5ef84df2e76f936a632d7cf18f5725",
   "exclusion_rules_version": "risunest-build-inputs-v3"
 }
