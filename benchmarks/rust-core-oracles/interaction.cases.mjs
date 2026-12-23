@@ -57,12 +57,14 @@ const until = (target, source, steps = [pause('0.05', 1)]) => [
     { type: 'v2IfAdvanced', condition: '=', targetType: 'var', target, sourceType: 'value', source, indent: 1 },
     { type: 'v2BreakLoop', indent: 2 }, { type: 'v2EndIndent', indent: 2 }, { type: 'v2EndIndent', indent: 1, endOfLoop: true },
 ]
+/** `until`, which gives up after so many rounds. */
+const within = (rounds, ...condition) => [{ type: 'v2LoopNTimes', value: rounds, valueType: 'value', indent: 0 }, ...until(...condition).slice(1)]
 const lore = (length, content) => Array.from({ length }, (_, index) => ({ key: `key ${index}`, comment: `Entry ${index}`, content, mode: 'normal',
     insertorder: 100, alwaysActive: false, secondkey: '', selective: false }))
 
 // `answers` close the dialogs that wait for one, in order. `during` changes the conversation while the first of them is
 // open, or with `later` a moment after the run stored the variable `waiting`. `variable-twice` changes the variable again
-// a moment later. `replies` answer the model requests.
+// a moment later, and `toggle` switches the sidebar toggle `go` on. `replies` answer the model requests.
 const cases = [
     { id: 'trigger-variables', action: run('press'), character: card(
         trigger('other', [setvar('wrong', '1')]),
@@ -492,6 +494,33 @@ end)`)) },
     while getChatVar(id, 'shared') ~= 'theirs' do sleep(id, 50):await() end
     setChatVar(id, 'seen', getChatVar(id, 'other'))
 end)`)) },
+    // A toggle of the sidebar is a global variable, or one of the chat's own while the chat keeps its toggles to itself.
+    { id: 'input-toggle-wait-loop', action: input('Hello {{getvar::seen}}'), during: 'toggle', later: true, root: { globalChatVariables: { toggle_go: '0' } },
+        character: card(trigger('', [setvar('on', '1'), waiting, ...within('100', 'on', '{{getglobalvar::toggle_go}}'),
+            { type: 'triggerlua', code: `onInput = async(function(id)
+    setChatVar(id, 'seen', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))
+end)` }], 'input')) },
+    { id: 'trigger-toggle-own-loop', action: run('press'), during: 'toggle', later: true,
+        root: { globalChatVariables: { toggle_go: 'shared' } }, conversation: { useLocallySetGlobalVariables: true, GLGlobalVariables: { toggle_go: '0' } },
+        character: card(trigger('press', [setvar('on', '1'), waiting, pause('0.01'), ...within('200000', 'on', '{{getglobalvar::toggle_go}}', []),
+            setvar('seen', '{{getglobalvar::toggle_go}}')])) },
+    { id: 'button-toggle-sleep-loop', action: button('go'), during: 'toggle', later: true, root: { globalChatVariables: { toggle_go: '0' } },
+        character: card(lua(`onButtonClick = async(function(id)
+    setChatVar(id, 'waiting', '1')
+    for _ = 1, 100 do
+        if getGlobalVar(id, 'toggle_go') == '1' then break end
+        sleep(id, 50):await()
+    end
+    setChatVar(id, 'seen', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))
+end)`), lua(`onButtonClick = async(function(id)
+    setChatVar(id, 'again', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))
+end)`)) },
+    // The script after the wait reads the new message through a macro too.
+    { id: 'input-append-wait-script', action: input('Hello'), during: 'append', later: true, character: card(trigger('', [
+        waiting, pause(), { type: 'triggerlua', code: `onInput = async(function(id)
+    setChatVar(id, 'last', getChat(id, -1).data .. ' ' .. cbs('{{lastmessage}}'))
+end)` },
+    ], 'input')) },
     // Each field keeps the last of its writes, also where a wait or another message edit lies between them.
     { id: 'trigger-lore-loop', action: run('press'), character: { ...card(trigger('press', [
         { type: 'v2SetVar', operator: '=', var: 'i', valueType: 'value', value: '0', indent: 0 },

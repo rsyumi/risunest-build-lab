@@ -344,15 +344,16 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     /// The run holds message edits its owner has not taken.
     pub fn edits_messages(&self) -> bool { self.effects.writes.iter().any(|effect| matches!(effect, Effect::Message(_))) }
 
-    /// What another writer stored while the run waited for its host: a chat variable, or the whole message list, which only
-    /// a run without message edits takes over. The run reads it from then on and hands none of it over, as TypeScript reads the
-    /// conversation of the page after each wait.
+    /// What another writer stored while the run waited for its host: a chat variable, the global variables, or the whole
+    /// message list, which only a run without message edits takes over. The run reads it from then on and hands none of it
+    /// over, as TypeScript reads the conversation of the page after each wait.
     pub fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.phase, Phase::Host { .. }) { return Err(invalid("trigger-observe")); }
         let Some(state) = self.running.as_mut().and_then(|running| running.state.as_mut()) else { return Ok(()) };
         match effect {
             Effect::ChatVariable { name, value } => state.vars.observe(&units(name), copy_value(value, budget)?),
             Effect::Message(edit @ MessageEdit::Replace { .. }) => edit_chat(&mut state.chat, &mut state.vars, edit, budget)?,
+            Effect::GlobalVariables { .. } => {}
             _ => return Err(invalid("trigger-observe")),
         }
         self.processor.apply(effect, budget)
