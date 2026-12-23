@@ -16,7 +16,6 @@ import { doingChat } from 'src/ts/process/generationState'
 import { language } from 'src/lang'
 import { backgroundErrorMessage } from 'src/ts/storage/backgroundErrorMessage'
 import { PLAYGROUND_CHARACTER_ID } from 'src/ts/playgroundCharacter'
-import { trackClosing } from 'src/ts/ui/navigationActivity'
 
 // Leaving a conversation is refused while a response is being generated. The
 // control that triggered it would otherwise look broken, so say why. The toast
@@ -32,11 +31,9 @@ function reportBlockedNavigation(): false {
     return false
 }
 
-/** Closes the open character. A press on it meanwhile keeps it open, unless `confirmed` work needs it closed. */
-export async function clearCharacterSelection(confirmed = false): Promise<boolean> {
+export async function clearCharacterSelection(): Promise<boolean> {
     try {
-        const close = deactivateActiveWorkingSet()
-        if (!await (confirmed ? close : trackClosing(close))) return reportBlockedNavigation()
+        if (!await deactivateActiveWorkingSet()) return reportBlockedNavigation()
         selectedCharID.set(-1)
         return true
     } catch (error) {
