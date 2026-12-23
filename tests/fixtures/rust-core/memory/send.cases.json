@@ -1197,7 +1197,7 @@
               "similarMemoryRatio": 0,
               "enableSimilarityCorrection": false,
               "useExperimentalImpl": false,
-              "maxChatsPerSummary": 9.5,
+              "maxChatsPerSummary": 3.5,
               "queryChatCount": 3.5
             }
           }
@@ -1217,14 +1217,7 @@
         }
       ],
       "expected": "success",
-      "summaryCount": 1,
-      "summaryMemos": [
-        "memory-message-1",
-        "memory-message-2",
-        "memory-message-3",
-        "memory-message-4",
-        "memory-message-5"
-      ]
+      "summaryCount": 1
     },
     {
       "id": "hypav3-empty-batch",

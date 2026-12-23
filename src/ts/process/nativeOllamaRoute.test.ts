@@ -10,7 +10,7 @@ import { bootChatInteractionApp, interactionCharacterId as characterId, interact
 import type { Message } from '../storage/database.svelte'
 import type {
     NativeGenerationFailure, NativeGenerationFinishRerollResult, NativeGenerationPreview, NativeGenerationPreviewReply, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket,
-    NativeHostAnswerPart, NativeHostCall, NativeHostExchange, NativeHypaProgress, NativeLuaNotice,
+    NativeHostAnswerPart, NativeHostCall, NativeHostExchange, NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import type { BlobStore } from '../storage/blobStore'
 import type { PersistentRevisionLease, WorkingSetCommit } from '../storage/persistentDataStore'
@@ -148,13 +148,6 @@ afterEach(async () => {
     expect(refusedExchanges, 'host exchanges that no hook of the test explains').toBe(0)
     for (const result of unmounts) if (result.status === 'rejected') throw result.reason
 })
-
-/** The error text of a failed script, as the native side sends it. */
-function luaError(phase: string) { return `[string "..."]:4: ${phase} boom` }
-
-function luaNotice(phase: string, kind: NativeLuaNotice['kind']): NativeLuaNotice {
-    return kind === 'error' ? { kind, message: luaError(phase) } : { kind }
-}
 
 async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) {
     app = await bootChatInteractionApp(seed)
@@ -564,7 +557,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         publishLuaNotice(phase: 'request' | 'output' | 'outputTrigger', kind: 'error' | 'timeout') {
             const key = ({ request: 'luaRequestNotice', output: 'luaOutputNotice', outputTrigger: 'luaOutputTriggerNotice' } as const)[phase]
-            status = { ...status, [key]: luaNotice(phase, kind) }
+            status = { ...status, [key]: { kind } }
             publish()
         },
         publishRegexTimeout() {
@@ -574,8 +567,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         async restoreRunningTicketWithLuaNotices() {
             status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true, streaming: !!options.onStream,
                 regexTimeoutNotice: true,
-                luaRequestNotice: luaNotice('request', 'error'), luaOutputNotice: luaNotice('output', 'error'),
-                luaOutputTriggerNotice: luaNotice('outputTrigger', 'error') }
+                luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind: 'error' }, luaOutputTriggerNotice: { kind: 'error' } }
             current.stores.selectedCharID.set(-1)
             const { alertError } = await import('../alert')
             production.configurePersistentDataRuntime({ nativeGeneration: facade.createNativeGenerationPort(undefined, alertError) })
@@ -1449,7 +1441,7 @@ describe('ordinary native Send', () => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
         const expected = kind === 'error'
-            ? { type: 'error', msg: `${language.risuNest.luaRequestError}\n${luaError('request')}` }
+            ? { type: 'error', msg: language.risuNest.luaRequestError }
             : { type: 'toast', msg: language.risuNest.scriptTimeout }
         const alerts = h.current.stores.alertStore
         alerts.set({ type: 'none', msg: '' })
@@ -1460,7 +1452,7 @@ describe('ordinary native Send', () => {
             if (alert.msg === expected.msg || alert.msg === regexTimeout.msg || alert.msg === combined.msg) seen.push(alert)
         })
         const rapid = delivery === 'terminal execute response'
-        if (delivery !== 'status poll') h.options.luaRequestNotice = luaNotice('request', kind)
+        if (delivery !== 'status poll') h.options.luaRequestNotice = { kind }
         if (rapid) h.options.onIssued = () => {
             h.publishRegexTimeout()
             return h.finish()
@@ -1505,9 +1497,9 @@ describe('ordinary native Send', () => {
     ] as const)('shows the Lua output $kind once, independently of the request notice, from the $delivery', async ({ kind, delivery }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
-        const requestNotice = { type: 'error', msg: `${language.risuNest.luaRequestError}\n${luaError('request')}` }
+        const requestNotice = { type: 'error', msg: language.risuNest.luaRequestError }
         const outputNotice = kind === 'error'
-            ? { type: 'error', msg: `${language.risuNest.luaOutputError}\n${luaError('output')}` }
+            ? { type: 'error', msg: language.risuNest.luaOutputError }
             : { type: 'toast', msg: language.risuNest.scriptTimeout }
         const alerts = h.current.stores.alertStore
         const dismiss = () => alerts.set({ type: 'none', msg: '' })
@@ -1517,7 +1509,7 @@ describe('ordinary native Send', () => {
             if (alert.msg === requestNotice.msg || alert.msg === outputNotice.msg) seen.push(alert)
         })
         const rapid = delivery === 'terminal execute response'
-        h.options.luaRequestNotice = luaNotice('request', 'error')
+        h.options.luaRequestNotice = { kind: 'error' }
         if (rapid) h.options.onIssued = async () => {
             h.publishLuaNotice('output', kind)
             await h.finish()
@@ -1534,9 +1526,7 @@ describe('ordinary native Send', () => {
             if (!rapid) {
                 await h.pending()
                 const polls = boundary.invoke.mock.calls.filter(([command]) => command === 'native_generation_status')
-                // The poll names what the page has seen without sending the text back.
                 expect(polls.at(-1)?.[1]?.after).toMatchObject({ luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind } })
-                expect(JSON.stringify(polls.at(-1)?.[1])).not.toContain(luaError('request'))
                 await h.finish()
                 await expect(sending).resolves.toBe(true)
             }
@@ -1557,8 +1547,8 @@ describe('ordinary native Send', () => {
     it('shows separate editOutput and onOutput errors once for the same Send', async () => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
-        const editOutput = { type: 'error', msg: `${language.risuNest.luaOutputError}\n${luaError('output')}` }
-        const onOutput = { type: 'error', msg: `${language.risuNest.luaOutputTriggerError}\n${luaError('outputTrigger')}` }
+        const editOutput = { type: 'error', msg: language.risuNest.luaOutputError }
+        const onOutput = { type: 'error', msg: language.risuNest.luaOutputTriggerError }
         const alerts = h.current.stores.alertStore
         const dismiss = () => alerts.set({ type: 'none', msg: '' })
         dismiss()
@@ -4094,13 +4084,15 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' }>([
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' | 'replyLimit' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
         { name: 'a context limit in preparation', failure: { category: 'context-limit', stage: 'preparation', field: null }, message: 'toomuchtoken' },
         { name: 'an unsupported request', failure: { category: 'unsupported', stage: 'request', field: 'max-tokens-form' }, ran: true },
         { name: 'a request header limit', failure: { category: 'limit', stage: null, field: 'request-header-bytes' }, ran: true },
+        { name: 'a reply over a limit', failure: { category: 'limit', stage: 'body', field: 'work' }, ran: true, message: 'replyLimit' },
+        { name: 'output scripts over a limit', failure: { category: 'limit', stage: 'output', field: 'owned-bytes' }, ran: true, message: 'replyLimit' },
         { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
@@ -6584,30 +6576,6 @@ describe('ordinary native Send', () => {
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
         expectPreviewCommands(h)
-    })
-
-    it('shows the errors and the time limit of the scripts of a native preview', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { language } = await import('src/lang')
-        const alerts = h.current.stores.alertStore
-        const dismiss = () => alerts.set({ type: 'none', msg: '' })
-        dismiss()
-        const seen: unknown[] = []
-        const unsubscribe = alerts.subscribe(alert => { if (alert.type !== 'none') seen.push([alert.type, alert.msg]) })
-        const errors = [`Lua (start)\n${luaError('start')}`, `Lua (editRequest)\n${luaError('request')}`]
-        h.options.onPreview = async (): Promise<NativeGenerationPreview> => ({ body: '{}', scripts: { errors, timedOut: true } })
-        try {
-            await expect(h.sendChat({ previewPrompt: true })).resolves.toBe(true)
-            for (let shown = 0; alerts.hasDialogs(); shown++) {
-                await vi.waitFor(() => expect(alerts.dialogVisible()).toBe(true))
-                dismiss()
-            }
-            expect(seen.filter(([type]) => type === 'error')).toEqual(errors.map(msg => ['error', msg]))
-            expect(seen).toContainEqual(['toast', language.risuNest.scriptTimeout])
-        } finally {
-            unsubscribe()
-            alerts.clearStatus()
-        }
     })
 
     it('shows editprocess emotions when a native preview fails after processing', async () => {

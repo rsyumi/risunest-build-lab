@@ -1367,8 +1367,8 @@ impl StreamPreview {
         -> Result<(String, Vec<String>), Refusal> {
         let budget = &mut self.budget;
         let has_listener = self.listener.is_some();
-        let interval = if has_listener { budget.restart_interval() } else { budget.restart_work_interval() };
-        interval.map_err(|error| compat(error, "output"))?;
+        // Each shown text of a long reply runs the scripts again.
+        budget.restart_interval().map_err(|error| compat(error, "output"))?;
         let Value::Text(cumulative) = value else { return Err(missing_output()); };
         if let Some(graph) = graph {
             for (name, value) in &graph.assignments {

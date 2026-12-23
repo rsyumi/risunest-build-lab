@@ -349,8 +349,9 @@ async fn read_round(opened: OpenResponse, session: &mut GeminiStream<'_>, sender
     let budget = &context.budget;
     let limits = sender.limits;
     let secrets = &sender.secrets.replies;
-    let mut body = opened.into_body(limits, context)?;
+    let mut body = opened.into_body(limits.streamed(), context)?;
     loop {
+        transport::next_read(budget)?;
         let pull = body.pull(&context.cancel);
         tokio::pin!(pull);
         let part = if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {

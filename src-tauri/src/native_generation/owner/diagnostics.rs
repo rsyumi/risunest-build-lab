@@ -94,6 +94,21 @@ fn decode_detail(error: &DecodeError) -> &'static str {
 
 pub(in crate::native_generation) fn units(text: &Text) -> Vec<u16> { text.units().take(MAX_DIAGNOSTIC_UNITS).collect() }
 
+// Limits that only a reply reaches. The size of a request names itself, and every other limit can belong to either.
+const REPLY_LIMITS: &[&str] = &["output-value-units", "formatted-output-bytes", "stream-line-bytes", "stream-output-units", "stream-event-units",
+    "ndjson-line-bytes", "line-bytes", "buffered-body-bytes", "decoded-text-bytes", "encoded-bytes", "layer-decoded-bytes", "total-decoded-bytes"];
+const REQUEST_LIMITS: &[&str] = &["request-body-bytes", "request-bytes", "url-bytes", "user-agent-bytes"];
+
+/// What a failure of the transport reports. After the reply began (`receiving`) a limit has stopped that reply, so it
+/// carries the stage `body`.
+pub(super) fn reply_failure(failure: &Failure, receiving: bool) -> Diagnostic {
+    let mut diagnostic = transport_failure(failure);
+    if let Failure::Limit(kind) = failure {
+        if receiving && !REQUEST_LIMITS.contains(kind) { diagnostic.failure.stage = Some(stage_token(Stage::Body).into()); }
+    }
+    diagnostic
+}
+
 // The journal keeps the typed class; the live message stays in this result only.
 pub(in crate::native_generation) fn transport_failure(failure: &Failure) -> Diagnostic {
     let classified = |category: &str, detail: Option<&str>, stage: Option<Stage>| FailureDescriptor {
@@ -106,6 +121,8 @@ pub(in crate::native_generation) fn transport_failure(failure: &Failure) -> Diag
         return Diagnostic { failure, message: message.clone(), prefix: *prefix };
     }
     let (failure, message) = match failure {
+        Failure::Limit(kind) | Failure::Decode(DecodeError::Limit(kind)) if REPLY_LIMITS.contains(kind) =>
+            (classified("limit", Some(*kind), Some(Stage::Body)), None),
         Failure::Limit(kind) => (classified("limit", Some(*kind), None), None),
         Failure::Allocation => (classified("limit", Some("allocation"), None), None),
         Failure::Compat { stage, error: CompatError::Syntax { byte } } => (
