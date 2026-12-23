@@ -1263,6 +1263,7 @@ pub(crate) struct PersistentStore {
     message_object_roots: MessageObjectRootsCache,
     status_library_roots: Arc<StatusLibraryRoots>,
     checked_representative_images: Arc<std::sync::Mutex<asset_residency::CheckedRepresentativeImages>>,
+    asset_lists: Arc<crate::asset_lists::KnownLists>,
     // The bound `waiting_for_admission` applies, and the one in force while it runs.
     admission_wait: lww::AdmissionWait,
     waiting_admission: Option<lww::AdmissionWait>,
@@ -2055,6 +2056,7 @@ impl PersistentStore {
             message_object_roots: MessageObjectRootsCache::default(),
             status_library_roots: Arc::default(),
             checked_representative_images: Arc::default(),
+            asset_lists: Arc::default(),
             admission_wait: lww::AdmissionWait::DEFAULT,
             waiting_admission: None,
         };
@@ -2182,6 +2184,7 @@ impl PersistentStore {
             message_object_roots: MessageObjectRootsCache::default(),
             status_library_roots: Arc::clone(&self.status_library_roots),
             checked_representative_images: Arc::clone(&self.checked_representative_images),
+            asset_lists: Arc::default(),
             admission_wait: self.admission_wait,
             waiting_admission: None,
         })
@@ -2212,6 +2215,9 @@ impl PersistentStore {
 
     /// Names this opening of the store. A store opened again can hold another library at the same revision.
     pub(crate) fn instance(&self) -> &str { &self.gc_instance }
+
+    /// The asset lists that were looked up in this opening of the store.
+    pub(crate) fn asset_lists(&self) -> &Arc<crate::asset_lists::KnownLists> { &self.asset_lists }
 
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;

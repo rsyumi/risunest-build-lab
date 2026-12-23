@@ -5,6 +5,7 @@
 use super::cbs::{writes, CbsOptions, Draws, TextCbs};
 use super::records::{TextRecords, TextTarget};
 use super::TextHost;
+use crate::native_generation::KeyPatterns;
 use crate::native_script::lore_start;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
@@ -16,7 +17,6 @@ use risunest_ir::chat::Role;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_records::{preset::Preset, root::{copy, Root}, settings::Settings};
-use risunest_regex::engine::JsPatternEngine;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -132,7 +132,7 @@ fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: 
     let draws = Draws::new(rng, values);
     let options = CbsOptions { consistent_char: false, tokenize_accurate: false };
     let cbs = TextCbs::new(records, &request.host, options, draws.clone(), budget)?;
-    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, JsPatternEngine::default(), draws.clone(),
+    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, KeyPatterns::default(), draws.clone(),
         LorePolicy::Owned);
     let step = selection.select(budget);
     let (_, counts, ..) = selection.into_parts();

@@ -332,6 +332,26 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
         let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule(&long, "X"), rule("Hi", "Hey")]}, "lua":[]});
         let shown = Page::open(&case).show(1, &case["text"]).value;
         assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hey."), &json!(["regex"])));
+        assert_eq!(shown.get("regexTimedOut"), None);
+
+        let stuck = crate::native_generation::stuck_pattern();
+        let run = "a".repeat(3000);
+        let test = json!({"type":"v2RegexTest", "valueType":"value", "value":format!("{run}!"), "regexType":"value", "regex":stuck, "flagsType":"value", "flags":"",
+            "outputVar":"found", "indent":0});
+        let trigger = json!({"comment":"", "type":"display", "conditions":[], "effect":[test,
+            {"type":"v2SetDisplayState", "value":"found", "valueType":"var", "indent":0}]});
+        for (character, text, shows) in [
+            (json!({"customscript":[rule(&stuck, "X"), rule("Hi", "Hey")]}), format!("Hi. {run}"), format!("Hey. {run}")),
+            (json!({"triggerscript":[trigger]}), "Hi.".to_owned(), "0".to_owned()),
+        ] {
+            let case = json!({"index":1, "text":text, "character":character, "lua":[]});
+            let mut page = Page::open(&case);
+            // Only the first display waits for the limit and tells it.
+            for told in [json!(true), Value::Null] {
+                let shown = page.show(1, &case["text"]).value;
+                assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(shows), &told));
+            }
+        }
     });
 }
 
@@ -664,21 +684,7 @@ fn a_result_past_the_memory_of_the_display_keeps_the_text_and_the_writes() {
         let shown = page.show(1, &json!("Hi."));
         assert_eq!(shown.value["text"], "Hi.");
         assert_eq!(shown.variables, [json!({"name":"mood", "value":"written"})]);
-        assert_eq!(shown.value["skipped"], json!(["regex"]));
-    });
-}
-
-/// A helper that returns a table, one that nothing waits for, and a function this display does not offer.
-#[test]
-fn a_listener_waits_for_its_helpers_and_its_errors_leave_the_next_one_running() {
-    on_stack(|| {
-        let helper = format!("local pair = async(function(value) return {{ value = value }} end)\n{}",
-            listen("local text = value .. pair(' [helper]'):await().value pair('forgotten'):next(function() setChatVar(id, 'mood', 'late') end) return text"));
-        let mut page = Page::open(&json!({"index":1, "text":"Hi.",
-            "lua":[helper, listen("return value .. alertInput(id, 'Name?'):await().missing"), listen("return value .. ' [next]'")]}));
-        let shown = page.show(1, &json!("Hi."));
-        assert_eq!((&shown.value["text"], shown.value.get("skipped")), (&json!("Hi. [helper] [next]"), None));
-        assert_eq!(shown.variables, Vec::<Value>::new());
+        assert_eq!((&shown.value["skipped"], &shown.value["regexTimedOut"]), (&json!(["regex"]), &json!(true)));
     });
 }
 

@@ -1,7 +1,8 @@
 use super::*;
 use crate::persistent_store::generation::preparation_tests::stored;
 use crate::persistent_store::PersistentStore;
-use crate::render_display_cbs::history::{shared, Conversations, History, StoreAccess};
+use crate::render_display_cbs::history::{shared, Conversations, History, StoreAccess, StoredConversation};
+use crate::render_display_cbs::records::RecordTarget;
 use crate::render_display_cbs::{DisplayHost, DisplayRecords, DisplayTarget};
 use crate::render_display_context::{DisplayAssetSettings, DisplayAssets};
 use crate::render_display_regex::{tests::on_stack, DisplayPass, DisplayScriptHost, DisplayScriptRow};
@@ -126,6 +127,46 @@ fn a_row_does_not_grow_with_the_asset_lists() {
             })
         };
         assert_eq!(peaks(400), peaks(800));
+    });
+}
+
+/// Indexing a long list takes far longer than a text, and one card has many texts.
+#[test]
+fn the_texts_and_the_display_of_a_character_share_an_index_until_two_others_were_opened() {
+    on_stack(|| {
+        let assets = numbered("asset", 400);
+        let mut library = database(&assets, &json!([]), &[]);
+        for id in ["second", "third"] {
+            let mut other = library["characters"][0].clone();
+            other["chaId"] = json!(id);
+            other["additionalAssets"] = numbered(id, 400);
+            library["characters"].as_array_mut().unwrap().push(other);
+        }
+        let (_directory, store, _) = stored(&library);
+        let (revision, access) = (store.revision().unwrap(), shared(store).1);
+        // What one text opens and drops again.
+        let text = |id: &str| {
+            let target = RecordTarget { character_id: Some(id.to_owned()), conversation_id: None, preset_id: None };
+            let records = StoredConversation::evaluation(&access, &target, None).unwrap();
+            let list = records.assets(AssetOwner::Additional).unwrap();
+            // The page sends the list again with another unsaved field.
+            let mut unsaved = Vec::new();
+            let fields = json!({"desc": "new", "additionalAssets": if id == "character" { assets.clone() } else { numbered(id, 400) }});
+            unsaved_character(&fields.to_string(), records.known_lists(), &mut unsaved).unwrap().unwrap();
+            assert!(Arc::ptr_eq(&list, &unsaved[0]));
+            list
+        };
+        let index = Arc::downgrade(&text("character"));
+        let budget = budget();
+        let display = open(&access, &Conversations::default(), revision, &budget);
+        assert!(Arc::ptr_eq(&index.upgrade().unwrap(), &lists(&display).unwrap().list(AssetOwner::Additional).unwrap()));
+        drop(display);
+        text("second");
+        assert!(Arc::ptr_eq(&index.upgrade().unwrap(), &text("character")));
+        text("second");
+        assert!(index.upgrade().is_some());
+        text("third");
+        assert!(index.upgrade().is_none());
     });
 }
 
