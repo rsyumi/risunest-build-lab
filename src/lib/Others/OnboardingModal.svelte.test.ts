@@ -182,7 +182,7 @@ it('previews a draft without reading or writing any chat', async () => {
 it('binds the rendered HTML choices and inputs to chat variables and blocks form submission', async () => {
     open(htmlSetup, { $route: 'sea', $name: 'Ari', $pick: 'b' })
     await vi.waitFor(() => expect(byId('sea').classList.contains('x-risu-selected')).toBe(true))
-    expect(mocks.parse).toHaveBeenCalledWith(htmlSetup.html, expect.objectContaining({ chaId: 'character' }), expect.anything())
+    expect(mocks.parse).toHaveBeenCalledWith(htmlSetup.html, expect.objectContaining({ chaId: 'character' }), expect.anything(), undefined)
     const [root, registry] = mocks.mountInlays.mock.calls[0]
     expect((root as HTMLElement).contains(byId('forest'))).toBe(true)
     expect(registry).toBe(mocks.parse.mock.calls[0][2])
