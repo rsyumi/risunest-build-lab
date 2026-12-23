@@ -262,9 +262,7 @@ it('records real Reroll dispatch, recovery, acceptance, Stop and kill for buffer
             const active = await storedConversation()
             expect(active.message, id).toEqual(history)
             if (prepared) {
-                // No reroll runs, so the send ends the leftover record before its request.
-                expect(before.rerollRecovery, id).toEqual(prepared)
-                expect(active.rerollRecovery, id).toBeUndefined()
+                expect(active.rerollRecovery, id).toEqual(before.rerollRecovery)
             } else {
                 expect(active.rerollRecovery, id).toMatchObject({
                     phase: 'generating', startIndex: history.length, anchorId: history.at(-1)?.chatId,
@@ -312,7 +310,8 @@ it('records real Reroll dispatch, recovery, acceptance, Stop and kill for buffer
             expect(final.message.slice(0, history.length), id).toEqual(history)
             const text = streaming ? (completed ? partial + tail : partial) : replacement
             if (prepared) {
-                expect(final.rerollRecovery, id).toBeUndefined()
+                // No candidate is built and the prepared record stays as it was.
+                expect(final.rerollRecovery, id).toEqual(before.rerollRecovery)
                 expect(final.message, id).toHaveLength(history.length + 1)
                 expect(owner!.output, id).toMatchObject({ text })
                 expect(final.message.at(-1), id).toEqual(owner!.conversation.message.at(-1))

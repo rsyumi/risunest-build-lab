@@ -15,8 +15,6 @@ import {
     VARIABLE_METADATA_KEYS,
 } from '../storage/activeConversationSession'
 import type { Chat, Database, Message } from '../storage/database.svelte'
-import { withOwnRerollWrites } from '../responseVariants'
-import { isGenerationOutputObserver } from './generationOutputPhase'
 import {
     collectFollowEdits,
     followRanges,
@@ -440,12 +438,6 @@ export class ConversationOperationContext {
         return { ...this.originalMetadata, scriptstate }
     }
 
-    private withOwnWrites(
-        metadata: ConversationMetadata, before: readonly Message[], after: readonly Message[],
-    ): ConversationMetadata {
-        return isGenerationOutputObserver(this.onCommitted) ? withOwnRerollWrites(metadata, before, after) : metadata
-    }
-
     commit(
         currentSession: ActiveConversationSession | null,
         options: ConversationOperationCommitOptions = {},
@@ -465,11 +457,7 @@ export class ConversationOperationContext {
                 ...(options.origin ? { origin: options.origin } : {}),
                 expectedVersion: this.baseVersion,
                 expectedMetadata: this.commitBaseline(options.variables),
-                metadata: this.withOwnWrites(
-                    this.committedMetadata(options.variables),
-                    range ? this.originalMessages.slice(range.startIndex, range.startIndex + range.deleteCount) : [],
-                    range?.messages ?? [],
-                ),
+                metadata: this.committedMetadata(options.variables),
                 ...(range === undefined
                     ? {}
                     : {
@@ -503,17 +491,13 @@ export class ConversationOperationContext {
             )
         }
         const follow = collectFollowEdits(this.originalMessages, result)
-        const edits = resolveFollowEdits(this.originalMessages, live, follow.edits)
         const ranges = followRanges(
             live,
-            edits,
+            resolveFollowEdits(this.originalMessages, live, follow.edits),
             follow.appended,
             (index) => this.session.positionAt(index),
         )
-        const { expected, metadata: following } = this.followingMetadata(options.variables)
-        const metadata = this.withOwnWrites(
-            following, edits.map(({ index }) => live[index]), edits.map(({ message }) => message),
-        )
+        const { expected, metadata } = this.followingMetadata(options.variables)
         const preCommitVersion = this.session.version
         const continuation = this.session.generationInvalidationVersion
         this.session.applyOperation({
