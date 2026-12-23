@@ -58,7 +58,7 @@ export class Session {
     answer(record) {
         const prompt = JSON.stringify(record.body?.messages ?? record.body?.contents ?? [])
         const last = record.body?.messages?.at(-1)?.content ?? ''
-        if (prompt.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return this.translation ?? { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
+        if (prompt.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
         if (prompt.includes('SUMMARY-PROMPT')) { record.kind = 'summary'; return { parts: [`Synthetic summary ${++this.summaries || (this.summaries = 1)}.`] } }
         if (prompt.includes('EMOTION-PROMPT')) { record.kind = 'emotion'; return { parts: ['glad'], delayMs: 300 } }
         if (prompt.includes('IMAGE-PROMPT')) { record.kind = 'image prompt'; return { parts: ['a plain harbour'], delayMs: 300 } }
@@ -76,11 +76,11 @@ export class Session {
             await this.do('click', 'button[aria-label="Menu"]')
         } else assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
         await until(() => this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0), 'the character list', 60_000)
-        await this.clear(answers)
+        await this.clear()
     }
 
-    /** Accepts the terms and the plugin of the library, and presses what `answers` names. */
-    async clear(answers = []) {
+    /** Accepts the terms and the plugin of the library. */
+    async clear() {
         await delay(500)
         await this.app.evaluate(() => {
             const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))

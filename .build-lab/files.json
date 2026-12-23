@@ -34065,8 +34065,8 @@
     {
       "path": "tests/native/app-run/androidChecks.mjs",
       "mode": "100644",
-      "bytes": 27553,
-      "sha256": "8429e4413b92b83fb0a631595eff584a1ca2722cfdd958d39b2be1838560ae2e"
+      "bytes": 27521,
+      "sha256": "547277041094d37b1394a50a959bad76f350e6d2e67f3ebd55bd83e46297630f"
     },
     {
       "path": "tests/native/app-run/app.mjs",
@@ -34149,8 +34149,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 13972,
-      "sha256": "d3512333e46f48d8cb3bea2e7e11a5c2e510274b5b0c44515ab1facaa1af14f4"
+      "bytes": 13899,
+      "sha256": "ff29583f1611269341ca00138a3514866fe2e91b23a62a1b5b84485870cbeb7c"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
@@ -34287,8 +34287,8 @@
     {
       "path": "tests/native/ollama-route/driver.mjs",
       "mode": "100644",
-      "bytes": 285345,
-      "sha256": "4edd44a39dd899b4fe07f5f619e67a378aa3523fca72a8183df6731625225b27"
+      "bytes": 290871,
+      "sha256": "d108f80b96f24eeee5333534a90dcd81ea36e394fbd242e5f320df6ec92fa01b"
     },
     {
       "path": "tests/native/ollama-route/driver.node-test.mjs",
@@ -34377,8 +34377,8 @@
     {
       "path": "tests/native/ollama-route/run.mjs",
       "mode": "100644",
-      "bytes": 27570,
-      "sha256": "b4f3d503bb496c8e8f878e0327dc20705b6750dabfb90d27958cd31c387756fe"
+      "bytes": 27628,
+      "sha256": "9d5a6771dd9c021d7059976f8d6b55059576f16220d2fc5dbf08177732fc1c78"
     },
     {
       "path": "tests/native/ollama-route/sync-bound-run.mjs",
@@ -35820,8 +35820,8 @@
     {
       "path": "tests/native/ollama-route/README.md",
       "mode": "100644",
-      "bytes": 23337,
-      "sha256": "4384afe90cc81eddc60e9d067d05859fdadc3e23a254fad66693b488777421c7",
+      "bytes": 23743,
+      "sha256": "b5dd3fcb0af1be8631f4cf296d5a7ce5a6ea59662465c24346d6abeb01de42c8",
       "reason": "explanatory-document"
     },
     {
