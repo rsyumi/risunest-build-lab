@@ -1,10 +1,8 @@
 import type { ContentChangeKey, DataRevision } from './persistentDataStore'
 
 // Guards the conversation a native generation writes, from install until its
-// committed state is adopted. Writes of others are stored beside a running
-// ticket: native places its reply in the rows as they are then. They wait only
-// while the ticket's commits are adopted. Install, reinstall and the hold checks
-// are synchronous so they can run inside the save queue; a held caller leaves the
+// committed state is adopted. Install, reinstall and the hold checks are
+// synchronous so they can run inside the save queue; a held caller leaves the
 // queue and awaits `settled` outside it. `settle`, `retryAdoption` and `close`
 // await adoption, which the save queue serializes, so they run outside it.
 
@@ -30,6 +28,9 @@ export interface NativeGenerationGuardStatus {
     readonly output: 'none' | 'committed' | 'emptyChoices' | 'unavailable'
 }
 
+export type NativeGenerationWriteSource = 'edit' | 'plugin'
+export type NativeGenerationGuardCancelReason = NativeGenerationWriteSource | 'lifecycle'
+
 /** The parts of a working-set commit or unit intent that can reach a guarded target. */
 export interface NativeGenerationTargetWrite {
     readonly unitMutations?: readonly { readonly key: string }[]
@@ -43,7 +44,12 @@ export interface NativeGenerationTargetWrite {
         readonly type: string
         readonly characterId: string
         readonly conversationId?: string
+        readonly deleteCount?: number
+        readonly messages?: readonly unknown[]
+        readonly conversation?: unknown
         readonly patch?: NativeGenerationMetadataPatch
+        /** Set for a recorded edit, which names no rows or fields: whether it changes nothing but chat variables. */
+        readonly variablesOnly?: boolean
     }[]
     readonly deleteCharacterIds?: readonly string[]
 }
@@ -81,15 +87,10 @@ export interface NativeGenerationGuardClock {
 }
 
 export interface NativeGenerationGuardHooks<S extends NativeGenerationGuardStatus> {
-    /** Asks native to cancel the ticket as the app closes. The guard calls it at most once per ticket. */
-    cancel(ticket: NativeGenerationGuardTicket): void | PromiseLike<unknown>
+    /** Asks native to cancel the ticket. The guard calls it at most once per ticket. */
+    cancel(ticket: NativeGenerationGuardTicket, reason: NativeGenerationGuardCancelReason): void | PromiseLike<unknown>
     /** Adopts the ticket's committed state into the working set; rejects when it could not. */
     adopt(status: S): Promise<void>
-    /**
-     * Adopts what a running ticket committed through `revision`, which a write met, and then calls
-     * `releaseAdoptedConflicts`. It must not wait for the save queue before it returns.
-     */
-    catchUp?(ticket: NativeGenerationGuardTicket, revision: DataRevision): void
     /** Raises the committed-refresh fence for a ticket whose committed state was not adopted. */
     fence(event: NativeGenerationFenceEvent<S>): void
     clock?: NativeGenerationGuardClock
@@ -221,6 +222,24 @@ function patchesOnlyVariables(patch: NativeGenerationMetadataPatch): boolean {
     return patch.set.every(([field]) => field === 'scriptstate') && patch.delete.every((field) => field === 'scriptstate')
 }
 
+/** Whether a conversation mutation leaves everything but the chat variables as it is. */
+function changesOnlyVariables(mutation: NonNullable<NativeGenerationTargetWrite['conversations']>[number]): boolean {
+    return mutation.variablesOnly ?? (mutation.type === 'replace-range' && mutation.deleteCount === 0 &&
+        mutation.messages?.length === 0 && !mutation.conversation && (!mutation.patch || patchesOnlyVariables(mutation.patch)))
+}
+
+/** The part of a write that a running ticket waits for. Native merges chat variables per name, so writes of them pass. */
+function withoutTargetVariables(write: NativeGenerationTargetWrite, scope: Scope): NativeGenerationTargetWrite {
+    const { characterId, conversationId } = scope.target
+    const variables = JSON.stringify(['conversation', characterId, conversationId, 'scriptstate'])
+    if (scope.keys.has(variables)) return write
+    return {
+        ...write,
+        unitMutations: write.unitMutations?.filter((mutation) => mutation.key !== variables),
+        conversations: write.conversations?.filter((mutation) => !changesOnlyVariables(mutation)),
+    }
+}
+
 /**
  * Whether a write reaches the target conversation, its messages or existence, its
  * character's existence or whole record, or one of the given effect unit keys.
@@ -286,13 +305,17 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
     }
 
     /**
-     * Holds a write that reaches the target of a settled ticket until its commits are adopted,
-     * or returns null. A running ticket holds nothing. The caller must not commit a held write
-     * and must await `settled` outside the save queue before retrying it.
+     * Holds a write that reaches a guarded target, or returns null. The first held write
+     * of a running ticket cancels it, and a write of its chat variables alone passes. The
+     * caller must not commit a held write and must await `settled` outside the save queue
+     * before retrying it.
      */
-    holdWrite(write: NativeGenerationTargetWrite): NativeGenerationHold | null {
-        const held = [...this.guarded.values()].filter((entry) => entry.state !== 'holding' && writeTouches(write, entry.scope))
-        return held.length === 0 ? null : this.hold(held)
+    holdWrite(write: NativeGenerationTargetWrite, source: NativeGenerationWriteSource = 'edit'): NativeGenerationHold | null {
+        const held = [...this.guarded.values()].filter((entry) =>
+            writeTouches(entry.state === 'holding' ? withoutTargetVariables(write, entry.scope) : write, entry.scope))
+        if (held.length === 0) return null
+        for (const entry of held) if (entry.state === 'holding') this.cancelOnce(entry, source)
+        return this.hold(held)
     }
 
     /** A callback may write through its own ticket only. Native checks the held call and the row changes. */
@@ -312,23 +335,16 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
     }
 
     /**
-     * Holds a write that lost a revision race to a guarded target's conversation until that
-     * revision is adopted, which this starts for a running ticket. Without a revision it waits
-     * for the ticket's end. Null `changed` keys, which could not be read, name every guarded target.
-     * Returns null when no guarded target changed.
+     * Holds, without cancelling, a write that lost a revision race to a guarded target's
+     * conversation, so it retries after that ticket's adoption. Returns null otherwise.
      */
-    holdConflict(changed: readonly ContentChangeKey[] | null, revision?: DataRevision): NativeGenerationHold | null {
-        const held = [...this.guarded.values()].filter((entry) => !changed || changed.some((key) => key.kind === 'conversation' &&
+    holdConflict(changed: readonly ContentChangeKey[], revision?: DataRevision): NativeGenerationHold | null {
+        const held = [...this.guarded.values()].filter((entry) => changed.some((key) => key.kind === 'conversation' &&
             key.key1 === entry.scope.target.characterId && key.key2 === entry.scope.target.conversationId))
-        if (held.length === 0) return null
-        const hold = this.hold(held, revision)
-        if (revision !== undefined) for (const entry of held) {
-            if (entry.state === 'holding') this.hooks.catchUp?.({ ...entry.ticket }, revision)
-        }
-        return hold
+        return held.length === 0 ? null : this.hold(held, revision)
     }
 
-    /** Lets the writes that met a commit of the running ticket through `revision` run again. */
+    /** A request callback can read through a flush that raced the ticket's issued writes. */
     releaseAdoptedConflicts(ticket: NativeGenerationGuardTicket, revision: DataRevision): void {
         const entry = this.guarded.get(ticketId(ticket))
         if (entry?.state === 'holding' && !entry.cancelled) this.resolveWaiters(entry, 'released', revision)
@@ -381,7 +397,7 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
         const entries = [...this.guarded.values()]
         const fenced = entries.filter((entry) => entry.state === 'fenced').map((entry) => ({ ...entry.ticket }))
         const waiting = entries.filter((entry) => entry.state !== 'fenced')
-        for (const entry of waiting) if (entry.state === 'holding') this.cancelOnce(entry)
+        for (const entry of waiting) if (entry.state === 'holding') this.cancelOnce(entry, 'lifecycle')
         if (waiting.length === 0) return Promise.resolve({ released: [], fenced })
         return new Promise((resolve) => {
             const outcomes = new Map<Entry<S>, NativeGenerationHoldOutcome>()
@@ -443,11 +459,11 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
         }
     }
 
-    private cancelOnce(entry: Entry<S>): void {
+    private cancelOnce(entry: Entry<S>, reason: NativeGenerationGuardCancelReason): void {
         if (entry.cancelled) return
         entry.cancelled = true
         try {
-            const result = this.hooks.cancel({ ...entry.ticket })
+            const result = this.hooks.cancel({ ...entry.ticket }, reason)
             if (isThenable(result)) result.then(undefined, (error: unknown) => this.report(error))
         } catch (error) {
             this.report(error)

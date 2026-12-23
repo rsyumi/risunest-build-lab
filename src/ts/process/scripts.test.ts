@@ -1593,24 +1593,6 @@ describe('live display script ordering', () => {
         }
     })
 
-    it('records the picture of a native row once', async () => {
-        const f = fixture(true)
-        serveDisplay((_reply, session) => scriptStep(session, finished('shown', { emotions: [session === 2 ? ['sad', 'sad.png'] : ['happy', 'happy.png']] })))
-        const pictures = () => mocks.state.emotions[f.char.chaId].map(([name]) => name)
-        mocks.state.emotions = {}
-        try {
-            for (const index of [0, 1, 0]) await renderRow(f, index, new DisplayReadRecord())
-            expect(pictures()).toEqual(['happy', 'sad'])
-            // The settings clear the pictures, and the rows are drawn again after them.
-            mocks.state.emotions = {}
-            await renderRow(f, 0, new DisplayReadRecord())
-            expect(pictures()).toEqual(['happy'])
-        } finally {
-            vi.mocked(invoke).mockReset()
-            f.cleanup()
-        }
-    })
-
     it.each(['waiting', 'saved while waiting'] as const)(
         'runs a row over the @@inject of an earlier row when it is %s', async phase => {
             const f = fixture(true)

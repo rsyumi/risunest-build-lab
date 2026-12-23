@@ -72,8 +72,6 @@ mod text_plain_send;
 mod cohere_send;
 #[path = "reply_edits_tests.rs"]
 mod reply_edits;
-#[path = "sequence_tests.rs"]
-mod sequences;
 #[path = "view_hooks_tests.rs"]
 mod view_hooks;
 #[path = "tool_lists_tests.rs"]
@@ -100,6 +98,14 @@ mod aux_forms;
 mod history_modes;
 #[path = "send_errors_tests.rs"]
 mod send_errors;
+#[path = "stream_length_tests.rs"]
+mod stream_length;
+#[path = "image_reply_tests.rs"]
+mod image_reply;
+#[path = "aux_limits_tests.rs"]
+mod aux_limits;
+#[path = "local_ollama_tests.rs"]
+mod local_ollama;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -299,7 +305,6 @@ enum Fault {
     InterruptedOffer,
     // Runs between the output snapshot and its commit, as another writer would.
     Race(Box<dyn FnOnce() + Send>),
-    Steps(sequences::Steps),
 }
 
 struct TestAccess {
@@ -359,11 +364,6 @@ impl OwnerStore for TestAccess {
     fn segment(&self, work: &mut dyn FnMut(&mut PersistentStore)) -> StoreResult<()> {
         let _hooks = PreparingHooks;
         let fault = self.faults.lock().unwrap().pop_front().flatten();
-        if let Some(Fault::Steps(steps)) = fault {
-            let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
-            steps.run(|| work(&mut store));
-            return Ok(());
-        }
         if let Some(Fault::Unavailable) = fault { return Err(StoreError::Validation { message: "synthetic-store-unavailable".into() }); }
         let fault = match fault {
             Some(Fault::Hold { entered, release }) => { let _ = entered.send(()); release.recv().unwrap(); None }
@@ -2654,10 +2654,8 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         }
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
-        let expected_notices = if case == "complete" {
-            vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }]
-        } else { Vec::new() };
-        assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
+        let expected_notices: &[RequestListenerNotice] = if case == "complete" { &[RequestListenerNotice::Error] } else { &[] };
+        assert_eq!(notices.lock().unwrap().as_slice(), expected_notices, "{case}");
         assert_eq!(server.requests().len(), 1, "{case}");
     }
 }
@@ -3127,9 +3125,9 @@ async fn streamed_send_deferred_terminal_does_not_claim_a_matching_closing_recei
 }
 
 #[tokio::test]
-async fn streamed_send_closing_keeps_an_edit_and_its_own_text() {
+async fn streamed_send_closing_refuses_a_changed_target_without_writing() {
     let server = serve(vec![Reply::Stream(vec![
-        (stream_line(&json!({"message":{"content":"Kept beside the edit."},"done":false})), None),
+        (stream_line(&json!({"message":{"content":"Kept in the old target."},"done":false})), None),
         (stream_line(&json!({"done":true})), Some(Arc::default())),
     ])]).await;
     let mut harness = setup(&server.origin, json!({}), None);
@@ -3139,18 +3137,17 @@ async fn streamed_send_closing_keeps_an_edit_and_its_own_text() {
     let task = harness.execute(ready);
     server.seen().await;
     let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    assert_eq!(&*live_text(&live).await, "Kept beside the edit.");
+    assert_eq!(&*live_text(&live).await, "Kept in the old target.");
     edit_first_message(&mut harness.store, "Edited while streaming.");
     let (revision, rows) = (harness.store.revision().unwrap(), harness.messages());
     service::cancel_generation_for(&mut harness.store, &ticket, CancelReason::Edit).unwrap();
     let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Cancelled);
+    assert_eq!(phase(&execution), Phase::Stale);
+    assert!(execution.output.is_none());
     let evidence = harness.evidence(&ticket);
     assert_eq!((evidence.status.checkpoint.0, evidence.dispatch, evidence.cancel_decision),
-        (1, DispatchState::Issued, Some(CancelReason::Edit)));
-    let stored = harness.messages();
-    assert_eq!((harness.store.revision().unwrap(), &stored[..rows.len()]), (revision + 1, &rows[..]));
-    assert_eq!((stored.len(), &stored[rows.len()]["data"]), (rows.len() + 1, &json!("Kept beside the edit.")));
+        (0, DispatchState::Issued, Some(CancelReason::Edit)));
+    assert_eq!((harness.store.revision().unwrap(), harness.messages()), (revision, rows));
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -5150,7 +5147,7 @@ async fn dup_restart_after_issued_interrupts_without_another_request() {
 }
 
 #[tokio::test]
-async fn a_reply_follows_a_foreign_message_and_variable_edit() {
+async fn edit_foreign_target_message_change_ends_stale_and_unrelated_variable_edit_survives() {
     for message_edit in [true, false] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""Reply after edits.""#, None))]).await;
@@ -5172,46 +5169,16 @@ async fn a_reply_follows_a_foreign_message_and_variable_edit() {
         release.notify_one();
         let execution = finish(task).await;
         assert_eq!(harness.conversation()["scriptstate"], variables);
-        assert_eq!(phase(&execution), Phase::Completed);
-        assert_output_row(&harness, &ticket, &execution, "Reply AFTER edits.");
-        assert_eq!(harness.messages()[0]["data"] == "Edited during the wait.", message_edit);
+        if message_edit {
+            assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Stale, true));
+            assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (3, Some("Edited during the wait.")));
+            assert_eq!(harness.evidence(&ticket).output, OutputState::None);
+        } else {
+            assert_eq!(phase(&execution), Phase::Completed);
+            assert_output_row(&harness, &ticket, &execution, "Reply AFTER edits.");
+        }
         assert_eq!(server.requests().len(), 1);
     }
-}
-
-#[tokio::test]
-async fn a_message_added_while_a_reply_streams_follows_it() {
-    let gates: Vec<Arc<Notify>> = (0..2).map(|_| Arc::default()).collect();
-    let server = serve(vec![Reply::Stream([("First", false), (" and last.", true)].iter().zip(&gates).map(|((content, done), gate)|
-        (stream_line(&json!({"message":{"content":content},"done":done})), Some(gate.clone()))).collect())]).await;
-    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
-        "character":{"customscript":[output_rule("last", "LAST")]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let add = |harness: &mut Harness, id: &str| {
-        let start = harness.messages().len() as i64;
-        let added = json!({"role":"user","chatId":id,"data":"Added by a script."});
-        harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(),
-            conversation_id: "conversation".into(), start, delete_count: 0, messages: vec![added.clone()],
-            conversation: None, configured_index: None, patch: None }]), ..Default::default() });
-        added
-    };
-    let awaited = add(&mut harness, "awaited");
-    gates[0].notify_one();
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    wait_for_live_text(&live, |text| text == "First").await;
-    let streamed = add(&mut harness, "streamed");
-    let before = harness.messages();
-    gates[1].notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    let rows = harness.messages();
-    let (last, reply) = (rows.len() - 1, rows.len() - 2);
-    assert_eq!((rows.len(), &rows[..reply], &rows[last]), (before.len() + 1, &before[..reply], &streamed));
-    assert_eq!((&rows[reply - 1], &rows[reply]["data"]), (&awaited, &json!("First and LAST.")));
-    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -5421,7 +5388,7 @@ fn edit_first_message(store: &mut PersistentStore, data: &str) {
 }
 
 #[tokio::test]
-async fn a_target_edit_racing_the_output_commit_stays_before_the_reply() {
+async fn a_target_edit_racing_the_output_commit_ends_stale_without_a_failure_decision() {
     let server = serve(vec![reply(r#""Raced reply.""#, None)]).await;
     let mut harness = setup(&server.origin, json!({}), None);
     let ready = harness.ready().await;
@@ -5429,9 +5396,10 @@ async fn a_target_edit_racing_the_output_commit_stays_before_the_reply() {
     let mut racer = harness.store.open_native_job_store().unwrap();
     harness.output_faults(vec![None, Some(Fault::Race(Box::new(move || edit_first_message(&mut racer, "Edited in the race."))))]);
     let execution = finish(harness.execute(ready)).await;
-    assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Completed, true));
-    assert_output_row(&harness, &ticket, &execution, "Raced reply.");
-    assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (4, Some("Edited in the race.")));
+    assert_eq!((phase(&execution), execution.output.is_none(), execution.diagnostic.is_none()), (Phase::Stale, true, true));
+    let evidence = harness.evidence(&ticket);
+    assert_eq!((evidence.output, evidence.failure), (OutputState::None, None));
+    assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (3, Some("Edited in the race.")));
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -6367,9 +6335,7 @@ fn output_harness(origin: &str, case: &Value) -> Harness {
     let mut character = patched("character");
     let mut conversation = patched("conversation");
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
-    let mut second = conversation.clone();
-    second["id"] = json!("other");
-    character["chats"] = if case["second"] == true { json!([conversation, second]) } else { json!([conversation]) };
+    character["chats"] = json!([conversation]);
     database["characters"] = json!([character]);
     database["botPresets"] = json!([patched("preset")]);
     database["ollamaURL"] = json!(origin);
@@ -6482,8 +6448,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
             assert_eq!(harness.conversation()["scriptstate"], json!({
                 "$mood":"bright", "preserve":"value", "$luaBeforeError":"Error seed."
             }));
-            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into() }]);
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
         }
         if case["id"] == "output-lua-module-trigger-only" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
@@ -6694,7 +6659,7 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
         } else {
             assert_eq!(phase(&execution), Phase::Failed);
             let reason = if expected.is_some() { failure("limit", Some("output-bytes"), Some("output")) }
-                else { failure("limit", Some("formatted-output-bytes"), None) };
+                else { failure("limit", Some("formatted-output-bytes"), Some("body")) };
             assert_eq!(harness.evidence(&ticket).failure, reason);
         }
         if let Some(text) = expected {
@@ -6848,10 +6813,14 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
         assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
         if post_parser_lua {
+            use crate::native_script::lua_thread::RequestListenerNotice;
             let notices = trigger_notices.lock().unwrap();
-            let expected = &observed["postParserLua"]["notice"];
-            assert_eq!(json!(notices.first()), *expected, "{}", case.id);
-            assert!(notices.len() <= 1, "{}: {notices:?}", case.id);
+            let expected: &[RequestListenerNotice] = match observed["postParserLua"]["notice"]["kind"].as_str() {
+                Some("error") => &[RequestListenerNotice::Error],
+                None => &[],
+                other => panic!("unexpected oracle notice {other:?}"),
+            };
+            assert_eq!(notices.as_slice(), expected, "{}", case.id);
         }
         if case.id == "output-trigger-parsed-reply" {
             let after = harness.conversation();
@@ -7450,8 +7419,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["data"], "Paid first. Card. Module.");
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
-            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into() }]);
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
         } else if code == built {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             let row = &rows[harness.message_count];
@@ -8202,10 +8170,8 @@ async fn async_preparing_lost_acknowledgements_never_restart_the_machine_or_disp
         let revision = harness.store.revision().unwrap();
         let receipts = stored_effect_receipts(&harness);
         let journal_receipts = journal_effect_receipts(&harness.store, &ticket);
-        let mut pending = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap().receipts.into_iter()
-            .map(|receipt| (receipt.request_id, receipt.digest, receipt.revision)).collect::<Vec<_>>();
-        pending.sort();
-        assert_eq!(pending, journal_receipts, "a live send names what it has stored so far: cut {cut}");
+        let pending = harness.store.generation_effects_evidence(&ticket).unwrap();
+        assert_eq!(pending.is_some(), cut != 0, "live unsettled effects are unavailable: cut {cut}");
         assert_eq!(before["scriptstate"].get("$ownedPrefix").is_some(), cut != 0);
         let status = service::resolve_owner(&mut harness.store, &ticket).unwrap();
         assert_eq!(status.phase, if cut == 3 { Phase::Cancelled } else { Phase::Interrupted }, "cut {cut}");
@@ -8536,7 +8502,7 @@ async fn async_preparing_hard_denial_linearizes_at_real_effect_and_promotion_adm
         let (weak, control) = preparation_observer(&harness, &ticket);
         let revision = harness.store.revision().unwrap();
         let evidence = harness.store.generation_effects_evidence(&ticket).unwrap();
-        assert_eq!(evidence.is_some(), cut != "after", "an open commit has no evidence yet: {cut}");
+        assert_eq!(evidence.is_some(), cut == "promotion", "a live pending effect is unavailable: {cut}");
         let receipts = stored_effect_receipts(&harness);
         let journal_receipts = journal_effect_receipts(&harness.store, &ticket);
         let held = matches!(cut, "before" | "drop").then(|| hold_admission(harness.directory.path()));

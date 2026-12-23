@@ -175,14 +175,19 @@ impl<'a> Meter<'a> {
         self.values -= 1;
         Ok(())
     }
-    pub(crate) fn release_work(&mut self) {
-        if self.work != 0 { self.budget.0.work.fetch_sub(std::mem::take(&mut self.work), Ordering::Relaxed); }
-    }
+    pub(crate) fn release_work(&mut self) { give_back(&self.budget.0.work, std::mem::take(&mut self.work)); }
 }
 impl Drop for Meter<'_> {
     fn drop(&mut self) {
         self.release_work();
-        if self.values != 0 { self.budget.0.values.fetch_sub(self.values, Ordering::Relaxed); }
+        give_back(&self.budget.0.values, self.values);
+    }
+}
+
+/// Returns an unspent lease. The counter can have restarted since the lease was taken, and it never goes below zero.
+fn give_back(counter: &AtomicUsize, unspent: usize) {
+    if unspent != 0 {
+        let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| Some(current.saturating_sub(unspent)));
     }
 }
 
@@ -215,6 +220,8 @@ impl<T> OwnedVec<T> {
         Ok(())
     }
     pub fn push(&mut self, value: T) -> Result<(), Error> { self.ensure(1)?; self.data.push(value); Ok(()) }
+    /// Drops the elements from `len` on and keeps the capacity.
+    pub fn truncate(&mut self, len: usize) { self.data.truncate(len); }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), Error> { self.ensure(additional) }
 }
 
@@ -342,6 +349,21 @@ fn restarting_work_intervals_keeps_allocations_and_cancellation() {
     assert_eq!(budget.peak_bytes(), baseline + 12);
     cancel.store(true, Ordering::Relaxed);
     assert_eq!(budget.restart_work_interval(), Err(Error::Cancelled));
+}
+
+#[cfg(test)]
+#[test]
+fn a_lease_outlived_by_its_interval_leaves_the_next_one_whole() {
+    let mut budget = Budget::new(Limits { max_owned_bytes: 4096, max_json_bytes: 16, max_text_units: 16,
+        max_values: 4, max_depth: 2, max_work: 8 }, Arc::default()).unwrap();
+    let other = budget.clone();
+    let mut meter = Meter::new(&other);
+    meter.work(1).unwrap();
+    meter.value().unwrap();
+    budget.restart_interval().unwrap();
+    drop(meter);
+    assert_eq!(budget.counters(), (0, 0));
+    budget.work(8).unwrap();
 }
 
 #[cfg(test)]

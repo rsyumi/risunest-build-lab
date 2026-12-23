@@ -49,8 +49,8 @@ interface InteractionEnd {
     readonly redraw?: readonly (number | string | null)[]
     /** The text of a composer send as its listeners left it. */
     readonly text?: string
-    /** The error of an `editInput` listener, with its line. */
-    readonly listenerError?: string
+    /** An `editInput` listener failed. */
+    readonly listenerFailed?: boolean
     /** The arguments of the `/multisend` commands that ran, for this page to send in order. */
     readonly sends?: readonly string[]
 }
@@ -129,8 +129,8 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const requireCurrent = () => { if (!isCurrent()) throw new ConversationSessionInactiveError() }
     const status = (halt: 'stop' | 'leave' | null, waitMs = 0) => ask(STATUS, { operation, halt, waitMs })
     const store = async (step: () => object): Promise<NativeInteractionReply> => {
-        // Beside a native send the step is stored on what the send stored last.
-        if (await runtime.adoptNativeTargetCommits(selection) === 'fenced') throw new ConversationSessionInactiveError()
+        // A native send holds the conversation until its reply is stored.
+        if (await runtime.waitForNativeGenerationTarget(selection) === 'fenced') throw new ConversationSessionInactiveError()
         requireCurrent()
         let expectedRevision: number | null = null
         let result
@@ -209,7 +209,7 @@ function finish(end: InteractionEnd, isCurrent: () => boolean): Ended {
     if (isCurrent()) {
         applyScriptRedraws(end.redraw ?? [])
         if (end.timedOut) noticeScriptTimeout(false)
-        if (end.listenerError !== undefined) alertStore.set({ type: 'error', msg: `${language.risuNest.luaInputError}\n${end.listenerError}` })
+        if (end.listenerFailed) alertStore.set({ type: 'error', msg: language.risuNest.luaInputError })
     }
     const failed = end.error !== undefined ? new Error(end.error) : end.failed !== undefined ? failure(end.failed) : undefined
     if (failed && !(end.sends?.length && isCurrent())) throw failed

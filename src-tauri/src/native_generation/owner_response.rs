@@ -992,8 +992,7 @@ impl Response {
                         let tail = snapshot.history.messages.get(applied.output).ok_or_else(missing_output)?;
                         if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
                             effects.messages = Some(preparation_effects::PreparedMessages { base_count: snapshot.history.total(),
-                                start: snapshot.history.offset() + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()],
-                                before: applied.output.checked_sub(1).and_then(|index| snapshot.history.messages[index]["chatId"].as_str()).map(str::to_owned) });
+                                start: snapshot.history.offset() + applied.output, delete_count: 1, rows: vec![tail.clone()] });
                         }
                     }
                     return Ok(StorageText { text: None, effects, failure: None, igp: false, resend_chat: applied.resend_chat, message: None,
@@ -1368,8 +1367,8 @@ impl StreamPreview {
         -> Result<(String, Vec<String>), Refusal> {
         let budget = &mut self.budget;
         let has_listener = self.listener.is_some();
-        let interval = if has_listener { budget.restart_interval() } else { budget.restart_work_interval() };
-        interval.map_err(|error| compat(error, "output"))?;
+        // Each shown text of a long reply runs the scripts again.
+        budget.restart_interval().map_err(|error| compat(error, "output"))?;
         let Value::Text(cumulative) = value else { return Err(missing_output()); };
         if let Some(graph) = graph {
             for (name, value) in &graph.assignments {
