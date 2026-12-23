@@ -336,7 +336,8 @@ fn input_lua_recovers_the_original_text_notice_and_record_keys_after_losing_the_
     let reply = run(&mut store, &first).unwrap();
     let key = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
     assert_eq!(json!(reply), json!({ "kind": "committed", "revision": first.expected_revision + 1,
-        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated", "luaInputTriggerNotice": { "kind": "error" } }));
+        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated",
+        "luaInputTriggerNotice": { "kind": "error", "message": "[string \"...\"]:4: input error" } }));
     assert_eq!(run(&mut store, &first).unwrap(), reply);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "updated");
     assert_eq!(store.revision().unwrap(), first.expected_revision + 1);

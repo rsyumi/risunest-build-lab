@@ -290,14 +290,19 @@ fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &Preparati
     }
     let received = Arc::new(Mutex::new(None));
     let sender = received.clone();
-    let sink: RequestListenerNoticeSink = Arc::new(move |value| {
-        sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(value);
+    let sink: RequestListenerNoticeSink = Arc::new(move |raised| {
+        // One notice covers the trigger and what it runs by name.
+        let raised = match raised {
+            RequestListenerNotice::Trigger { message, .. } => RequestListenerNotice::Error { message },
+            raised => raised,
+        };
+        sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(raised);
     });
     let redraws = Arc::new(Mutex::new(std::mem::take(redraw)));
     let asked = redraws.clone();
     let asked: RedrawSink = Arc::new(move |row| asked.lock().unwrap_or_else(PoisonError::into_inner).push(row));
     let result = lua_admission::answer_input(request, snapshot, records, listeners, budget, sink, &asked);
-    *notice = notice.or(*received.lock().unwrap_or_else(PoisonError::into_inner));
+    if notice.is_none() { *notice = received.lock().unwrap_or_else(PoisonError::into_inner).take(); }
     *redraw = std::mem::take(&mut *redraws.lock().unwrap_or_else(PoisonError::into_inner));
     result
 }
