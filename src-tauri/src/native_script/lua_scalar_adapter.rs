@@ -3,7 +3,7 @@ use super::lua_view::{Assigned, Conversation};
 use risunest_ir::{Budget, Charge, Value};
 use risunest_native_lua_experimental::{HistoryReader, PreparedHistory, NumberArgument as InputNumber};
 use risunest_native_lua_experimental::{Limits, LuaResult, Runtime, Scalar, ScalarReturn};
-use std::{cell::RefCell, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, rc::Rc};
 #[cfg(test)]
 use super::{access::{Error as AccessError, ScriptStoreAccess}, lua_view::StoreSource};
 #[cfg(test)]
@@ -101,12 +101,17 @@ pub(super) fn host(binding: &Rc<RefCell<Option<Binding>>>, name: &str, args: Vec
             let value = source.message_value(index(&args)?, if name == "getChatData" { "data" } else { "role" }, &current.budget)?;
             let text = match value.as_ref() {
                 None | Some(Value::Null | Value::Undefined) => String::new(),
-                Some(Value::Text(value)) => {
-                    let value = value.as_unicode().ok_or("unsupported stored history scalar")?;
-                    utf8 = Some(current.budget.reserve_owned(value.len()).map_err(|error| format!("ir: {error:?}"))?);
-                    copy_text(value, max_bytes, values_profile)?
+                // Text cut inside a character, and a stored number, still read as text.
+                Some(value) => {
+                    let ir = |error| format!("ir: {error:?}");
+                    let value = value.to_text(&current.budget).map_err(ir)?;
+                    let value = match value.as_unicode() {
+                        Some(value) => Cow::Borrowed(value),
+                        None => Cow::Owned(String::from_utf16_lossy(&value.units().collect::<Vec<_>>())),
+                    };
+                    utf8 = Some(current.budget.reserve_owned(value.len()).map_err(ir)?);
+                    copy_text(&value, max_bytes, values_profile)?
                 }
-                _ => return Err("unsupported stored history scalar".into()),
             };
             ir = value;
             Scalar::String(text)

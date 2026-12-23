@@ -1311,6 +1311,20 @@ fn a_text_that_lists_stored_messages_reads_them_whole() {
     }
 }
 
+// A macro that prints whole messages where they were read in part prints what was read and no mark.
+#[test]
+fn a_message_read_in_part_prints_only_its_own_fields() {
+    let mut messages = json!([{"role":"user","data":"Message 0.","chatId":"row-0"},{"role":"user","data":"Question","chatId":"row-1"}]);
+    add_unread(&mut messages);
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":messages})));
+    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    assert!(is_partial(&snapshot.history.messages[0]));
+    snapshot.preset["mainPrompt"] = json!("{{history}}");
+    let prepared = crate::native_generation::prepare::prepare_ollama(&snapshot).unwrap();
+    let main = &prepared.messages[0].content;
+    assert!(main.contains("Message 0.") && main.contains("row-0") && !main.contains("partial"), "{main}");
+}
+
 // A message read in part is never written as it is.
 #[test]
 fn a_message_read_in_part_cannot_replace_the_stored_one() {
@@ -3049,20 +3063,31 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         assert_eq!((preparation.reroll_attempt.as_deref(), preparation.streaming), (attempt, streaming), "{patch}");
         assert_eq!(preparation.untracked_reroll.is_some(), attempt.is_none(), "{patch}");
     }
-    let database = super::preparation_tests::database(&json!({ "messages": [], "preset": { "mainPrompt": "{{screenheight}}" } }));
-    let (_directory, mut store, mut intent) = super::preparation_tests::stored(&database);
-    intent.mode = continuing;
-    let revision = store.revision().unwrap();
-    let before = effects_conversation(&store);
-    let reserved = store.generation_reserve(intent.target.clone()).unwrap();
-    let journal = journal_body(&store);
-    let result = service::reserve_ollama(&mut store, &intent);
-    assert!(matches!(result, Err(GenerationError::Preparation(PreparationError::Invalid(ref field)))
-        if field == "continue-empty-conversation"), "{result:?}");
-    assert_eq!(journal_body(&store), journal);
-    assert_eq!(store.generation_status(&reserved).unwrap().phase, Phase::Reserved);
-    assert_eq!(store.revision().unwrap(), revision);
-    assert_eq!(effects_conversation(&store), before);
+    // Continue would replace the first output, which recovery needs to put the original back.
+    let mut edited = generating.clone();
+    edited["firstOutput"] = json!({ "id": "synthetic-partial", "offset": 0 });
+    edited["outputs"] = json!({ "synthetic-partial": {"role":"char","data":"Partial.","chatId":"synthetic-partial"} });
+    for (patch, mode, refusal) in [
+        (json!({ "conversation": { "rerollRecovery": edited }, "messages": [
+            {"role":"user","data":"Question.","chatId":"synthetic-user"}, {"role":"char","data":"Edited.","chatId":"synthetic-partial"}
+        ] }), continuing, PreparationError::Invalid("continue-reroll".into())),
+        (json!({ "messages": [], "preset": { "mainPrompt": "{{screenheight}}" } }),
+            SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Invalid("continue-empty-conversation".into())),
+    ] {
+        let database = super::preparation_tests::database(&patch);
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+        intent.mode = mode;
+        let revision = store.revision().unwrap();
+        let before = effects_conversation(&store);
+        let reserved = store.generation_reserve(intent.target.clone()).unwrap();
+        let journal = journal_body(&store);
+        let result = service::reserve_ollama(&mut store, &intent);
+        assert!(matches!(result, Err(GenerationError::Preparation(ref error)) if *error == refusal), "{result:?}");
+        assert_eq!(journal_body(&store), journal);
+        assert_eq!(store.generation_status(&reserved).unwrap().phase, Phase::Reserved);
+        assert_eq!(store.revision().unwrap(), revision);
+        assert_eq!(effects_conversation(&store), before);
+    }
 
     // The recovery unit can change between manual Continue admission and dispatch without moving the tail.
     let database = super::preparation_tests::database(&json!({"messages":[
@@ -3637,56 +3662,6 @@ fn an_automatic_continue_of_a_reroll_outlasts_harmless_changes() {
 }
 
 #[test]
-fn a_reroll_that_goes_on_from_an_edited_reply_never_takes_the_edit_for_its_own() {
-    use crate::native_generation::preparation_effects::PreparedMessages;
-    for edited in [false, true] {
-        let partial = json!({"role":"char","chatId":"partial","data":"Partial."});
-        let mut shown = partial.clone();
-        if edited { shown["data"] = json!("Edited."); }
-        let database = super::preparation_tests::database(&json!({"root":{"useStreaming":true},
-            "messages":[{"role":"user","chatId":"anchor","data":"Question."}, shown],
-            "conversation":{"rerollRecovery":{"phase":"generating","attemptId":"synthetic-reroll","startIndex":1,"anchorId":"anchor",
-                "original":[{"role":"char","data":"Original.","chatId":"original"}],"responseCount":1,
-                "outputs":{"partial":partial},"firstOutput":{"id":"partial","offset":0}}}}));
-        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&database);
-        intent.mode = SendMode::Continue { used_continue_tokens: 0 };
-        // The record answers for the row, and only for text that no one else wrote.
-        let recorded = |store: &PersistentStore, step: &str| {
-            let saved = effects_conversation(store);
-            let row = &saved["message"][1];
-            let id = row["chatId"].as_str().unwrap();
-            assert_eq!(saved["message"].as_array().unwrap().len(), 2, "{edited} {step}");
-            assert_eq!(saved["rerollRecovery"]["firstOutput"], json!({"id":id,"offset":0}), "{edited} {step}");
-            assert_eq!(saved["rerollRecovery"]["outputs"], json!({ id: if edited { &partial } else { row } }), "{edited} {step}");
-            row.clone()
-        };
-        let owner = issued_reroll(&mut store, &intent);
-        let mut tail = recorded(&store, "reserved");
-        tail["__translation"] = json!({"text":"Translated."});
-        let patch = metadata_patch(&store, vec![(1, tail.clone())], None);
-        store.generation_request_patch(&owner, patch).unwrap();
-        assert_eq!(recorded(&store, "patched"), tail);
-        let base = stored_rows(&store);
-        let mut rows = base.clone();
-        rows[1]["data"] = json!(format!("{} Rewritten.", tail["data"].as_str().unwrap()));
-        let text = rows[1]["data"].as_str().unwrap().to_owned();
-        let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count: 2, start: 0, base, rows, origins: vec![Some(0), Some(1)], before: None }),
-            ..Default::default() };
-        assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &[], &[]).unwrap(), ListenerCommit::Applied(None)));
-        assert_eq!(recorded(&store, "rewritten")["data"], text);
-        let info = partial_output("").info;
-        for (sequence, more) in [(1, " One"), (2, " One two"), (3, " One two three.")] {
-            store.generation_checkpoint_with(&owner, &checkpoint(sequence, &format!("{text}{more}")), Some(&info)).unwrap();
-            assert_eq!(recorded(&store, more)["data"], format!("{text}{more}"));
-        }
-        let text = format!("{text} One two three.");
-        assert_eq!(store.generation_settle_owned(&owner, normal(3, &text)).unwrap().phase, Phase::Completed, "{edited}");
-        let (rows, candidate) = rerolled(&mut store, &owner);
-        assert_eq!((rows.len(), &rows[1]["data"], &candidate[0]["data"]), (2, &json!(text), &json!(text)), "{edited}");
-    }
-}
-
-#[test]
 fn a_reply_never_replaces_an_edit_of_the_text_it_goes_on_from() {
     use crate::native_generation::preparation_effects::PreparedMessages;
     for case in ["waiting", "received", "translated", "listener", "deleted"] {
@@ -4173,8 +4148,9 @@ fn multigen_checkpoint_survives_interruption_and_protects_later_edits() {
         let before = receipt_count(&store);
         let result = store.generation_output_commit_with_variants(&owner, &checkpoint(2, "A!"), &PreparedVariablePlan::default(),
             &info, CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: Vec::new() }).unwrap();
-        // An edit of the stored reply stays. A record that differs from the stored row stays too, so recovery keeps the row.
+        // An edit of the stored reply stays. The copy that recovery compares follows the stored row.
         if change != "row" {
+            if change == "reroll" { saved["rerollRecovery"]["outputs"][&id]["data"] = json!("A!"); }
             assert_eq!(result.checkpoint.0, 2, "{change}");
             assert_eq!(store.generation_settle_owned(&owner, failure()).unwrap().phase, Phase::Failed);
             assert_eq!(receipt_count(&store), before + 1);

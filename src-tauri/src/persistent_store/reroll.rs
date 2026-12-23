@@ -51,12 +51,6 @@ pub(super) fn following_ids(recovery: &Value) -> Option<HashSet<&str>> {
     Some(following_ids)
 }
 
-/// Whether the record still answers for the paid row, whose text the caller verified. The record of a reply that goes on
-/// from an edited row keeps the text from before the edit. A row that differs in other fields only was changed afterwards.
-pub(super) fn records_paid_row(recovery: &Value, id: &str, row: &Value) -> bool {
-    recovery["outputs"].get(id).is_some_and(|output| output == row || output["data"] != row["data"])
-}
-
 /// The caller verifies the generated rows against the native owner's final snapshot.
 pub(super) fn project_reroll_tail(
     recovery: &Value, tail: &[Value], paid_id: &str, mut create_id: impl FnMut() -> String,
@@ -69,9 +63,9 @@ pub(super) fn project_reroll_tail(
     let mut following = Vec::new();
     for row in tail {
         if let Some(id) = row["chatId"].as_str() {
-            if outputs.contains_key(id) {
+            if let Some(owned) = outputs.get(id) {
                 // Later native rounds may edit an earlier reply without rewriting its rollback copy.
-                if id == paid_id && !records_paid_row(recovery, id, row) || following_ids.contains(id) || !seen.insert(id) { return None; }
+                if (id == paid_id && owned != row) || following_ids.contains(id) || !seen.insert(id) { return None; }
             } else if following_ids.contains(id) {
                 following.push(row);
                 continue;
@@ -185,9 +179,9 @@ mod tests {
             let mut serial = 0;
             project_reroll_tail(record, rows, "reply", || { serial += 1; serial.to_string() })
         };
-        let mut changed = reply.clone();
-        changed["promptInfo"] = json!({"changed":"afterwards"});
-        assert!(project(&recovery, &[changed]).is_none());
+        let mut edited = reply.clone();
+        edited["data"] = json!("independent edit");
+        assert!(project(&recovery, &[edited]).is_none());
         assert!(project(&recovery, &[reply.clone(), reply.clone()]).is_none());
         let mut following = recovery.clone();
         following["followingIds"] = json!(["reply"]);
