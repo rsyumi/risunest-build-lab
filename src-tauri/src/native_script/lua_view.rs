@@ -273,7 +273,8 @@ pub(super) trait Conversation {
     fn persona_description(&self, _budget: &Budget) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
     /// Whether the call edited messages, which other writers' changes then no longer reach.
     fn edits_messages(&self) -> bool { true }
-    /// Reads what another writer stored while the script waited: a chat variable, or the whole message list.
+    /// Reads what another writer stored while the script waited: a chat variable, the global variables, or the whole
+    /// message list.
     fn observe(&self, _stored: &Effect) -> Result<(), String> { Err("lua-view-observe".into()) }
     /// The clock and zone of `os.time` and `os.date`, which the CBS of the call reads too.
     fn date(&self, _read: DateRead) -> Option<f64> { None }
@@ -402,6 +403,8 @@ struct State {
     live: Option<OwnedVec<(Text,Option<Assigned>)>>,
     /// The persona prompt a trigger stored in the root and the selected persona (`v2SetPersonaDesc`).
     persona: Option<Value>,
+    /// The root's `globalChatVariables` once another writer changed them.
+    globals: Option<Value>,
 }
 
 enum StoredVariable<'a> { Missing, Value(&'a Value), Json(&'a Json) }
@@ -981,7 +984,7 @@ impl OverlayRecords<'_> {
     fn lore(&self) -> Result<LoreInput, String> {
         let budget = self.budget;
         let root = self.project("root", &["username", "templateDefaultVariables", "loreBookDepth", "loreBookToken"])?;
-        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables", "firstMsgIndex"])?;
+        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables"])?;
         let mut chat = self.project("conversation", &["localLore", "fmIndex"])?;
         let mut variables = match self.field("conversation", "scriptstate")? {
             Some(value @ Value::Object(_)) => value,
@@ -1038,8 +1041,13 @@ impl RecordValues for OverlayRecords<'_> {
         let (changes, record) = match record {
             "character" => (&self.state.character_fields, &self.snapshot.character),
             "conversation" => (&self.state.chat_fields, &self.snapshot.conversation),
-            "root" => return root_field(self.snapshot, self.state.persona.as_ref(), field)?
-                .map(|value| ir_value(value.as_ref(), self.budget)).transpose(),
+            "root" => {
+                if let Some(globals) = self.state.globals.as_ref().filter(|_| field == "globalChatVariables") {
+                    return copy_value(globals, self.budget).map(Some).map_err(ir_error);
+                }
+                return root_field(self.snapshot, self.state.persona.as_ref(), field)?
+                    .map(|value| ir_value(value.as_ref(), self.budget)).transpose();
+            }
             _ => return Err("lua-view-record".into()),
         };
         match changes.iter().find(|(name, _)| name == field) {
@@ -1280,6 +1288,14 @@ impl Conversation for Overlay {
                 let rows = state.rows.take().ok_or("lua-view-rows")?;
                 state.committed_rows = Some((rows, state.rows_charge.take().ok_or("lua-view-rows")?));
                 Ok(())
+            }
+            Effect::GlobalVariables { shared, own } => {
+                state.globals = Some(copy_value(shared, &self.budget()).map_err(ir_error)?);
+                upsert(&mut state.chat_fields, "GLGlobalVariables".into(), copy_value(own, &self.budget()).map_err(ir_error)?);
+                match &self.processor {
+                    Some(processor) => processor.borrow_mut().apply(stored, &self.budget()).map_err(|error| format!("lua-cbs: {error:?}")),
+                    None => Ok(()),
+                }
             }
             _ => Err("lua-view-observe".into()),
         }

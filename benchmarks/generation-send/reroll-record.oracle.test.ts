@@ -1,6 +1,5 @@
 import { afterAll, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
-import { activeRerollConversations } from '../../src/ts/durableReroll'
 import { recoverRerollMessages, type RerollRecovery } from '../../src/ts/responseVariants'
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
@@ -22,7 +21,7 @@ vi.mock('svelte/internal/client', async original => {
     } } satisfies typeof actual
 })
 
-/** One send over a conversation that holds the record of a reroll. */
+/** One send over a conversation whose reroll ended before it was settled. */
 type RecordCase = {
     id: string
     mode: 'ordinary' | 'continue'
@@ -89,14 +88,11 @@ async function capture(entry: RecordCase) {
     const alerts = observeAlerts()
     resetScriptCache()
     let returned: boolean
-    // A send ends the record of a reroll that no longer runs, so the reroll of the case is running.
-    activeRerollConversations.set(['conversation'])
     try {
         returned = await sendChat({ continue: mode === 'continue', historyLimit: false })
         await runtime.flushPendingDataLocally('reroll-record-result-' + id)
         await alerts.drain()
     } finally {
-        activeRerollConversations.set([])
         fetch.mockRestore()
         alerts.unsubscribe()
     }

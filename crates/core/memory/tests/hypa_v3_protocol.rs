@@ -559,12 +559,15 @@ const REGEX_SEPARATORS: [(&str, &str); 8] = [
 
 #[test]
 fn summary_separator_patterns_prepare_the_expected_chunks() {
-    let extra = [
-        (r"\n+", " Dawn \n Noon\n\n\nDusk ", ["Dawn", "Noon", "Dusk"]),
-        (r"(?=Scene)", "Scene 1Scene 2Scene 3", ["Scene 1", "Scene 2", "Scene 3"]),
-        ("[", "Dawn\nMist\n\nNoon\n\nDusk", ["Dawn\nMist", "Noon", "Dusk"]),
+    // A search of the last one passes a limit.
+    let (stuck, long) = (format!("(?:{}a)*[b-z]", "()".repeat(2000)), "a".repeat(3000));
+    let extra: [(&str, &str, &[&str]); 4] = [
+        (r"\n+", " Dawn \n Noon\n\n\nDusk ", &["Dawn", "Noon", "Dusk"]),
+        (r"(?=Scene)", "Scene 1Scene 2Scene 3", &["Scene 1", "Scene 2", "Scene 3"]),
+        ("[", "Dawn\nMist\n\nNoon\n\nDusk", &["Dawn\nMist", "Noon", "Dusk"]),
+        (stuck.as_str(), long.as_str(), &[long.as_str()]),
     ];
-    for (separator, source, expected) in extra.into_iter().chain(REGEX_SEPARATORS.map(|(pattern, s)| (pattern, s, ["I", "II", "III"]))) {
+    for (separator, source, expected) in extra.into_iter().chain(REGEX_SEPARATORS.map(|(pattern, s)| (pattern, s, &["I", "II", "III"] as &[&str]))) {
         let b = budget();
         let mut settings = config(&b);
         settings.summary_chunk_separator = text(separator, &b);

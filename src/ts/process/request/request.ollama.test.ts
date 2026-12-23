@@ -4,9 +4,6 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { getModelInfo, LLMFormat, LLMProvider } from "src/ts/model/modellist";
 import { getGenerationModelString } from "../models/modelString";
 import { getTools } from "../mcp/mcp";
-import { risuUnescape } from "src/ts/parser/parser.svelte";
-import { getCurrentCharacter, type character } from "src/ts/storage/database.svelte";
-import { runTrigger } from "../triggers";
 import { requestChatData, requestChatDataMain } from "./request";
 
 const mocks = vi.hoisted(() => ({
@@ -47,7 +44,7 @@ vi.mock("src/ts/parser/parser.svelte", async () => (await import('src/ts/parser/
 vi.mock("src/ts/plugins/plugins.svelte", async () => ({
   customProviderStore: (await import("svelte/store")).writable([]),
   pluginProcess: vi.fn(),
-  pluginV2: { replacerbeforeRequest: new Set(), replacerafterRequest: new Set() },
+  pluginV2: {},
 }));
 vi.mock("src/ts/tokenizer", () => ({ tokenizeNum: vi.fn() }));
 vi.mock("src/ts/util", () => ({ sleep: vi.fn(), getUserName: () => "Synthetic User" }));
@@ -397,24 +394,4 @@ it("ends a request that is stopped while it waits for the tool servers", async (
   setTimeout(() => caller.abort());
   await expect(response).resolves.toEqual({ type: "fail", result: "Aborted" });
   expect(mocks.fetch).not.toHaveBeenCalled();
-});
-
-it("sends the prompt as it is when the character has no triggers", async () => {
-  vi.mocked(getTools).mockResolvedValueOnce([]);
-  vi.mocked(getCurrentCharacter).mockReturnValue({ chaId: "synthetic" } as character);
-  vi.mocked(risuUnescape).mockImplementation((text) => text);
-  vi.mocked(runTrigger).mockResolvedValueOnce(null);
-  const reported = vi.spyOn(console, "error").mockImplementation(() => {});
-  onTestFinished(() => {
-    reported.mockRestore();
-    vi.mocked(getCurrentCharacter).mockReset();
-    vi.mocked(risuUnescape).mockReset();
-  });
-  mocks.fetch.mockImplementation(async () => Response.json({ message: { role: "assistant", content: "Low tide" }, done: true }));
-
-  const response = await requestChatData({ formated: [{ role: "user", content: "synthetic" }], bias: {}, useStreaming: false }, "model");
-
-  expect(response).toMatchObject({ type: "success", result: "Low tide" });
-  expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).messages).toEqual([{ role: "user", content: "synthetic" }]);
-  expect(reported).not.toHaveBeenCalled();
 });

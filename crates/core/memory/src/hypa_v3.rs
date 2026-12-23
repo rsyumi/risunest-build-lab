@@ -371,10 +371,10 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
     }
 
     fn paragraphs(state: &mut State, recent: &[usize], budget: &Budget) -> Result<Next, StageError> {
-        let delimiter = separator(&text("\n\n", budget)?, budget)?;
+        let mut delimiter = separator(&text("\n\n", budget)?, budget)?;
         let n = recent.len() as f64;
         for (i, &position) in recent.iter().enumerate() {
-            let pieces = split(&state.chats[position].content, &delimiter, budget)?;
+            let pieces = split(&state.chats[position].content, &mut delimiter, budget)?;
             let first = state.queries.as_slice().len();
             for piece in pieces.as_slice() {
                 // Whitespace-only paragraphs are skipped. Whitespace inside a query is part of its identity.
@@ -500,13 +500,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                     state.reserved_similar = (state.available * config.similar_memory_ratio).floor();
                     if !(config.similar_memory_ratio > 0.0) { state.phase = Phase::RandomStart; continue; }
                     if random_ratio <= 0.0 { state.reserved_similar += state.reserved_recent - state.consumed_recent; }
-                    let separator = state.separator.take().ok_or_else(|| invalid("hypa-v3-separator"))?;
+                    let mut separator = state.separator.take().ok_or_else(|| invalid("hypa-v3-separator"))?;
                     Self::unused(state, budget)?;
                     state.chunks = OwnedVec::new(budget)?;
                     let mut groups = config.contextual_embedding.then(|| OwnedVec::new(budget)).transpose()?;
                     for &index in state.order.as_slice() {
                         let start = state.chunks.as_slice().len();
-                        let pieces = split(&*state.memory.text(index, budget)?, &separator, budget)?;
+                        let pieces = split(&*state.memory.text(index, budget)?, &mut separator, budget)?;
                         for piece in pieces.as_slice() {
                             let trimmed = piece.trim(budget)?;
                             if trimmed.len_units() != 0 { state.chunks.push((trimmed, index))?; }

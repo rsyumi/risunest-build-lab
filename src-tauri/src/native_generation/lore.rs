@@ -1,5 +1,6 @@
 use super::rng::SharedRng;
 use super::scripts::SharedText;
+use super::triggers::LimitedPattern;
 use risunest_ir::stage::{Effect, HostReply, LoreOutput, LoreSelector, Pattern, PatternEngine, PatternMatch, StageError, Step, TokenCounter};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
@@ -7,25 +8,20 @@ use risunest_prompt::machine::PromptInput;
 use risunest_records::{modules::{module_lorebooks, SelectedModules}, preset::Preset, root::{copy, Root}, settings::Settings};
 use risunest_regex::{engine::JsPatternEngine, runner::OutputLimits};
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::sync::Arc;
 
 /// The patterns of lorebook keys. A key past a native limit matches nothing for the rest of the run, as a script rule
 /// past one is left out, and `limits` give the notice.
 #[derive(Default)]
-pub(super) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits> }
+pub(crate) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits> }
 
-struct KeyPattern { pattern: Option<Box<dyn Pattern + Send>>, left_out: Cell<bool>, limits: Arc<OutputLimits> }
+struct KeyPattern { pattern: Option<LimitedPattern> }
 
 impl Pattern for KeyPattern {
-    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
-        let Some(pattern) = self.pattern.as_ref().filter(|_| !self.left_out.get()) else { return Ok(None) };
-        match pattern.exec(input, last_index, budget) {
-            Err(StageError::Limit(name)) if name.starts_with("regex-") => {
-                self.left_out.set(true);
-                self.limits.tell();
-                Ok(None)
-            }
+    fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
+        let Some(pattern) = &self.pattern else { return Ok(None) };
+        match pattern.exec_units(input, last_index, budget) {
+            Err(StageError::Limit(name)) if name.starts_with("regex-") => Ok(None),
             result => result,
         }
     }
@@ -35,11 +31,11 @@ impl Pattern for KeyPattern {
 impl PatternEngine for KeyPatterns {
     fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
         let pattern = match self.engine.compile(source, flags, budget) {
-            Ok(pattern) => Some(pattern),
+            Ok(pattern) => Some(LimitedPattern::new(pattern, source, flags, self.limits.clone(), Arc::default())),
             Err(StageError::Unsupported(_)) => { self.limits.tell(); None }
             Err(error) => return Err(error),
         };
-        Ok(Box::new(KeyPattern { pattern, left_out: Cell::new(false), limits: self.limits.clone() }))
+        Ok(Box::new(KeyPattern { pattern }))
     }
 }
 
