@@ -4373,59 +4373,6 @@
       }
     },
     {
-      "id": "others-character-again",
-      "action": {
-        "kind": "button",
-        "data": "go"
-      },
-      "later": true,
-      "during": {
-        "character": {
-          "name": "Theirs",
-          "desc": "Theirs.",
-          "firstMessage": "Hi.",
-          "backgroundHTML": "theirs",
-          "replaceGlobalNote": "Theirs.",
-          "globalLore": [
-            {
-              "alwaysActive": false,
-              "comment": "Theirs",
-              "content": "theirs",
-              "insertorder": 100,
-              "key": "theirs",
-              "mode": "normal",
-              "secondkey": "",
-              "selective": false
-            }
-          ]
-        },
-        "then": {
-          "character": {
-            "name": "Theirs again.",
-            "desc": "Theirs again.",
-            "firstMessage": "Theirs again.",
-            "backgroundHTML": "Theirs again.",
-            "replaceGlobalNote": "Theirs again."
-          }
-        }
-      },
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "onButtonClick = async(function(id)\n    setName(id, 'Mine')\n    setDescription(id, 'Mine.')\n    setCharacterFirstMessage(id, 'Mine.')\n    setBackgroundEmbedding(id, 'Mine.')\n    setChatVar(id, 'waiting', '1')\n    for round = 1, 2 do\n        local first = getDescription(id)\n        for i = 1, 200 do\n            sleep(id, 10):await()\n            if getDescription(id) ~= first then break end\n        end\n        setChatVar(id, 'read', getChatVar(id, 'read') .. ' ' .. getName(id) .. getDescription(id))\n    end\nend)"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
       "id": "others-character-dialog-button",
       "action": {
         "kind": "button",

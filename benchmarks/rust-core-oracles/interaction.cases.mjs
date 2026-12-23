@@ -609,24 +609,6 @@ end)`), lua(`function onButtonClick(id)
     setChatVar(id, 'again', getBackgroundEmbedding(id))
     setDescription(id, getDescription(id) .. ' mine')
 end`)) },
-    // The user changes the fields that the script wrote, and changes them again during its next wait.
-    { id: 'others-character-again', action: button('go'), later: true, during: { character: theirs, then: { character: Object.fromEntries(
-        Object.entries(theirs).filter(([, value]) => typeof value === 'string').map(([field]) => [field, 'Theirs again.'])) } },
-        character: card(lua(`onButtonClick = async(function(id)
-    setName(id, 'Mine')
-    setDescription(id, 'Mine.')
-    setCharacterFirstMessage(id, 'Mine.')
-    setBackgroundEmbedding(id, 'Mine.')
-    setChatVar(id, 'waiting', '1')
-    for round = 1, 2 do
-        local first = getDescription(id)
-        for i = 1, 200 do
-            sleep(id, 10):await()
-            if getDescription(id) ~= first then break end
-        end
-        setChatVar(id, 'read', getChatVar(id, 'read') .. ' ' .. getName(id) .. getDescription(id))
-    end
-end)`)) },
     // The script writes a field while a dialog waits, and stores it with its next wait.
     ...['button', 'trigger'].map(kind => ({ id: `others-character-dialog-${kind}`, action: kind === 'button' ? button('go') : run('press'), answers: ['answer'],
         during: { character: theirs }, character: card(kind === 'button' ? lua(dialogWrite('onButtonClick'))

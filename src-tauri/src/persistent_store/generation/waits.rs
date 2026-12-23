@@ -59,7 +59,7 @@ impl PersistentStore {
     }
 
     /// What the store holds past the revision `seen`. The messages come with it once another writer changed them, and not
-    /// for the send's own commits. A reroll whose start trigger reads them goes on behind the last one.
+    /// for the send's own commits.
     pub(crate) fn generation_waited(&mut self, owner: &Owner, seen: i64, messages: Option<&WaitedMessages>, fences: &[RecordFence])
         -> StoreResult<Option<Waited>> {
         if self.revision()? == seen { return Ok(None); }
@@ -68,8 +68,7 @@ impl PersistentStore {
         // The record does not know yet what a commit without its outcome stored.
         if record.phase.terminal() || record.attempt.is_some() { return Ok(None); }
         let target = &record.target;
-        let mut follows = None;
-        let waited = self.generation_history_on_lease(target, |store, lease| {
+        self.generation_history_on_lease(target, |store, lease| {
             let written = fences.iter().map(|(unit, known)| {
                 let fence = unit_fence(store.read_view(Some(lease))?.0, unit, &target.character_id, &target.conversation_id)?;
                 Ok((fence != *known).then(|| (unit.clone(), fence)))
@@ -99,7 +98,6 @@ impl PersistentStore {
             let foreign = record.joined.is_some() || fence.messages != record.fence.messages || fence.count != record.fence.count;
             let read = MessagesRead { messages: fence.messages, count: fence.count };
             let end = usize::try_from(read.count).map_err(|_| invalid("history-gap"))?;
-            if foreign && messages.is_some() && end > 0 { follows = reroll_read(store.read_view(Some(lease))?.0, &record, read.count)?; }
             let rows = match messages.filter(|wanted| foreign && wanted.start <= end && wanted.known.as_ref() != Some(&read)) {
                 Some(wanted) => match store.generation_read_rows(&target.character_id, &target.conversation_id, lease, wanted.start..end,
                     wanted.whole, MAX_HISTORY_BYTES) {
@@ -111,8 +109,6 @@ impl PersistentStore {
             let mut field = |name| history.conversation.as_object_mut().and_then(|fields| fields.remove(name));
             Ok(Some(Waited { conversation_id: target.conversation_id.clone(), revision: history.revision, scriptstate: field("scriptstate"), globals: [globals, field("GLGlobalVariables")],
                 note: [field("note"), field("authorNotePreset")], note_presets, records, messages: rows }))
-        })?;
-        if let Some(next) = follows { self.generation_replace_record(&owner.ticket, &record, &next)?; }
-        Ok(waited)
+        })
     }
 }
