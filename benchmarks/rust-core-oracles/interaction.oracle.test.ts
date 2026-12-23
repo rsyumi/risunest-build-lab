@@ -66,12 +66,12 @@ type Action =
     | { kind: 'command'; name: string }
     /** An ordinary text sent from the composer. */
     | { kind: 'input'; text: string }
-type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'leave' | 'stop'
+type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'variable-twice' | 'leave' | 'stop'
 type Case = {
     id: string
     action: Action
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: Message[]
-    answers?: string[]; replies?: (string | null)[]; during?: During
+    answers?: string[]; replies?: (string | null)[]; during?: During; later?: true
 }
 
 // The case file comes from interaction.cases.mjs.
@@ -178,7 +178,7 @@ async function press(runtime: Runtime, action: Action, signal: AbortSignal) {
     })
 }
 
-// Another writer's change while the first waiting dialog is open.
+// Another writer's change while the first waiting dialog is open, or while a script waits.
 function change(runtime: Runtime, during: During, stop: AbortController) {
     if (during === 'stop') return stop.abort()
     if (during === 'leave') return runtime.invalidateActiveConversationSession()
@@ -253,16 +253,25 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
         const replies = [...entry.replies ?? []]
         let during = entry.during
         const stop = new AbortController()
+        const disturb = () => {
+            if (during) change(runtime, during, stop)
+            if (during === 'variable-twice') {
+                setTimeout(() => runtime.getActiveConversationSession()!.updateChatVariables(new Map([['shared', 'again']])), 300)
+            }
+            during = undefined
+        }
+        const waiting = entry.later && setInterval(() => {
+            if (getCurrentChat().scriptstate?.$waiting !== '1') return
+            clearInterval(waiting || undefined)
+            setTimeout(disturb, 100)
+        }, 5)
         const pointers = { all: get(ScriptDisplayRebuildPointer), rows: { ...get(ReloadChatPointer) } }
         const unsubscribe = alertStore.subscribe(alert => {
             if (!['normal', 'error', 'input', 'select', 'ask'].includes(alert.type)) return
             const waits = alert.type !== 'normal' && alert.type !== 'error'
             events.push({ kind: 'dialog', type: alert.type, msg: alert.msg, ...(waits ? { stored: current(getCurrentChat()) } : {}) })
             setTimeout(() => {
-                if (waits && during) {
-                    change(runtime, during, stop)
-                    during = undefined
-                }
+                if (waits && !entry.later) disturb()
                 alertStore.set({ type: 'none', msg: waits ? answers.shift()! : '' })
             }, 0)
         })
@@ -281,6 +290,7 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
             outcome = isConversationStop(error) ? 'stopped' : { error: error instanceof Error ? error.message : String(error) }
         } finally {
             clock.mockRestore()
+            clearInterval(waiting || undefined)
         }
         await alertStore.idle()
         unsubscribe()

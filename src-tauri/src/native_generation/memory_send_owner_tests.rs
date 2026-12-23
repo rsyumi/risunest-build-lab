@@ -1,6 +1,7 @@
 use super::*;
 use crate::native_generation::{aux_request::tests::{plugin_capture, replay_plugins}, host_port::HostPort};
 use crate::native_generation::{cbs::HostCapture, memory_http::OPENAI_MEMORY_LOOPBACK, prepare::admit_ollama};
+use crate::persistent_store::generation::test_rows::add_unread;
 
 pub(super) const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
 pub(super) const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
@@ -18,6 +19,8 @@ pub(super) fn database(base: &Value, entry: &Value, origin: &str) -> Value {
     let mut character = overlay(&base["character"], &entry["character"]);
     let mut conversation = overlay(&base["conversation"], &entry["conversation"]);
     conversation["message"] = entry.get("messages").unwrap_or(&base["messages"]).clone();
+    // The recorded sends hold for messages with a stored prompt and other candidates too.
+    add_unread(&mut conversation["message"]);
     character["chats"] = json!([conversation]);
     root["ollamaURL"] = json!(origin);
     root["characters"] = json!([character]);
@@ -277,7 +280,7 @@ async fn compare_recorded_send(base: &Value, entry: &Value, observation: &Value,
     let id = entry["id"].as_str().unwrap();
     let expectation = entry["expected"].as_str().unwrap();
     let aborts_request = entry["mode"] == "hypav3" && expectation == "aborted";
-    let parsed_history = observation.get("parsedHistory");
+    let parsed_history = observation.get("parsedHistory").map(|messages| { let mut messages = messages.clone(); add_unread(&mut messages); messages });
     let mut observation = observation.clone();
     let steps = entry["steps"].as_array().unwrap();
     let release = Arc::new(Notify::new());
@@ -300,7 +303,7 @@ async fn compare_recorded_send(base: &Value, entry: &Value, observation: &Value,
     }
     let mut harness = setup_database(database);
     let before = harness.conversation();
-    let history = parsed_history.unwrap_or(&before["message"]).as_array().unwrap();
+    let history = parsed_history.as_ref().unwrap_or(&before["message"]).as_array().unwrap();
     assert_eq!(memory(&before), observation["before"], "{id}");
     let summary_aware = id == "hypav3-remote-similarity-picks-middle-greeting";
     if summary_aware {
