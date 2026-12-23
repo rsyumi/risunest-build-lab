@@ -43,6 +43,7 @@ async_command_arity!(A, B, C, D, E, G, H, I, J);
 async_command_arity!(A, B, C, D, E, G, H, I, J, K);
 async_command_arity!(A, B, C, D, E, G, H, I, J, K, L);
 async_command_arity!(A, B, C, D, E, G, H, I, J, K, L, M);
+async_command_arity!(A, B, C, D, E, G, H, I, J, K, L, M, N);
 
 fn future_bytes<Args>(command: impl AsyncCommand<Args>) -> usize {
     command.future_bytes()

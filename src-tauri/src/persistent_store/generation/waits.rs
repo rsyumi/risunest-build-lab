@@ -29,15 +29,14 @@ pub(crate) struct Waited {
 
 type RecordFence = (RecordUnit, Option<script_access::UnitFence>);
 
-/// The revisions before and after a waiting send stored what it wrote, equal when the store held that already.
+/// The revisions before and after a waiting send stored its variables, equal when the store held them already.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct KeptWrites { pub before: i64, pub after: i64 }
+pub(crate) struct KeptVariables { pub before: i64, pub after: i64 }
 
 impl PersistentStore {
-    /// Stores the variables and records a start trigger wrote before it waits, as a writer beside its own send. The record
-    /// of the send does not take part, so a crash leaves them as TypeScript does. Nothing while a commit of the send is open.
-    pub(crate) fn generation_keep_waiting_writes(&mut self, owner: &Owner, variables: &[(String, ScriptVariable)], records: &[PreparedRecord])
-        -> StoreResult<Option<KeptWrites>> {
+    /// Stores the variables a start trigger wrote before it waits, as a writer beside its own send. The record of the send
+    /// does not take part, so a crash leaves them as TypeScript does. Nothing while a commit of the send is open.
+    pub(crate) fn generation_keep_waiting_variables(&mut self, owner: &Owner, variables: &[(String, ScriptVariable)]) -> StoreResult<Option<KeptVariables>> {
         let record = self.generation_record(&owner.ticket)?;
         require_owner(&record, owner)?;
         if record.phase.terminal() || record.attempt.is_some() { return Ok(None); }
@@ -45,13 +44,11 @@ impl PersistentStore {
             library_identity: record.target.library_identity.clone(), binding_authority: record.target.binding_authority };
         let view = self.script_read_view(&target)?;
         let (before, existence) = (view.revision, view.existence.clone());
-        let records = records.iter().filter_map(|record| view.unit(&target, &record.unit).map(|current| settled(record, current)).transpose())
-            .collect::<StoreResult<Vec<_>>>();
         view.close()?;
-        let staged = self.script_prepare_with_note(&target, &existence, None, &BTreeMap::new(), &[], variables, None, &records?, before)?;
-        let Some(attempt) = staged.attempt else { return Ok(Some(KeptWrites { before, after: before })) };
+        let staged = self.script_prepare_with_note(&target, &existence, None, &BTreeMap::new(), &[], variables, None, &[], before)?;
+        let Some(attempt) = staged.attempt else { return Ok(Some(KeptVariables { before, after: before })) };
         match self.script_issue_unprotected(&attempt, &target, || Ok(()))? {
-            Resolution::Committed(after) => Ok(Some(KeptWrites { before, after })),
+            Resolution::Committed(after) => Ok(Some(KeptVariables { before, after })),
             Resolution::NotCommitted => Err(StoreError::RevisionConflict { expected: before, actual: before }),
             // The next try finds the variables stored if this commit landed.
             Resolution::Unresolved(_) => Err(StoreError::CommitBusy),

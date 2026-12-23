@@ -1477,7 +1477,7 @@ export async function duplicateChat(characterId: string, chatId: string): Promis
 
 export async function removeChat(character: character, chatId: string): Promise<boolean> {
     const chats = character.chats
-    if(!chats.some((chat) => chat.id === chatId)) return false
+    if(!chats.some((chat) => chat.id === chatId) || blockedByGeneration()) return false
     const selectedChatId = chats[character.chatPage]?.id
     if (selectedChatId === chatId) {
         // Leave the chat first so the removal never targets the selected conversation.

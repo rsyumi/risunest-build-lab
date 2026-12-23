@@ -6,13 +6,7 @@ use crate::native_generation::preparation_effects::{EditedRow, ReplyEdits};
 
 /// Where stored message edits left the reply, and how many rows the conversation then has. Without an index they removed it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct ReplyPlace {
-    pub(super) index: Option<i64>,
-    pub(super) count: i64,
-    /// The IDs of the messages the edits put behind the reply of a reroll, which belong to its candidate.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) added: Vec<String>,
-}
+pub(super) struct ReplyPlace { pub(super) index: Option<i64>, pub(super) count: i64 }
 
 impl ReplyPlace {
     pub(super) fn valid(&self) -> bool { self.count >= 0 && self.index.is_none_or(|index| (0..self.count).contains(&index)) }
@@ -28,29 +22,6 @@ pub(super) struct EditedRows {
     pub(super) place: ReplyPlace,
 }
 
-/// What `edits` put behind the reply of a reroll, with what earlier edits of the send put there. A message of another
-/// writer that was behind the reply before is none of them, also when the edits move or rewrite it.
-fn added_behind(previous: &Record, edits: &ReplyEdits) -> Vec<String> {
-    let mut added = previous.reply_place.as_ref().map_or_else(Vec::new, |place| place.added.clone());
-    let rerolls = previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
-    let Some(reply) = edits.reply.filter(|_| rerolls) else { return added };
-    let known = |base: usize| edits.base.get(base).and_then(Option::as_deref);
-    let reply_was = edits.base.iter().position(|id| id.as_deref() == Some(output_message_id(previous))).unwrap_or(0);
-    for row in edits.rows.iter().skip((reply + 1).saturating_sub(edits.start)) {
-        let (base, id) = match row {
-            EditedRow::New { row, base } => (*base, row.get("chatId").and_then(Value::as_str)),
-            EditedRow::Stored { index, changes } => {
-                let base = index.saturating_sub(edits.start);
-                (Some(base), changes.get("chatId").and_then(Value::as_str).or_else(|| known(base)))
-            }
-            EditedRow::Reply => continue,
-        };
-        let own = base.is_none_or(|base| base < reply_was || known(base).is_some_and(|id| added.iter().any(|added| added == id)));
-        if let Some(id) = id.filter(|id| own && !id.is_empty() && !added.iter().any(|added| added == id)) { added.push(id.to_owned()); }
-    }
-    added
-}
-
 impl PersistentStore {
     /// Reads the kept rows again, so a plugin's change to one of them stays. The commit's expected revision guards the
     /// read. `None` when a row is gone.
@@ -64,8 +35,7 @@ impl PersistentStore {
         if previous.preparation.as_ref().and_then(|value| value.window).is_some_and(|window| edits.start < window.start) {
             return Err(invalid("window-edits"));
         }
-        let place = ReplyPlace { index: edits.reply.map(integer).transpose()?, count: count - delete_count + integer(edits.rows.len())?,
-            added: added_behind(previous, edits) };
+        let place = ReplyPlace { index: edits.reply.map(integer).transpose()?, count: count - delete_count + integer(edits.rows.len())? };
         if !place.valid() { return Err(refused()); }
         let reply_at = edits.reply.and_then(|index| index.checked_sub(edits.start)).filter(|at| *at < edits.rows.len());
         if !empty_choices {
@@ -146,7 +116,7 @@ impl PersistentStore {
             (Some(_), None) if empty_choices => count.checked_sub(1).filter(|index| *index >= 0),
             (Some(_), None) => Some(placed.moved(output_index(previous))),
         };
-        let place = ReplyPlace { index, count, added: added_behind(previous, edits) };
+        let place = ReplyPlace { index, count };
         if !place.valid() { return Err(refused()); }
         let reply_at = written.and_then(|at| usize::try_from(placed.positions[at]? - placed.start).ok()).filter(|at| *at < placed.rows.len());
         Ok(Some(EditedRows { start: placed.start, delete_count: placed.delete_count, rows: placed.rows, reply_at,

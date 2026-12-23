@@ -129,7 +129,7 @@ fn resends(harness: &Harness, ticket: &Ticket) -> bool {
     matches!(terminal, Some(generation::TerminalDecision::Normal { resend_chat: true, .. }))
 }
 
-// Presses the button of a case, switches its toggle or edits its fields, once a trigger or listener of the send stored that it waits.
+// Presses the button of a case, switches its toggle or edits its fields, once a trigger of the send stored that it waits.
 async fn change_during_wait(id: &str, case: &Value, store: &mut PersistentStore, ended: impl Fn() -> bool) {
     use crate::native_generation::interaction::{tests, InteractionReply};
     for waiting in ["yes", "again"].into_iter().take(if case["during"] == "twice" { 2 } else { 1 }) {
@@ -153,7 +153,7 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let mut replies = tape(case);
     let during = !case["during"].is_null();
-    // What waits is a trigger or listener before the request or one of the reply.
+    // The trigger that waits is one of the start or one of the reply.
     let (mut starting, mut replying) = (during && id.starts_with("start-"), during && id.starts_with("output-"));
     let mut pressed = (!during && case["pressed"].is_array()).then(|| Arc::new(Notify::new()));
     if let Some(release) = &pressed {
@@ -271,8 +271,7 @@ async fn a_waiting_start_trigger_goes_on_with_what_others_stored() {
         "start-wait-message-pause", "start-wait-script", "start-wait-script-message", "start-wait-toggle", "start-wait-fields", "start-wait-fields-over",
         "start-wait-fields-own", "start-wait-own-script", "start-wait-script-fields", "start-wait-lore-pressed", "start-wait-lore-own", "start-wait-lore-lacking",
         "start-wait-note-pressed", "start-wait-moved-twice", "start-wait-own-cut", "start-wait-moved",
-        "start-wait-moved-front", "start-wait-continue", "start-wait-listener", "start-wait-listener-fields", "start-wait-fields-extended",
-        "start-wait-script-extended"], |id, expected| {
+        "start-wait-moved-front", "start-wait-continue"], |id, expected| {
         keeps_both_lorebooks(id, expected);
         makes_the_cut(id, expected);
         // The macros of a script read the trigger's own description until another writer changes the stored one.
@@ -294,9 +293,7 @@ async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
         "output-wait-own-edit", "output-wait-stream", "output-wait-fields", "output-wait-fields-over", "output-wait-fields-own", "output-wait-own-script",
         "output-wait-script-fields",
         "output-wait-lore-pressed", "output-wait-lore-own", "output-wait-lore-lacking", "output-wait-lore-failed", "output-wait-note-pressed",
-        "output-wait-moved", "output-wait-moved-front", "output-wait-moved-twice", "output-wait-own-cut", "output-wait-continue",
-        "output-wait-listener", "output-wait-listener-choices", "output-wait-listener-continue", "output-wait-listener-silent",
-        "output-wait-fields-extended", "output-wait-script-extended"], |id, expected| {
+        "output-wait-moved", "output-wait-moved-front", "output-wait-moved-twice", "output-wait-own-cut", "output-wait-continue"], |id, expected| {
         keeps_both_lorebooks(id, expected);
         makes_the_cut(id, expected);
         if id == "output-wait-own-script" { expected["scriptstate"]["$macros"] = json!("theirs mine Their description. Their persona."); }

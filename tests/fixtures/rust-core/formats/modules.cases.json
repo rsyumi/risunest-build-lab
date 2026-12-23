@@ -6669,6 +6669,27 @@
       "decline": "lorebook"
     },
     {
+      "id": "to-character-lore-no-texts",
+      "kind": "to-character",
+      "module": {
+        "lorebook": [
+          {
+            "insertorder": 1
+          },
+          {
+            "key": null,
+            "secondkey": null,
+            "insertorder": 100,
+            "comment": null,
+            "content": null,
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          }
+        ]
+      }
+    },
+    {
       "id": "to-character-lore-null",
       "kind": "to-character",
       "module": {

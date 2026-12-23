@@ -13,15 +13,16 @@
     import { isMetadataOnlySelectedConversation } from 'src/ts/storage/selectedConversationLifecycle'
     import { isCatalogCharacterStub } from 'src/ts/storage/workingSetCatalog'
     import { isConversationSummaryStub } from 'src/ts/storage/conversationResidency'
-    import { doingChat } from 'src/ts/process/generationState'
+    import { doingChat, nativeGenerationNavigation } from 'src/ts/process/generationState'
     import LoadingIndicator from '../UI/GUI/LoadingIndicator.svelte'
 
     let {
         children,
         active = true,
         allowWindowed = false,
+        opensChats = false,
         close,
-    }: { children: Snippet; active?: boolean; allowWindowed?: boolean; close?: () => void } = $props()
+    }: { children: Snippet; active?: boolean; allowWindowed?: boolean; opensChats?: boolean; close?: () => void } = $props()
     let sourceVersion = $state(0)
     let ready = $state(false)
     let failed = $state(false)
@@ -69,7 +70,8 @@
         const conversation = character?.chats[character.chatPage]
         return !!conversation && isMetadataOnlySelectedConversation(conversation)
     })
-    const waitingForGeneration = $derived(metadataOnly && $doingChat)
+    // A list that opens other chats stays usable while the app core makes a reply.
+    const waitingForGeneration = $derived(metadataOnly && $doingChat && !(opensChats && $nativeGenerationNavigation))
     // The child can switch tabs before the acquisition effect runs. Only render
     // the editor that was admitted, even when retaining inputs across navigation.
     const editorMode = $derived(!metadataOnly ? 'complete' : allowWindowed ? 'windowed' : 'promote')

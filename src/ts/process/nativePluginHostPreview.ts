@@ -6,10 +6,11 @@ import { alertStore } from '../alert'
 import { bodyIntercepterStore } from '../stores.svelte'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import {
-    retryNativeGenerationRead, type NativeHostCall, type NativeHostExchange, type NativeGenerationPreview,
+    retryNativeEnd, type NativeHostCall, type NativeHostExchange, type NativeGenerationPreview,
     type NativeGenerationPreviewReply, type NativePluginParticipation,
 } from '../storage/nativeGeneration'
 import { documentConsumer, waitWhileLive, type HostSend } from './nativePluginHostWire'
+import { lostExchangeMessage } from './nativeRefusalMessage'
 import type { PreviewBodyCall } from './nativePluginHostCalls'
 import { startPump } from './nativePluginHostPump'
 
@@ -46,12 +47,16 @@ export async function serveNativePreview(operation: string, reply: Promise<Nativ
     preview: NativePreviewHost): Promise<NativeGenerationPreview> {
     const lost = new AbortController()
     let served = false
+    let refusal: unknown
     let pending: { id: string; kind: NativeHostCall['kind'] } | undefined
     const exchange = async (request: Parameters<HostSend>[0], close = false) => {
         // The answer of an open Lua question can arrive while the next call is held.
         if (request.answer?.last && request.answer.id === pending?.id) pending = undefined
         const response = await invoke<NativeHostExchange>('native_generation_preview_host_exchange', {
             operation, ...request, holding: request.holding ?? null, answer: request.answer ?? null, close,
+        }).catch(error => {
+            refusal = error
+            throw error
         })
         if (response.state === 'call') {
             served = true
@@ -99,7 +104,8 @@ export async function serveNativePreview(operation: string, reply: Promise<Nativ
     })
     const losePage = () => lost.abort()
     window.addEventListener('pagehide', losePage, { once: true })
-    void host.finished.catch(error => lost.abort(error))
+    // An afterRequest handler that throws ends the host too, with its own error.
+    void host.finished.catch(error => lost.abort(error === refusal ? new Error(lostExchangeMessage(error)) : error))
     try {
         const { processEmotions, scripts, ...result } = await waitWhileLive(reply, lost.signal, preview.assertTarget)
         lost.signal.throwIfAborted()
@@ -119,6 +125,6 @@ export async function serveNativePreview(operation: string, reply: Promise<Nativ
     } finally {
         host.stop()
         window.removeEventListener('pagehide', losePage)
-        await retryNativeGenerationRead(() => exchange({ consumer: documentConsumer(), serve: false, waitMs: 0 }, true)).catch(() => {})
+        await retryNativeEnd(() => exchange({ consumer: documentConsumer(), serve: false, waitMs: 0 }, true)).catch(() => {})
     }
 }

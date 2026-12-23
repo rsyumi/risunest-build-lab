@@ -15,7 +15,7 @@ use crate::common::params;
 use crate::common::BuildError;
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::provider::{FailureCategory, LlmFormat, ProviderCall, ProviderFailure};
-use risunest_ir::{Budget, Text};
+use risunest_ir::{Budget, Text, Value};
 
 /// What the preview mode returns for the legacy instruct models instead of a request.
 pub const PREVIEW_RESULT: &str = "{\"error\":\"This model is not supported in preview mode\"}";
@@ -46,16 +46,20 @@ pub fn prompt(formated: &[PromptMessage], budget: &Budget) -> Result<Text, Build
     let mut output: Vec<u16> = Vec::new();
     for message in formated {
         budget.work(message.content.len_units().saturating_add(1))?;
+        match message.own_content() {
+            Some(Value::Null | Value::Undefined) => continue,
+            Some(_) => return Err(BuildError::Thrown(js::text("m.content?.trim is not a function", budget)?)),
+            None => {}
+        }
         let content = message.content.trim(budget)?;
         if content.len_units() == 0 { continue; }
-        let author = match message.role {
-            Role::User => "User",
-            Role::Assistant => "Assistant",
-            Role::System => "Instruction",
-            Role::Function => "function",
-        };
         output.extend(js::utf16("\n## "));
-        output.extend(js::utf16(author));
+        match message.role {
+            Role::User => output.extend(js::utf16("User")),
+            Role::Assistant => output.extend(js::utf16("Assistant")),
+            Role::System => output.extend(js::utf16("Instruction")),
+            Role::Function | Role::Other => output.extend(message.role_text(budget)?.units()),
+        }
         output.push(10);
         output.extend(content.units());
     }

@@ -239,6 +239,7 @@ export const languageEnglish = {
         urlOpenFailed: 'Could not open the URL.',
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
         chatTooLong: "The message could not be sent because this chat is too long. Delete older messages or try again in a new chat.",
+        requestTooLarge: "The request could not be sent because it is too large. Shorten the chat or the text, or keep the attached files to 45 MB in total, then try again.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
         unexpectedToolUse: "The model requested a tool that was not provided.",
