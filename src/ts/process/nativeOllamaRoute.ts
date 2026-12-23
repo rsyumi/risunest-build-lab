@@ -16,7 +16,7 @@ import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
-    nativeGenerationPreview, nativeGenerationHostExchange, isUnknownNativeGenerationTicket, nativeGenerationEmotion,
+    nativeGenerationPreview, nativeGenerationHostExchange, isUnknownNativeGenerationTicket, nativeGenerationEmotion, stalledRecoveryMessage,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease, type NativeGenerationFailure,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
@@ -53,6 +53,9 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     if (category === 'type' && stage === 'request' && (field === 'header-name' || field === 'header-value')) {
         return language.risuNest.nativeGeneration.requestHeader
     }
+    // The provider had begun to answer, so no setting or content of the chat is at fault.
+    const limited = category === 'limit' || field === 'lua-host-limit'
+    if (limited && (stage === 'body' || stage === 'output')) return language.risuNest.nativeGeneration.replyLimit
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
         return language.risuNest.nativeGeneration.unsupported
     }
@@ -516,7 +519,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     }
     let consumedChoices = 0
     let primary: { message: string; messageId: string; continuedIndex?: number } | undefined
-    // An edit can cancel this ticket before either the page or the host sees the cancellation.
+    // The end of the page can cancel this ticket before the host sees the cancellation.
     const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
         entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
         && entry.characterId === target.characterId && entry.conversationId === target.conversationId
@@ -567,11 +570,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
         await adopt(committed)
         const { row, continuedIndex } = await readOutput(current)
-        if (!row) throw new PersistentMutationFencedError()
+        // Another writer took the row or changed its text. Native ends the send as stale at its next step.
+        if (!row) return
         const hash = new Sha256()
         hash.update(row.data)
         const digest = Array.from(hash.digestSync(), byte => byte.toString(16).padStart(2, '0')).join('')
-        if (digest !== outputHash) throw new PersistentMutationFencedError()
+        if (digest !== outputHash) return
         assertAuthority()
         hostSignal.throwIfAborted()
         signal?.throwIfAborted()
@@ -612,6 +616,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const settle = (final: NativeGenerationStatus) => {
         if (final.rerollPending) options.onRerollOwner?.(ticket)
         return runtime.settleNativeGeneration(final)
+    }
+    // Native could not store what this send left, so only its own conversation waits for the next process.
+    const leaveStalled = (stalled: NativeGenerationStatus) => {
+        runtime.followStalledNativeGeneration(stalled)
+        options.onRerollOwner?.(ticket)
+        return { completed: false as const, error: stalledRecoveryMessage() }
     }
     try {
         // The reply could not be stored either, so end the send before its request.
@@ -774,7 +784,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             finally { pin?.release() }
         }
         if (!status) status = await readStatus()
-        while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
+        while (status.dispatch !== 'issued' && !terminal(status) && !status.recovering) status = await readStatus()
         const preparation = stopBans()
         if (preparation && !preparationOnlyBans && !cancellation && awaitingReply(status)) {
             unwatchBans = await preparation.watchBuffered(() => onBanEdit())
@@ -791,6 +801,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         openRequestPhase?.()
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status, receiveStreamEmotions)
+        if (status.recovering) return leaveStalled(status)
         if (!pluginHost && (providerPins || serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal, {
@@ -805,7 +816,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const outputPin = session?.isActive && session.characterId === target.characterId
             && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
         try {
-            while (!terminal(status)) {
+            while (!terminal(status) && !status.recovering) {
                 // A trigger can wait on the page while the same first choice gains a newer receipt.
                 if (status.phase === 'running' && status.dispatch === 'issued' && !status.pendingCommit
                     && status.output === 'committed' && status.checkpoint === '1' && status.committedRevision !== null
@@ -823,6 +834,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
             }
         } finally { outputPin?.release() }
+        if (status.recovering) return leaveStalled(status)
         stopInference()
         if (status.emotionPending) {
             const owner = ticket
@@ -902,6 +914,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket, messageId: tail?.chatId, data: tail?.data ?? '' } }),
             ...(!primary && speech && { speech }) }
     } catch (error) {
+        if (ticket && status?.pendingCommit && hasAuthority()) {
+            // Native may give the commit up only after this failure.
+            try { status = await receiveStatus(await nativeGenerationStatus(ticket)) } catch {}
+            if (status.recovering) return leaveStalled(status)
+        }
         if (ticket && (!status || !terminal(status))) {
             // This failure tears down the pumps that a live script can still need after Stop.
             const abandoningHost = (servePageCalls && !!executing) || !!inferenceHost
@@ -921,6 +938,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
+            // The page is free, so only a send that an ended process left can still hold the conversation.
+            if (error.message === 'native-generation:target-active') throw new Error(stalledRecoveryMessage())
             if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
                 const code = error.message.slice('native-generation:'.length)
                 const message = reservationFailureMessage(code)
