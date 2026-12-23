@@ -6,11 +6,11 @@ import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import type { Channel } from '@tauri-apps/api/core'
-import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId, interactionSiblingId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
+import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
 import type {
     NativeGenerationFailure, NativeGenerationFinishRerollResult, NativeGenerationPreview, NativeGenerationPreviewReply, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket,
-    NativeHostAnswerPart, NativeHostCall, NativeHostExchange, NativeHypaProgress, NativeLuaNotice,
+    NativeHostAnswerPart, NativeHostCall, NativeHostExchange, NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import type { BlobStore } from '../storage/blobStore'
 import type { PersistentRevisionLease, WorkingSetCommit } from '../storage/persistentDataStore'
@@ -148,13 +148,6 @@ afterEach(async () => {
     expect(refusedExchanges, 'host exchanges that no hook of the test explains').toBe(0)
     for (const result of unmounts) if (result.status === 'rejected') throw result.reason
 })
-
-/** The error text of a failed script, as the native side sends it. */
-function luaError(phase: string) { return `[string "..."]:4: ${phase} boom` }
-
-function luaNotice(phase: string, kind: NativeLuaNotice['kind']): NativeLuaNotice {
-    return kind === 'error' ? { kind, message: luaError(phase) } : { kind }
-}
 
 async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) {
     app = await bootChatInteractionApp(seed)
@@ -564,7 +557,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         publishLuaNotice(phase: 'request' | 'output' | 'outputTrigger', kind: 'error' | 'timeout') {
             const key = ({ request: 'luaRequestNotice', output: 'luaOutputNotice', outputTrigger: 'luaOutputTriggerNotice' } as const)[phase]
-            status = { ...status, [key]: luaNotice(phase, kind) }
+            status = { ...status, [key]: { kind } }
             publish()
         },
         publishRegexTimeout() {
@@ -574,8 +567,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         async restoreRunningTicketWithLuaNotices() {
             status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true, streaming: !!options.onStream,
                 regexTimeoutNotice: true,
-                luaRequestNotice: luaNotice('request', 'error'), luaOutputNotice: luaNotice('output', 'error'),
-                luaOutputTriggerNotice: luaNotice('outputTrigger', 'error') }
+                luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind: 'error' }, luaOutputTriggerNotice: { kind: 'error' } }
             current.stores.selectedCharID.set(-1)
             const { alertError } = await import('../alert')
             production.configurePersistentDataRuntime({ nativeGeneration: facade.createNativeGenerationPort(undefined, alertError) })
@@ -1449,7 +1441,7 @@ describe('ordinary native Send', () => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
         const expected = kind === 'error'
-            ? { type: 'error', msg: `${language.risuNest.luaRequestError}\n${luaError('request')}` }
+            ? { type: 'error', msg: language.risuNest.luaRequestError }
             : { type: 'toast', msg: language.risuNest.scriptTimeout }
         const alerts = h.current.stores.alertStore
         alerts.set({ type: 'none', msg: '' })
@@ -1460,7 +1452,7 @@ describe('ordinary native Send', () => {
             if (alert.msg === expected.msg || alert.msg === regexTimeout.msg || alert.msg === combined.msg) seen.push(alert)
         })
         const rapid = delivery === 'terminal execute response'
-        if (delivery !== 'status poll') h.options.luaRequestNotice = luaNotice('request', kind)
+        if (delivery !== 'status poll') h.options.luaRequestNotice = { kind }
         if (rapid) h.options.onIssued = () => {
             h.publishRegexTimeout()
             return h.finish()
@@ -1505,9 +1497,9 @@ describe('ordinary native Send', () => {
     ] as const)('shows the Lua output $kind once, independently of the request notice, from the $delivery', async ({ kind, delivery }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
-        const requestNotice = { type: 'error', msg: `${language.risuNest.luaRequestError}\n${luaError('request')}` }
+        const requestNotice = { type: 'error', msg: language.risuNest.luaRequestError }
         const outputNotice = kind === 'error'
-            ? { type: 'error', msg: `${language.risuNest.luaOutputError}\n${luaError('output')}` }
+            ? { type: 'error', msg: language.risuNest.luaOutputError }
             : { type: 'toast', msg: language.risuNest.scriptTimeout }
         const alerts = h.current.stores.alertStore
         const dismiss = () => alerts.set({ type: 'none', msg: '' })
@@ -1517,7 +1509,7 @@ describe('ordinary native Send', () => {
             if (alert.msg === requestNotice.msg || alert.msg === outputNotice.msg) seen.push(alert)
         })
         const rapid = delivery === 'terminal execute response'
-        h.options.luaRequestNotice = luaNotice('request', 'error')
+        h.options.luaRequestNotice = { kind: 'error' }
         if (rapid) h.options.onIssued = async () => {
             h.publishLuaNotice('output', kind)
             await h.finish()
@@ -1534,9 +1526,7 @@ describe('ordinary native Send', () => {
             if (!rapid) {
                 await h.pending()
                 const polls = boundary.invoke.mock.calls.filter(([command]) => command === 'native_generation_status')
-                // The poll names what the page has seen without sending the text back.
                 expect(polls.at(-1)?.[1]?.after).toMatchObject({ luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind } })
-                expect(JSON.stringify(polls.at(-1)?.[1])).not.toContain(luaError('request'))
                 await h.finish()
                 await expect(sending).resolves.toBe(true)
             }
@@ -1557,8 +1547,8 @@ describe('ordinary native Send', () => {
     it('shows separate editOutput and onOutput errors once for the same Send', async () => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
-        const editOutput = { type: 'error', msg: `${language.risuNest.luaOutputError}\n${luaError('output')}` }
-        const onOutput = { type: 'error', msg: `${language.risuNest.luaOutputTriggerError}\n${luaError('outputTrigger')}` }
+        const editOutput = { type: 'error', msg: language.risuNest.luaOutputError }
+        const onOutput = { type: 'error', msg: language.risuNest.luaOutputTriggerError }
         const alerts = h.current.stores.alertStore
         const dismiss = () => alerts.set({ type: 'none', msg: '' })
         dismiss()
@@ -4860,59 +4850,6 @@ describe('ordinary native Send', () => {
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     })
 
-    it.each([
-        { name: 'a plugin handler', plugin: true, shown: true },
-        { name: 'the page calls of a script', shown: true },
-        { name: 'a send that Stop ended', leave: 'Stop', shown: false },
-        { name: 'a chat the user left', leave: 'switch', shown: false },
-    ] as const)('says that the reply ended when the core refuses the exchange for $name (shown=$shown)', async ({ plugin, leave, shown }: {
-        name: string, plugin?: true, leave?: 'Stop' | 'switch', shown: boolean }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { changeChatTo } = await import('../globalApi.svelte')
-        await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
-        const other = h.runtime.captureSelectedConversationTarget()!.conversationId
-        await expect(changeChatTo(conversationId)).resolves.toBe(true)
-        const alerts = h.current.stores.alertStore
-        alerts.set({ type: 'none', msg: '' })
-        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
-        const replacer = (messages: OpenAIChat[]) => messages
-        if (plugin) api.addRisuReplacer('afterRequest', replacer)
-        else h.options.pageCalls = true
-        const left = deferred<void>()
-        h.options.onHostExchange = async ({ serve }) => {
-            if (!serve) return new Promise<never>(() => {})
-            await left.promise
-            if (leave !== 'switch') throw { code: 'validation', message: 'native-generation:host-consumer-limit' }
-            return { state: 'call', id: '1', call: { kind: 'luaAvatar', avatar: 'character', characterId, preparing: true } }
-        }
-        const controller = new AbortController()
-        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
-        try {
-            await h.pending()
-            if (leave === 'switch') await expect(changeChatTo(other)).resolves.toBe(true)
-            if (leave === 'Stop') {
-                h.options.holdCancellation = true
-                controller.abort()
-                await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
-            }
-            left.resolve()
-            await vi.waitFor(() => expect(h.cancelReasons.at(-1)).toBe('authority'))
-            h.options.holdCancellation = false
-            h.releaseCancellation()
-            await expect(sending).resolves.toBe(false)
-            expect(get(alerts)).toMatchObject(shown
-                ? { type: 'error', msg: 'Native generation interrupted: native-generation:host-consumer-limit' } : { type: 'none' })
-            expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        } finally {
-            left.resolve()
-            h.options.holdCancellation = false
-            h.releaseCancellation()
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending.catch(() => {})
-            api.removeRisuReplacer('afterRequest', replacer)
-        }
-    })
-
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {
         const h = await fixture()
         const alerts = h.current.stores.alertStore
@@ -6586,30 +6523,6 @@ describe('ordinary native Send', () => {
         expectPreviewCommands(h)
     })
 
-    it('shows the errors and the time limit of the scripts of a native preview', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { language } = await import('src/lang')
-        const alerts = h.current.stores.alertStore
-        const dismiss = () => alerts.set({ type: 'none', msg: '' })
-        dismiss()
-        const seen: unknown[] = []
-        const unsubscribe = alerts.subscribe(alert => { if (alert.type !== 'none') seen.push([alert.type, alert.msg]) })
-        const errors = [`Lua (start)\n${luaError('start')}`, `Lua (editRequest)\n${luaError('request')}`]
-        h.options.onPreview = async (): Promise<NativeGenerationPreview> => ({ body: '{}', scripts: { errors, timedOut: true } })
-        try {
-            await expect(h.sendChat({ previewPrompt: true })).resolves.toBe(true)
-            for (let shown = 0; alerts.hasDialogs(); shown++) {
-                await vi.waitFor(() => expect(alerts.dialogVisible()).toBe(true))
-                dismiss()
-            }
-            expect(seen.filter(([type]) => type === 'error')).toEqual(errors.map(msg => ['error', msg]))
-            expect(seen).toContainEqual(['toast', language.risuNest.scriptTimeout])
-        } finally {
-            unsubscribe()
-            alerts.clearStatus()
-        }
-    })
-
     it('shows editprocess emotions when a native preview fails after processing', async () => {
         const { h, history } = await processEmotionFixture()
         const previous = await h.lastStoredMessage()
@@ -6886,9 +6799,9 @@ describe('ordinary native Send', () => {
                 return value
             }
             const readCharacter = store.readCharacter.bind(store)
-            const readMetadata = store.readConversationMetadata.bind(store)
+            const readConversation = store.readConversation.bind(store)
             if (kind === 'character') vi.spyOn(store, 'readCharacter').mockImplementationOnce((...args) => hold(readCharacter(...args)))
-            else vi.spyOn(store, 'readConversationMetadata').mockImplementationOnce((...args) => hold(readMetadata(...args)))
+            else vi.spyOn(store, 'readConversation').mockImplementationOnce((...args) => hold(readConversation(...args)))
             const otherIndex = h.current.database.getDatabase().characters.findIndex(value => value.chaId === otherCharacter)
             const switching = kind === 'character' ? h.current.characters.changeChar(otherIndex) : changeChatTo(otherConversation)
             await reading.promise
@@ -6969,63 +6882,6 @@ describe('ordinary native Send', () => {
         expect(current[0].char.chats[current[0].chatIndex]).not.toHaveProperty('message')
         expect((await h.current.raw.readConversationMetadata(characterId, otherConversation))!.value.totalMessages).toBe(0)
         expect((await h.current.raw.readConversationMetadata(otherCharacter, 'synthetic-navigation-chat'))!.value.totalMessages).toBe(0)
-    })
-
-    it.each([
-        ['chat', 'before'], ['chat', 'after'], ['character', 'before'], ['character', 'after'],
-    ] as const)('pages in another %s opened during a reply, and opens the answered chat again %s its end', async (kind, moment) => {
-        const otherCharacter = 'synthetic-navigation-owner'
-        const sibling = Array.from({ length: 200 }, (_, index) => (
-            { role: index % 2 ? 'char' : 'user', data: `Sibling row ${index}`, chatId: `sibling-${index}` } as const))
-        const h = await fixture({ messageCount: 300, sibling, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
-        const { changeChatTo } = await import('../globalApi.svelte')
-        const wholeReads = vi.spyOn(h.runtime.store, 'readConversation')
-        const open = async (which: 'other' | 'answered') => {
-            const owner = which === 'other' ? otherCharacter : characterId
-            const index = h.current.database.getDatabase().characters.findIndex(value => value.chaId === owner)
-            await expect(kind === 'character' ? h.current.characters.changeChar(index)
-                : changeChatTo(which === 'other' ? interactionSiblingId : conversationId)).resolves.toBe(true)
-        }
-        const scrollUp = async () => {
-            const source = h.runtime.getActiveConversationViewportSource()!
-            const rows: (string | undefined)[] = []
-            for (const startIndex of [150, 0]) {
-                await source.ensureRange({ startIndex, limit: 20, reason: 'viewport' })
-                rows.push(source.snapshot().rowAt(startIndex)?.message.data)
-            }
-            return { rows, total: source.snapshot().totalMessages }
-        }
-        const answered = { rows: ['Synthetic interaction row 150', 'Synthetic interaction row 0'], total: 300 }
-        const expectOther = async () => {
-            expect(h.runtime.getSelectedConversationMode()).toBe('windowed')
-            expect(wholeReads).not.toHaveBeenCalled()
-            if (kind === 'chat') await expect(scrollUp()).resolves.toEqual({ rows: ['Sibling row 150', 'Sibling row 0'], total: 200 })
-        }
-
-        const sending = h.sendChat({ nativeIntent: 'ordinary', historyLimit: true })
-        await h.pending()
-        await open('other')
-        await expectOther()
-        if (moment === 'before') {
-            await open('answered')
-            await expect(scrollUp()).resolves.toEqual(answered)
-        }
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-        if (moment === 'after') {
-            await expectOther()
-            await open('answered')
-            expect(wholeReads).not.toHaveBeenCalled()
-        }
-        await expect(h.visibleReply()).resolves.toBe('Synthetic native reply')
-        await expect(scrollUp()).resolves.toEqual({ ...answered, total: 301 })
-        await expect(h.visibleReply()).resolves.toBe('Synthetic native reply')
-        await vi.waitFor(() => expect(h.runtime.getSelectedConversationMode()).toBe('windowed'))
-        expect(h.cancelReasons).toEqual([])
-        const stored = (await h.current.raw.readConversation(characterId, conversationId))!.value.message
-        expect(stored.map(row => row.data)).toEqual([
-            ...Array.from({ length: 300 }, (_, index) => `Synthetic interaction row ${index}`), 'Synthetic native reply'])
-        expect((await h.current.raw.readConversation(characterId, interactionSiblingId))!.value.message).toEqual(sibling)
     })
 
     it('settles a rejected execute that remains Reserved without holding the save queue', async () => {

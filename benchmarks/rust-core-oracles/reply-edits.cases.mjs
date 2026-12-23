@@ -6,6 +6,7 @@
 // content chunks with streaming on, or `{ multiline }` as OpenAI choices. Add cases here, run
 // `node benchmarks/rust-core-oracles/reply-edits.cases.mjs`, then regenerate the expected file with RUST_CORE_ORACLE_WRITE=1.
 import { writeFileSync } from 'node:fs'
+import { replyCases } from './probe-size.mjs'
 import { fileURLToPath } from 'node:url'
 
 const cases = []
@@ -122,5 +123,6 @@ add('listen-stream-cut', { lua: listen(`${full} cutChat(id, 1, 9) end`), replies
 add('listen-stream-remove-reply', { lua: listen(`${full} removeChat(id, -1) end`), replies: [{ stream: ['Synthetic ', 'reply.'] }] })
 add('listen-stream-continue-insert', { continue: true, messages: continued, lua: listen("if value == 'Unfinished answer.' then insertChat(id, 0, 'user', 'Inserted.') end"), replies: [{ stream: [' answer', '.'] }] })
 
+if (process.env.PROBE) cases.splice(0, cases.length, ...replyCases())
 const file = fileURLToPath(new URL('../../tests/fixtures/rust-core/reply-edits/send.cases.json', import.meta.url))
 writeFileSync(file, `{"schema":1,"cases":[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`)

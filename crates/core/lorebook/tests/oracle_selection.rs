@@ -1031,3 +1031,43 @@ fn copies_of_a_growing_target_and_parent_scans_are_charged_as_work() {
     assert!(under_work_limit(&entries("normal"), WORK_LIMIT).unwrap().fragments.is_empty());
     assert_eq!(under_work_limit(&entries("child"), WORK_LIMIT).unwrap_err(), StageError::Limit(Cow::Borrowed("work")));
 }
+
+/// A pattern whose search limit leaves its key out, as `KeyPatterns` of a send does.
+struct Softened(Box<dyn Pattern + Send>);
+impl Pattern for Softened {
+    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<risunest_ir::stage::PatternMatch>, StageError> {
+        match self.0.exec(input, last_index, budget) {
+            Err(StageError::Limit(name)) if name.starts_with("regex-") => { println!("PROBE limit {name}"); Ok(None) }
+            other => other,
+        }
+    }
+    fn group_names(&self) -> &[(Text, usize)] { self.0.group_names() }
+}
+struct SoftEngine(JsPatternEngine);
+impl PatternEngine for SoftEngine {
+    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
+        Ok(Box::new(Softened(self.0.compile(source, flags, budget)?)))
+    }
+}
+
+#[test]
+fn probe_books() {
+    let Ok(path) = std::env::var("RFP_BOOK") else { return };
+    let cases: Vec<(String, String)> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    for (id, case) in cases {
+        let budget = budget();
+        let database = case_database(&case, &budget);
+        let input = LoreInput::from_database(&database, 0, &budget).unwrap();
+        let mut selection = LoreSelection::with_policy(input, processor(&[]), plugin(), SoftEngine(JsPatternEngine::default()), Tape::new(Vec::new()), LorePolicy::Owned);
+        let began = std::time::Instant::now();
+        let mut step = selection.select(&budget);
+        let output = loop {
+            match step {
+                Ok(Step::NeedsHost(_)) => step = selection.resume(two_tokens(0), &budget),
+                Ok(Step::Done(output)) => break output,
+                Err(error) => panic!("{id}: {error:?}"),
+            }
+        };
+        println!("PROBE book {id}: {} ms, {} entries active", began.elapsed().as_millis(), output.fragments.len());
+    }
+}

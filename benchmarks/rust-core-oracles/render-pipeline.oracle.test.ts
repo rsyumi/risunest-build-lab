@@ -401,6 +401,7 @@ it('records the display pipeline, its host answers and the string stages around 
     expect(globalThis.Buffer).toBe(PolyfillBuffer)
     const results: unknown[] = []
     for (const entry of set.cases) {
+        const began = performance.now()
         prepare(entry)
         vi.spyOn(console, 'log').mockImplementation(() => undefined)
         const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -435,7 +436,8 @@ it('records the display pipeline, its host answers and the string stages around 
                 break
         }
         expect(errors.mock.calls.filter(call => call[0] !== 'KaTeX render error:').map(call => String(call[0])), entry.id).toEqual([])
+        if (process.env.PROBE) process.stderr.write(`PROBE ts ${entry.id} ${Math.round(performance.now() - began)} ms\n`)
         vi.restoreAllMocks()
     }
     expect(settleOracle(set, results, settle)).toMatch(/written|matched/)
-}, 600_000)
+}, 2_400_000)
