@@ -20589,14 +20589,14 @@
     {
       "path": "src/lib/SideBars/ChatBindingLifecycle.svelte",
       "mode": "100644",
-      "bytes": 5991,
-      "sha256": "a3e6603663abfc0c754a110c465557bfb4ea1babaa6d4cd8ee73bdf28de672d7"
+      "bytes": 6393,
+      "sha256": "e45a3b2c286db6c8faf24800e5a03b6323335c1b0dd43b6eadb3194a0a06af77"
     },
     {
       "path": "src/lib/SideBars/ChatBindingLifecycle.svelte.test.ts",
       "mode": "100644",
-      "bytes": 10090,
-      "sha256": "9bb1ec94897c7555e0f614460deb5050c1a46b254891f4119329ed12e1bb1a3d"
+      "bytes": 10718,
+      "sha256": "35779b07b6d439cd28d715cccafcc6cb2950534128e947902bbecc75d902090b"
     },
     {
       "path": "src/lib/SideBars/CustomSidebar.svelte",
