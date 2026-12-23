@@ -2011,9 +2011,9 @@ pub(crate) fn pds_native_receive_recover(
 
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_prepare(
-    state: State<'_, PersistentStoreState>, request: receive::Source, native_baseline: Option<super::receive_evidence::NativeReceiveEvidence>,
-) -> Result<Option<receive::Capability>, StoreError> {
-    logged("pds_native_receive_prepare", with_store(state, |store| store.prepare_native_receive_with_work(&request, native_baseline.as_ref())))
+    state: State<'_, PersistentStoreState>, request: receive::Source,
+) -> Result<receive::Capability, StoreError> {
+    logged("pds_native_receive_prepare", with_store(state, |store| store.prepare_native_receive(&request)))
 }
 
 // Preserve the store's validation messages and the transport's retry policy.

@@ -301,7 +301,7 @@ impl Ctx {
             effects.append(&mut view.effects);
             view.effects = effects;
         }
-        if matches!(&request, HostRequest::Llm(_) | HostRequest::LlmBatch(_)) {
+        if let HostRequest::Llm(_) = &request {
             let budget = self.budget();
             let changes = self.effects.iter().map(|effect| effect.copy(&budget)).collect::<Result<Vec<_>, risunest_ir::Error>>()?;
             lock(&self.shared).changes = changes;

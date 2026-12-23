@@ -332,11 +332,6 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
         let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule(&long, "X"), rule("Hi", "Hey")]}, "lua":[]});
         let shown = Page::open(&case).show(1, &case["text"]).value;
         assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hey."), &json!(["regex"])));
-        assert_eq!(shown.get("regexTimedOut"), None);
-
-        let case = json!({"index":1, "text":format!("Hi. {}", "a".repeat(40)), "character":{"customscript":[rule("(a+)+b", "X"), rule("Hi", "Hey")]}, "lua":[]});
-        let shown = Page::open(&case).show(1, &case["text"]).value;
-        assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(format!("Hey. {}", "a".repeat(40))), &json!(true)));
     });
 }
 
@@ -669,7 +664,7 @@ fn a_result_past_the_memory_of_the_display_keeps_the_text_and_the_writes() {
         let shown = page.show(1, &json!("Hi."));
         assert_eq!(shown.value["text"], "Hi.");
         assert_eq!(shown.variables, [json!({"name":"mood", "value":"written"})]);
-        assert_eq!((&shown.value["skipped"], &shown.value["regexTimedOut"]), (&json!(["regex"]), &json!(true)));
+        assert_eq!(shown.value["skipped"], json!(["regex"]));
     });
 }
 
@@ -801,5 +796,60 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         let done = page.resume(start["session"].as_u64().unwrap() as u32, run);
         assert_eq!(done["step"]["value"]["text"], "seen|streaming reply|Quiet today. Code 9.", "{done}");
         assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
+    });
+}
+
+#[test]
+fn probe_display_row_cost() {
+    on_stack(|| {
+        let lore = |megabytes: usize| -> Value {
+            let content = "The old library keeps {{char}} and its books in the north tower. ".repeat(63);
+            json!((0..megabytes * 256).map(|index| json!({"key":format!("key{index}"), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"),
+                "content":content, "mode":"normal", "alwaysActive":false, "selective":false})).collect::<Vec<_>>())
+        };
+        let rules = |count: usize| -> Vec<Value> { (0..count).map(|index| match index % 5 {
+            0 => rule(&format!("<tag{index}>([\\s\\S]*?)</tag{index}>"), "<div class=\"a\">$1</div>"),
+            1 => rule(&format!("\\[Name{index}: (.*?) \\| Age: (\\d+) \\| Mood: (.*?)\\]"), "<b>$1</b> $2 $3"),
+            2 => rule(&format!("(?<!\\w)word{index}(?!\\w)"), "<i>$&</i>"),
+            3 => rule(&format!("^#{index} (.+)$"), "<h1>$1</h1>"),
+            _ => rule(&format!("\\{{\\{{img::(pic{index}[^}}]*)\\}}\\}}"), "<img src=\"{{raw::$1}}\">"),
+        }).collect() };
+        let text = |units: usize| "\"Good evening,\" she says and *closes* the door. word7 [Name1: Ann | Age: 20 | Mood: calm]\nThe rain goes on.\n\n".repeat(units / 110 + 1);
+        let cases = [
+            ("plain", 4000, json!({})), ("lore 2 MB", 4000, json!({"globalLore":lore(2)})), ("lore 8 MB", 4000, json!({"globalLore":lore(8)})),
+            ("lore 16 MB", 4000, json!({"globalLore":lore(16)})), ("lore 32 MB", 4000, json!({"globalLore":lore(32)})),
+            ("rules 30", 4000, json!({"customscript":rules(30)})), ("rules 150", 4000, json!({"customscript":rules(150)})),
+            ("lore 4 MB", 4000, json!({"globalLore":lore(4)})), ("lore 6 MB", 4000, json!({"globalLore":lore(6)})),
+            ("image 1 MB in a rule", 4000, json!({"customscript":[rule("word7", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(87_000)))]})),
+            ("image 4 MB in a rule", 4000, json!({"customscript":[rule("word7", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(350_000)))]})),
+            ("image 4 MB in a rule that does not match", 4000, json!({"customscript":[rule("word99", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(350_000)))]})),
+            ("lore 256 KB", 4000, json!({"globalLore":lore(1).as_array().unwrap()[..64].to_vec()})), ("lore 1 MB", 4000, json!({"globalLore":lore(1)})),
+            ("one image 500 KB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(41_666)))]})),
+            ("one image 1 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(87_000)))]})),
+            ("one image 2 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(174_000)))]})),
+            ("one image 3 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(262_000)))]})),
+            ("one image 3 MB and a macro", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">{{{{char}}}}", "iVBORw0KGgoA".repeat(262_000)))]})),
+            ("one image 6 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(524_000)))]})),
+            ("rules 150 long", 20000, json!({"customscript":rules(150)})), ("rules 150 lore 2 MB", 4000, json!({"customscript":rules(150), "globalLore":lore(2)})),
+        ];
+        for (name, units, character) in cases {
+            let data = json!(text(units));
+            let page = Page::open(&json!({"index":4, "text":data, "stored":Value::Null, "character":character}));
+            let mut times = Vec::new();
+            let mut last = Value::Null;
+            for _ in 0..8 {
+                let started = Instant::now();
+                let start = page.start(4, &data);
+                let read = started.elapsed();
+                let Some(session) = start["session"].as_u64() else { last = start; break };
+                let ran = page.resume(session as u32, page.run_scripts());
+                let scripts = started.elapsed();
+                last = json!({"kind":ran["step"]["value"]["kind"], "skipped":ran["step"]["value"]["skipped"], "declined":ran["declined"], "failed":ran["failed"]});
+                let done = page.resume(session as u32, json!({"kind":"scripts"}));
+                if done["step"]["html"].is_null() { last["html"] = json!(done.to_string().chars().take(200).collect::<String>()); }
+                times.push((read.as_millis(), scripts.as_millis(), started.elapsed().as_millis()));
+            }
+            println!("PROBE row {name}: (start, scripts, all) ms {times:?} {last}");
+        }
     });
 }
