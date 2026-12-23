@@ -3566,7 +3566,10 @@ fn a_streamed_reply_keeps_the_place_it_had_when_its_response_began() {
 #[test]
 fn a_reroll_starts_after_nothing_but_the_messages_of_its_own_trigger() {
     use crate::native_generation::preparation_effects::PreparedMessages;
-    for change in ["none", "insert", "between", "removed"] {
+    // What others added while the start trigger waited belongs to it too.
+    for (awaited, adds, change) in [(false, true), (true, true), (true, false)].into_iter()
+        .flat_map(|(awaited, adds)| ["none", "insert", "between", "removed", "asked"].map(|change| (awaited, adds, change))) {
+        let case = format!("{change}, {awaited}, {adds}");
         let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":false},
             "conversation":{"rerollRecovery":{"phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"anchorId":"anchor",
                 "original":[{"role":"char","data":"Original.","chatId":"original"}],"responseCount":1,"outputs":{}}},
@@ -3575,36 +3578,48 @@ fn a_reroll_starts_after_nothing_but_the_messages_of_its_own_trigger() {
         store.generation_bind_reroll(&ticket, "page").unwrap();
         let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else { panic!("preparation not started") };
         store.generation_ensure_history_ids(&owner).unwrap();
+        if awaited {
+            edit_effect_history(&mut store, 2, 0, vec![elsewhere("awaited")]);
+            store.generation_waited(&owner, 0, Some(&WaitedMessages { start: 0, whole: true, known: None }), &[]).unwrap().unwrap();
+        }
         let lifecycle = uuid::Uuid::new_v4().to_string();
         store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
-        let base = stored_rows(&store);
+        let mut base = stored_rows(&store);
+        let base_count = base.len();
         let own = |id: &str| json!({"role":"user","chatId":id,"data":"Added by the trigger."});
+        if !adds { base.truncate(1); }
         let mut rows = base.clone();
-        rows.extend([own("own-1"), own("own-2")]);
-        let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count: 2, start: 0, base, rows, origins: vec![Some(0), Some(1), None, None], before: None }),
+        let mut origins: Vec<_> = (0..base.len()).map(Some).collect();
+        if adds { rows.extend([own("own-1"), own("own-2")]); origins.extend([None, None]); } else { rows[0]["data"] = json!("Edited."); }
+        let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count, start: 0, base, rows, origins, before: None }),
             selected_preset_id: Some("preset-a".into()), ..Default::default() };
         store.generation_send_variables(&owner, &lifecycle, &plan).unwrap();
         store.generation_send_memory(&owner, &lifecycle, None).unwrap();
-        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }), "{change}");
+        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }), "{case}");
         match change {
             "insert" => edit_effect_history(&mut store, 1, 0, vec![elsewhere("early")]),
             "between" => edit_effect_history(&mut store, 2, 0, vec![elsewhere("foreign")]),
             "removed" => edit_effect_history(&mut store, 2, 1, Vec::new()),
+            "asked" => edit_effect_history(&mut store, 1, 1, Vec::new()),
             _ => {}
         }
         let before = stored_rows(&store);
         let output = checkpoint(1, "Another.");
         let status = store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
-        if matches!(change, "between" | "removed") {
-            assert_eq!((status.phase, status.checkpoint.0, stored_rows(&store)), (Phase::Stale, 0, before), "{change}");
+        if matches!(change, "between" | "removed" | "asked") {
+            assert_eq!((status.phase, status.checkpoint.0, stored_rows(&store)), (Phase::Stale, 0, before), "{case}");
             continue;
         }
-        assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed, "{change}");
-        assert!(matches!(store.generation_finish_reroll(&owner.ticket, RerollAction::Commit, "page").unwrap(), RerollDisposition::Projected(_)), "{change}");
+        assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed, "{case}");
+        assert!(matches!(store.generation_finish_reroll(&owner.ticket, RerollAction::Commit, "page").unwrap(), RerollDisposition::Projected(_)), "{case}");
         let rows = stored_rows(&store);
-        assert_eq!(rows.iter().map(|row| row["data"].as_str().unwrap()).collect::<Vec<_>>()[rows.len() - 3..],
-            ["Added by the trigger.", "Added by the trigger.", "Another."], "{change}");
-        assert_eq!(rows[rows.len() - 4]["chatId"], "anchor", "{change}");
+        let anchor = rows.iter().position(|row| row["chatId"] == "anchor").unwrap();
+        let mut candidate = vec!["Another."];
+        if adds { candidate.splice(0..0, ["Added by the trigger."; 2]); }
+        if awaited { candidate.insert(0, "Written elsewhere."); }
+        assert_eq!(rows[anchor + 1..].iter().map(|row| row["data"].as_str().unwrap()).collect::<Vec<_>>(), candidate, "{case}");
+        let saved = &rows.last().unwrap()["responseVariants"]["candidates"][1]["messages"];
+        assert_eq!(saved.as_array().unwrap().len(), candidate.len(), "{case}");
     }
 }
 

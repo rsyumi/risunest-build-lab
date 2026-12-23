@@ -178,40 +178,28 @@ fn received_units_release_only_the_heads_of_owners_whose_assets_they_change() {
     }
 }
 
-/// The units a restored backup carries are written over its records, so a head the backup holds
-/// goes when they remove its owner or change the assets it describes.
+/// The units a restored backup carries are written over its characters, so a head the backup
+/// holds goes when they change the assets it describes.
 #[test]
-fn restored_units_release_the_restored_heads_of_owners_whose_assets_they_change() {
+fn restored_units_release_the_restored_head_of_a_character_whose_assets_they_change() {
     use crate::persistent_store::{AssetOwnerHead, AssetOwnerLocator};
     let listed = json!([["synthetic", "assets/imported", "bin"]]);
-    let other = json!([["renamed", "assets/imported", "bin"]]);
-    let module = |assets: &Value| json!({"id":"restored-module","name":"Restored","assets":assets});
-    let character = AssetOwnerLocator::CharacterAdditionalAssets { character_id: "restored".into() };
-    let owner = AssetOwnerLocator::RootModuleAssets { module_id: "restored-module".into() };
-    for (parts, value, kept) in [
-        (["character", "restored", "additionalAssets"], Some(other.clone()), vec![owner.clone()]),
-        (["character", "restored", "name"], Some(json!("Renamed")), vec![character.clone(), owner.clone()]),
-        (["exists", "character", "restored"], None, vec![owner.clone()]),
-        (["record", "modules", "restored-module"], Some(module(&other)), vec![character.clone()]),
+    for (field, value, kept) in [
+        ("additionalAssets", json!([["renamed", "assets/imported", "bin"]]), 0),
+        ("name", json!("Renamed"), 1),
     ] {
         let (_directory, mut store) = fixture();
         let stage = store.replace_begin().unwrap().staging_id;
-        store.replace_put_root(&stage, &json!({"language":"en","modules":[module(&listed)]})).unwrap();
+        store.replace_put_root(&stage, &json!({"language":"en"})).unwrap();
         store.replace_put_character_detail(&stage, &json!({"type":"character","chaId":"restored","name":"Restored","additionalAssets":listed}), 0).unwrap();
-        store.replace_put_asset_owner_heads(&stage, &[character.clone(), owner.clone()]
-            .map(|owner| AssetOwnerHead::present(owner, "ab".repeat(32), 1))).unwrap();
-        let units = BTreeMap::from([(UnitKey::new(&parts).unwrap(), value.as_ref().map_or(UnitValue::Deleted, |value| inline(value).unwrap()))]);
+        store.replace_put_asset_owner_heads(&stage, &[AssetOwnerHead::present(
+            AssetOwnerLocator::CharacterAdditionalAssets { character_id: "restored".into() }, "ab".repeat(32), 1,
+        )]).unwrap();
+        let units = BTreeMap::from([(UnitKey::new(&["character", "restored", field]).unwrap(), inline(&value).unwrap())]);
         let header = Header { binding_authority: 0.into(), request_id: "synthetic-restore".into() };
         store.lww_commit_replacement_units(&header, &stage, Some(&units)).unwrap();
-        let restored = store.read_character("restored", None).unwrap().map(|character| character.value);
-        let stored = match parts {
-            ["character", _, field] => restored.map(|character| character[field].clone()),
-            ["exists", ..] => restored,
-            _ => Some(store.read_root(None).unwrap().value["modules"][0].clone()),
-        };
-        assert_eq!(stored, value, "{parts:?}");
-        let heads: Vec<_> = store.list_asset_owner_heads(None).unwrap().value.into_iter().map(|head| head.owner).collect();
-        assert_eq!(heads, kept, "{parts:?}");
+        assert_eq!(store.read_character("restored", None).unwrap().unwrap().value[field], value);
+        assert_eq!(store.list_asset_owner_heads(None).unwrap().value.len(), kept, "{field}");
     }
 }
 

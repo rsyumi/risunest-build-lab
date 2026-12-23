@@ -3,7 +3,9 @@
 use super::*;
 use crate::native_generation::inputs::SendMode;
 use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
+use futures::FutureExt;
 use risunest_sync_wire::unit::UnitValue;
+use std::panic::AssertUnwindSafe;
 
 fn recorded(id: &str) -> (Value, Value) {
     let read = |text: &str| {
@@ -44,6 +46,9 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     let mut triggers = Vec::new();
     if let Some(code) = case["lua"].as_str() {
         triggers.push(json!({"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}));
+    }
+    if case["start"].is_array() {
+        triggers.push(json!({"comment":"","type":"start","conditions":[],"effect":case["start"]}));
     }
     if case["effects"].is_array() {
         triggers.push(json!({"comment":"","type":"output","conditions":[],"effect":case["effects"]}));
@@ -93,11 +98,26 @@ fn stored(harness: &Harness, case: &Value) -> Value {
         }
         row
     }).collect();
-    json!({"messages":messages,"note":chat.get("note"),"scriptstate":chat.get("scriptstate").cloned().unwrap_or(json!({}))})
+    let mut state = json!({"messages":messages,"note":chat.get("note"),"scriptstate":chat.get("scriptstate").cloned().unwrap_or(json!({}))});
+    if case["records"] == true {
+        let character = reopened.read_character("character", None).unwrap().unwrap().value;
+        let texts = ["name", "desc", "firstMessage", "replaceGlobalNote", "backgroundHTML", "globalLore"].into_iter()
+            .filter_map(|field| Some((field.to_owned(), character.get(field)?.clone()))).collect::<serde_json::Map<_, _>>();
+        state["records"] = json!({"localLore":chat.get("localLore"),"character":texts,
+            "persona":reopened.read_root(None).unwrap().value["personas"][0]["personaPrompt"]});
+    }
+    state
 }
 
 fn recorded_state(expected: &Value) -> Value {
-    json!({"messages":expected["messages"],"note":expected["note"],"scriptstate":expected["scriptstate"]})
+    let mut state = json!({"messages":expected["messages"],"note":expected["note"],"scriptstate":expected["scriptstate"]});
+    if let Some(records) = expected["records"].as_object() {
+        state["records"] = json!({"localLore":records["localLore"],"character":records["character"],"persona":records["persona"]});
+        // The page gives a character without a background an empty one when it opens it.
+        let character = state["records"]["character"].as_object_mut().unwrap();
+        if character.get("backgroundHTML").is_some_and(|html| html == "") { character.shift_remove("backgroundHTML"); }
+    }
+    state
 }
 
 fn wire(server: &loopback::Server) -> Vec<Value> {
@@ -109,16 +129,46 @@ fn resends(harness: &Harness, ticket: &Ticket) -> bool {
     matches!(terminal, Some(generation::TerminalDecision::Normal { resend_chat: true, .. }))
 }
 
+// Presses the button of a case, switches its toggle or edits its fields, once a trigger or listener of the send stored that it waits.
+async fn change_during_wait(id: &str, case: &Value, store: &mut PersistentStore, ended: impl Fn() -> bool) {
+    use crate::native_generation::interaction::{tests, InteractionReply};
+    for waiting in ["yes", "again"].into_iter().take(if case["during"] == "twice" { 2 } else { 1 }) {
+        while !ended() && store.read_conversation("character", "conversation", None).unwrap().unwrap().value["scriptstate"]["$waiting"] != waiting {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if case["during"] == "toggle" { return tests::toggle(store); }
+        if case["during"].is_object() { return tests::assign(store, &case["during"]); }
+        let reply = tests::press(store, "Synthetic button").await;
+        assert!(matches!(&reply, InteractionReply::Committed { end: Some(end), .. } if end.ran && end.failed.is_none()), "{id}: {reply:?}");
+    }
+}
+
 // Runs a recorded send with the sends that follow it, and compares what it stored and asked with the recording.
 async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
     let (case, expected) = recorded(id);
     replay_case(id, &case, &expected, None).await
 }
 
+/// The case as the page leaves the conversation when it asks for another candidate of the last answer.
+fn begin_reroll(case: &Value) -> Value {
+    let mut case = case.clone();
+    let messages = case["messages"].as_array_mut().unwrap();
+    let original = messages.pop().unwrap();
+    let (start, anchor) = (messages.len(), messages.last().unwrap()["chatId"].clone());
+    case["conversation"] = json!({"rerollRecovery":{"attemptId":"synthetic-reroll","phase":"generating","startIndex":start,"anchorId":anchor,
+        "original":[original],"responseCount":1,"outputs":{}}});
+    case
+}
+
 async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<usize>) -> (Harness, Ticket, OwnerExecution) {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let rerolls = case["reroll"] == true;
+    let case = &if rerolls { begin_reroll(case) } else { case.clone() };
     let mut replies = tape(case);
-    let mut pressed = case["pressed"].is_array().then(|| Arc::new(Notify::new()));
+    let during = !case["during"].is_null();
+    // What waits is a trigger or listener before the request or one of the reply.
+    let (mut starting, mut replying) = (during && id.starts_with("start-"), during && id.starts_with("output-"));
+    let mut pressed = (!during && case["pressed"].is_array()).then(|| Arc::new(Notify::new()));
     if let Some(release) = &pressed {
         let first = replies.remove(0);
         replies.insert(0, gated(release, first));
@@ -126,7 +176,21 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     let server = serve(replies).await;
     let mut harness = case_harness(&server.origin, case);
     harness.intent.history_window = window.map(|_| crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
-    let mut next = ready(&mut harness, &server).await;
+    let mut next = if std::mem::take(&mut starting) {
+        let ticket = harness.reserve();
+        if rerolls { harness.store.generation_bind_reroll(&ticket, "live").unwrap(); }
+        let (told, mut updates) = tokio::sync::mpsc::unbounded_channel();
+        harness.host = harness.host.with_hypa_progress(Arc::new(move |update| { let _ = told.send(update); }));
+        let reserved = harness.store.revision().unwrap();
+        let task = harness.preparing(&ticket);
+        change_during_wait(id, case, &mut harness.store, || task.is_finished()).await;
+        let shown = tokio::time::timeout(std::time::Duration::from_secs(10), updates.recv()).await;
+        assert!(matches!(shown, Ok(Some(Some(owner::HypaProgress::Stored(revision)))) if revision > reserved), "{id}: {shown:?}");
+        match prepared(task).await.unwrap() {
+            ReadyPreparation::Ready(ready) => ready,
+            other => panic!("{id}: {other:?}"),
+        }
+    } else { ready(&mut harness, &server).await };
     let journal: Value = serde_json::from_str(&harness.store.device_store().unwrap().connection().query_row(
         "SELECT value FROM device_settings WHERE key='native-generation-journal-v1'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
     let record = &journal["journal"]["records"][next.ticket().sequence.0.to_string()];
@@ -141,6 +205,7 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
             assert!(matches!(&reply, InteractionReply::Committed { end: Some(end), .. } if end.ran && end.failed.is_none()), "{id}: {reply:?}");
             release.notify_one();
         }
+        if std::mem::take(&mut replying) { change_during_wait(id, case, &mut harness.store, || task.is_finished()).await; }
         let execution = finish(task).await;
         let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
         if let Some(crate::native_generation::operation::FollowUp::Continue { used_continue_tokens, .. }) = follow_up {
@@ -155,6 +220,10 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
             break (ticket, execution);
         }
     };
+    if rerolls {
+        let finished = harness.store.generation_finish_reroll(&ticket, generation::RerollAction::Commit, "live").unwrap();
+        assert!(matches!(finished, generation::RerollDisposition::Projected(_)), "{id}: {finished:?}, {:?}", execution.diagnostic);
+    }
     assert_eq!(stored(&harness, case), recorded_state(expected), "{id}: {:?}", execution.diagnostic);
     let requests = wire(&server);
     assert_eq!(requests.len(), expected["requests"], "{id}");
@@ -162,6 +231,10 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     let last: Vec<_> = prompt[prompt.len().saturating_sub(3)..].iter()
         .map(|message| json!({"role":message["role"],"content":message["content"]})).collect();
     assert_eq!(json!(last), expected["lastPrompt"], "{id}");
+    if let Some(recorded) = expected["records"]["prompt"].as_array() {
+        let contents = |prompt: &[Value]| prompt.iter().map(|message| json!([message["role"], message["content"]])).collect::<Vec<_>>();
+        assert_eq!(contents(prompt), contents(recorded), "{id}");
+    }
     let outcome = match &expected["returned"] {
         Value::Bool(true) => Phase::Completed,
         Value::Bool(false) => Phase::Stale,
@@ -174,6 +247,103 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
 #[tokio::test]
 async fn a_button_pressed_while_the_answer_is_awaited_writes_beside_the_send() {
     for id in ["pressed-append", "pressed-continue-append", "pressed-edit-cut"] { replay(id).await; }
+}
+
+// Every send that does not end as recorded, but for what `differs` changes in the recording.
+async fn failing(ids: &[&'static str], differs: impl Fn(&str, &mut Value)) -> Vec<&'static str> {
+    let mut failed = Vec::new();
+    for &id in ids {
+        let (case, mut expected) = recorded(id);
+        differs(id, &mut expected);
+        if AssertUnwindSafe(replay_case(id, &case, &expected, None)).catch_unwind().await.is_err() { failed.push(id); }
+    }
+    failed
+}
+
+// A lorebook that the send and another writer changed keeps the entries of both. TypeScript drops one side.
+fn keeps_both_lorebooks(id: &str, expected: &mut Value) {
+    if !id.ends_with("-wait-lore-own") { return; }
+    let (_, pressed) = recorded(&id.replace("-own", "-pressed"));
+    let theirs = pressed["records"]["localLore"].as_array().unwrap().iter().find(|entry| entry["comment"] == "Theirs").unwrap().clone();
+    // An output trigger stored its first entry before the wait, a start trigger stores none before its end.
+    let place = if id.starts_with("start-") { 1 } else { 2 };
+    expected["records"]["localLore"].as_array_mut().unwrap().insert(place, theirs);
+}
+
+// The messages the trigger cut are gone and the one that somebody added stays. TypeScript drops the cut and ends the send,
+// before its request when the start trigger made the cut.
+fn makes_the_cut(id: &str, expected: &mut Value) {
+    if !id.ends_with("-wait-own-cut") { return; }
+    expected["messages"].as_array_mut().unwrap().remove(0);
+    if id.starts_with("start-") {
+        let (_, sent) = recorded("start-wait-variable");
+        for field in ["requests", "lastPrompt"] { expected[field] = sent[field].clone(); }
+        expected["messages"].as_array_mut().unwrap().push(sent["messages"].as_array().unwrap().last().unwrap().clone());
+    }
+    expected["returned"] = json!(true);
+}
+
+#[tokio::test]
+async fn a_waiting_start_trigger_goes_on_with_what_others_stored() {
+    let failed = failing(&["start-wait-variable", "start-wait-message", "start-wait-loop-pause", "start-wait-answer", "start-wait-message-edit",
+        "start-wait-message-pause", "start-wait-script", "start-wait-script-message", "start-wait-toggle", "start-wait-fields", "start-wait-fields-over",
+        "start-wait-fields-own", "start-wait-own-script", "start-wait-script-fields", "start-wait-lore-pressed", "start-wait-lore-own", "start-wait-lore-lacking",
+        "start-wait-note-pressed", "start-wait-moved-twice", "start-wait-own-cut", "start-wait-moved",
+        "start-wait-moved-front", "start-wait-continue", "start-wait-listener", "start-wait-listener-fields", "start-wait-listener-twice", "start-wait-fields-extended",
+        "start-wait-script-extended", "start-reroll-added", "start-reroll-added-before", "start-reroll-added-after", "start-reroll-added-edit",
+        "start-reroll-asked-away", "start-reroll-taken-back"], |id, expected| {
+        keeps_both_lorebooks(id, expected);
+        makes_the_cut(id, expected);
+        // The macros of a script read the trigger's own description until another writer changes the stored one.
+        if id == "start-wait-own-script" { expected["scriptstate"]["$macros"] = json!("theirs mine Synthetic description. Their persona."); }
+        // The send goes on with the note that the page has now. TypeScript ends it with an error.
+        if id == "start-wait-fields-own" {
+            let (_, sent) = recorded("start-wait-fields");
+            for field in ["messages", "requests", "returned", "lastPrompt"] { expected[field] = sent[field].clone(); }
+            expected["records"]["prompt"] = sent["records"]["prompt"].clone();
+        }
+    }).await;
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[tokio::test]
+async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
+    let failed = failing(&["output-wait-variable", "output-wait-message", "output-wait-loop-pause", "output-wait-answer", "output-wait-message-edit",
+        "output-wait-message-pause", "output-wait-script", "output-wait-script-message", "output-wait-toggle", "output-wait-reply-edit",
+        "output-wait-own-edit", "output-wait-stream", "output-wait-fields", "output-wait-fields-over", "output-wait-fields-own", "output-wait-own-script",
+        "output-wait-script-fields",
+        "output-wait-lore-pressed", "output-wait-lore-own", "output-wait-lore-lacking", "output-wait-lore-failed", "output-wait-note-pressed",
+        "output-wait-moved", "output-wait-moved-front", "output-wait-moved-twice", "output-wait-own-cut", "output-wait-continue",
+        "output-wait-listener", "output-wait-listener-choices", "output-wait-listener-continue", "output-wait-listener-silent",
+        "output-wait-fields-extended", "output-wait-script-extended"], |id, expected| {
+        keeps_both_lorebooks(id, expected);
+        makes_the_cut(id, expected);
+        if id == "output-wait-own-script" { expected["scriptstate"]["$macros"] = json!("theirs mine Their description. Their persona."); }
+        // An edit of the reply itself ends the send with what it stored before.
+        if id == "output-wait-reply-edit" {
+            for name in ["$last", "$seen"] { expected["scriptstate"].as_object_mut().unwrap().remove(name); }
+        }
+        // TypeScript stores the same and then says that the reply could not be applied.
+        if ["output-wait-message", "output-wait-message-pause", "output-wait-message-edit", "output-wait-script-message", "output-wait-stream",
+            "output-wait-lore-pressed", "output-wait-lore-own", "output-wait-note-pressed", "output-wait-moved", "output-wait-moved-front",
+            "output-wait-moved-twice", "output-wait-continue"].contains(&id) { expected["returned"] = json!(true); }
+    }).await;
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[tokio::test]
+async fn a_start_trigger_that_fails_after_a_wait_sends_nothing_and_keeps_what_others_stored() {
+    let id = "start-wait-lore-failed";
+    let (case, expected) = recorded(id);
+    let server = serve(tape(&case)).await;
+    let mut harness = case_harness(&server.origin, &case);
+    let ticket = harness.reserve();
+    let task = harness.preparing(&ticket);
+    change_during_wait(id, &case, &mut harness.store, || task.is_finished()).await;
+    let ended = prepared(task).await;
+    assert!(matches!(&ended, Ok(ReadyPreparation::Failed { status, .. }) if status.phase == Phase::Failed), "{ended:?}");
+    assert!(server.requests().is_empty());
+    assert_eq!(stored(&harness, &case), recorded_state(&expected));
 }
 
 #[tokio::test]

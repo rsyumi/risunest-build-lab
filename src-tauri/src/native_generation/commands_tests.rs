@@ -4631,6 +4631,7 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
     let card = r#"
         listenEdit("editOutput", function(id, text)
             setDescription(id, "Before reply.")
+            setChatVar(id, "listened", "before reply")
             upsertLocalLoreBook(id, "entry", "Listener lore.", {})
             local edit = alertInput(id, "reply"):await()
             setDescription(id, text .. edit)
@@ -4751,6 +4752,7 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
         assert_eq!(harness.messages(), before);
         assert!(proof.output_message_id.is_none() && proof.receipts.output.is_none());
         assert_eq!(saved["localLore"], json!([]));
+        assert_eq!(saved["scriptstate"]["$listened"], "before reply");
         assert_reopened_output(harness, saved, Some("Before reply."));
         return;
     }
@@ -5075,7 +5077,7 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
     assert_eq!(serde_json::to_value(&call).unwrap()["call"], expected, "{outcome}");
     if lua && outcome != "reset-before-open" {
         lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
-        assert!(harness.conversation()["scriptstate"].get("$name").is_none(), "Lua variables commit at stage end");
+        assert_eq!(harness.conversation()["scriptstate"]["$name"], "pending", "a script stores its variables before it waits");
     }
     assert_eq!(server.requests(), usize::from(output), "{outcome}");
     if streaming {
@@ -5212,8 +5214,8 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
     assert_eq!((status.phase, status.cancel_decision, status.dispatch, server.requests()),
         (Phase::Cancelled, Some(reason), RouteDispatch::None, 0), "{outcome}");
     assert_eq!(harness.messages(), before, "{outcome}");
-    // A Stop keeps what the trigger wrote after the dialog, as TS does.
-    assert_eq!(name, if outcome == "stop" { json!("Typed name") } else { Value::Null }, "{outcome}");
+    // A Stop keeps what the trigger wrote after the dialog, as TS does. Another end leaves what the script wrote before it.
+    assert_eq!(name, if outcome == "stop" { json!("Typed name") } else if lua { json!("pending") } else { Value::Null }, "{outcome}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
