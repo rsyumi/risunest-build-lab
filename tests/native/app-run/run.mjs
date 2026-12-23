@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { androidTarget } from '../../../benchmarks/support/androidTarget.mjs'
 import { AndroidApp } from './android.mjs'
@@ -128,9 +128,12 @@ function judge(session, exit, directory) {
     // The HTTP plugin also cancels a body that it has read to its end, and drops the answer.
     const raced = ({ command, result }) => (command === 'pds_acquire_revision' && result?.code === 'revision-conflict')
         || (command === 'plugin:http|fetch_cancel_body' && /resource id \d+ is invalid/.test(String(result)))
+    // On iOS the output of the app goes to the system log, so there only the app's own log tells of a panic.
     const logs = [...logFiles(directory), ...logFiles(join(app.data, '..'))]
+    const own = logs.filter(file => basename(file) === 'risunest.log')
     const found = {
         exits: app.exits,
+        logLines: own.map(file => readFileSync(file, 'utf8').split('\n').length - 1),
         failures: list(unexpected(app.failures), ({ kind, text }) => `${kind}: ${text}`),
         // After this warning every answer of the core takes a slower way.
         console: list(unexpected(app.console).filter(({ type, text }) => ['error', 'exception', 'assert'].includes(type)
@@ -138,7 +141,7 @@ function judge(session, exit, directory) {
         dialogs: list(unexpected(app.dialogs).filter(({ text }) => !text.includes('To use RisuNest, accept') && !text.includes(hookConsent)), ({ text }) => text),
         refused: list(refused.filter(call => !raced(call)), ({ command, result }) => `${command}: ${JSON.stringify(result)?.slice(0, 300)}`),
         raced: list(refused.filter(raced), ({ command }) => command),
-        panics: logs.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => /panicked at|fatal runtime error|FATAL EXCEPTION/.test(line)).map(line => line.slice(0, 400))),
+        panics: logs.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => /panicked at|panic captured|fatal runtime error|FATAL EXCEPTION/.test(line)).map(line => line.slice(0, 400))),
         warnings: list(app.console.filter(({ type }) => type === 'warning'), ({ text }) => text.slice(0, 300)).slice(0, 30),
         whileExpected: list(app.console.filter(({ at, type }) => expected(at) && ['error', 'exception'].includes(type)), ({ text }) => text.slice(0, 300)).slice(0, 20),
     }
