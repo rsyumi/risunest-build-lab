@@ -34,6 +34,7 @@ pub(super) struct PlacedRows {
 }
 
 impl PlacedRows {
+    pub(super) fn end(&self) -> i64 { self.start + self.delete_count }
     pub(super) fn added(&self) -> i64 { self.rows.len() as i64 - self.delete_count }
     /// Where a message outside the written range then is.
     pub(super) fn moved(&self, index: i64) -> i64 { if index < self.start { index } else { index + self.added() } }
@@ -157,8 +158,6 @@ pub(super) struct MessageEdits {
     pub(super) count: i64,
     /// The ID of the last message the edits leave.
     pub(super) tail: Option<String>,
-    /// The messages they put after the one a reroll starts from.
-    pub(super) rows: Option<RerollRows>,
     pub(super) joined: Option<Joined>,
 }
 
@@ -173,32 +172,20 @@ pub(super) fn message_edits(db: &Connection, record: &Record, plan: &PreparedVar
         conversation_id: target.conversation_id.clone(), start, delete_count, messages, conversation: None, configured_index: None, patch: None };
     let at_end = start + delete_count == base_count;
     let stored_tail = record.preparation.as_ref().and_then(|preparation| preparation.tail_id.clone());
-    let rows = record.preparation.as_ref().filter(|preparation| at_end && preparation.reroll_attempt.is_some())
-        .and_then(|preparation| preparation.tail_id.as_deref()).and_then(|anchor| {
-            let is_anchor = |row: &Value| message_id(row) == Some(anchor);
-            let count = match edits.rows.iter().position(is_anchor) {
-                Some(at) => edits.rows.len() - at - 1,
-                None if edits.base.iter().any(is_anchor) => return None,
-                None => edits.rows.len(),
-            };
-            Some(RerollRows { anchor: anchor.to_owned(), count: i64::try_from(count).ok()? })
-        });
-    // Only a Continue and a reroll find their place by the last message.
-    let anchored = record.preparation.as_ref().is_some_and(|value| value.mode.is_continue() || value.reroll_attempt.is_some());
     let tail = if at_end {
-        edits.rows.last().map_or(edits.before.as_deref(), message_id).filter(|id| anchored && id.len() <= 512).map(str::to_owned)
+        edits.rows.last().map_or(edits.before.as_deref(), message_id).filter(|id| id.len() <= 512).map(str::to_owned)
     } else { stored_tail };
     if record.joined.is_none() {
         if base_count != count { return Err(invalid("variable-plan")); }
-        let Some(messages) = patched(db, target, plan, start, edits.rows.clone())? else { return Ok(None) };
-        return Ok(Some(MessageEdits { range: Some(range(start, delete_count, messages)), count: integer(edits.count())?, tail, rows, joined: None }));
+        let Some(rows) = patched(db, target, plan, start, edits.rows.clone())? else { return Ok(None) };
+        return Ok(Some(MessageEdits { range: Some(range(start, delete_count, rows)), count: integer(edits.count())?, tail, joined: None }));
     }
     let placed = place(db, target, record.fence.count, &PlannedRange { start, count: base_count, before: edits.before.as_deref(),
         base: edits.base.iter().map(message_id).collect(), rows: planned(edits), written: edits.rows.len().checked_sub(1).filter(|_| at_end) })?;
     let count = count + placed.added();
     // A Continue takes the last message its script left.
-    let index = if !continues(record) && record.stream_place.is_none() { count }
-        else if !at_end || !continues(record) { placed.moved(output_index(record)) }
+    let index = if !continues(record) { count }
+        else if !at_end { placed.moved(output_index(record)) }
         else {
             match placed.positions.last() {
                 Some(Some(index)) => *index,
@@ -208,7 +195,7 @@ pub(super) fn message_edits(db: &Connection, record: &Record, plan: &PreparedVar
         };
     let joined = Joined { index, count };
     let written = placed.delete_count != 0 || !placed.rows.is_empty();
-    Ok(Some(MessageEdits { range: written.then(|| range(placed.start, placed.delete_count, placed.rows)), count, tail, rows, joined: Some(joined) }))
+    Ok(Some(MessageEdits { range: written.then(|| range(placed.start, placed.delete_count, placed.rows)), count, tail, joined: Some(joined) }))
 }
 
 // A plugin may refresh a whole selected candidate, including a snapshot of a row outside the history window. Reuse the

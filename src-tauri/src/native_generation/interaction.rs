@@ -1318,4 +1318,4 @@ async fn status(operation: &str, halt: Option<Halt>, wait: Duration) -> Interact
 
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
-pub(super) mod tests;
+mod tests;

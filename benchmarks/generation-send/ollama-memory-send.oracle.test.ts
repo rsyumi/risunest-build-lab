@@ -39,7 +39,6 @@ import { tokenize } from '../../src/ts/tokenizer'
 import { safeStructuredClone } from '../../src/ts/safeStructuredClone'
 import { getContextProvider } from '../../src/ts/process/memory/contextualEmbedding'
 import { hypaCacheKeys, hypaEmbeddingIdentity } from '../../src/ts/process/memory/hypaCacheKey'
-import { createHypaV3Preset } from '../../src/ts/process/memory/hypav3'
 import { getDeviceSettings, updateDeviceSettings } from '../../src/ts/storage/deviceSettings'
 import { getHypaEmbeddingCache } from '../../src/ts/storage/hypaEmbeddingCache'
 import { getRuntimePerformanceProfile, setRuntimePerformanceProfile } from '../../src/ts/runtimePerformanceProfile'
@@ -126,19 +125,6 @@ async function activate(base: Base, entry: Entry, retainEmbeddings = false) {
     await immediate()
     await reload(`memory-send-${entry.id}-reload`)
     return runtime
-}
-
-/** The preset numbers a row clears. The settings screen stores a cleared field as `null`. */
-function clearedNumbers(entry: Entry) {
-    const [preset] = (entry.root?.hypaV3Presets ?? []) as { settings: RecordValue }[]
-    return Object.keys(preset?.settings ?? {}).filter(field => preset.settings[field] === null)
-}
-async function storeClearedNumbers(fields: string[], label: string) {
-    const settings = getDatabase().hypaV3Presets[0].settings as unknown as RecordValue
-    for (const field of fields) settings[field] = null
-    await immediate()
-    await getPersistentDataRuntime().flushPendingDataLocally(label)
-    await reload(`${label}-reload`)
 }
 
 interface LocalReference {
@@ -496,7 +482,6 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
         const previousSettings = entry.historyLimit ? getDeviceSettings() : null
         try {
             const runtime = await activate(base, entry)
-            if (clearedNumbers(entry).length) await storeClearedNumbers(clearedNumbers(entry), `memory-send-${entry.id}-cleared`)
             alerts.errors.length = 0
             expect(getDatabase().aiModel).toBe('ollama-hosted')
             expect(getDatabase().subModel).toBe(entry.preset?.subModel ?? 'ollama-hosted')
@@ -508,20 +493,7 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
             for (const hooks of [pluginV2.replacerbeforeRequest, pluginV2.replacerafterRequest, pluginV2.chatOutput]) expect(hooks.size).toBe(0)
             if (entry.plugin) observation.pluginTape = await recordSubrequestPlugin(entry.plugin)
             // The send reads the row's settings, so a decline row's setting survives normalization and the preset mirror.
-            const cleared = clearedNumbers(entry)
-            const settings = structuredClone({ ...entry.root, ...entry.preset })
-            for (const field of cleared) delete (settings.hypaV3Presets as { settings: RecordValue }[])[0].settings[field]
-            expect(getDatabase(), entry.id).toMatchObject(settings)
-            if (cleared.length) {
-                // The store keeps the cleared fields. The load gives the working copy their defaults.
-                const stored = (await store.readRoot()).value.hypaV3Presets[0].settings as unknown as RecordValue
-                const loaded = getDatabase().hypaV3Presets[0].settings as unknown as RecordValue
-                const defaults = createHypaV3Preset().settings as unknown as RecordValue
-                for (const field of cleared) {
-                    expect(stored[field], `${entry.id}: ${field}`).toBeNull()
-                    expect(loaded[field], `${entry.id}: ${field}`).toBe(defaults[field])
-                }
-            }
+            expect(getDatabase(), entry.id).toMatchObject({ ...entry.root, ...entry.preset })
             const before = (await store.readConversation('character', 'conversation'))!.value
             observation.before = memory(before)
             // These are the actual hosted model's cl100k counts, never stand-in policy counts.
@@ -720,15 +692,11 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
                 // Summaries the row stores before the send stay first; the send appends its own.
                 const stored = before.hypaV3Data?.summaries.length ?? 0
                 if (stored) expect(saved.hypaV3Data?.summaries.slice(0, stored), entry.id).toEqual(before.hypaV3Data!.summaries)
-                // Several summaries cover one message each.
-                const several = entry.summaryCount > 1
                 expect(saved.hypaV3Data?.summaries.slice(stored).map(summary => summary.text), entry.id)
-                    .toEqual(several ? entry.steps.slice(0, entry.summaryCount).map(step => step.content)
-                        : entry.summaryCount ? ['Synthetic summary A.'] : [])
+                    .toEqual(entry.summaryCount ? ['Synthetic summary A.'] : [])
                 expect(saved.lastMemory, entry.id).toBe(before.lastMemory)
                 expect(saved.hypaV3Data?.summaries.slice(stored).map(summary => summary.chatMemos), entry.id)
-                    .toEqual(several ? entry.summaryMemos!.map(memo => [memo])
-                        : entry.summaryCount ? [entry.summaryMemos ?? ['memory-message-1', 'memory-message-2']] : [])
+                    .toEqual(entry.summaryCount ? [entry.summaryMemos ?? ['memory-message-1', 'memory-message-2']] : [])
                 if (main) expect(main.jsonMemory, entry.id).toEqual(memory(saved))
             } else {
                 // Hanurai and HypaV2 leave `lastMemory` alone; Hanurai stores nothing in the conversation.

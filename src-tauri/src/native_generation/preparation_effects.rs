@@ -112,7 +112,7 @@ pub(crate) struct PreparedVariablePlan {
     pub assignments: Vec<(String, Value)>,
     /// The names whose last write is `undefined`, which the stored variables leave out.
     pub removed: BTreeSet<String>,
-    /// When the send wrote a variable, in milliseconds. A name without a time was just written.
+    /// When a script wrote a variable, in milliseconds, for one that waited since. A name without a time was just written.
     pub written_at: BTreeMap<String, u64>,
     pub original: BTreeMap<String, Option<Value>>,
     /// The malformed container this preparation read, when a variable write needs to replace it.
@@ -142,13 +142,15 @@ impl PreparedVariablePlan {
         self.records.iter().find(|record| record.unit == RecordUnit::Character("name"))?.value.as_ref()?.as_str()
     }
 
-    /// Notes when each variable was last written. `made` counts the effects there were at a time the send waited, and the
-    /// later ones were just made.
+    /// Notes when each variable was last written. `made` counts the effects there were at a time the script waited.
     pub(super) fn note_times(&mut self, effects: &[Effect], made: &[(usize, u64)]) {
-        let now = now_ms();
         for (index, effect) in effects.iter().enumerate() {
             let Effect::ChatVariable { name, .. } = effect else { continue };
-            self.written_at.insert(saved_text(name), made.iter().find(|(count, _)| *count > index).map_or(now, |(_, time)| *time));
+            let name = saved_text(name);
+            match made.iter().find(|(count, _)| *count > index) {
+                Some((_, time)) => { self.written_at.insert(name, *time); }
+                None => { self.written_at.remove(&name); }
+            }
         }
     }
 

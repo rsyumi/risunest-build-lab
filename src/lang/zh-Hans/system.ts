@@ -154,7 +154,6 @@ export const system = {
         pausing: "正在暂停",
     },
     backgroundDataFailed: "部分数据未能更改。",
-    savingDelayed: "其他操作正在使用数据，保存已延迟。",
     scriptTimeout: "Lua 脚本执行超时，已停止运行。",
     textServiceFailed: "无法处理文本。",
     luaRequestError: "运行 Lua editRequest 监听器时发生错误。",
@@ -166,6 +165,7 @@ export const system = {
         unsupported: "此聊天包含不支持在应用中生成回复的设置或内容，因此无法生成回复。请在 RisuNest 设置的“性能”中关闭“在应用中生成回复”，然后重试。",
         requestHeader: "请求头中包含无法发送的名称或值，因此无法发送消息。",
         interaction: "触发器或按钮包含不支持在应用中运行的设置或内容，因此无法运行。请在 RisuNest 设置的“性能”中关闭“在应用中生成回复”，然后重试。",
+        continueReroll: "此回复的重新生成尚未完成，因此无法继续。请重新打开聊天，然后重试。",
         receiveInterrupted: "同步未完成，因此无法发送消息。请重新连接或断开同步，然后重试。",
     },
     displayRecovery: {

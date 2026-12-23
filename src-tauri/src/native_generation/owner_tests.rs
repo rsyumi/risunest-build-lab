@@ -1238,9 +1238,7 @@ async fn fallback_send_matches_the_typescript_owner_oracle() {
         let execution = finish(task).await;
         let requests = server.requests();
         assert_eq!(requests.len(), expected.len(), "{id}: {execution:?}");
-        // A model claims its turn before its request is sent, also when no request can be built for it.
-        let turns = requests.len() + usize::from(result["thrown"].is_string());
-        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts as usize, turns, "{id}");
+        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts as usize, requests.len(), "{id}");
         for (request, wire) in requests.iter().zip(expected) {
             let origin = reqwest::Url::parse(wire["url"].as_str().unwrap()).unwrap().origin().ascii_serialization();
             assert_request(request, wire, &origin, id);
@@ -5170,41 +5168,6 @@ async fn a_reply_follows_a_foreign_message_and_variable_edit() {
 }
 
 #[tokio::test]
-async fn a_message_added_while_a_reply_streams_follows_it() {
-    let gates: Vec<Arc<Notify>> = (0..2).map(|_| Arc::default()).collect();
-    let server = serve(vec![Reply::Stream([("First", false), (" and last.", true)].iter().zip(&gates).map(|((content, done), gate)|
-        (stream_line(&json!({"message":{"content":content},"done":done})), Some(gate.clone()))).collect())]).await;
-    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
-        "character":{"customscript":[output_rule("last", "LAST")]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let add = |harness: &mut Harness, id: &str| {
-        let start = harness.messages().len() as i64;
-        let added = json!({"role":"user","chatId":id,"data":"Added by a script."});
-        harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(),
-            conversation_id: "conversation".into(), start, delete_count: 0, messages: vec![added.clone()],
-            conversation: None, configured_index: None, patch: None }]), ..Default::default() });
-        added
-    };
-    let awaited = add(&mut harness, "awaited");
-    gates[0].notify_one();
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    wait_for_live_text(&live, |text| text == "First").await;
-    let streamed = add(&mut harness, "streamed");
-    let before = harness.messages();
-    gates[1].notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    let rows = harness.messages();
-    let (last, reply) = (rows.len() - 1, rows.len() - 2);
-    assert_eq!((rows.len(), &rows[..reply], &rows[last]), (before.len() + 1, &before[..reply], &streamed));
-    assert_eq!((&rows[reply - 1], &rows[reply]["data"]), (&awaited, &json!("First and LAST.")));
-    assert_eq!(server.requests().len(), 1);
-}
-
-#[tokio::test]
 async fn binding_change_during_the_operation_ends_stale() {
     for start in [SyncTarget::None, SyncTarget::Server("synthetic-server".into()), SyncTarget::External("synthetic-external".into())] {
         let release = Arc::new(Notify::new());
@@ -8192,10 +8155,8 @@ async fn async_preparing_lost_acknowledgements_never_restart_the_machine_or_disp
         let revision = harness.store.revision().unwrap();
         let receipts = stored_effect_receipts(&harness);
         let journal_receipts = journal_effect_receipts(&harness.store, &ticket);
-        let mut pending = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap().receipts.into_iter()
-            .map(|receipt| (receipt.request_id, receipt.digest, receipt.revision)).collect::<Vec<_>>();
-        pending.sort();
-        assert_eq!(pending, journal_receipts, "a live send names what it has stored so far: cut {cut}");
+        let pending = harness.store.generation_effects_evidence(&ticket).unwrap();
+        assert_eq!(pending.is_some(), cut != 0, "live unsettled effects are unavailable: cut {cut}");
         assert_eq!(before["scriptstate"].get("$ownedPrefix").is_some(), cut != 0);
         let status = service::resolve_owner(&mut harness.store, &ticket).unwrap();
         assert_eq!(status.phase, if cut == 3 { Phase::Cancelled } else { Phase::Interrupted }, "cut {cut}");
@@ -8526,7 +8487,7 @@ async fn async_preparing_hard_denial_linearizes_at_real_effect_and_promotion_adm
         let (weak, control) = preparation_observer(&harness, &ticket);
         let revision = harness.store.revision().unwrap();
         let evidence = harness.store.generation_effects_evidence(&ticket).unwrap();
-        assert_eq!(evidence.is_some(), cut != "after", "an open commit has no evidence yet: {cut}");
+        assert_eq!(evidence.is_some(), cut == "promotion", "a live pending effect is unavailable: {cut}");
         let receipts = stored_effect_receipts(&harness);
         let journal_receipts = journal_effect_receipts(&harness.store, &ticket);
         let held = matches!(cut, "before" | "drop").then(|| hold_admission(harness.directory.path()));

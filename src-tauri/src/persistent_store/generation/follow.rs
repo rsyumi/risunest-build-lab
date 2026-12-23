@@ -10,14 +10,6 @@ impl Joined {
     pub(super) fn valid(&self) -> bool { self.count >= 0 && (0..=self.count).contains(&self.index) }
 }
 
-/// Where a streamed reply has its row since the response began: after this message, or at `index` when nothing marks the place.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct StreamPlace { pub(super) index: i64, pub(super) after: Option<String> }
-
-/// How many messages this send put after the one its reroll starts from.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct RerollRows { pub(super) anchor: String, pub(super) count: i64 }
-
 // Before the send has read its messages, it takes the conversation as it finds it.
 fn reply_index(db: &Connection, record: &Record, count: i64) -> StoreResult<Option<i64>> {
     let target = &record.target;
@@ -28,23 +20,15 @@ fn reply_index(db: &Connection, record: &Record, count: i64) -> StoreResult<Opti
     let Some(preparation) = record.preparation.as_ref() else { return Ok(Some(count)) };
     let reading = matches!(preparation.normalization, Normalization::Pending { .. });
     let rerolls = preparation.reroll_attempt.is_some();
-    if let Some(place) = &record.stream_place {
-        let after = match place.after.as_deref() { Some(id) => reroll::output_position(db, target, id)?, None => None };
-        if rerolls && place.after.is_some() && after.is_none() { return Ok(None); }
-        return Ok(Some(after.map_or(place.index, |index| index + 1).min(count)));
-    }
     if preparation.mode.is_continue() {
         if reading && !rerolls { return Ok((count > 0).then_some(count - 1)); }
         let Some(id) = preparation.continued_message_id.as_deref().or(preparation.tail_id.as_deref()) else { return Ok(None) };
         return Ok(reroll::output_position(db, target, id)?.filter(|index| !reading && !rerolls || index + 1 == count));
     }
     if !rerolls { return Ok(Some(count)); }
-    // A reroll replaces the messages after its anchor, so only the send's own may follow it.
+    // A reroll replaces the messages after its anchor, so none may follow it.
     let Some(tail) = preparation.tail_id.as_deref() else { return Ok((count == 0 && record.fence.count == 0).then_some(0)) };
-    let index = reroll::output_position(db, target, tail)?.map(|index| index + 1).filter(|index| *index == count);
-    let Some(rows) = preparation.reroll_rows.as_ref().filter(|_| index.is_some()) else { return Ok(index) };
-    let anchor = reroll::output_position(db, target, &rows.anchor)?;
-    Ok(index.filter(|_| anchor == Some(count - 1 - rows.count)))
+    Ok(reroll::output_position(db, target, tail)?.map(|index| index + 1).filter(|index| *index == count))
 }
 
 pub(super) fn text_hash(row: &Value) -> String {
@@ -52,14 +36,6 @@ pub(super) fn text_hash(row: &Value) -> String {
 }
 
 impl Record {
-    /// The record once its response streams a new reply, which then has a place among the messages. `after` is the last one.
-    pub(super) fn streams_after(&self, after: Option<&str>) -> Option<Self> {
-        if continues(self) || self.checkpoint != 0 || self.stream_place.is_some() || stream_partial_execution(self).is_none() { return None; }
-        let mut next = self.clone();
-        next.stream_place = Some(StreamPlace { index: output_index(self), after: after.filter(|id| id.len() <= 512).map(str::to_owned) });
-        Some(next)
-    }
-
     /// Whether the row still has the text the send left or read there. Only another writer's change needs the comparison.
     pub(super) fn keeps_text(&self, row: &Value) -> bool {
         let known = if self.checkpoint > 0 { self.output_hash.as_ref() } else { self.continued_hash.as_ref() };

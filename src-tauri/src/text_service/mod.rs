@@ -29,7 +29,7 @@ const STACK_BYTES: usize = 8 << 20;
 const OWNED_BYTES: usize = 64 << 20;
 /// Evaluations that run at once. The others wait, so that a burst of previews holds at most two sets of records.
 static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-/// How often an evaluation of the latest revision starts again after the store ended the revision it read.
+/// How often an evaluation of the latest revision starts again after a save moved the store under it.
 const ATTEMPTS: usize = 4;
 
 fn limits() -> Limits {
@@ -70,9 +70,9 @@ pub struct MessageTime {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct TextFailure {
-    /// `stale` for a pinned revision the store has left or a store another commit still holds, `missing` for a record that
-    /// is not stored, `unsupported` for a text the engine declines, `limit` for one past the resource limits, `rejected` for
-    /// a chat template that throws, with its message, and `failed`.
+    /// `stale` for a pinned revision the store has left, `missing` for a record that is not stored, `unsupported` for a
+    /// text the engine declines, `limit` for one past the resource limits, `rejected` for a chat template that throws, with
+    /// its message, and `failed`.
     code: &'static str,
     name: Option<String>,
 }
@@ -85,7 +85,7 @@ impl CommandFailure for TextFailure {
 impl From<DisplayReadError> for TextFailure {
     fn from(error: DisplayReadError) -> Self {
         let (code, name) = match error {
-            DisplayReadError::Store(StoreError::RevisionConflict { .. } | StoreError::CommitBusy) | DisplayReadError::Missing("display-stale") => ("stale", None),
+            DisplayReadError::Store(StoreError::RevisionConflict { .. }) | DisplayReadError::Missing("display-stale") => ("stale", None),
             DisplayReadError::Store(_) => ("failed", Some("store".to_owned())),
             DisplayReadError::Missing(name) => ("missing", Some(name.to_owned())),
             DisplayReadError::Stage(StageError::Unsupported(name)) => ("unsupported", Some(name.into_owned())),
@@ -108,14 +108,14 @@ fn wire_units(units: Vec<u16>) -> WireText {
     }
 }
 
-/// Runs `work` on a fresh budget. Without a pinned revision it starts again when the store has left the one it read.
+/// Runs `work` on a fresh budget. Without a pinned revision a save between two reads starts it again on the new one.
 fn attempt<T>(pinned: bool, mut work: impl FnMut(&Budget) -> Result<T, DisplayReadError>) -> Result<T, TextFailure> {
     let mut left = if pinned { 1 } else { ATTEMPTS };
     loop {
         left -= 1;
         let budget = Budget::new(limits(), Arc::new(AtomicBool::new(false))).map_err(|error| DisplayReadError::from(StageError::from(error)))?;
         match work(&budget) {
-            Err(DisplayReadError::Store(StoreError::RevisionConflict { .. }) | DisplayReadError::Missing("display-stale")) if left > 0 => {}
+            Err(DisplayReadError::Store(StoreError::RevisionConflict { .. })) if left > 0 => {}
             result => return Ok(result?),
         }
     }
@@ -131,19 +131,17 @@ async fn on_text_thread<T: Send + 'static>(work: impl FnOnce() -> Result<T, Text
 }
 
 #[tauri::command]
-pub async fn text_cbs(app: tauri::AppHandle, request: Box<cbs::TextCbsRequest>) -> Result<cbs::TextCbsReply, TextFailure> {
+pub async fn text_cbs(mut app: tauri::AppHandle, request: Box<cbs::TextCbsRequest>) -> Result<cbs::TextCbsReply, TextFailure> {
     logged_without_detail("text_cbs", on_text_thread(move || {
-        let store = store_access(app);
-        attempt(request.target.revision.is_some(), |budget| cbs::evaluate(&store, &request, OsEntropy, budget))
+        attempt(request.target.revision.is_some(), |budget| cbs::evaluate(&mut app, &request, OsEntropy, budget))
     }).await)
 }
 
 /// The `editprocess` scripts of the character, the preset and the selected modules.
 #[tauri::command]
-pub async fn text_scripts(app: tauri::AppHandle, request: Box<scripts::TextScriptsRequest>) -> Result<scripts::TextScriptsReply, TextFailure> {
+pub async fn text_scripts(mut app: tauri::AppHandle, request: Box<scripts::TextScriptsRequest>) -> Result<scripts::TextScriptsReply, TextFailure> {
     logged_without_detail("text_scripts", on_text_thread(move || {
-        let store = store_access(app);
-        attempt(request.target.revision.is_some(), |budget| scripts::run(&store, &request, OsEntropy, budget))
+        attempt(request.target.revision.is_some(), |budget| scripts::run(&mut app, &request, OsEntropy, budget))
     }).await)
 }
 
@@ -166,10 +164,9 @@ pub async fn text_display_resume(sessions: tauri::State<'_, RenderDisplaySession
 }
 
 #[tauri::command]
-pub async fn text_lore(app: tauri::AppHandle, request: Box<lore::TextLoreRequest>) -> Result<lore::TextLoreReply, TextFailure> {
+pub async fn text_lore(mut app: tauri::AppHandle, request: Box<lore::TextLoreRequest>) -> Result<lore::TextLoreReply, TextFailure> {
     logged_without_detail("text_lore", on_text_thread(move || {
-        let store = store_access(app);
-        attempt(request.target.revision.is_some(), |budget| lore::run(&store, &request, OsEntropy, budget))
+        attempt(request.target.revision.is_some(), |budget| lore::run(&mut app, &request, OsEntropy, budget))
     }).await)
 }
 

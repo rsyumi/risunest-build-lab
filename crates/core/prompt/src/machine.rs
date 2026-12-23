@@ -308,7 +308,7 @@ impl Ctx {
             effects.append(&mut view.effects);
             view.effects = effects;
         }
-        if matches!(&request, HostRequest::Llm(_) | HostRequest::LlmBatch(_)) {
+        if let HostRequest::Llm(_) = &request {
             let budget = self.budget();
             let changes = self.effects.iter().map(|effect| effect.copy(&budget)).collect::<Result<Vec<_>, risunest_ir::Error>>()?;
             lock(&self.shared).changes = changes;
@@ -1474,15 +1474,15 @@ pub(crate) mod tests {
 
     // Only the CBS fields read by the synthetic placement and asset cases.
     fn replay_snapshot(input: &PromptInput, budget: &Budget) -> risunest_cbs_experimental::cbs::processor::Snapshot {
-        use risunest_cbs_experimental::cbs::processor::{AssetEntries, Character as CbsCharacter, Chat, Database, Snapshot, Source};
+        use risunest_cbs_experimental::cbs::processor::{Character as CbsCharacter, Chat, Database, Snapshot, Source};
         let text_field = |record: &Value, key| match get(record, key, budget) {
             Some(Value::Text(text)) => text.units().collect(), _ => Vec::new(),
         };
         let entries = |key| get(&input.character, key, budget).and_then(Value::array)
-            .map(|rows| rows.iter().map(|row| copy(row, budget).unwrap()).collect::<Vec<_>>());
+            .map(|rows| rows.iter().map(|row| copy(row, budget).unwrap()).collect());
         let character = CbsCharacter {
             prebuilt_asset_command: Character::new(&input.character).unwrap().truthy("prebuiltAssetCommand", budget).unwrap(),
-            additional_assets: entries("additionalAssets").map(AssetEntries::Loaded), prebuilt_asset_exclude: entries("prebuiltAssetExclude"),
+            additional_assets: entries("additionalAssets"), prebuilt_asset_exclude: entries("prebuiltAssetExclude"),
             id: text_field(&input.character, "chaId"), name: text_field(&input.character, "name"),
             nickname: text_field(&input.character, "nickname"),
             chat: Chat { id: Some(text_field(&input.conversation, "id")), ..Chat::default() },

@@ -416,10 +416,10 @@ impl Response {
     }
 
     pub(super) fn apply_after_request_fallback(&self, mut snapshot: PreparationSnapshot, text: Text,
-        (cause, message): (&str, Option<Vec<u16>>), budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
+        budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot);
-        let failure = descriptor("plugin", Some(cause), Some("replacer-after"));
-        raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes).map(|stored| StorageText { message, ..stored })
+        let failure = descriptor("plugin", Some("result"), Some("replacer-after"));
+        raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
     }
 
     /// A buffered reply with the send's `escapeOutput`, escaped before the after-request replacers and the stage see

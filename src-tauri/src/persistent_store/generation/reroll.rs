@@ -1,5 +1,5 @@
 use super::*;
-use crate::persistent_store::{lww, reroll::{following_ids, project_reroll_tail, records_paid_row}};
+use crate::persistent_store::{lww, reroll::{following_ids, project_reroll_tail}};
 use sha2::{Digest, Sha256};
 
 struct Segment {
@@ -34,12 +34,6 @@ pub(super) fn reroll_start(db: &Connection, record: &Record, recovery: &Value, i
     Ok(record.preparation.as_ref().is_some_and(|value| value.edited_count.is_none()).then_some(index))
 }
 
-// Messages before the anchor may come and go. A row between it and the first reply belongs to another writer.
-fn follows_anchor(db: &Connection, target: &Target, recovery: &Value, start: i64) -> StoreResult<bool> {
-    let anchor = match recovery["anchorId"].as_str().filter(|id| !id.is_empty()) { Some(id) => output_position(db, target, id)?, None => None };
-    Ok(anchor.map(|index| index + 1).or_else(|| recovery["startIndex"].as_i64()) == Some(start))
-}
-
 // A plugin can move the entire range and edit the independent following rows.
 // Earlier native rounds can themselves have been edited by a later round's scripts.
 fn segment_digest(recovery: &Value, rows: &[Value]) -> StoreResult<String> {
@@ -65,7 +59,7 @@ impl PersistentStore {
         let Some(paid) = segment.rows.last() else { return Ok(None) };
         let Some(text) = paid["data"].as_str().filter(|text| !text.is_empty()) else { return Ok(None) };
         let id = output_message_id(record);
-        if paid["chatId"] != id || !records_paid_row(recovery, id, paid)
+        if paid["chatId"] != id || recovery["outputs"].get(id) != Some(paid)
             || record.output_hash.as_ref() != Some(&risunest_sync_wire::hash(text.as_bytes())) {
             return Ok(None);
         }
@@ -126,7 +120,7 @@ impl PersistentStore {
             let fence = capture_fence(db, target, metadata.value.total_messages)?;
             let anchor = reroll_anchor(db, target, &recovery)?;
             let range = match anchor {
-                Some((first, start)) if follows_anchor(db, target, &recovery, start)?
+                Some((first, start)) if start >= 0
                     && recovery["firstOutput"]["id"].as_str().is_some_and(|id| recovery["outputs"].get(id).is_some())
                     && fence.character == record.fence.character && fence.conversation == record.fence.conversation =>
                     store.reroll_range(record, claim, lease, metadata.revision, &recovery, first)?,

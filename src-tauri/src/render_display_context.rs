@@ -1,6 +1,5 @@
 //! A display reads one pinned conversation revision. The page supplies the absolute indices of its prepared
 //! history, plus any variables that are newer than the store.
-use crate::asset_lists::{AssetIndex, AssetLists, AssetSource};
 use crate::native_generation::{commands::{delivered_reply, DeliveredReply}, operation::Ticket};
 use crate::native_script::lua_thread::display::ListenerRow;
 use crate::persistent_store::PersistentStore;
@@ -8,6 +7,7 @@ use crate::render_display_cbs::history::{with_store, Conversations, History, Sto
 use crate::render_display_cbs::{read_display_messages, read_display_window, record, DisplayPrepared, DisplayReadError, DisplayRecords,
     DisplaySearch, DisplayTarget};
 use crate::render_display_regex::DisplayScriptRow;
+use risunest_ir::budget::Charge;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::machine::PromptInput;
@@ -15,6 +15,7 @@ use risunest_records::{preset::Preset, root::Root, settings::Settings};
 use risunest_render::{AssetLookup, AssetPath, AssetTag};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde::Deserialize;
+use std::collections::HashMap;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -234,11 +235,10 @@ impl DisplayContext {
         let stored = conversations.open(store, &self.target(), revision, unsaved.lease.as_deref())?;
         let mut history = History::new(stored.clone(), self.total_messages, &unsaved.edits)?;
         if let DisplayRow::Stored(index) = row {
-            let current = history.is_message(index, self.chat_id.as_deref()).map_err(|error| stored.failure(error))?;
-            if !current { return Err(DisplayReadError::Missing("display-stale")); }
+            if !history.is_message(index, self.chat_id.as_deref())? { return Err(DisplayReadError::Missing("display-stale")); }
         }
         if let Some(text) = replacement {
-            let mut message = history.pop(budget).map_err(|error| stored.failure(error))?;
+            let mut message = history.pop(budget)?;
             message.define(Text::from_str("data", budget)?, Value::Text(Text::from_str(&text, budget)?), budget)?;
             row = DisplayRow::Delivered(message);
         }
@@ -295,20 +295,50 @@ impl DisplayContext {
     }
 }
 
-/// The lookups of one display, including both asset passes. A name found by similarity changes what later lookups find, so
-/// they are resolved in the order they occur in the text.
+/// The lookup index belongs to one display, including both asset passes. A fuzzy hit updates the exact
+/// path for the canonical character name, so lookups are resolved in the order they occur in the text.
 pub(crate) struct DisplayAssets {
-    lists: Option<AssetLists>,
-    character: Option<AssetSource>,
-    modules: Vec<AssetSource>,
-    emotions: Option<AssetSource>,
+    exact: HashMap<String, AssetPath>,
+    emotions: HashMap<String, AssetPath>,
+    candidates: Vec<(String, Vec<u16>)>,
     threshold: Option<usize>,
-    index: Option<AssetIndex>,
+    charges: Vec<Charge>,
+}
+
+fn lower(name: &Text) -> String {
+    match name.as_unicode() {
+        Some(value) => value.to_lowercase(),
+        None => String::from_utf16_lossy(&name.units().collect::<Vec<_>>()).to_lowercase(),
+    }
+}
+
+fn fuzzy_name(mut name: &str) -> Vec<u16> {
+    for ext in [".webp", ".png", ".jpg", ".jpeg", ".gif", ".mp4", ".webm", ".avi", ".m4p", ".m4v", ".mp3", ".wav", ".ogg"] {
+        if let Some(base) = name.strip_suffix(ext) { name = base; }
+    }
+    // normalizeFuzzyAssetName's /[_ -.]/ includes the ASCII range from space to period.
+    name.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}').encode_utf16()
+        .filter(|unit| *unit != 95 && !(32..=46).contains(unit)).collect()
+}
+
+fn distance(left: &[u16], right: &[u16], budget: &Budget) -> Result<usize, StageError> {
+    let _charge = budget.reserve_owned((right.len() + 1) * size_of::<usize>())?;
+    let mut row: Vec<_> = (0..=right.len()).collect();
+    for (i, a) in left.iter().enumerate() {
+        budget.work(right.len() + 1)?;
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(a != b)).min(1 + above.min(row[j]));
+            diagonal = above;
+        }
+    }
+    Ok(row[right.len()])
 }
 
 impl DisplayAssets {
-    /// `lists` has the asset lists `input` refers to, which a lookup reads.
-    pub(crate) fn new(input: &PromptInput, lists: Option<AssetLists>, settings: DisplayAssetSettings, budget: &Budget) -> Result<Self, StageError> {
+    pub(crate) fn new(input: &PromptInput, settings: DisplayAssetSettings, budget: &Budget) -> Result<Self, StageError> {
         let (exact_only, difference) = match (settings.legacy_media_findings, settings.asset_max_difference) {
             (Some(true), _) => (true, 0.0),
             (Some(false), Some(value)) => (false, value),
@@ -319,30 +349,67 @@ impl DisplayAssets {
             }
         };
         let threshold = (!exact_only && difference >= 0.0).then_some(difference as usize);
+        let mut assets = Self { exact: HashMap::new(), emotions: HashMap::new(), candidates: Vec::new(), threshold, charges: Vec::new() };
+        assets.add(input.character.get(b"additionalAssets", budget)?, true, false, budget)?;
         let modules = crate::script_records::selected_modules(input, budget)?;
-        let modules = modules.records().iter().map(|module| AssetSource::of(module.get(b"assets", budget)?, budget))
-            .filter_map(Result::transpose).collect::<Result<_, _>>()?;
-        Ok(Self { lists, character: AssetSource::of(input.character.get(b"additionalAssets", budget)?, budget)?, modules,
-            emotions: AssetSource::of(input.character.get(b"emotionImages", budget)?, budget)?, threshold, index: None })
+        for module in modules.records() { assets.add(module.get(b"assets", budget)?, false, false, budget)?; }
+        assets.add(input.character.get(b"emotionImages", budget)?, false, true, budget)?;
+        Ok(assets)
+    }
+
+    fn add(&mut self, list: Option<&Value>, character: bool, emotion: bool, budget: &Budget) -> Result<(), StageError> {
+        for entry in list.map(Value::stored_list).unwrap_or_default() {
+            let [name, path, rest @ ..] = entry.stored_list() else { continue };
+            let Some(name) = name.stored_text(budget)? else { continue };
+            let Some(path) = path.stored_text(budget)? else { continue };
+            let key = lower(&name);
+            let fuzzy = character && self.threshold.is_some();
+            let entry_bytes = size_of::<(String, AssetPath)>() * 2 + size_of::<Text>() * 2 + key.len();
+            let candidate_bytes = if fuzzy { size_of::<(String, Vec<u16>)>() * 2 + key.len() * 3 } else { 0 };
+            self.charges.push(budget.reserve_owned(entry_bytes + candidate_bytes + size_of::<Charge>() * 2)?);
+            if emotion {
+                self.emotions.insert(key, AssetPath { src_paths: vec![path], ext: None });
+                continue;
+            }
+            let ext = rest.first().unwrap_or(&Value::Undefined).stored_text(budget)?;
+            if fuzzy && !self.exact.contains_key(&key) { self.candidates.push((key.clone(), fuzzy_name(&key))); }
+            if let Some(existing) = self.exact.get_mut(&key) {
+                if existing.ext == ext { existing.src_paths.push(path); }
+            } else {
+                self.exact.insert(key, AssetPath { src_paths: vec![path], ext });
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn resolve(&mut self, lookups: &[AssetLookup], budget: &Budget) -> Result<Vec<Option<AssetPath>>, StageError> {
         lookups.iter().map(|lookup| {
             budget.work(lookup.name.len_units() + 1)?;
-            let list = |source: &AssetSource| source.list(self.lists.as_ref());
-            if lookup.tag == AssetTag::Emotion {
-                let Some(emotions) = &self.emotions else { return Ok(None) };
-                return Ok(list(emotions)?.emotion(&lookup.name, budget)?.map(|path| AssetPath { src_paths: vec![path], ext: None }));
-            }
-            let index = match &mut self.index {
-                Some(index) => index,
-                None => {
-                    let character = self.character.as_ref().map(list).transpose()?;
-                    let modules = self.modules.iter().map(list).collect::<Result<_, _>>()?;
-                    self.index.insert(AssetIndex { character, modules, threshold: self.threshold, replaced: Vec::new() })
-                }
-            };
-            Ok(index.find(&lookup.name, budget)?.map(|(src_paths, ext)| AssetPath { src_paths, ext }))
+            let name = lower(&lookup.name);
+            let found = if lookup.tag == AssetTag::Emotion { self.emotions.get(&name) }
+                else if self.exact.contains_key(&name) { self.exact.get(&name) }
+                else if let Some(mut limit) = self.threshold {
+                    let target = fuzzy_name(&name);
+                    let mut closest = None;
+                    for (key, candidate) in &self.candidates {
+                        budget.work(1)?;
+                        if candidate.len().abs_diff(target.len()) > limit { continue; }
+                        let d = distance(&target, candidate, budget)?;
+                        if d <= limit {
+                            closest = Some(key);
+                            if d == 0 { break; }
+                            limit = d - 1;
+                        }
+                    }
+                    closest.and_then(|key| self.exact.get_mut(key)).map(|path| {
+                        path.src_paths.truncate(1);
+                        &*path
+                    })
+                } else { None };
+            found.map(|value| Ok(AssetPath {
+                src_paths: value.src_paths.iter().map(|path| path.copy(budget)).collect::<Result<_, _>>()?,
+                ext: value.ext.as_ref().map(|ext| ext.copy(budget)).transpose()?,
+            })).transpose()
         }).collect()
     }
 }

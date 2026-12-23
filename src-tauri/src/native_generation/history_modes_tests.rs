@@ -3,7 +3,10 @@ use super::{
     buffered_oracle, buffered_oracle_database, finish, journal, phase, serve, service, setup_database, Harness, PersistentStore, Phase,
     ReadyPreparation, RegistryLimits, Reply, Ticket,
 };
-use crate::native_generation::{inputs::{HistoryWindowRequest, SendMode}, operation::FollowUp};
+use crate::{
+    native_generation::{inputs::{HistoryWindowRequest, PreparationError, SendMode}, operation::FollowUp, service::GenerationError},
+    persistent_store::StoreError,
+};
 use serde_json::{json, Value};
 use std::process::Command;
 
@@ -33,61 +36,69 @@ fn name(known: &mut Vec<String>, given: usize, id: &str) -> String {
     if index < given { id.into() } else { format!("{{reply-{}}}", index - given + 1) }
 }
 
-/// Sends each recorded round, compares its request, and hands over what it stored.
-async fn replay(id: &str, first: &Value, result: &Value, requests: &[Value], mode: &Value, mut check: impl FnMut(usize, &Value)) {
-    let server = serve(requests.iter().map(|request| Reply::Respond {
-        status: "200 OK", body: serde_json::to_vec(&request["reply"]).unwrap(),
-    }).collect()).await;
-    let mut harness = oracle_harness(&server.origin, first, result, mode);
-    let recorded = &result["database"]["character"]["chats"][0];
-    assert_eq!((&harness.conversation()["message"], harness.conversation().get("rerollRecovery")),
-        (&recorded["message"], recorded.get("rerollRecovery")), "{id}");
-    let mut parent: Option<Ticket> = None;
-    for (index, request) in requests.iter().enumerate() {
-        harness.intent.target.expected_revision = harness.store.revision().unwrap();
-        let reserved = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, parent.as_ref());
-        let (ticket, ..) = reserved.unwrap_or_else(|error| panic!("{id} round {index}: admission failed: {error:?}"));
-        let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
-        let execution = finish(harness.execute(ready)).await;
-        assert_eq!(phase(&execution), Phase::Completed, "{id} round {index}: {execution:?}");
-        let sent = server.requests();
-        assert_eq!(sent.len(), index + 1, "{id}");
-        assert_eq!(std::str::from_utf8(&sent[index].body).unwrap(), request["body"].as_str().unwrap(), "{id} round {index}");
-
-        let mut reopened = harness.store.open_native_job_store().unwrap();
-        check(index, &reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value);
-        let status = service::resolve_owner(&mut reopened, &ticket).unwrap();
-        assert_eq!(status.follow_up.is_some(), index + 1 < requests.len(), "{id} round {index}");
-        if let Some(FollowUp::Continue { used_continue_tokens, .. }) = status.follow_up {
-            harness.intent.mode = SendMode::Continue { used_continue_tokens };
-            parent = Some(ticket);
-        }
-    }
-}
-
 #[tokio::test]
-async fn sends_over_a_reroll_record_match_the_typescript_oracle() {
+async fn sends_over_an_unfinished_reroll_match_the_typescript_oracle() {
     let (definitions, oracle) = reroll_records();
     let first = &oracle["cases"][0]["result"];
-    // TypeScript tracks these replies in a record that names no usable attempt. Native leaves such a record alone.
-    let kept = ["send-no-response-count", "send-no-response-count-auto", "continue-no-response-count", "send-long-attempt",
-        "continue-no-output"];
+    // TypeScript would replace the output that anchors the original here, and lose either the new text or the original.
+    let refused = ["continue-no-response-count", "continue-edited-partial"];
+    // TypeScript records these replies in a record it cannot settle, so a later recovery drops the paid reply.
+    let kept = ["send-no-response-count", "send-no-response-count-auto", "send-long-attempt", "continue-no-output"];
     let mut seen = Vec::new();
     for (definition, record) in definitions["cases"].as_array().unwrap().iter().zip(oracle["cases"].as_array().unwrap()) {
         let id = record["id"].as_str().unwrap();
         assert_eq!(definition["id"], id);
         seen.push(id);
         let result = &record["result"];
-        let (requests, rounds) = (result["requests"].as_array().unwrap(), result["rounds"].as_array().unwrap());
+        let requests = result["requests"].as_array().unwrap();
+        let rounds = result["rounds"].as_array().unwrap();
         assert_eq!(requests.len(), rounds.len(), "{id}");
-        let mut known: Vec<String> = definition["messages"].as_array().unwrap().iter()
+        let server = serve(requests.iter().map(|request| Reply::Respond {
+            status: "200 OK", body: serde_json::to_vec(&request["reply"]).unwrap(),
+        }).collect()).await;
+        let mut harness = oracle_harness(&server.origin, first, result, &definition["mode"]);
+        let before = harness.conversation();
+        assert_eq!(before["rerollRecovery"], definition["record"], "{id}");
+        if refused.contains(&id) {
+            let revision = harness.store.revision().unwrap();
+            assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
+                Err(GenerationError::Preparation(PreparationError::Invalid(ref field))) if field == "continue-reroll"), "{id}");
+            assert!(server.requests().is_empty(), "{id}");
+            assert_eq!((harness.conversation(), harness.store.revision().unwrap()), (before, revision), "{id}");
+            if id == "continue-edited-partial" {
+                assert_eq!((&result["returned"], &rounds[0]["rows"][1]["data"]), (&json!(false), &json!("Edited partial")), "{id}");
+            } else {
+                assert!(!rounds[0]["recoveredUntracked"].as_array().unwrap().iter().any(|row| row["id"] == "original"), "{id}");
+            }
+            continue;
+        }
+
+        let mut known: Vec<String> = before["message"].as_array().unwrap().iter()
             .chain(definition["record"]["original"].as_array().unwrap())
             .chain(definition["record"]["outputs"].as_object().unwrap().values())
             .map(|row| row["chatId"].as_str().unwrap().to_owned()).collect();
         let given = known.len();
-        // While the reroll runs, its record is there and takes the reply.
-        replay(id, first, result, requests, &definition["mode"], |index, stored| {
-            let round = &rounds[index];
+        let mut parent: Option<Ticket> = None;
+        for (index, (round, request)) in rounds.iter().zip(requests).enumerate() {
+            harness.intent.target.expected_revision = harness.store.revision().unwrap();
+            let reserved = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, parent.as_ref());
+            if id == "send-start-past-the-end-owned-auto" && index == 1 {
+                // The page ends the automatic rounds on this refusal and keeps the first reply.
+                assert!(matches!(reserved, Err(GenerationError::Store(StoreError::Validation { ref message }))
+                    if message == "native-generation:auto-continue-parent"), "{id}");
+                assert_eq!(harness.messages().last().unwrap()["data"], rounds[0]["rows"][1]["data"], "{id}");
+                break;
+            }
+            let (ticket, ..) = reserved.unwrap_or_else(|error| panic!("{id} round {index}: admission failed: {error:?}"));
+            let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+            let execution = finish(harness.execute(ready)).await;
+            assert_eq!(phase(&execution), Phase::Completed, "{id} round {index}: {execution:?}");
+            let sent = server.requests();
+            assert_eq!(sent.len(), index + 1, "{id}");
+            assert_eq!(std::str::from_utf8(&sent[index].body).unwrap(), request["body"].as_str().unwrap(), "{id} round {index}");
+
+            let mut reopened = harness.store.open_native_job_store().unwrap();
+            let stored = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
             let rows = stored["message"].as_array().unwrap();
             let named: Vec<Value> = rows.iter().map(|row| json!({
                 "id": name(&mut known, given, row["chatId"].as_str().unwrap()), "role": row["role"], "data": row["data"],
@@ -98,42 +109,30 @@ async fn sends_over_a_reroll_record_match_the_typescript_oracle() {
                 assert_eq!(recovery, &definition["record"], "{id} round {index}");
                 if definition["record"]["phase"] != "prepared" {
                     let recovered = round["recoveredUntracked"].as_array().unwrap();
-                    let has = |value: &Value| recovered.iter().any(|row| &row["id"] == value);
-                    assert!(has(&named.last().unwrap()["id"]), "{id} round {index}: recovery loses the paid reply");
-                    // This Continue replaces the row that marks the place of the original. A page settles the record first.
-                    assert_eq!(has(&json!("original")), id != "continue-no-response-count", "{id} round {index}");
+                    for row in [&json!("original"), &named.last().unwrap()["id"]] {
+                        assert!(recovered.iter().any(|value| &value["id"] == row), "{id} round {index}: recovery loses {row}");
+                    }
                 }
-                return;
+            } else {
+                assert_eq!(recovery["startIndex"], round["startIndex"], "{id} round {index}");
+                let first = &recovery["firstOutput"];
+                assert_eq!(json!({ "id": name(&mut known, given, first["id"].as_str().unwrap()), "offset": first["offset"] }),
+                    round["firstOutput"], "{id} round {index}");
+                // Recovery reads only the outputs that are still rows. TypeScript also keeps the IDs that Continue replaced.
+                let outputs: Vec<Value> = rows.iter().zip(&named).filter(|(row, _)| recovery["outputs"].get(row["chatId"].as_str().unwrap())
+                    .is_some_and(|output| output == *row)).map(|(_, row)| json!({ "id": row["id"], "data": row["data"] })).collect();
+                let expected: Vec<Value> = round["outputs"].as_array().unwrap().iter().filter(|output| named.iter()
+                    .any(|row| row["id"] == output["id"] && row["data"] == output["data"])).cloned().collect();
+                assert_eq!(outputs, expected, "{id} round {index}");
+                assert!(!outputs.is_empty(), "{id} round {index}");
             }
-            assert_eq!(recovery["startIndex"], round["startIndex"], "{id} round {index}");
-            let first = &recovery["firstOutput"];
-            assert_eq!(json!({ "id": name(&mut known, given, first["id"].as_str().unwrap()), "offset": first["offset"] }),
-                round["firstOutput"], "{id} round {index}");
-            // Recovery reads only the outputs that are still rows. TypeScript also keeps the IDs that Continue replaced.
-            let outputs: Vec<Value> = rows.iter().zip(&named).filter_map(|(row, named)| recovery["outputs"].get(row["chatId"].as_str().unwrap())
-                .map(|output| json!({ "id": named["id"], "data": output["data"] }))).collect();
-            let expected: Vec<Value> = named.iter().filter_map(|row| round["outputs"].as_array().unwrap().iter()
-                .find(|output| output["id"] == row["id"]).cloned()).collect();
-            assert_eq!(outputs, expected, "{id} round {index}");
-            assert!(!outputs.is_empty(), "{id} round {index}");
-        }).await;
-
-        // After the reroll ended without settling its record, the page settles it before it chooses the route.
-        let left = &result["left"];
-        let mut settled = result.clone();
-        let conversation = settled["database"]["character"]["chats"][0].as_object_mut().unwrap();
-        conversation.insert("message".into(), left["settled"].clone());
-        conversation.remove("rerollRecovery");
-        replay(id, first, &settled, left["requests"].as_array().unwrap(), &definition["mode"], |index, stored| {
-            assert!(stored.get("rerollRecovery").is_none(), "{id} round {index}");
-            let rows: Vec<Value> = stored["message"].as_array().unwrap().iter().map(|row| json!({
-                "role": row["role"], "data": row["data"],
-                "candidates": row["responseVariants"]["candidates"].as_array().map(|candidates| candidates.iter()
-                    .map(|candidate| candidate["messages"].as_array().unwrap().iter().map(|row| row["data"].clone()).collect::<Vec<_>>())
-                    .collect::<Vec<_>>()),
-            })).collect();
-            assert_eq!(json!(rows), left["rounds"][index], "{id} left round {index}");
-        }).await;
+            let status = service::resolve_owner(&mut reopened, &ticket).unwrap();
+            assert_eq!(status.follow_up.is_some(), index + 1 < rounds.len(), "{id} round {index}");
+            if let Some(FollowUp::Continue { used_continue_tokens, .. }) = status.follow_up {
+                harness.intent.mode = SendMode::Continue { used_continue_tokens };
+                parent = Some(ticket);
+            }
+        }
     }
     assert_eq!(seen, [
         "send-prepared-auto", "continue-prepared", "continue-prepared-auto", "send-unknown-phase", "continue-unknown-phase",

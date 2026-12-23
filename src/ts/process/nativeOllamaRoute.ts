@@ -102,6 +102,7 @@ function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, op
 // A reservation that cannot prepare this send answers with a validation code instead of a ticket.
 function reservationFailureMessage(code: string): string | null {
     if (code === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
+    if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
     return nativeGenerationFailureMessage({ category, field: field ?? null, stage: 'preparation', httpStatus: null, sdkMessage: null })
@@ -513,19 +514,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     }
     let consumedChoices = 0
     let primary: { message: string; messageId: string; continuedIndex?: number } | undefined
-    // An edit can cancel this ticket before either the page or the host sees the cancellation.
+    // The end of the page can cancel this ticket before the host sees the cancellation.
     const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
         entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
         && entry.characterId === target.characterId && entry.conversationId === target.conversationId
         && entry.state === 'holding' && !entry.cancelled)
-    let hostFailure: { error: unknown } | undefined
-    const endWithHost = (host: ReturnType<typeof startNativePluginHost>) => {
-        void host.finished.catch(error => {
-            // A closed page, an edit or a change of chat ends the host too, and the user already knows of those.
-            if (!pageLost && ownsOutput() && !(error instanceof PersistentMutationFencedError)) hostFailure = { error }
-            return cancel('authority')
-        }).catch(() => {})
-    }
     const avatarTarget = {
         characterId: target.characterId,
         assertCurrent(preparing: boolean) {
@@ -564,11 +557,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
         await adopt(committed)
         const { row, continuedIndex } = await readOutput(current)
-        if (!row) throw new PersistentMutationFencedError()
+        // Another writer took the row or changed its text. Native ends the send as stale at its next step.
+        if (!row) return
         const hash = new Sha256()
         hash.update(row.data)
         const digest = Array.from(hash.digestSync(), byte => byte.toString(16).padStart(2, '0')).join('')
-        if (digest !== outputHash) throw new PersistentMutationFencedError()
+        if (digest !== outputHash) return
         assertAuthority()
         hostSignal.throwIfAborted()
         signal?.throwIfAborted()
@@ -757,7 +751,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     requestPhase, requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary,
                     providerPins, preparingProviders, onProviderStart, target, pageLost, callStop: signal,
                 })
-                endWithHost(pluginHost)
+                void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
             }
             // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.
             const session = serveEditProcess ? runtime.getActiveConversationSession() : null
@@ -794,7 +788,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary, providerPins, onProviderStart, pageLost,
             })
             // A transport error must end the owner's wait as well.
-            endWithHost(pluginHost)
+            void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
         }
         releasePrepared = options.onPrepared?.(status)
         // TS holds the conversation's compatibility pin while `editoutput` handlers read the reply.
@@ -861,11 +855,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
         }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
-        if (hostFailure && status.phase === 'cancelled' && !signal?.aborted && !options.rerollDeparture?.aborted) {
-            const { error } = hostFailure
-            const detail = error && typeof error === 'object' && 'message' in error ? error.message : error
-            return { completed: false, error: `${failureMessage({ phase: 'interrupted', failure: null, preparationError: null })}: ${detail}` }
-        }
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
         if (status.output === 'emptyChoices') {
             if (!status.resendChat && !status.emotionPending) return { completed: true, message: '', chatOutputSampled }

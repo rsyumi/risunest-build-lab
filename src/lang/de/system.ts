@@ -154,7 +154,6 @@ export const system = {
         pausing: "Wird pausiert",
     },
     backgroundDataFailed: "Einige Datenänderungen konnten nicht abgeschlossen werden.",
-    savingDelayed: "Das Speichern verzögert sich, weil ein anderer Vorgang die Daten verwendet.",
     scriptTimeout: "Das Lua-Skript wurde wegen Zeitüberschreitung abgebrochen.",
     textServiceFailed: "Der Text konnte nicht verarbeitet werden.",
     luaRequestError: "Beim Ausführen des Lua-Listeners editRequest ist ein Fehler aufgetreten.",
@@ -166,6 +165,7 @@ export const system = {
         unsupported: "Die Antwort konnte nicht generiert werden, da dieser Chat Einstellungen oder Inhalte enthält, die beim Generieren in der App nicht unterstützt werden. Deaktivieren Sie in den RisuNest-Einstellungen unter „Leistung“ die Option „Antworten in der App generieren“ und versuchen Sie es erneut.",
         requestHeader: "Die Nachricht konnte nicht gesendet werden, da ein Anfrage-Header einen Namen oder Wert enthält, der nicht gesendet werden kann.",
         interaction: "Der Trigger oder die Schaltfläche konnte nicht ausgeführt werden, da Einstellungen oder Inhalte enthalten sind, die in der App nicht unterstützt werden. Deaktivieren Sie in den RisuNest-Einstellungen unter „Leistung“ die Option „Antworten in der App generieren“ und versuchen Sie es erneut.",
+        continueReroll: "Die Antwort konnte nicht fortgesetzt werden, weil ihre Neugenerierung nicht abgeschlossen wurde. Öffnen Sie den Chat erneut und versuchen Sie es noch einmal.",
         receiveInterrupted: "Die Nachricht konnte nicht gesendet werden, da die Synchronisierung nicht abgeschlossen wurde. Verbinden Sie die Synchronisierung erneut oder trennen Sie die Verbindung, und versuchen Sie es dann noch einmal.",
     },
     displayRecovery: {

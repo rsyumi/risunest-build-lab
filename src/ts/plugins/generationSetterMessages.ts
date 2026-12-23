@@ -1,5 +1,5 @@
 import type { Message } from '../storage/database.svelte'
-import { pluginMessageDigest, pluginMessageIdDigest, type PluginMessageFingerprints } from './pluginReadBaselines'
+import { getPluginMessageBaseline, pluginMessageDigest, pluginMessageIdDigest, type PluginMessageFingerprints } from './pluginReadBaselines'
 
 export interface GenerationSetterRange {
     start: number
@@ -112,4 +112,13 @@ export function planGenerationSetterRanges(
         if (inserts.has(i)) emit(i + 1, i + 1, inserts.get(i)!, false, true)
     }
     return ranges
+}
+
+/** The submitted changes as ranges on rows stored since the plugin read them, or null to replace all rows. */
+export function planStoredSetterRanges(submitted: readonly Message[], stored: readonly Message[]): GenerationSetterRange[] | null {
+    const baseline = getPluginMessageBaseline(submitted)
+    if (!baseline) return null
+    const unchanged = (index: number) => pluginMessageDigest(stored[index]) === baseline.digests[index]
+    if (stored.length === baseline.digests.length && stored.every((_, index) => unchanged(index))) return null
+    return planGenerationSetterRanges(baseline, submitted, stored, new Set(), unchanged)
 }
