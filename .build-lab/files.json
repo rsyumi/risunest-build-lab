@@ -603,8 +603,8 @@
     {
       "path": "benchmarks/ios/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 198183,
-      "sha256": "589f24adc98623c07e38d8d1b0c0cf3d2fd06e493e7b35f5ec2a54751695865b"
+      "bytes": 198206,
+      "sha256": "3d67fbdde33c259f7d865a2851dcab8941bda8e0d7a54308a383ce56939a5176"
     },
     {
       "path": "benchmarks/ios/native/Cargo.toml",
@@ -1041,8 +1041,8 @@
     {
       "path": "benchmarks/macos/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197917,
-      "sha256": "4632b8e203bcc7cf45bf67da128e77b2224f7b5782fbb89fb97a6d1be190fc91"
+      "bytes": 197940,
+      "sha256": "ce7f1b1bc082004d40aeab42778f39d580db6df7026b6899d76d95f9d3142e15"
     },
     {
       "path": "benchmarks/macos/native/Cargo.toml",
@@ -3387,8 +3387,8 @@
     {
       "path": "crates/core/Cargo.lock",
       "mode": "100644",
-      "bytes": 36662,
-      "sha256": "0fa852ea91c5a8f8a3ddd24d994231559b2535aabe563c7cfb5a6e4773e5c931"
+      "bytes": 36685,
+      "sha256": "31645b3dda8ab55f227992553ff8ffef2be22d009d13b73416ff30d4bac4d990"
     },
     {
       "path": "crates/core/Cargo.toml",
@@ -5355,8 +5355,20 @@
     {
       "path": "crates/core/tokenizer/Cargo.toml",
       "mode": "100644",
-      "bytes": 1038,
-      "sha256": "cb3b426811d89c4cc3f2f8ddd037071c6909748ffa5f4d57dfa5092b1cf24b8e"
+      "bytes": 1175,
+      "sha256": "be8c037513a0a92bfab31cb7179148eed08ef0a5f66f7a72d795f198c1221b33"
+    },
+    {
+      "path": "crates/core/tokenizer/build.rs",
+      "mode": "100644",
+      "bytes": 793,
+      "sha256": "703ee760122207ab70eb58bfaaebcf649326a69aae4d4a900386e1ad70191244"
+    },
+    {
+      "path": "crates/core/tokenizer/src/bpe.rs",
+      "mode": "100644",
+      "bytes": 2714,
+      "sha256": "d87697a411271051854a5558c7cf9f8157cba5f3b7c0b8df2800d920bde9fc1d"
     },
     {
       "path": "crates/core/tokenizer/src/counter.rs",
@@ -5421,20 +5433,26 @@
     {
       "path": "crates/core/tokenizer/src/lib.rs",
       "mode": "100644",
-      "bytes": 109,
-      "sha256": "3947490932dee6b82d2f3b560ada7f4cbdc5b280f1a1953eccac1db97cdd2c58"
+      "bytes": 134,
+      "sha256": "9bf7a65fe08f016b73b3879d0fd7f4c98ea5dfac9534002def61858c0310e371"
     },
     {
       "path": "crates/core/tokenizer/src/tiktoken.rs",
       "mode": "100644",
-      "bytes": 3631,
-      "sha256": "b3f4a7037eef823ab90fc01c34033b8b7a951930fa3a433eb62dc6ec31bb8bd8"
+      "bytes": 4421,
+      "sha256": "fed1718941a5b5f5c812cf6a3227c42783fd94072059c9c193bad72edb59d7ac"
     },
     {
       "path": "crates/core/tokenizer/src/unicode.rs",
       "mode": "100644",
       "bytes": 3933,
-      "sha256": "aa33dfa9c9953518d05053de8d40b6268c5994d56442c8879da8b91c57f04d6c"
+      "sha256": "e837681c16171b100dc5363c5e2c9844e6f8ec331e93bae4b26f9f116fc628e8"
+    },
+    {
+      "path": "crates/core/tokenizer/src/vocabulary.rs",
+      "mode": "100644",
+      "bytes": 3047,
+      "sha256": "24b7a217ce96ee235345595b0ec1ddff7c79ccf8aff264a98ff6283c8f3a8a15"
     },
     {
       "path": "crates/core/tokenizer/tests/common/mod.rs",
@@ -5445,8 +5463,8 @@
     {
       "path": "crates/core/tokenizer/tests/corpus.rs",
       "mode": "100644",
-      "bytes": 7287,
-      "sha256": "81b7924200e842eefb035bd1eba7f1ab2f7cef06d5654bf915bd6d49b5b40184"
+      "bytes": 8587,
+      "sha256": "61a1997c96540ed72a6b0c2db1da5cf42b080723eb8c26bede729d425c860ec9"
     },
     {
       "path": "crates/core/tokenizer/tests/counter.rs",
@@ -11355,14 +11373,14 @@
     {
       "path": "src-tauri/Cargo.lock",
       "mode": "100644",
-      "bytes": 201958,
-      "sha256": "c2d14c0464c30089a93133c472145615fa20774cdfb48ee620b01a6f2358bd4a"
+      "bytes": 201981,
+      "sha256": "50b9c08ca9e52afaedecd94f9f0df45f81f6a61d9d28eefc8e1a95653b8acefc"
     },
     {
       "path": "src-tauri/Cargo.toml",
       "mode": "100644",
-      "bytes": 10338,
-      "sha256": "a362d3a33c06a1f7a31d11c359d6a4e945a4ba429c39d598d97ced132940b432"
+      "bytes": 10400,
+      "sha256": "1fd59fd8c8f994cfdc9065e8b2d5f7201d08e5bc06cbfafb09deace358bde369"
     },
     {
       "path": "src-tauri/Info.plist",
@@ -13741,6 +13759,12 @@
       "sha256": "fa45350bfefedf84ffa0aeda2259737543ed919583bb029b1e0b23170ee9a251"
     },
     {
+      "path": "src-tauri/src/heap_trim.rs",
+      "mode": "100644",
+      "bytes": 3574,
+      "sha256": "7770ebab5162b7d4046c0444a4ace3d21b5dd74081af781ac7a0e031a029c308"
+    },
+    {
       "path": "src-tauri/src/import_export_jobs/classifier.rs",
       "mode": "100644",
       "bytes": 18631,
@@ -13851,8 +13875,8 @@
     {
       "path": "src-tauri/src/lib.rs",
       "mode": "100644",
-      "bytes": 79449,
-      "sha256": "4292fc473908582e7ca4d6bdc820462c547e5a94b53ca4e11f1a4cc94aa72753"
+      "bytes": 79506,
+      "sha256": "a0e2748c173c04de57a82f46f4dbcdaf422542d0445964cd895225a4e53e0614"
     },
     {
       "path": "src-tauri/src/linux_session.rs",
@@ -14541,8 +14565,8 @@
     {
       "path": "src-tauri/src/native_generation/commands.rs",
       "mode": "100644",
-      "bytes": 51032,
-      "sha256": "9716bd261bee92724eb214df61454f66bbd7e45e0e56527a2ea1436006c0428f"
+      "bytes": 51189,
+      "sha256": "98a170bb3e63a3f46b9d02bbe6739d28be1d30b9702880499e8fddb9483ba6fe"
     },
     {
       "path": "src-tauri/src/native_generation/commands/auxiliary.rs",
@@ -15825,8 +15849,8 @@
     {
       "path": "src-tauri/src/native_tokenizer.rs",
       "mode": "100644",
-      "bytes": 70145,
-      "sha256": "d7efc52818a2b6ce8403a353bc1d92c540d7b15adab8d451f49299b79bcab175"
+      "bytes": 70152,
+      "sha256": "ca3fc765384ea00be3d8ecad00f24c5e361f4ba0c6354be9de37d5325612edbc"
     },
     {
       "path": "src-tauri/src/network_log.rs",
@@ -16935,8 +16959,8 @@
     {
       "path": "src-tauri/src/render_display.rs",
       "mode": "100644",
-      "bytes": 45331,
-      "sha256": "2a9fcbda56bf7b7ae7c0592f4959e60d53b768db449ee222105a92516a28262e"
+      "bytes": 45423,
+      "sha256": "7f3750bf975d644af295c6848cf462f52524ec022e1360777f9f42ffc3617935"
     },
     {
       "path": "src-tauri/src/render_display_cbs.rs",
@@ -18489,8 +18513,8 @@
     {
       "path": "src/lib/ChatScreens/Chat.windowedInteractions.test.ts",
       "mode": "100644",
-      "bytes": 109125,
-      "sha256": "25781001ee1bc52266fecac032bb4163eca7975b73976553f7758a967ca33585"
+      "bytes": 94814,
+      "sha256": "71012547eddf35af5749b8106539ef90b112711f84f19be8a1e58033ce5a1928"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.inlayLifecycle.test.ts",
@@ -18651,8 +18675,8 @@
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 255693,
-      "sha256": "c9032848ab8c23288c83fec6c92eb72e9bd1cd6f0c2dc61c604b0a79495592aa"
+      "bytes": 251936,
+      "sha256": "55c48aff5fce4888f706705dd7e2b9af5d3e797af236c3cefcc4413cbe2b8320"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -34233,8 +34257,8 @@
     {
       "path": "tests/native/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 197895,
-      "sha256": "b37c538d2f0c0b6cd43f4644563bf23f39cfa93c3440f9fcd1105fd958d45150"
+      "bytes": 197918,
+      "sha256": "be5e88264eea53892dfe8081f1d29c41a7cf8eb049ce91c3e04b97df5d14284e"
     },
     {
       "path": "tests/native/native/Cargo.toml",
