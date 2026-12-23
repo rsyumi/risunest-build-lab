@@ -11,11 +11,6 @@ pub(crate) struct MessagesRead { messages: Option<UnitFence>, count: i64 }
 #[derive(Debug)]
 pub(crate) struct WaitedMessages { pub start: usize, pub whole: bool, pub known: Option<MessagesRead> }
 
-impl WaitedMessages {
-    /// No rows, for a run that keeps the messages it has. The reply of a reroll still goes behind the stored ones.
-    pub(crate) fn none() -> Self { Self { start: usize::MAX, whole: false, known: None } }
-}
-
 /// The stored conversation as a waiting send reads it again.
 #[derive(Debug)]
 pub(crate) struct Waited {
@@ -34,15 +29,14 @@ pub(crate) struct Waited {
 
 type RecordFence = (RecordUnit, Option<script_access::UnitFence>);
 
-/// The revisions before and after a waiting send stored what it wrote, equal when the store held that already.
+/// The revisions before and after a waiting send stored its variables, equal when the store held them already.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct KeptWrites { pub before: i64, pub after: i64 }
+pub(crate) struct KeptVariables { pub before: i64, pub after: i64 }
 
 impl PersistentStore {
-    /// Stores the variables and records a start trigger wrote before it waits, as a writer beside its own send. The record
-    /// of the send does not take part, so a crash leaves them as TypeScript does. Nothing while a commit of the send is open.
-    pub(crate) fn generation_keep_waiting_writes(&mut self, owner: &Owner, variables: &[(String, ScriptVariable)], records: &[PreparedRecord])
-        -> StoreResult<Option<KeptWrites>> {
+    /// Stores the variables a start trigger wrote before it waits, as a writer beside its own send. The record of the send
+    /// does not take part, so a crash leaves them as TypeScript does. Nothing while a commit of the send is open.
+    pub(crate) fn generation_keep_waiting_variables(&mut self, owner: &Owner, variables: &[(String, ScriptVariable)]) -> StoreResult<Option<KeptVariables>> {
         let record = self.generation_record(&owner.ticket)?;
         require_owner(&record, owner)?;
         if record.phase.terminal() || record.attempt.is_some() { return Ok(None); }
@@ -50,13 +44,11 @@ impl PersistentStore {
             library_identity: record.target.library_identity.clone(), binding_authority: record.target.binding_authority };
         let view = self.script_read_view(&target)?;
         let (before, existence) = (view.revision, view.existence.clone());
-        let records = records.iter().filter_map(|record| view.unit(&target, &record.unit).map(|current| settled(record, current)).transpose())
-            .collect::<StoreResult<Vec<_>>>();
         view.close()?;
-        let staged = self.script_prepare_with_note(&target, &existence, None, &BTreeMap::new(), &[], variables, None, &records?, before)?;
-        let Some(attempt) = staged.attempt else { return Ok(Some(KeptWrites { before, after: before })) };
+        let staged = self.script_prepare_with_note(&target, &existence, None, &BTreeMap::new(), &[], variables, None, &[], before)?;
+        let Some(attempt) = staged.attempt else { return Ok(Some(KeptVariables { before, after: before })) };
         match self.script_issue_unprotected(&attempt, &target, || Ok(()))? {
-            Resolution::Committed(after) => Ok(Some(KeptWrites { before, after })),
+            Resolution::Committed(after) => Ok(Some(KeptVariables { before, after })),
             Resolution::NotCommitted => Err(StoreError::RevisionConflict { expected: before, actual: before }),
             // The next try finds the variables stored if this commit landed.
             Resolution::Unresolved(_) => Err(StoreError::CommitBusy),
@@ -64,7 +56,7 @@ impl PersistentStore {
     }
 
     /// What the store holds past the revision `seen`. The messages come with it once another writer changed them, and not
-    /// for the send's own commits. A reroll whose start trigger reads them goes on behind the last one.
+    /// for the send's own commits.
     pub(crate) fn generation_waited(&mut self, owner: &Owner, seen: i64, messages: Option<&WaitedMessages>, fences: &[RecordFence])
         -> StoreResult<Option<Waited>> {
         if self.revision()? == seen { return Ok(None); }
@@ -73,8 +65,7 @@ impl PersistentStore {
         // The record does not know yet what a commit without its outcome stored.
         if record.phase.terminal() || record.attempt.is_some() { return Ok(None); }
         let target = &record.target;
-        let mut follows = None;
-        let waited = self.generation_history_on_lease(target, |store, lease| {
+        self.generation_history_on_lease(target, |store, lease| {
             let written = fences.iter().map(|(unit, known)| {
                 let fence = unit_fence(store.read_view(Some(lease))?.0, unit, &target.character_id, &target.conversation_id)?;
                 Ok((fence != *known).then(|| (unit.clone(), fence)))
@@ -104,7 +95,6 @@ impl PersistentStore {
             let foreign = record.joined.is_some() || fence.messages != record.fence.messages || fence.count != record.fence.count;
             let read = MessagesRead { messages: fence.messages, count: fence.count };
             let end = usize::try_from(read.count).map_err(|_| invalid("history-gap"))?;
-            if foreign && messages.is_some() && end > 0 { follows = reroll_read(store.read_view(Some(lease))?.0, &record, read.count)?; }
             let rows = match messages.filter(|wanted| foreign && wanted.start <= end && wanted.known.as_ref() != Some(&read)) {
                 Some(wanted) => match store.generation_read_rows(&target.character_id, &target.conversation_id, lease, wanted.start..end,
                     wanted.whole, MAX_HISTORY_BYTES) {
@@ -116,8 +106,6 @@ impl PersistentStore {
             let mut field = |name| history.conversation.as_object_mut().and_then(|fields| fields.remove(name));
             Ok(Some(Waited { conversation_id: target.conversation_id.clone(), revision: history.revision, scriptstate: field("scriptstate"), globals: [globals, field("GLGlobalVariables")],
                 note: [field("note"), field("authorNotePreset")], note_presets, records, messages: rows }))
-        })?;
-        if let Some(next) = follows { self.generation_replace_record(&owner.ticket, &record, &next)?; }
-        Ok(waited)
+        })
     }
 }

@@ -8,7 +8,7 @@ use super::rng::{RunEntropy, SharedRng};
 use super::trigger_similarity;
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{
-    Effect, HostReply, Pattern, PatternEngine, PatternMatch, StageError, Step, TextProcessor, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
+    Effect, HostReply, Pattern, PatternEngine, PatternMatch, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -188,8 +188,6 @@ pub(super) struct BufferedOutput {
     limits: Option<Arc<OutputLimits>>,
     models: bool,
     search: Option<Box<dyn SimilaritySearch + Send>>,
-    /// The persona prompt that another writer changed before the run.
-    persona: Option<Effect>,
 }
 
 impl BufferedOutput {
@@ -206,7 +204,7 @@ impl BufferedOutput {
             history_start: input.history_start,
             history_ended_at_all_before: input.history_ended_at_all_before,
             continue_instruction: input.continue_instruction,
-        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens, refresh, limits, models: false, search: None, persona: None })
+        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens, refresh, limits, models: false, search: None })
     }
 
     /// The owner answers the model requests, and those of `search`.
@@ -278,7 +276,6 @@ impl OutputTriggers for BufferedOutput {
     }
 
     fn apply_record(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        if matches!(effect, Effect::PersonaPrompt { .. }) { self.persona = Some(effect.copy(budget)?); }
         risunest_prompt::machine::apply_character_effect(&mut self.input.character, effect, budget)
     }
 
@@ -290,13 +287,9 @@ impl OutputTriggers for BufferedOutput {
                 self.host.as_ref(), budget)?;
             lua_seed.set(seed).map_err(|_| StageError::Invalid(Cow::Borrowed("lua-output-records")))?;
         }
-        let mut trigger = output_input(&self.input, &self.input.character, conversation, self.trigger_modules(), budget)?;
-        let mut text = super::cbs::scoped_processor(&self.input, budget, self.runtime.rng.clone(),
+        let trigger = output_input(&self.input, &self.input.character, conversation, self.trigger_modules(), budget)?;
+        let text = super::cbs::scoped_processor(&self.input, budget, self.runtime.rng.clone(),
             self.runtime.clock.clone(), self.host.as_ref())?;
-        if let Some(persona) = &self.persona {
-            trigger.apply(persona, budget)?;
-            if !trigger.persona_bound_elsewhere { text.apply(persona, budget)?; }
-        }
         Ok(match self.tokens.take() {
             Some(tokens) => self.output_runner(trigger, text, tokens),
             None => self.output_runner(trigger, text, NoOutputTokens),

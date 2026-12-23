@@ -14,7 +14,7 @@ impl Joined {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct StreamPlace { pub(super) index: i64, pub(super) after: Option<String> }
 
-/// How many messages came after the one a reroll starts from, by this send or before its start trigger ended.
+/// How many messages this send put after the one its reroll starts from.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct RerollRows { pub(super) anchor: String, pub(super) count: i64 }
 
@@ -45,25 +45,6 @@ fn reply_index(db: &Connection, record: &Record, count: i64) -> StoreResult<Opti
     let Some(rows) = preparation.reroll_rows.as_ref().filter(|_| index.is_some()) else { return Ok(index) };
     let anchor = reroll::output_position(db, target, &rows.anchor)?;
     Ok(index.filter(|_| anchor == Some(count - 1 - rows.count)))
-}
-
-/// The record of a reroll whose start trigger reads the messages again. What came behind its anchor until then belongs to it.
-/// Without the anchor the candidate begins where the messages end.
-pub(super) fn reroll_read(db: &Connection, record: &Record, count: i64) -> StoreResult<Option<Record>> {
-    let waits = |preparation: &&Preparation| !preparation.ready && preparation.reroll_attempt.is_some() && !preparation.mode.is_continue();
-    let Some(preparation) = record.preparation.as_ref().filter(waits) else { return Ok(None) };
-    let tail: Option<String> = db.query_row("SELECT message_id FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND message_index=?4",
-        params![record.target.library_identity, record.target.character_id, record.target.conversation_id, count - 1], |row| row.get(0))?;
-    let Some(tail) = tail.filter(|id| !id.is_empty() && id.len() <= 512) else { return Ok(None) };
-    let rows = match preparation.reroll_rows.as_ref().map(|rows| &rows.anchor).or(preparation.tail_id.as_ref()) {
-        Some(anchor) => reroll::output_position(db, &record.target, anchor)?.filter(|index| index + 1 < count)
-            .map(|index| RerollRows { anchor: anchor.clone(), count: count - 1 - index }),
-        None => None,
-    };
-    if preparation.tail_id.as_ref() == Some(&tail) && preparation.reroll_rows == rows { return Ok(None); }
-    let mut next = record.clone();
-    if let Some(preparation) = &mut next.preparation { (preparation.tail_id, preparation.reroll_rows) = (Some(tail), rows); }
-    Ok(Some(next))
 }
 
 pub(super) fn text_hash(row: &Value) -> String {

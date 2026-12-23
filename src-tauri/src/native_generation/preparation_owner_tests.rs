@@ -303,7 +303,7 @@ async fn start_trigger_llm_response_limit_keeps_prior_writes_and_fails_once() {
     let resources = Resources::for_snapshot(operation, transport, &OwnerHost::new("synthetic owner").unwrap(), None, None).unwrap();
     let completion = prepare(snapshot, resources).await;
     let CompletionValue::Prepared { attempt, .. } = &completion.value else { panic!("trigger failure lost its preparation outcome") };
-    assert_eq!(attempt.result.as_ref().unwrap_err(), &PreparationError::TriggerLlm("Trigger model request failed".into()));
+    assert_eq!(attempt.result.as_ref().unwrap_err(), &PreparationError::Trigger { cause: "trigger-llm".into(), message: "Trigger model request failed".into() });
     assert_eq!(attempt.variables.assignments, vec![("before".to_owned(), json!("kept"))]);
     let requests = server.requests();
     assert_eq!(requests.len(), 1);

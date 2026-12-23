@@ -102,8 +102,9 @@ pub(crate) enum PreparationError {
     Unsupported(String),
     Invalid(String),
     Tokenizer(String),
+    /// A start trigger that threw: why, and the message shown while the app runs. A provider may echo the request in it.
     #[serde(skip)]
-    TriggerLlm(String),
+    Trigger { cause: String, message: String },
     #[serde(skip)]
     Memory(String),
     #[serde(rename = "memory")]
@@ -122,11 +123,12 @@ pub(crate) enum PreparationError {
 
 impl PreparationError {
     pub(super) const TRIGGER_LLM: &'static str = "trigger-llm";
+    pub(super) const TRIGGER_ERROR: &'static str = "trigger-error";
 
     /// The form the generation record stores, without live diagnostic messages.
     pub(crate) fn recorded(&self) -> Self {
         match self {
-            Self::TriggerLlm(_) => Self::Invalid(Self::TRIGGER_LLM.into()),
+            Self::Trigger { cause, .. } => Self::Invalid(cause.clone()),
             Self::Plugin { cause, .. } => Self::PluginFailed(cause.clone()),
             Self::Inlay(_) => Self::Invalid("inlay-read".into()),
             error => error.clone(),

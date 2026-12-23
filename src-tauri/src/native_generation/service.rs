@@ -528,6 +528,12 @@ pub(super) fn cancel_before_reply(store: &mut PersistentStore, ticket: &Ticket) 
     finish_cancel(store, &scope, ticket, CancelReason::User, presence, closing).map(Some)
 }
 
+/// Cancels a send whose request has not left. The decision comes first, because the signal would stop a request that has.
+pub(super) fn cancel_before_dispatch(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Option<Status>> {
+    if !store.generation_cancel_unsent(ticket, reason)? { return Ok(None); }
+    cancel_generation_for(store, ticket, reason).map(Some)
+}
+
 fn finish_cancel(store: &mut PersistentStore, scope: &str, ticket: &Ticket, reason: CancelReason,
     presence: owner::Presence, closing: Option<(Owner, StreamClosing)>) -> StoreResult<Status> {
     let status = store.generation_cancel_with_output(ticket, reason, closing.as_ref())?;
@@ -904,7 +910,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     if let Some(error) = error.filter(|_| !stoppable_memory_failure || status.phase == Phase::Failed) {
         if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
         let error = match (&status.preparation_error, &error) {
-            (Some(stored), PreparationError::TriggerLlm(_)) if *stored == error.recorded() => error,
+            (Some(stored), PreparationError::Trigger { .. }) if *stored == error.recorded() => error,
             (Some(PreparationError::MemoryFailed), PreparationError::Memory(_))
                 | (Some(PreparationError::PluginFailed(_)), PreparationError::Plugin { .. }) => error,
             (Some(PreparationError::Invalid(field)), PreparationError::Inlay(_)) if field == "inlay-read" => error,
@@ -1002,10 +1008,10 @@ fn start_store(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::Receive
     let (owner, stop) = (session.owner.clone(), session.lifecycle.preparing_cancel());
     let keep = {
         let (access, receive, owner) = (access.clone(), receive.clone(), owner.clone());
-        move |variables: &[_], records: &[_]| {
+        move |variables: &[_]| {
             let started = std::time::Instant::now();
             loop {
-                match receive.run(&*access, |store, _| store.generation_keep_waiting_writes(&owner, variables, records)) {
+                match receive.run(&*access, |store, _| store.generation_keep_waiting_variables(&owner, variables)) {
                     Ok(Some(kept)) => {
                         // The page can then show the button that ends the wait.
                         if let Some(page) = &page { page(Some(owner::HypaProgress::Stored(kept.after))); }

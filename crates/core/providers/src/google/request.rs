@@ -9,7 +9,7 @@ use crate::common::params;
 use crate::common::schema::simplify_schema;
 use crate::common::settings::SamplingSettings;
 use crate::common::tools::{arguments_object, tool_call_matches, DecodedToolCall, ToolResponsePart};
-use crate::common::{wire, BuildError};
+use crate::common::{jsprop, wire, BuildError};
 use risunest_ir::chat::{MultimodalData, MultimodalKind, Role};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall, ResponseKind};
 use risunest_ir::{json, Budget, Error, Text, Value};
@@ -37,9 +37,11 @@ struct Chat { role: Option<&'static str>, parts: Vec<J> }
 
 fn s(value: &str, budget: &Budget) -> Result<J, Error> { js::str_value(value, budget) }
 
-fn text_part(text: Text, budget: &Budget) -> Result<J, Error> {
+fn text_part(text: Text, budget: &Budget) -> Result<J, Error> { content_part(J::Str(text), budget) }
+
+fn content_part(text: J, budget: &Budget) -> Result<J, Error> {
     let mut part = js::new_object();
-    js::set_str(&mut part, "text", J::Str(text), budget)?;
+    js::set_str(&mut part, "text", text, budget)?;
     Ok(part)
 }
 
@@ -171,10 +173,10 @@ pub fn build_request(
 
     // `formated[0].role === 'system'`
     let mut messages = call.messages.iter();
-    let mut system_prompt = js::text("", budget)?;
+    let mut system_prompt = s("", budget)?;
     let first = call.messages.first().ok_or_else(|| thrown("Cannot read properties of undefined (reading 'role')", budget))?;
     if first.role == Role::System {
-        system_prompt = first.content.copy(budget)?;
+        system_prompt = js::content_of(first, budget)?;
         messages.next();
     }
 
@@ -182,7 +184,7 @@ pub fn build_request(
     for message in messages {
         let model_role = if message.role == Role::User { "user" } else { "model" };
         if let Some(media) = message.multimodals.as_deref().filter(|media| !media.is_empty()) {
-            let mut parts = vec![text_part(message.content.copy(budget)?, budget)?];
+            let mut parts = vec![content_part(js::content_of(message, budget)?, budget)?];
             for modal in media {
                 let allowed = match modal.kind {
                     MultimodalKind::Image => has(flags, LlmFlag::HasImageInput),
@@ -203,17 +205,18 @@ pub fn build_request(
                 let chat = chats.last_mut().expect("checked");
                 let appended = js::join(&[&js::text("\nsystem:", budget)?, &message.content], "", budget)?;
                 let current = match chat.parts.first().and_then(|part| js::get(part, "text")) {
-                    Some(J::Str(text)) => text.copy(budget)?,
-                    _ => return Err(BuildError::Unsupported("system-after-non-text")),
+                    Some(text) => jsprop::to_text(text, budget)?,
+                    None => return Err(BuildError::Unsupported("system-after-non-text")),
                 };
                 js::set_str(&mut chat.parts[0], "text", J::Str(js::concat(&current, &appended, budget)?), budget)?;
             } else {
                 chats.push(Chat { role: Some("user"), parts: vec![text_part(js::concat(&js::text("system:", budget)?, &message.content, budget)?, budget)?] });
             }
         } else if matches!(message.role, Role::Assistant | Role::User) {
-            chats.push(Chat { role: Some(model_role), parts: vec![text_part(message.content.copy(budget)?, budget)?] });
+            chats.push(Chat { role: Some(model_role), parts: vec![content_part(js::content_of(message, budget)?, budget)?] });
         } else {
-            chats.push(Chat { role: Some("user"), parts: vec![text_part(js::concat(&js::text("function:", budget)?, &message.content, budget)?, budget)?] });
+            let text = js::join(&[&message.role_text(budget)?, &message.content], ":", budget)?;
+            chats.push(Chat { role: Some("user"), parts: vec![text_part(text, budget)?] });
         }
     }
 
@@ -339,7 +342,7 @@ pub fn build_request(
     js::set_str(&mut body, "generation_config", generation, budget)?;
     js::set_str(&mut body, "safetySettings", J::Arr(safety), budget)?;
     let mut instruction = js::new_object();
-    js::set_str(&mut instruction, "parts", J::Arr(vec![text_part(system_prompt.copy(budget)?, budget)?]), budget)?;
+    js::set_str(&mut instruction, "parts", J::Arr(vec![content_part(js::clone_j(&system_prompt, budget)?, budget)?]), budget)?;
     js::set_str(&mut body, "systemInstruction", instruction, budget)?;
     let mut tools = js::new_object();
     js::set_str(&mut tools, "functionDeclarations", J::Arr(declarations), budget)?;
@@ -364,7 +367,7 @@ pub fn build_request(
             }
         }
     }
-    if system_prompt.len_units() == 0 { js::delete(&mut body, "systemInstruction"); }
+    if matches!(&system_prompt, J::Str(text) if text.len_units() == 0) { js::delete(&mut body, "systemInstruction"); }
 
     let mut stream = call.stream;
     let modalities = |kinds: [&str; 2], budget: &Budget| -> Result<J, Error> { Ok(J::Arr(vec![s(kinds[0], budget)?, s(kinds[1], budget)?])) };

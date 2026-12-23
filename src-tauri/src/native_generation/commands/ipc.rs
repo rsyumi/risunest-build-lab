@@ -54,9 +54,14 @@ pub(crate) async fn native_generation_emotion(webview: tauri::Webview, ticket: T
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_cancel(app: AppHandle, ticket: Ticket, reason: CancelReason, before_reply: Option<bool>)
-    -> Result<RouteStatus, StoreError> {
-    logged("native_generation_cancel", Box::pin(cancel_with_policy(app, ticket, reason, before_reply.unwrap_or(false))).await)
+pub(crate) async fn native_generation_cancel(app: AppHandle, ticket: Ticket, reason: CancelReason, before_reply: Option<bool>,
+    before_dispatch: Option<bool>) -> Result<RouteStatus, StoreError> {
+    let cancelled = if before_dispatch.unwrap_or(false) {
+        Box::pin(cancel_unsent(app, ticket, reason)).await
+    } else {
+        Box::pin(cancel_with_policy(app, ticket, reason, before_reply.unwrap_or(false))).await
+    };
+    logged("native_generation_cancel", cancelled)
 }
 
 #[tauri::command]
@@ -75,12 +80,17 @@ pub(crate) async fn native_generation_stream(webview: tauri::Webview, ticket: Ti
 pub(crate) async fn native_generation_host_exchange(webview: tauri::Webview, ticket: Ticket, consumer: String, serve: bool,
     holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, preparation: Option<bool>,
     release_preparation: Option<bool>, ban_characterset: Option<Vec<String>>, release_ban_updates: Option<bool>,
-    emotion: Option<bool>) -> Result<HostExchange, StoreError> {
+    emotion: Option<bool>, release_plugins: Option<bool>) -> Result<HostExchange, StoreError> {
     let app = webview.app_handle().clone();
     let preparation = preparation.unwrap_or(false);
     let release = release_preparation.unwrap_or(false);
     if preparation && webview.label() != "main" { return Err(invalid("preparation-host-access-denied")); }
-    let exchange = if emotion.unwrap_or(false) {
+    let exchange = if release_plugins.unwrap_or(false) {
+        if webview.label() != "main" || preparation || release || emotion == Some(true) || serve || holding.is_some() || answer.is_some() {
+            return Err(invalid("plugin-host-release"));
+        }
+        Box::pin(release_host(app, ticket)).await
+    } else if emotion.unwrap_or(false) {
         if webview.label() != "main" || release || preparation || ban_characterset.is_some() || release_ban_updates == Some(true) {
             return Err(invalid("emotion-host-access-denied"));
         }

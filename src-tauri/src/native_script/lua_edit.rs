@@ -298,8 +298,8 @@ impl SavedEdits {
     }
 
     /// The writes to store now, or with `timer` those that precede the last `sleep()` call. An `editOutput` batch keeps
-    /// the lorebook until it ends, and `fields` hands it over.
-    fn take_due(&mut self, timer: bool, fields: bool, budget: &Budget) -> Result<Vec<Effect>, IrError> {
+    /// its `variables` and the lorebook until it ends.
+    fn take_due(&mut self, timer: bool, variables: bool, budget: &Budget) -> Result<Vec<Effect>, IrError> {
         let count = if timer { self.armed } else { self.due.len() };
         self.armed = 0;
         let (mut stored, mut records) = (Vec::new(), Vec::new());
@@ -315,8 +315,8 @@ impl SavedEdits {
                 Due::Variable(operation) => (Some(operation), None),
                 Due::Record(effect) => (None, Some(effect)),
             };
-            if let Some(operation) = operation { stored.push(operation.copy_effect(budget)?); }
-            if let Some(effect) = effect.filter(|effect| fields || matches!(effect, Effect::CharacterField { .. })) { records.push(effect.copy(budget)?); }
+            if let Some(operation) = operation.filter(|_| variables) { stored.push(operation.copy_effect(budget)?); }
+            if let Some(effect) = effect.filter(|effect| variables || matches!(effect, Effect::CharacterField { .. })) { records.push(effect.copy(budget)?); }
         }
         stored.append(&mut records);
         Ok(stored)
@@ -351,7 +351,7 @@ impl SavedEdits {
         let (Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. }) = stored else { return Ok(()) };
         let due = self.due.iter_mut().filter_map(|due| match due { Due::Record(effect) => Some(effect), _ => None });
         for own in self.effects.iter_mut().chain(due) {
-            if matches!(own, Effect::CharacterField { field: own, .. } | Effect::CharacterValue { field: own, .. } if own == field) { *own = stored.copy(budget)?; }
+            if matches!(own, Effect::CharacterField { field: own, .. } if own == field) { *own = stored.copy(budget)?; }
         }
         Ok(())
     }
@@ -700,9 +700,6 @@ impl Bridge {
             // The VM's timer callback can only report a cancelled wait.
             output.limit = *error != IrError::Cancelled;
         })?);
-        if let Some(source) = &self.source {
-            for effect in &effects { if let Effect::ChatVariable { name, .. } = effect { source.outdate(name); } }
-        }
         Ok(effects)
     }
 
@@ -718,7 +715,6 @@ impl Bridge {
         let Some(HostAnswer::Stored { mut effects, cloned }) = send_and_wait(self, HostCall::Reread { edits, lore }) else { return false };
         let read = effects.iter().all(|effect| {
             let reads = match effect { Effect::ChatVariable { name, .. } => output.journal.borrow().saved.yields(name), _ => true };
-            if let (false, Effect::ChatVariable { name, .. }) = (reads, effect) { source.outdate(name); }
             // The trigger of a script keeps the script's description in its own copy.
             (cloned || output.journal.borrow_mut().saved.yield_field(effect, &self.budget).is_ok())
                 && (!reads || source.observe(effect, cloned).is_ok())
@@ -2094,8 +2090,8 @@ impl LuaHost {
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
                 let mut bridge = bridge(&self.calls, batch.cancellation, budget);
-                // An input or request listener hands its writes over before a wait as a trigger's script does.
-                let prior = match batch.mode { EditMode::Output => Some(None), EditMode::Input | EditMode::Request => Some(Some(Vec::new())), _ => None };
+                // An input listener hands its writes over before a wait as a trigger's script does.
+                let prior = match batch.mode { EditMode::Output => Some(None), EditMode::Input => Some(Some(Vec::new())), _ => None };
                 if let (Some(current), Some(prior), true) = (bridge.as_mut(), prior, output_waits) {
                     current.output = Some(OutputWrites::new(&journal, prior));
                 }
@@ -2175,7 +2171,7 @@ impl LuaHost {
             let key = (call.owner.to_owned(), call.entry.to_owned(), call.code.to_owned(), call.deadline);
             match self.initialize(&key, call.source, call.cancellation, &mut edits, &journal)? {
                 Init::Ready => {}
-                Init::Failed(message) => return Ok((Value::Undefined, CallStatus::InitFailed(script_error(&self.wrapper.0, &message)))),
+                Init::Failed(message) => return Ok((Value::Undefined, CallStatus::InitFailed(shown_error(&self.wrapper.0, &message)))),
                 Init::Cancelled => return Ok((Value::Undefined, CallStatus::Cancelled)),
                 Init::Panicked => return Err(PANICKED.into()),
                 Init::Unexpected => return Err(UNEXPECTED.into()),

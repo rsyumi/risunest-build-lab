@@ -393,10 +393,10 @@ async fn start_trigger_similarity_embeds_with_a_remote_model_over_native_http() 
 /// An output trigger searches with the page's MiniLM or a remote model once the reply is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn output_trigger_similarity_searches_after_the_reply_is_stored() {
-    for remote in [false, true] {
+    for (remote, unknown) in [(false, false), (true, false), (true, true)] {
         let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
         let embeddings = serve("200 OK", &json!({"data":[{"embedding":[0.5,0.25]}]}).to_string(), false).await;
-        let root = if remote {
+        let root = if unknown { json!({"hypaModel":"nomicGPU2"}) } else if remote {
             json!({"hypaModel":"custom","hypaCustomSettings":{"url":embeddings.origin,"model":"synthetic-embedding","key":""}})
         } else { json!({}) };
         let mut character = search_trigger("only");
@@ -421,10 +421,78 @@ async fn output_trigger_similarity_searches_after_the_reply_is_stored() {
         }
         bounded(execution).await.unwrap().unwrap();
         let status = harness.settled(&ticket).await;
+        if unknown {
+            let failure = status.failure.unwrap();
+            assert_eq!((status.phase, failure.category.as_str(), failure.sdk_message.as_deref()),
+                (Phase::Failed, "sdk", Some("Unsupported embedding model.")));
+            assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response.");
+            continue;
+        }
         assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
         assert_eq!((embeddings.requests(), server.requests()), (if remote { 2 } else { 0 }, 1));
         assert_eq!(harness.conversation()["scriptstate"], json!({"$sim":"only"}));
         assert_eq!(cache_rows(&harness).as_array().unwrap().len(), 1);
+    }
+}
+
+// The provider is paid by the time an output script waits for the page. A page that is gone costs that script alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_output_script_that_loses_its_page_fails_alone_and_keeps_the_reply() {
+    let lua = |code: &str| json!({"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"manual","conditions":[],
+        "effect":[{"type":"triggerlua","code":code}]}]});
+    let assets = || json!({"additionalAssets":[["Night","assets/night.png","png"]],
+        "customscript":[{"type":"editinput","in":"absent","out":"unused"}]});
+    let mut trigger = search_trigger("only");
+    trigger["triggerscript"][0]["type"] = json!("output");
+    let dialog = || lua("listenEdit('editOutput', function(id, text) return text .. alertInput(id, 'name?'):await() end)");
+    for (label, character, streamed, dialog) in [
+        ("asset names", assets(), false, false),
+        ("asset names of a stream", assets(), true, false),
+        ("asset names at the end of a stream", assets(), true, false),
+        ("trigger search", trigger, false, false),
+        ("Lua trigger search", lua("onOutput = async(function(id) similarity(id, 'q', {'only'}):await() setChatVar(id, 'after', '1') end)"), false, false),
+        ("listener dialog", dialog(), false, true),
+        ("listener dialog at the end of a stream", dialog(), true, true),
+    ] {
+        for released in [false, true] {
+            let at_end = label.contains("at the end");
+            let (first, rest) = if at_end { ("See", " {{img::dusk}} and the rest.") } else { ("See {{img::dusk}}", " and the rest.") };
+            let server = if streamed {
+                let first = json!({"message":{"content":first},"done":false}).to_string() + "\n";
+                loopback::serve_split("200 OK", &(reply(json!(rest)) + "\n"), true, None, Some(first)).await
+            } else { serve("200 OK", &reply(json!(format!("{first}{rest}"))), false).await };
+            let harness = search_harness(&server.origin, json!({"dynamicAssets":true,"useStreaming":streamed}), character.clone(), json!({}));
+            let mut expected = harness.messages();
+            let mut host = mini_lm_host();
+            host["pageCalls"] = json!(true);
+            let reserved = bounded(harness.reservation_with_host(host)).await;
+            let Reservation::Ticket { ticket, .. } = reserved else { panic!("{label}: {reserved:?}") };
+            let consumer = uuid::Uuid::new_v4().to_string();
+            let execution = spawn_execute(&harness, &ticket);
+            if at_end { server.release(); }
+            let call = if dialog {
+                commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000)).await
+            } else {
+                commands::preparation_host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000)).await
+            }.unwrap();
+            assert!(matches!(call, HostExchange::Call { .. }), "{label}: {call:?}");
+            if !released { harness.state().reset_renderer_session().unwrap(); }
+            else if dialog { commands::release_host(harness.handle(), ticket.clone()).await.unwrap(); }
+            else { commands::release_preparation_host(harness.handle(), ticket.clone(), consumer).await.unwrap(); }
+            server.release();
+            let _ = bounded(execution).await.unwrap();
+            let status = harness.settled(&ticket).await;
+            assert_eq!((status.phase, status.dispatch, status.cancel_decision), (Phase::Failed, RouteDispatch::Issued, None), "{label} {released}");
+            let failure = status.failure.unwrap();
+            assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), failure.sdk_message.as_deref()),
+                ("plugin", Some("lost"), Some("output"), Some("Plugin sandbox terminated")), "{label} {released}");
+            let rows = harness.messages();
+            expected.push(json!({"role":"char","data":format!("{first}{rest}"),"chatId":status.message_id}));
+            let texts = |rows: &[Value]| rows.iter().map(|row| (row["role"].clone(), row["data"].clone(), row["chatId"].clone())).collect::<Vec<_>>();
+            assert_eq!(texts(&rows), texts(&expected), "{label} {released}");
+            assert!(harness.conversation()["scriptstate"].get("$after").is_none(), "{label} {released}");
+            assert_eq!((server.requests(), server.dropped()), (1, 0), "{label} {released}");
+        }
     }
 }
 

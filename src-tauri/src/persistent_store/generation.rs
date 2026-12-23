@@ -7,7 +7,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, settled, PreparedRecord, PreparedVariablePlan, RecordUnit};
-use follow::{reroll_read, Joined, RerollRows, StreamPlace};
+use follow::{Joined, RerollRows, StreamPlace};
 use merge::MessageEdits;
 use reply_edits::ReplyPlace;
 use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
@@ -37,7 +37,7 @@ mod reroll;
 mod unresolved;
 mod waits;
 
-pub(crate) use waits::{KeptWrites, MessagesRead, Waited, WaitedMessages};
+pub(crate) use waits::{KeptVariables, MessagesRead, Waited, WaitedMessages};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3609,6 +3609,21 @@ impl PersistentStore {
             FINISH_WAITING_FOR_SEGMENT.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         }
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        self.generation_cancel_held(ticket, reason, closing)
+    }
+
+    /// Records the cancel unless the request has left or the send has ended. A dispatch claim takes the same gate, so
+    /// no request leaves once this has recorded it.
+    pub(crate) fn generation_cancel_unsent(&mut self, ticket: &Ticket, reason: CancelReason) -> StoreResult<bool> {
+        let gate = segment_gate(ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let record = self.generation_record(ticket)?;
+        if record.phase.terminal() || record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_some()) { return Ok(false); }
+        self.generation_cancel_held(ticket, reason, None)?;
+        Ok(true)
+    }
+
+    fn generation_cancel_held(&mut self, ticket: &Ticket, reason: CancelReason, closing: Option<&(Owner, StreamClosing)>) -> StoreResult<Status> {
         let mut previous = self.generation_record(ticket)?;
         // A new document may ask to cancel before reading the status of a dead stream.
         // Settle its previous process's published output and decisions first.
