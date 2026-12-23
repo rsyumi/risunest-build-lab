@@ -1,6 +1,3 @@
-import { isTauri } from '../../platform'
-import { isManagedContentUrl } from './inlayRenderSource'
-
 function readBlobAsDataUrl(blob: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader()
@@ -10,20 +7,7 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
     })
 }
 
-/** The JPEG the native side draws for an image the app serves, or null when the canvas draws it. */
-async function nativeCopyImage(url: string, quality: number): Promise<string | null> {
-    if (!isTauri || !isManagedContentUrl(url)) return null
-    try {
-        return await (await import('./chatCopyInlaysNative')).nativeCopyRendition(url, quality)
-    } catch (error) {
-        void error
-        return null
-    }
-}
-
 export async function copyImageSourceToDataUrl(url: string, quality: number): Promise<string | null> {
-    const native = await nativeCopyImage(url, quality)
-    if (native !== null) return native
     const response = await fetch(url)
     if (!response.ok) return null
     const image = new Image()

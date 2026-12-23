@@ -68,8 +68,6 @@ export interface ChatParserHistoryProjectionInput {
     acquireCompleteProjection?: (
         request: ChatParserCompleteProjectionRequest,
     ) => Promise<ChatParserCompleteProjectionLease>
-    /** The app core reads the messages the page would need the complete history for. */
-    nativeHistory?: boolean
 }
 
 interface ChatParserHistoryProjectionBase {
@@ -130,12 +128,11 @@ export async function createChatParserHistoryProjection(
         input.currentAbsoluteIndex + 1,
     )
     const currentMessage = cloneProjectionData(readCurrentMessage)
-    const plan = planChatParserHistory({
+    const classification = planChatParserHistory({
         source: [input.parserSource, currentMessage],
         indirections: input.parserIndirections,
         unsafeDependencies: input.unsafeDependencies,
     })
-    const classification = input.nativeHistory ? { ...plan, requiresFullHistory: false } : plan
     if (classification.requiresFullHistory) {
         return acquireCompleteProjection(input, currentMessage, classification.reasons)
     }
