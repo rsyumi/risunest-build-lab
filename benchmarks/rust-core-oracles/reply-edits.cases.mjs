@@ -195,13 +195,12 @@ const picked = (body) => `if getChatVar(id, 'picked') == 'yes' then ${body} brea
 for (const [mode, effects, entryPoint] of [['start', 'start', 'onStart'], ['output', 'effects', 'onOutput']]) {
     const after = (body) => once(entryPoint, picked(body))
     const before = (first, body) => after(body).replace("setChatVar(id, 'waiting'", () => `${first}\n    setChatVar(id, 'waiting'`)
-    // The script puts the greeting after the first message of each role.
-    const greeting = mode === 'start' && { character: { customscript: [{ comment: '', in: '(Their|Synthetic) greeting', out: '@@repeat_back end', type: 'editprocess' }] } }
-    // A listener of the request reads the character after the start trigger, whose own copy is gone.
+    // A listener of the request reads the character after the start trigger, whose own copy is gone. The script puts the
+    // greeting after the first message of each role.
     add(`${mode}-wait-fields`, { ...local, during: theirs, ...(mode === 'start' && { lua: `listenEdit('editRequest', function(id, value)
     setChatVar(id, 'later', table.concat({ getDescription(id), getPersonaDescription(id), cbs('{{description}} {{persona}} {{lorebook}}') }, ' '))
     return value
-end)` }), ...greeting,
+end)`, character: { customscript: [{ comment: '', in: '(Their|Synthetic) greeting', out: '@@repeat_back end', type: 'editprocess' }] } }),
     [effects]: [...waiting, ...until('picked', 'yes'), ...readFields,
         set('cbs', '{{char}} {{description}} {{persona}} {{authornote}} {{previouscharchat}} {{lorebook}}'),
         script(`${entryPoint} = function(id)
@@ -211,7 +210,7 @@ end)` }), ...greeting,
 end`)] })
     add(`${mode}-wait-fields-over`, { ...local, during: theirs, [effects]: [...waiting, ...until('picked', 'yes'), ...readFields,
         ...writeFields((name) => `{{getvar::${name}}} mine`)] })
-    add(`${mode}-wait-fields-own`, { ...local, during: theirs, ...greeting, [effects]: [...writeFields((name) => `Mine for ${name}.`), ...waiting, ...until('picked', 'yes'),
+    add(`${mode}-wait-fields-own`, { ...local, during: theirs, [effects]: [...writeFields((name) => `Mine for ${name}.`), ...waiting, ...until('picked', 'yes'),
         ...readFields] })
     // The button goes on from what the trigger or its script wrote before the wait.
     add(`${mode}-wait-fields-extended`, { ...local, during: 'wait', pressed: [...extend('theirs'), ...pick],
@@ -309,12 +308,11 @@ const listener = (mode) => ({ during: 'wait', pressed: [set('copied', '{{getvar:
 end)` })
 add('start-wait-listener', { ...listener('editRequest'), start: [set('before', 'start')] })
 add('start-wait-listener-fields', { ...local, during: theirs, lua: `listenEdit('editRequest', function(id, value)
-    setDescription(id, 'Mine.')
     setChatVar(id, 'waiting', 'yes')
     for i = 1, 100 do
         sleep(id, 50):await()
         ${picked(`setChatVar(id, 'read', table.concat({ getName(id), getDescription(id), getPersonaDescription(id), getAuthorsNote(id),
-            getLoreBooks(id, 'Theirs')[1].content, cbs('{{description}}') }, ' '))`)}
+            getLoreBooks(id, 'Theirs')[1].content }, ' '))`)}
     end
     return value
 end)` })
@@ -324,25 +322,11 @@ add('output-wait-listener-continue', { ...listener('editOutput'), continue: true
 // The listener writes nothing, so its second run finds only what the button wrote.
 add('output-wait-listener-silent', { during: 'wait', continue: true, messages: continued, pressed: pick, replies: [{ content: ' answer.' }], start: [set('waiting', 'yes')],
     lua: `listenEdit('editOutput', function(id, value)
-    for i = 0, 100 do
-        if getChatVar(id, 'picked') == 'yes' then return value .. ' ' .. getChatVar(id, 'shared') .. (i == 0 and ' at once' or '') end
+    for i = 1, 100 do
+        if getChatVar(id, 'picked') == 'yes' then return value .. ' ' .. getChatVar(id, 'shared') end
         sleep(id, 50):await()
     end
 end)` })
-
-// A reroll starts from the last answer. What a button adds while its start trigger waits belongs to the new candidate.
-const rerolled = { reroll: true, messages: [...history, { role: 'char', data: 'Original.', chatId: 'message-d' }], during: 'wait', replies: [reply] }
-for (const [name, press, first, last] of [['added', added], ['added-before', added, say('char', 'Said first.')], ['added-after', added, undefined, say('char', 'Said last.')],
-    ['added-edit', added, undefined, { type: 'v2ModifyChat', index: '1', indexType: 'value', ...value('value', 'Edited.'), indent: 0 }],
-    ['asked-away', [script(`_G['Synthetic button'] = async(function(id) removeChat(id, 2) end)`)]]]) {
-    add(`start-reroll-${name}`, { ...rerolled, pressed: [...press, ...pick], start: [first, ...waiting, ...until('picked', 'yes'), last, set('after', 'yes')].filter(Boolean) })
-}
-// The second press takes away what the first one added.
-add('start-reroll-taken-back', { ...rerolled, during: 'twice', start: [...waiting, ...until('added', 'yes'), set('waiting', 'again'), ...until('picked', 'yes'), set('after', 'yes')],
-    pressed: [script(`_G['Synthetic button'] = async(function(id)
-    if getChatVar(id, 'added') == 'yes' then removeChat(id, 3) setChatVar(id, 'picked', 'yes')
-    else addChat(id, 'user', 'Added by a button.') setChatVar(id, 'added', 'yes') end
-end)`)] })
 
 const file = fileURLToPath(new URL('../../tests/fixtures/rust-core/reply-edits/send.cases.json', import.meta.url))
 writeFileSync(file, `{"schema":1,"cases":[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`)

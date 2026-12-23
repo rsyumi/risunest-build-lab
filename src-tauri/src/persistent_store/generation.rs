@@ -7,7 +7,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, settled, PreparedRecord, PreparedVariablePlan, RecordUnit};
-use follow::{reroll_read, Joined, RerollRows, StreamPlace};
+use follow::{Joined, RerollRows, StreamPlace};
 use merge::MessageEdits;
 use reply_edits::ReplyPlace;
 use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};

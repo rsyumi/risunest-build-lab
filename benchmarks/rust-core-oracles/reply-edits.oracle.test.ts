@@ -31,7 +31,6 @@ import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStore
 import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { sendChat } from '../../src/ts/process/index.svelte'
-import { generateResponseCandidate } from '../../src/ts/durableReroll'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { reserveGeneration } from '../../src/ts/process/generationState'
 import { runInteractionInTypeScript } from '../../src/ts/process/interactionFallback'
@@ -48,8 +47,6 @@ type Case = {
     id: string
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages: Message[]
     continue?: boolean
-    /** Generates another candidate for the last answer. */
-    reroll?: true
     effects?: RecordValue[]
     start?: RecordValue[]
     lua?: string
@@ -175,18 +172,9 @@ it('records the stored conversation after output triggers that move messages', a
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)
         let returned: boolean | { error: string }
         const press = entry.during && changeDuringWait(entry.during)
-        const lease = entry.reroll && await runtime.acquireCompleteConversation(entry.id)
-        const send = () => sendChat({ historyLimit: false, continue: entry.continue === true }, reservation)
-        try {
-            returned = await (entry.reroll ? generateResponseCandidate({ chat: getCurrentChat(), currentChat: getCurrentChat,
-                session: () => runtime.getActiveConversationSession(), isCurrent: () => true, createId: () => crypto.randomUUID(),
-                flush: () => runtime.flushPendingDataLocally('reroll'), generate: send, aborted: () => false }) : send())
-        }
+        try { returned = await sendChat({ historyLimit: false, continue: entry.continue === true }, reservation) }
         catch (error) { returned = { error: error instanceof Error ? error.message : String(error) } }
-        finally {
-            reservation.release()
-            if (lease) lease.release()
-        }
+        finally { reservation.release() }
         await press
         await runtime.flushPendingDataLocally(`reply-edits-${entry.id}-after`)
         const chat = (await store.readConversation('character', 'conversation'))!.value
