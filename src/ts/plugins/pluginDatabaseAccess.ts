@@ -3,7 +3,7 @@ import type { PluginStorageValueCursor } from "../storage/persistentDataStore"
 import { reconcilePluginListUpdate } from './pluginListUpdate'
 import { getGenerationOutputPhase, type GenerationOutputWrite } from '../process/generationOutputPhase'
 import { alignRerollStart, rerollAfterPluginRanges, rerollProtectedIndexes } from '../responseVariants'
-import { planGenerationSetterRanges, planStoredSetterRanges } from './generationSetterMessages'
+import { planGenerationSetterRanges } from './generationSetterMessages'
 import { bindPluginAdmissionMessages, getPluginMessageBaseline, pluginMessageDigest, type PluginReadPositionProof } from './pluginReadBaselines'
 import { cloneConversationMetadata } from '../storage/activeConversationSession'
 import { applyGenerationConversationRanges, readGenerationConversation } from './generationConversationOwner'
@@ -50,6 +50,7 @@ import {
 } from '../storage/persistentRecordIterator'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
 import { isConversationSummaryStub } from '../storage/conversationResidency'
+import { queryShownConversations, readingShownDefaults, readShownConversationWindow } from '../storage/shownDefaults'
 import { resolveLifecyclePluginStorageOwner, toPluginStorageJsonValue } from './pluginStorageStore'
 import type { PluginStorageMeta } from './pluginOwner'
 import { attachPluginReadProvenance, PluginReadBaselineError, PluginReadBaselines, collectPluginReadProvenance, type PluginReadProvenance } from './pluginReadBaselines'
@@ -680,9 +681,6 @@ export function applyPluginDatabaseUpdate(
 export function createPluginDatabaseAccess(
     dependencies: PluginDatabaseAccessDependencies,
 ): PluginDatabaseAccess {
-    const commitUnitIntent: PluginDatabaseAccessDependencies['commitPersistentUnitIntent'] = (reason, units, conversations, wholeMessages, ...rest) =>
-        dependencies.commitPersistentUnitIntent(reason, units, conversations, wholeMessages?.map((intent) =>
-            ({ ...intent, rangesOn: (stored) => planStoredSetterRanges(intent.messages, stored) })), ...rest)
     const storageObservation = dependencies.storageObservation ?? new PluginStorageObservation(dependencies.owner)
     const storageWriteCheck = (prepare: ReturnType<PluginStorageObservation['captureWrite']>, units: readonly PluginUnitMutation[]) => prepare(units.flatMap(unit => {
         const [kind, owner, key] = JSON.parse(unit.key) as string[]
@@ -690,6 +688,7 @@ export function createPluginDatabaseAccess(
         return [unit.type === 'set' ? { type: 'set' as const, owner, key, value: unit.value } : { type: 'delete' as const, owner, key }]
     }))
     const readBaselines = new PluginReadBaselines(dependencies.owner, dependencies.getStorageAuthorityEpoch)
+    const acquirePin = async (revision: DataRevision) => readingShownDefaults(await dependencies.store.acquireRevision(revision))
     // A database diff never looks past the submitted keys, so admission copies only those from the working copy.
     const admissionDatabase = (submitted: Record<string, unknown>) => {
         const live = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
@@ -836,7 +835,7 @@ export function createPluginDatabaseAccess(
         if (admission && hydratedDetail && admission.chats.every(chat => hydratedChats.has(chat.id))) return project(admission)
         const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision)
+        const pin = acquirePin(revision)
         return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
             assertPinnedRevision(revision, reader.revision, 'Plugin admission')
             dependencies.assertPersistentMutationAllowed(authority)
@@ -883,12 +882,9 @@ export function createPluginDatabaseAccess(
         }
         const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision).catch(error => {
-            // Another writer, such as a running send, stored a revision the page has not adopted.
-            if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
-            return acquireCurrentRevisionReader()
-        })
+        const pin = acquirePin(revision)
         return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
+            assertPinnedRevision(revision, reader.revision, 'Plugin conversation admission')
             dependencies.assertPersistentMutationAllowed(authority)
             const target = await resolvePinnedCharacterTarget(reader, characterIndex)
             dependencies.assertPersistentMutationAllowed(authority)
@@ -920,7 +916,7 @@ export function createPluginDatabaseAccess(
         if (!needsPinned) return Promise.resolve(captured)
         const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision)
+        const pin = acquirePin(revision)
         return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
             assertPinnedRevision(revision, reader.revision, 'Plugin database admission')
             dependencies.assertPersistentMutationAllowed(authority)
@@ -989,7 +985,7 @@ export function createPluginDatabaseAccess(
         const reader = await acquireCurrentRevisionWithRetry(
             (revision) => {
                 beforePin?.()
-                return dependencies.store.acquireRevision(revision)
+                return acquirePin(revision)
             },
             () => readCurrentRevision(dependencies.store),
         )
@@ -1136,18 +1132,17 @@ export function createPluginDatabaseAccess(
             reserved?.assertIntervalOwner()
         }
         for (;;) {
-            const current = dependencies.getLiveRuntime ? dependencies.captureSelectedConversationTarget() : recaptureSelectedTarget(boundary)
+            const selected = recaptureSelectedTarget(boundary)
+            const current = dependencies.getLiveRuntime ? dependencies.captureSelectedConversationTarget() : selected
             const scoped = current?.characterId === target.characterId &&
                 (conversationId === undefined || current.conversationId === conversationId) ? current : null
             const routed = await routeGeneratingWrite(reason, scoped, changes, assertCurrent, reserved)
             if (routed) {
                 if (changes.units.length || changes.wholeMessages.length)
-                    await commitUnitIntent(reason, changes.units, [], changes.wholeMessages, undefined,
+                    await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages, undefined,
                         { ...routed, validate: assertCurrent, committed() {} })
                 return true
             }
-            // Routing saves and can adopt a newer revision, so the target is captured after it.
-            const selected = recaptureSelectedTarget(boundary)
             const assertOrdinary = () => {
                 assertCurrent()
                 if (dependencies.getLiveRuntime && scoped && getGenerationOutputPhase(scoped)) throw new PluginOutputPhaseStarted()
@@ -1164,11 +1159,11 @@ export function createPluginDatabaseAccess(
                 assertOrdinary()
                 if (publicWrite && 'conversationId' in target) publicWrite.prepare(target)
                 if (scoped && dependencies.getLiveRuntime) {
-                    await commitUnitIntent(reason, changes.units, [], changes.wholeMessages, publicWrite ?? undefined,
+                    await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages, publicWrite ?? undefined,
                         { validate: assertOrdinary, committed() {} })
                 } else if (publicWrite) {
-                    await commitUnitIntent(reason, changes.units, [], changes.wholeMessages, publicWrite)
-                } else await commitUnitIntent(reason, changes.units, [], changes.wholeMessages)
+                    await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages, publicWrite)
+                } else await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages)
                 if (!lease && !windowedFields) invalidateLeaselessSelectedWrite(target.characterId, conversationId)
                 return true
             } catch (error) {
@@ -1433,7 +1428,7 @@ export function createPluginDatabaseAccess(
                 PLUGIN_SUMMARY_QUERY_MAX_LIMIT,
             )
             await prepareQuery()
-            return dependencies.store.queryConversations({
+            return queryShownConversations(dependencies.store, {
                 characterId: input.characterId,
                 order: input.order ?? 'configured',
                 limit,
@@ -1452,7 +1447,7 @@ export function createPluginDatabaseAccess(
 
             await prepareQuery(input.signal)
             throwIfQueryAborted(input.signal)
-            const result = await dependencies.store.readConversationWindow(query)
+            const result = await readShownConversationWindow(dependencies.store, query)
             throwIfQueryAborted(input.signal)
             return result ? { ...result.value, revision: result.revision } : null
         },
@@ -1672,10 +1667,10 @@ export function createPluginDatabaseAccess(
                     }
                     return routeGeneratingWrite('plugin-setDatabaseLite', target, changes, validate, hold, true).then(handled => {
                         if (!handled) throw new Error(SYNCHRONOUS_CHARACTER_SET_ERROR)
-                        if (changes.units.length) return commitUnitIntent('plugin-setDatabaseLite', changes.units, [], [], undefined, { ...check, ...handled, validate })
+                        if (changes.units.length) return dependencies.commitPersistentUnitIntent('plugin-setDatabaseLite', changes.units, [], [], undefined, { ...check, ...handled, validate })
                     })
                 }
-                return commitUnitIntent('plugin-setDatabaseLite', changes.units, [], changes.wholeMessages, undefined, check)
+                return dependencies.commitPersistentUnitIntent('plugin-setDatabaseLite', changes.units, [], changes.wholeMessages, undefined, check)
             }
             if (hasCharacters) {
                 return (async () => {
@@ -1778,7 +1773,7 @@ export function createPluginDatabaseAccess(
                     }
                     if (routed && !changes.units.length && !changes.wholeMessages.length) break
                     try {
-                        await commitUnitIntent('plugin-setDatabase', changes.units, [], changes.wholeMessages, undefined, {
+                        await dependencies.commitPersistentUnitIntent('plugin-setDatabase', changes.units, [], changes.wholeMessages, undefined, {
                             saveFailed: routed ? routed.saveFailed : undefined,
                             // The write can wait behind other saves, so every attempt checks the approvals again.
                             validate: () => {
@@ -1882,7 +1877,7 @@ export function createProductionPluginChatOutputProjector(
                 await owner.adoptRevision(error.actualRevision)
             }
         }
-        return withPersistentRevisionLease(lease, async (reader) => {
+        return withPersistentRevisionLease(readingShownDefaults(lease), async (reader) => {
             const detail = await reader.readCharacter(input.characterId)
             if (!detail) throw new Error(`Missing listener character ${input.characterId}`)
             assertPinnedRevision(reader.revision, detail.revision, 'Listener character')

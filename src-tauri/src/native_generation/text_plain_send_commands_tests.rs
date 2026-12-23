@@ -1,6 +1,6 @@
 use super::{
-    finish, journal, loopback, phase, service, setup_database, text_fixture, DispatchState, Harness, OwnerExecution, Phase,
-    ReadyPreparation, Reply,
+    finish, journal, loopback, phase, service, setup_database, text_fixture, DispatchState, GenerationError, Harness, OwnerExecution, Phase,
+    PreparationError, ReadyPreparation, Reply,
 };
 use super::super::inputs::SendMode;
 use serde_json::{json, Value};
@@ -411,26 +411,15 @@ async fn live_novellist_send_matches_fresh_typescript_oracle() {
 }
 
 #[tokio::test]
-async fn a_stored_parameter_the_request_cannot_hold_fails_with_its_name_before_anything_is_sent() {
+async fn a_stored_parameter_the_request_cannot_hold_refuses_the_route_before_the_send() {
     for (preset, root) in [
         (json!({"aiModel":"instructgpt35"}), json!({"openAIKey":OPENAI_KEY,"additionalParams":[["prompt.inner","1"]],"applyAdditionalParamsToAll":true})),
         (json!({"aiModel":"novellist"}), json!({"novellistAPI":NOVELLIST_KEY,"additionalParams":[["text.inner","1"]],"applyAdditionalParamsToAll":true})),
         (json!({"aiModel":"novelai_kayra"}), json!({"novelai":{"token":NOVELAI_TOKEN},"additionalParams":[["input.inner","1"]],"applyAdditionalParamsToAll":true})),
     ] {
         let mut harness = plain_harness(preset.clone(), root);
-        let before = harness.messages();
-        let server = loopback::serve(vec![]).await;
-        let origin = match preset["aiModel"].as_str().unwrap() {
-            "instructgpt35" => Origin::LegacyInstruct(&server.origin),
-            "novellist" => Origin::NovelList(&server.origin),
-            _ => Origin::NovelAi(&server.origin),
-        };
-        let execution = send(&mut harness, origin).await;
-        assert_eq!(phase(&execution), Phase::Failed, "{preset}");
-        let message = String::from_utf16_lossy(execution.diagnostic.as_ref().unwrap().message.as_ref().unwrap());
-        assert_eq!(message, "Cannot create property 'inner' on string", "{preset}");
-        assert_eq!(harness.messages(), before, "{preset}");
-        assert!(server.requests().is_empty(), "{preset}");
+        assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "additional-parameter-receiver"), "{preset}");
     }
 }
 

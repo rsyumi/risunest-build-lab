@@ -471,7 +471,7 @@ describe('SaveCoordinator', () => {
             const afterConversation = {
                 ...beforeConversation,
                 note: 'after',
-                fmIndex: -1,
+                fmIndex: 3,
             }
             const selected = {
                 ...afterCharacter,
@@ -556,7 +556,7 @@ describe('SaveCoordinator', () => {
                         start: 0,
                         deleteCount: 0,
                         messages: [],
-                        patch: { set: [['note', 'after'], ['fmIndex', -1]], delete: [] },
+                        patch: { set: [['note', 'after'], ['fmIndex', 3]], delete: [] },
                     },
                 ],
             })
@@ -595,7 +595,7 @@ describe('SaveCoordinator', () => {
             const activatedConversation = {
                 ...beforeConversation,
                 note: 'normalized note',
-                fmIndex: -1,
+                fmIndex: 3,
             }
             const eventConversation = {
                 ...activatedConversation,
@@ -715,7 +715,7 @@ describe('SaveCoordinator', () => {
                         start: 0,
                         deleteCount: 0,
                         messages: [],
-                        patch: { set: [['note', 'normalized note'], ['fmIndex', -1]], delete: [] },
+                        patch: { set: [['note', 'normalized note'], ['fmIndex', 3]], delete: [] },
                     },
                     {
                         type: 'replace-range',

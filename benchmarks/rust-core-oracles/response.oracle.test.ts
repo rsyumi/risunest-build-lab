@@ -133,6 +133,7 @@ type Case = {
     hooks?: number
     replies?: Reply[]
     listeners?: number
+    decline?: string
 }
 // Provider-envelope cases share the actual owner corpus, which is read and fingerprinted in full.
 type OllamaCase = { id: string; oracleScope: 'provider-envelope' | 'owner-output'; content: unknown; thinking?: string; continue?: boolean }

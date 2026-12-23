@@ -1,14 +1,13 @@
 //! The Lua host behind `HostRequest::Lua`: the edit listeners `runLuaEditTriggerBatch` runs and the `triggerlua` calls
 //! `runScripted` makes (`src/ts/process/scriptings.ts`), on the main-thread Wasmoon engine profile.
 use super::access::FullMessage;
-use super::lua_model_call::{self, Arguments, ModelCall};
 use super::lua_scalar_adapter::{host, register_budgeted_values_api, Binding, Permissions, ScalarOutput};
 use super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
 use super::lua_view::{Assigned, Conversation, ConversationSnapshot, Overlay, PersonaProcessor, persona_field, author_note, record_value, with_records, property, ir_value, variable_input};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, ScriptMode, TriggerMode};
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
-use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, HostValue, Interaction, InteractionReply, Limits, LuaError, LuaResult, Runtime,
+use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, Interaction, InteractionReply, Limits, LuaError, LuaResult, Runtime,
     Scalar, ScalarReturn, Step, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Waited};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
@@ -26,16 +25,9 @@ pub(crate) const MODULES: [(&str, &str); 1] = [("json", JSON_MODULE)];
 /// A host panic during a request: the engine is dropped and the request fails.
 pub(super) const PANICKED: &str = "lua-host-panic";
 /// A Lua listener or trigger handler can fail and still leave the send and its earlier writes valid.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase", tag = "kind")]
-pub(crate) enum RequestListenerNotice {
-    /// `message` is the script's error as it is shown.
-    Error { message: String },
-    Timeout,
-    /// The error of a script that has no notice of its own, such as a start trigger's. `name` is the entry it ran.
-    #[serde(skip)]
-    Trigger { name: String, message: String },
-}
+pub(crate) enum RequestListenerNotice { Error, Timeout }
 pub(crate) type RequestListenerNoticeSink = Arc<dyn Fn(RequestListenerNotice) + Send + Sync>;
 /// A runtime step no host request expects, such as a `hostAwait` suspension.
 const UNEXPECTED: &str = "lua-unexpected-step";
@@ -92,22 +84,6 @@ fn script_error(prefix: &str, message: &str) -> String {
         }
     }).into_owned()
 }
-
-/// The most characters shown of one script error.
-const SHOWN_ERROR: usize = 2000;
-/// `JSON.parse` of what a listener returned.
-const RESULT_SYNTAX: &str = "SyntaxError: The listener result is not valid JSON";
-
-/// A script's error for the person who reads it: bounded, and without keys.
-fn shown_error(prefix: &str, message: &str) -> String {
-    fn first(text: &str, count: usize) -> &str { text.char_indices().nth(count).map_or(text, |(end, _)| &text[..end]) }
-    let message = script_error(prefix, message);
-    // A key that the shown part would cut is still whole here.
-    first(&crate::native_log::mask(first(&message, 2 * SHOWN_ERROR)), SHOWN_ERROR).to_owned()
-}
-
-/// The text TypeScript shows for a handler's error.
-pub(crate) fn handler_error(name: &str, message: &str) -> String { format!("Lua ({name})\n{message}") }
 
 /// The listener modes of `callListenMain`; `editprocess` runs no Lua.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -296,14 +272,14 @@ fn record_edit(journal: &ActiveJournal, edits: &Rc<RefCell<Vec<Edit>>>, prepared
 pub(crate) enum Gate {
     /// Served locally by the registered host functions.
     Served,
-    /// Served by the owner on every call, without a permission key.
+    /// Declined on every call unless the owner serves it, without a permission key.
     Always,
-    /// Served by the owner when the first argument is a `ScriptingSafeIds` key, otherwise refused as TS refuses it.
+    /// Declined when the first argument is a `ScriptingSafeIds` key, otherwise refused as TS refuses it.
     Safe,
-    /// Served by the owner when the first argument is a `ScriptingLowLevelIds` key, otherwise refused as TS refuses it.
+    /// Declined when the first argument is a `ScriptingLowLevelIds` key, otherwise refused as TS refuses it.
     LowLevel,
-    /// `LLMMain` and `axLLMMain` parse their prompt before the low-level check, so a prompt that does not parse throws
-    /// without a `ScriptingLowLevelIds` key too.
+    /// `LLMMain` and `axLLMMain` parse their prompt before the low-level check: declined when it would throw, or when
+    /// the call holds a `ScriptingLowLevelIds` key.
     ParsedPrompt,
     /// `logMain`: `JSON.parse(value)` is all a call observes. What it throws on raises inside the handler as TS's
     /// SyntaxError does, and an argument whose JS form this host does not model declines.
@@ -349,14 +325,10 @@ pub(crate) const RECORD_WRITE_API: [(&str, &str); 5] = [("setName", "name"), ("s
     ("setCharacterFirstMessage", "firstMessage"), ("setBackgroundEmbedding", "backgroundHTML"), ("upsertLocalLoreBook", "localLore")];
 
 /// Calls served by the owner. Without a channel or the required capability an authorized call declines as `lua-host:<name>`.
-pub(crate) const OWNER_API: [&str; 16] = ["sleep", "request", "generateImage", "alertNormal", "alertError", "alertInput", "alertSelect",
-    "alertConfirm", "similarity", "getTokens", "loadLoreBooksMain", "getCharacterImageMain", "getPersonaImageMain",
-    "LLMMain", "axLLMMain", "simpleLLM"];
+pub(crate) const OWNER_API: [&str; 13] = ["sleep", "request", "generateImage", "alertNormal", "alertError", "alertInput", "alertSelect",
+    "alertConfirm", "similarity", "getTokens", "loadLoreBooksMain", "getCharacterImageMain", "getPersonaImageMain"];
 
-/// The [`OWNER_API`] calls that ask a model.
-pub(crate) const MODEL_API: [&str; 3] = ["LLMMain", "axLLMMain", "simpleLLM"];
-
-/// Calls that only ask the page to draw again.
+/// Calls that only ask the page to draw again. They are served in a call the user started and decline elsewhere.
 pub(crate) const REDRAW_API: [&str; 2] = ["reloadDisplay", "reloadChat"];
 
 /// A call the running Lua makes of the request's owner.
@@ -369,7 +341,6 @@ pub(crate) enum HostCall {
     /// A missing or non-string URL still consumes a request attempt.
     Request(Option<Text>),
     Tokens(Text),
-    Model(Box<ModelCall>),
     /// Draw every message again, or the one `reloadChat` names. Nothing waits for the answer.
     Redraw(Option<serde_json::Value>),
     /// Commit these writes before dispatch. None acknowledges a timer the VM already owns.
@@ -387,12 +358,6 @@ pub(crate) enum HostAnswer {
     Request(Text),
     Tokens(u32),
     TokensError(Text),
-    /// The JSON text of a model's reply.
-    Model(Text),
-    /// The reply `simpleLLM` returns as an object.
-    ModelObject { success: bool, result: HostValue },
-    /// The model request threw an Error of this message.
-    ModelError(Text),
 }
 
 /// A host call with where its one answer goes.
@@ -423,6 +388,8 @@ struct Bridge {
     budget: Budget,
     pending: Vec<(u32, mpsc::Receiver<HostAnswer>)>,
     output: Option<OutputWrites>,
+    /// The user started this call.
+    press: bool,
 }
 
 struct OutputWrites {
@@ -444,6 +411,7 @@ impl OutputWrites {
 fn bridge(calls: &Option<(HostCalls, bool)>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
     calls.clone().map(|(calls, interactions)| Bridge {
         calls, handler: Arc::new(()), interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(), output: None,
+        press: false,
     })
 }
 
@@ -469,7 +437,7 @@ fn send_and_wait(current: &Bridge, call: HostCall) -> Option<HostAnswer> {
     }
 }
 
-pub(super) fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrError> {
+fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrError> {
     match arg {
         GateArgument::String(bytes) => Text::from_units(&js_string_units(bytes).unwrap_or_default(), budget),
         GateArgument::Boolean(value) => Text::from_str(if *value { "true" } else { "false" }, budget),
@@ -480,7 +448,7 @@ pub(super) fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrE
 
 fn redraw(bridge: &Rc<RefCell<Option<Bridge>>>, name: &str, arguments: &[GateArgument]) -> Gated {
     let Ok(bridge) = bridge.try_borrow() else { return Gated::Declined };
-    let Some(current) = bridge.as_ref() else { return Gated::Declined };
+    let Some(current) = bridge.as_ref().filter(|current| current.press) else { return Gated::Declined };
     let row = (name == "reloadChat").then(|| match arguments.get(1) {
         Some(GateArgument::Number(index)) if index.fract() == 0.0 && index.abs() < 9e15 => serde_json::json!(*index as i64),
         Some(GateArgument::String(bytes)) => String::from_utf8_lossy(bytes).into_owned().into(),
@@ -585,27 +553,16 @@ impl Bridge {
         };
         let call = match call {
             HostCall::Tokens(_) if self.output.as_ref().is_some_and(|output| output.trigger_prior.is_none()) => self.output_wait(call)?,
-            HostCall::Request(_) | HostCall::Similarity { .. } | HostCall::Page(_) => self.output_wait(call)?,
+            HostCall::Request(_) | HostCall::Similarity { .. } | HostCall::Page(PageCall::Input(_) | PageCall::Select { .. }
+                | PageCall::Confirm(_) | PageCall::GetMainImage { .. }) => self.output_wait(call)?,
             other => other,
         };
         let Some(answered) = self.send(call) else { return Ok(Interaction::Cancelled); };
         if notice { return Ok(Interaction::Done); }
-        Ok(self.awaits(answered, sequence))
-    }
-
-    fn awaits(&mut self, answered: mpsc::Receiver<HostAnswer>, sequence: &Cell<u32>) -> Interaction {
         let id = sequence.get().wrapping_add(1);
         sequence.set(id);
         self.pending.push((id, answered));
-        Interaction::Pending(id)
-    }
-
-    fn model(&mut self, call: ModelCall, sequence: &Cell<u32>) -> Result<Interaction, IrError> {
-        if self.shutdown.is_cancelled() { return Ok(Interaction::Cancelled); }
-        if self.pending.len() >= MAX_PROMISES { return Ok(Interaction::Limit); }
-        let call = self.output_wait(HostCall::Model(Box::new(call)))?;
-        let Some(answered) = self.send(call) else { return Ok(Interaction::Cancelled); };
-        Ok(self.awaits(answered, sequence))
+        Ok(Interaction::Pending(id))
     }
 
     // The owner may still be answering an earlier dialog when a timer is due. Wake for either.
@@ -641,7 +598,7 @@ impl Bridge {
             };
             let (id, _) = self.pending.remove(index);
             return match reply {
-                HostAnswer::Request(value) | HostAnswer::Model(value) | HostAnswer::Page(HostReply::Value(Value::Text(value))) =>
+                HostAnswer::Request(value) | HostAnswer::Page(HostReply::Value(Value::Text(value))) =>
                     InteractionReply::Text(id, units(&value)),
                 HostAnswer::Page(HostReply::Value(Value::Bool(value))) => InteractionReply::Boolean(id, value),
                 HostAnswer::Similarity(HostReply::Value(Value::Array(values))) => {
@@ -653,60 +610,13 @@ impl Bridge {
                     InteractionReply::List(id, texts)
                 }
                 HostAnswer::Tokens(count) => InteractionReply::Integer(id, i64::from(count)),
-                HostAnswer::ModelObject { success, result } =>
-                    InteractionReply::Value(id, HostValue::Fields(vec![("success", HostValue::Boolean(success)), ("result", result)])),
-                HostAnswer::SimilarityError(message) | HostAnswer::TokensError(message) | HostAnswer::ModelError(message) =>
-                    InteractionReply::Error(id, units(&message)),
+                HostAnswer::SimilarityError(message) | HostAnswer::TokensError(message) => InteractionReply::Error(id, units(&message)),
                 HostAnswer::Page(HostReply::Failed { message }) | HostAnswer::Similarity(HostReply::Failed { message }) =>
                     InteractionReply::Rejected(id, units(&message)),
                 _ => InteractionReply::Cancelled,
             };
         }
     }
-}
-
-/// `LLMMain`, `axLLMMain` or `simpleLLM`. The first two parse their prompt before the key check, so a call without the
-/// key can still throw.
-fn model_call(name: &str, args: &[GateArgument], binding: &Rc<RefCell<Option<Binding>>>, bridge: &Rc<RefCell<Option<Bridge>>>,
-    sequence: &Cell<u32>) -> Result<Interaction, IrError> {
-    let (source, budget) = {
-        let Ok(current) = binding.try_borrow() else { return Ok(Interaction::Declined); };
-        let Some(current) = current.as_ref() else { return Ok(Interaction::Declined); };
-        (current.source.clone(), current.budget.clone())
-    };
-    let prompt = if name == "simpleLLM" { None } else {
-        let Some(prompt) = lua_model_call::prompt(&args[1], &budget)? else {
-            return Ok(Interaction::Thrown(utf16("The prompt is not valid JSON")));
-        };
-        Some(prompt)
-    };
-    if !holds_key(binding, args, true) { return Ok(Interaction::Refused); }
-    if !bridge.borrow().as_ref().is_some_and(|current| current.interactions) { return Ok(Interaction::Declined); }
-    let mut rendered = Vec::new();
-    for text in source.model_texts() {
-        let Ok(value) = source.expand_cbs(text, &budget) else { return Ok(Interaction::Declined); };
-        rendered.push((text.copy(&budget)?, value));
-    }
-    let mut bridge = bridge.borrow_mut();
-    let Some(current) = bridge.as_mut() else { return Ok(Interaction::Declined); };
-    let arguments = match prompt {
-        Some(prompt) => lua_model_call::chat(prompt, &args[2], &args[3], name == "axLLMMain", &budget)?,
-        None => lua_model_call::simple(&args[1], &budget)?,
-    };
-    let mut call = match arguments {
-        Arguments::Call(call) => call,
-        Arguments::Answer(text) => return Ok(Interaction::Resolved(units(&text))),
-        Arguments::Thrown(message) => return Ok(Interaction::Thrown(utf16(message))),
-    };
-    let named = source.read_records(&budget, &mut |records| {
-        if let Some(Value::Text(name)) = records.field("character", "name")? { call.character_name = Some(name); }
-        Ok(())
-    });
-    if named.is_err() { return Ok(Interaction::Declined); }
-    let Ok(view) = source.request_view(&budget) else { return Ok(Interaction::Declined); };
-    call.view = view.map(Box::new);
-    call.rendered = rendered;
-    current.model(call, sequence)
 }
 
 // The selector uses the invocation's live CBS overlay. Only token counts cross the owner channel.
@@ -779,7 +689,7 @@ fn sleep_timeout(time: Option<&GateArgument>) -> Duration {
 }
 
 pub(super) fn ir_limits() -> IrLimits {
-    IrLimits { max_owned_bytes: 512 << 20, max_json_bytes: 64 << 20, max_text_units: 64 << 20, max_values: 1 << 22, max_depth: 128, max_work: 1 << 36 }
+    IrLimits { max_owned_bytes: 64 << 20, max_json_bytes: 8 << 20, max_text_units: 8 << 20, max_values: 1 << 20, max_depth: 128, max_work: 1 << 36 }
 }
 
 /// `logMain`'s `JSON.parse(String(argument))`: served when it returns, raised when it throws, and declined for a table,
@@ -800,6 +710,20 @@ fn log_gate(arguments: &[GateArgument]) -> Gated {
         Ok(_) => Gated::Refused,
         Err(IrError::Syntax { .. }) => Gated::Raised(SYNTAX),
         Err(_) => Gated::Declined,
+    }
+}
+
+/// Whether `JSON.parse(String(argument))` returns, for an argument as Wasmoon passes it to JS.
+fn json_parses(argument: Option<&GateArgument>) -> bool {
+    match argument {
+        // A Lua nil reaches JS as null.
+        Some(GateArgument::Nil | GateArgument::Boolean(_)) => true,
+        Some(GateArgument::Number(value)) => value.is_finite(),
+        Some(GateArgument::String(bytes)) => js_string_units(bytes)
+            .is_some_and(|units| Budget::new(ir_limits(), Arc::new(AtomicBool::new(false)))
+                .is_ok_and(|budget| Text::from_units(&units, &budget)
+                    .is_ok_and(|text| json::parse_json_text(&text, &budget).is_ok()))),
+        _ => false,
     }
 }
 
@@ -1003,6 +927,14 @@ fn lore_books(source: &dyn Conversation, search: Option<&[u16]>, budget: &Budget
     Ok(Value::Text(json::stringify(&Value::Array(found), budget).map_err(ir)?.ok_or("lore has no JSON text")?))
 }
 
+/// A character text, which opening the character shows as empty while the record has none.
+fn character_text(source: &dyn Conversation, field: &str, budget: &Budget) -> Result<Value, String> {
+    Ok(match record_value(source, "character", field, budget)? {
+        None | Some(Value::Null | Value::Undefined) => Value::Text(Text::from_str("", budget).map_err(|error| format!("ir: {error:?}"))?),
+        Some(value) => value,
+    })
+}
+
 fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name: &str, args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.borrow().as_ref().cloned().ok_or("Lua invocation ended")?;
     if matches!(name, "getDescription" | "getBackgroundEmbedding") && (!current.permissions.safe()
@@ -1016,9 +948,9 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
     let result = (|| -> Result<Option<VariableValue>, String> {
         let value = match name {
             "getName" => record_value(&**source, "character", "name", &budget)?,
-            "getDescription" => record_value(&**source, "character", "desc", &budget)?,
-            "getBackgroundEmbedding" => record_value(&**source, "character", "backgroundHTML", &budget)?,
-            "getCharacterFirstMessage" => record_value(&**source, "character", "firstMessage", &budget)?,
+            "getDescription" => Some(character_text(&**source, "desc", &budget)?),
+            "getBackgroundEmbedding" => Some(character_text(&**source, "backgroundHTML", &budget)?),
+            "getCharacterFirstMessage" => Some(character_text(&**source, "firstMessage", &budget)?),
             "getPersonaName" => persona_field(&**source, "name", "User", &budget)?,
             "cbs" => {
                 let units = args.first().and_then(VariableValue::text_units).ok_or("lua-script-error:cbs expects text")?;
@@ -1054,10 +986,7 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
                             .map(|value| variable_input(&value, limits, &budget)).transpose();
                     }
                 }
-                if role == "char" { Some(match record_value(&**source, "character", "firstMessage", &budget)? {
-                    None | Some(Value::Null | Value::Undefined) => Value::Text(Text::from_str("", &budget).map_err(|error| format!("ir: {error:?}"))?),
-                    Some(value) => value,
-                }) }
+                if role == "char" { Some(character_text(&**source, "firstMessage", &budget)?) }
                 else { Some(Value::Text(Text::from_str("", &budget).map_err(|error| format!("ir: {error:?}"))?)) }
             }
             _ => return Err("unsupported record API".into()),
@@ -1331,6 +1260,9 @@ fn classify(runtime: &Runtime, step: Step) -> Run {
     }
 }
 
+/// Whether TS would admit a call to an unserved host name with these arguments; an admitted call declines the request.
+type Admit = Box<dyn Fn(&[GateArgument]) -> bool>;
+
 /// The log codes of the chat-variable values an invocation dropped, one per write.
 type Dropped = Rc<RefCell<Vec<&'static str>>>;
 
@@ -1364,8 +1296,6 @@ impl Engine {
         let dropped: Dropped = Rc::new(RefCell::new(Vec::new()));
         let (api_binding, api_edits, api_journal) = (binding.clone(), edits.clone(), journal.clone());
         let api = move |name: &str, args: Vec<Scalar>| serve(&api_binding, &api_edits, &api_journal, name, args, limits.values.utf8_bytes);
-        let clock = binding.clone();
-        runtime.register_dates(move |read| clock.try_borrow().ok()?.as_ref()?.source.date(read));
         let quota_journal=journal.clone();
         let quota:Rc<dyn Fn(usize)->Result<Box<dyn std::any::Any>,String>>=Rc::new(move |bytes| {
             let current=quota_journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?;
@@ -1398,18 +1328,36 @@ impl Engine {
             move |bytes| quota(bytes)).map_err(failure)?;
         }
         let bridge: Rc<RefCell<Option<Bridge>>> = Rc::new(RefCell::new(None));
-        for name in REDRAW_API {
-            let (key, redraw_bridge) = (binding.clone(), bridge.clone());
-            runtime.register_gated(name, false, move |arguments| {
-                if holds_key(&key, arguments, false) { redraw(&redraw_bridge, name, arguments) } else { Gated::Refused }
-            }).map_err(failure)?;
+        for (name, asynchronous, gate) in HOST_API {
+            if OWNER_API.contains(&name) { continue; }
+            let gate_binding = binding.clone();
+            if REDRAW_API.contains(&name) {
+                let bridge = bridge.clone();
+                runtime.register_gated(name, asynchronous, move |arguments| {
+                    if holds_key(&gate_binding, arguments, false) { redraw(&bridge, name, arguments) } else { Gated::Refused }
+                }).map_err(failure)?;
+                continue;
+            }
+            let admitted: Admit = match gate {
+                Gate::Served | Gate::Record => continue,
+                Gate::Always => Box::new(|_| true),
+                Gate::Safe => Box::new(move |arguments| holds_key(&gate_binding, arguments, false)),
+                Gate::LowLevel => Box::new(move |arguments| holds_key(&gate_binding, arguments, true)),
+                Gate::ParsedPrompt => Box::new(move |arguments| !json_parses(arguments.get(1)) || holds_key(&gate_binding, arguments, true)),
+                Gate::Log => {
+                    runtime.register_gated(name, asynchronous, log_gate).map_err(failure)?;
+                    continue;
+                }
+                Gate::Stop => {
+                    let stop = stop.clone();
+                    Box::new(move |arguments| {
+                        if holds_key(&gate_binding, arguments, false) { stop.set(true); }
+                        false
+                    })
+                }
+            };
+            runtime.register_unsupported(name, asynchronous, admitted).map_err(failure)?;
         }
-        runtime.register_gated("logMain", false, log_gate).map_err(failure)?;
-        let (stop_binding, stopped) = (binding.clone(), stop.clone());
-        runtime.register_gated("stopChat", false, move |arguments| {
-            if holds_key(&stop_binding, arguments, false) { stopped.set(true); }
-            Gated::Refused
-        }).map_err(failure)?;
         // `sleep(id, time)`: with a `ScriptingSafeIds` key, a promise of `true` once the owner's timer is due.
         let (sleep_binding, sleep_bridge, wait_bridge) = (binding.clone(), bridge.clone(), bridge.clone());
         runtime.register_timer("sleep", move |arguments| {
@@ -1431,15 +1379,6 @@ impl Engine {
         for (name, asynchronous, gate) in HOST_API {
             if !OWNER_API.contains(&name) || matches!(name, "sleep" | "generateImage" | "loadLoreBooksMain") { continue; }
             let (key, call_bridge, sequence) = (binding.clone(), bridge.clone(), sequence.clone());
-            if MODEL_API.contains(&name) {
-                runtime.register_interaction(name, asynchronous, 4, false, |_| true, move |args, _| {
-                    model_call(name, args, &key, &call_bridge, &sequence).unwrap_or_else(|error| match error {
-                        IrError::Cancelled => Interaction::Cancelled,
-                        _ => Interaction::Limit,
-                    })
-                }).map_err(failure)?;
-                continue;
-            }
             let list = matches!(name, "alertSelect" | "similarity");
             let positional = if gate == Gate::Always || name == "alertSelect" { 1 } else { 2 };
             runtime.register_interaction(name, asynchronous, positional, list,
@@ -1697,11 +1636,6 @@ fn entry(mode: &str) -> Entry<'_> {
     }
 }
 
-/// What one engine may hold. `getFullChat` passes the longest history a send loads, which the script decodes, through it.
-/// TypeScript has no such bound but the page's memory.
-pub(crate) const LIMITS: Limits = Limits { memory_bytes: 256 << 20, source_bytes: 8 << 20, instructions_per_slice: 1000,
-    values: ValueLimits { depth: 128, nodes: 1 << 22, utf8_bytes: 64 << 20 } };
-
 /// `functionTimeout` of each deadline class.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Deadlines {
@@ -1873,10 +1807,8 @@ impl LuaHost {
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
                 let mut bridge = bridge(&self.calls, batch.cancellation, budget);
-                // An input listener hands its writes over before a wait as a trigger's script does.
-                let prior = match batch.mode { EditMode::Output => Some(None), EditMode::Input => Some(Some(Vec::new())), _ => None };
-                if let (Some(current), Some(prior), true) = (bridge.as_mut(), prior, output_waits) {
-                    current.output = Some(OutputWrites::new(&journal, prior));
+                if let Some(current) = bridge.as_mut().filter(|_| output_waits && batch.mode == EditMode::Output) {
+                    current.output = Some(OutputWrites::new(&journal, None));
                 }
                 let engine = self.engine(&key)?;
                 let run = engine.run(batch.source, permissions, &journal, |runtime, access_key| {
@@ -1886,11 +1818,7 @@ impl LuaHost {
                 for code in engine.dropped.take() { note(code, name); }
                 let status = match run? {
                     Run::Listener(None) => continue,
-                    Run::Failed(message) => {
-                        note("lua-listener-error", name);
-                        report(RequestListenerNotice::Error { message: shown_error(&self.wrapper.0, &message) });
-                        continue
-                    }
+                    Run::Failed(_) => { note("lua-listener-error", name); report(RequestListenerNotice::Error); continue }
                     Run::Listener(Some(result)) if display => { *data = Value::Text(Text::from_units(&result, budget).map_err(ir)?); continue }
                     Run::Listener(Some(result)) => {
                         let text = Text::from_units(&result, budget).map_err(ir)?;
@@ -1898,11 +1826,7 @@ impl LuaHost {
                             Ok(Value::Null | Value::Undefined) => continue,
                             Ok(value) => { *data = value; continue }
                             // `JSON.parse` threw after `res` held the string, and the batch keeps it.
-                            Err(IrError::Syntax { .. }) => {
-                                report(RequestListenerNotice::Error { message: RESULT_SYNTAX.into() });
-                                *data = Value::Text(text);
-                                continue
-                            }
+                            Err(IrError::Syntax { .. }) => { report(RequestListenerNotice::Error); *data = Value::Text(text); continue }
                             Err(_) => Status::Declined("lua-edit-limit".into()),
                         }
                     }
@@ -1966,6 +1890,7 @@ impl LuaHost {
             if let (Some(current), Some(prior)) = (&mut bridge, prior) {
                 current.output = Some(OutputWrites::new(&journal, Some(prior)));
             }
+            if let Some(current) = &mut bridge { current.press = press.is_some(); }
             let engine = self.engine(&key)?;
             let run = engine.run(call.source, permissions, &journal, |runtime, access_key| {
                 let access_key = utf16(access_key);
@@ -1988,19 +1913,6 @@ impl LuaHost {
             for code in engine.dropped.take() { note(code, call.entry); }
             // A stop `stopChat` set stays after an error, as `ScriptingEngineState.stopSending` does.
             stop = engine.stop.get();
-            let calls = &self.calls;
-            let report = |message: String| -> Result<(), String> {
-                if press.is_none() {
-                    if let Some(notice) = notice { notice(RequestListenerNotice::Error { message }); }
-                    return Ok(());
-                }
-                // The owner shows the message before the next script runs. Nothing waits for the answer.
-                let shown = Text::from_str(&handler_error(call.entry, &message), budget).map_err(ir)?;
-                if let Some(owner) = self::bridge(calls, call.cancellation, budget) {
-                    drop(owner.send(HostCall::Page(PageCall::Error(Value::Text(shown)))));
-                }
-                Ok(())
-            };
             let value = match run? {
                 Run::Handler(value) => {
                     if value == Scalar::Boolean(false) { stop = true; }
@@ -2020,7 +1932,7 @@ impl LuaHost {
                             value
                         }
                         // `JSON.parse` threw after `res` held the string.
-                        Err(IrError::Syntax { .. }) => { report(RESULT_SYNTAX.into())?; Value::Text(text) }
+                        Err(IrError::Syntax { .. }) => Value::Text(text),
                         Err(_) => {
                             self.engines.remove(&key);
                             return Ok((Value::Undefined, CallStatus::Declined("lua-edit-limit".into())));
@@ -2031,7 +1943,14 @@ impl LuaHost {
                 Run::Listener(None) => Value::Text(Text::from_str("", budget).map_err(ir)?),
                 Run::Failed(message) => {
                     note("lua-handler-error", call.entry);
-                    report(shown_error(&self.wrapper.0, &message))?;
+                    if let Some(notice) = notice { notice(RequestListenerNotice::Error); }
+                    // The owner shows the message before the next script runs. Nothing waits for the answer.
+                    if press.is_some() {
+                        let shown = Text::from_str(&format!("Lua ({})\n{}", call.entry, script_error(&self.wrapper.0, &message)), budget).map_err(ir)?;
+                        if let Some(owner) = self::bridge(&self.calls, call.cancellation, budget) {
+                            drop(owner.send(HostCall::Page(PageCall::Error(Value::Text(shown)))));
+                        }
+                    }
                     Value::Undefined
                 }
                 // TS logs the timeout and keeps the engine; this host drops it, since its retired VM cannot run again.
@@ -2133,22 +2052,12 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
     let index = match trigger {
         LuaTrigger::Edit { index } => index,
         LuaTrigger::Effect { call, .. } => {
-            let notice = match mode {
-                LuaMode::Trigger(TriggerMode::Display) => None,
-                LuaMode::Trigger(TriggerMode::Output | TriggerMode::Input) => notice.cloned(),
-                _ => notice.cloned().map(|notice| -> RequestListenerNoticeSink {
-                    let name = String::from_utf16_lossy(&units(&call.entry));
-                    Arc::new(move |raised| notice(match raised {
-                        RequestListenerNotice::Error { message } => RequestListenerNotice::Trigger { name: name.clone(), message },
-                        raised => raised,
-                    }))
-                }),
-            };
+            let notice = notice.filter(|_| matches!(mode, LuaMode::Trigger(TriggerMode::Output | TriggerMode::Input | TriggerMode::Manual)));
             let press = payload.array().map(|data| data.iter().filter_map(|value| match value {
                 Value::Text(text) => Some(units(text)),
                 _ => None,
             }).collect::<Vec<_>>());
-            return trigger_reply(host, call, view, &context, finish, notice.as_ref(), output_waits, press.as_deref());
+            return trigger_reply(host, call, view, &context, finish, notice, output_waits, press.as_deref());
         }
     };
     // `runLuaEditTrigger` returns the content for `editprocess` without running Lua.

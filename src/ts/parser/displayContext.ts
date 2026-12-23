@@ -1,5 +1,5 @@
 import { untrack } from 'svelte'
-import { getPageModelInfo } from '../model/modellist'
+import { getModelInfo } from '../model/modellist'
 import { getCurrentCharacter, getEffectivePresetId, type character } from '../storage/database.svelte'
 import {
     flushPendingDataLocallyForCheckpoint, peekActiveConversationSession, peekDisplayRecordRevision, peekSelectedConversationAuthority,
@@ -23,6 +23,6 @@ export function displayContextFor(
 export function displayPluginModel(context: ParseMarkdownRenderContext) {
     return untrack(() => {
         const db = context.scriptContext?.parserContext.database ?? DBState.db
-        return getPageModelInfo(db.aiModel, db)
+        return typeof db.aiModel === 'string' && db.aiModel.startsWith('pluginmodel:::') ? getModelInfo(db.aiModel, db) : undefined
     })
 }

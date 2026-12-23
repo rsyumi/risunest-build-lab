@@ -1997,8 +1997,6 @@ describe('a windowed send through the production runtime', () => {
             const rows = ['edited', ...last.slice(1)]
             expect(await rerollDuring(write, { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
                 .toEqual({ completed: true, stored: ['m989', ...rows.slice(0, 9), 'answer more'], former: ['m989', ...rows], alerts: [] })
-            expect(await rerollDuring(() => changeConversation(edit(999, 'edited')), { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
-                .toEqual({ completed: true, stored: ['m989', ...last.slice(0, 9), 'edited more'], former: ['m989', ...last], alerts: [] })
             expect(await rerollDuring(write, { configure: (seed) => {
                 seed.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'started' }] }] as never
             } })).toEqual({ completed: true, stored: [...rows.slice(0, 9), 'started', 'answer'], former: ['m989', ...rows], alerts: [] })

@@ -253,8 +253,6 @@ type GraphCase = OracleCase & {
     templateDefaultVariables?: string
     documents?: Failure
     ranks?: Record<string, Json[] | Failure>
-    settings?: Record<string, Json>
-    replies?: HttpReply[]
     converts?: boolean
     ops: Op[]
 }
@@ -266,7 +264,7 @@ type Search = { query: Json; ranked: Json[] } | { query: Json; error: string } |
 type GraphResult = { ops: { read: string; documents: Json[]; failed?: { error: string } | { nonError: string }; searches: Search[]; written: Json; outcome: Outcome }[] }
 
 const graphSources = [
-    'src/ts/process/mcp/graphmem.ts', 'src/ts/process/mcp/internalmcp.ts', 'src/ts/process/memory/hypamemory.ts',
+    'src/ts/process/mcp/graphmem.ts', 'src/ts/process/mcp/internalmcp.ts',
     'src/ts/parser/chatVar.svelte.ts', 'src/ts/process/selectedChatVariables.ts',
 ]
 const KEY = '$graphmem_graph'
@@ -279,7 +277,6 @@ function fail(failure: Failure): never {
 
 async function observeGraph(entry: GraphCase): Promise<GraphResult> {
     setDatabaseLite(normalizeDatabaseDefaults({
-        ...entry.settings,
         templateDefaultVariables: entry.templateDefaultVariables ?? '',
         characters: [{
             chaId: 'synthetic-character', name: 'Synthetic', chatPage: 0, defaultVariables: entry.defaultVariables ?? '',
@@ -294,26 +291,8 @@ async function observeGraph(entry: GraphCase): Promise<GraphResult> {
     let failed: GraphResult['ops'][number]['failed']
     let searches: Search[] = []
     const thrown = (failure: Failure) => failure.throws !== undefined ? { error: failure.throws } : { nonError: String(failure.rejects) }
-    const replies = structuredClone(entry.replies ?? [])
-    vi.mocked(http.fetch).mockImplementation(async () => {
-        const next = replies.shift()
-        if (next === undefined) {
-            harness.push('a request found no scripted reply')
-            throw new Error('Harness: no scripted reply')
-        }
-        return respond(next)
-    })
-    vi.spyOn(HypaProcesser.prototype, 'addText').mockImplementation(async function (this: HypaProcesser, texts) {
+    vi.spyOn(HypaProcesser.prototype, 'addText').mockImplementation(async (texts) => {
         documents.push(...texts.map(asJson))
-        if (entry.settings) {
-            // The embedding `addText` does for names its cache does not hold.
-            try {
-                await this.embedDocuments(texts)
-            } catch (error) {
-                failed = error instanceof Error ? { error: error.message } : { nonError: String(error) }
-                throw error
-            }
-        }
         if (entry.documents) {
             failed = thrown(entry.documents)
             fail(entry.documents)
@@ -358,7 +337,6 @@ async function observeGraph(entry: GraphCase): Promise<GraphResult> {
         vi.unstubAllGlobals()
         vi.restoreAllMocks()
     }
-    if (replies.length !== 0) throw new Error(`${entry.id}: ${replies.length} scripted replies were not requested`)
     if (unused.size !== 0 && result.ops.some(op => op.searches.length !== 0)) throw new Error(`${entry.id}: no search for ${[...unused].join(', ')}`)
     return result
 }
