@@ -98,7 +98,7 @@ pub(super) fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &Prep
     let offset = snapshot.history.offset();
     // The failure still keeps the writes that removed the target.
     if edits.count() <= offset { return Err(PreparationError::Invalid("continue-empty-conversation".into())); }
-    if edits.start + edits.delete_count != edits.base_count { return Ok(()); }
+    if edits.start + edits.base.len() != edits.base_count { return Ok(()); }
     edits.rows.last().or_else(|| {
         edits.start.checked_sub(offset + 1).and_then(|index| snapshot.history.messages.get(index))
     }).ok_or_else(|| PreparationError::Invalid("continue-empty-conversation".into()))?;
@@ -144,7 +144,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let lua = super::lua_admission::interactions(&snapshot.history.character, evaluation.lua(),
         evaluation.module_manual_targets.as_slice());
     let local_lua = (lua.similarity || lua.dynamic_low_level) && local_model;
-    let model_page = super::lua_models::needs_page(&lua.models, snapshot);
+    let model_page = super::lua_models::admit(&lua.models, snapshot)?;
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
     let host_page = page_calls(snapshot);
