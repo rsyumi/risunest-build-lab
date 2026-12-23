@@ -12,7 +12,7 @@
     import { createLiveChatParserIndirections, createLiveChatParserSource } from 'src/ts/liveDisplayParserLease';
     import { CameraIcon, ChevronDownIcon, ChevronUpIcon, ChevronsDownIcon, ChevronsUpIcon, DatabaseIcon, GlobeIcon, ImagePlusIcon, LanguagesIcon, Laugh, MenuIcon, MicOffIcon, PackageIcon, Plus, RefreshCcwIcon, ReplyIcon, Send, StepForwardIcon, XIcon, BrainIcon, ArrowDown, SparkleIcon, CompassIcon, ChevronRightIcon } from "@lucide/svelte";
     import { selectedCharID, PlaygroundStore, createSimpleCharacter, hypaV3ModalOpen, ScrollToMessageStore, additionalChatMenu, additionalFloatingActionButtons, easyPanelStore, chatPanelStore, onboardingModalStore, moduleScopeMenuOpen } from "../../ts/stores.svelte";
-    import { onDestroy } from 'svelte';
+    import { onDestroy, untrack } from 'svelte';
     import { ChatComposerState, chatScreenState, type SubmittedChatComposer } from '../../ts/ui/chatScreenState.svelte';
     import { isCompositionKey } from 'src/ts/hotkeyModifier';
     import { getDeviceSettings } from 'src/ts/storage/deviceSettings';
@@ -1269,6 +1269,14 @@
         void liveParserStoreRevision
         const current = captureCurrentParserConversation()
         return current ? createChatParserContextSeed(createBoundedLiveParserContext(current)) : null
+    })
+    $effect(() => {
+        // Until it is read again, the seed keeps what it was made from, which is the whole chat after paging out.
+        void conversationViewportSource
+        untrack(() => {
+            const current = captureCurrentParserConversation()
+            if (current && isMetadataOnlySelectedConversation(current.conversation)) void boundedLiveParserSeed
+        })
     })
 
     const liveParserProjectionResolver = createSelectedConversationLiveParserProjectionResolver({

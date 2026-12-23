@@ -10839,8 +10839,8 @@
     {
       "path": "src/lib/ChatScreens/DefaultChatScreen.svelte",
       "mode": "100644",
-      "bytes": 95320,
-      "sha256": "44104310d20e4181150a81cf3b743a6e5ed164af4eb417007b69cf2bdcb02807"
+      "bytes": 95721,
+      "sha256": "cd56e43bb58be13a3ffc2a33f9a70160019463c4da07d2a520a5165040b46275"
     },
     {
       "path": "src/lib/ChatScreens/DefaultChatScreen.svelte.test.ts",
