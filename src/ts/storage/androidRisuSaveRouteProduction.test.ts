@@ -74,7 +74,6 @@ import {
 } from './androidRisuSaveRouteProduction.svelte'
 import type { ImportIntakeDelivery } from '../importIntake/types'
 import type { PreparedNativeContent, PreparedNativeContentReceipt } from './nativeFileJobs'
-import { createAndroidRisuSaveSpoolRoute } from './androidRisuSaveRoute'
 import type { AndroidSafJavascriptBridge, AndroidSpoolReady } from './androidSafBridge'
 import { createPortableExportIntentStore, rememberPortableExport, resumePendingPortableExport, portableAndroidPublicationDependencies } from './deviceBackup/job'
 
@@ -848,59 +847,4 @@ it('keeps the managed plain-JPEG failure as the sole outcome', () => {
     backupMocks.presented.mockReturnValue(false)
     showDestinationRequired(source, 456)
     expect(alertError).toHaveBeenCalledExactlyOnceWith('photo.jpg: localized:destination-required')
-})
-
-it.each([
-    ['synthetic.json', 'preset', true],
-    ['synthetic.risup', 'preset', true],
-    ['synthetic.risutl', 'translatorPreset', true],
-    ['renamed.risudat', 'translatorPresetAny', true],
-    ['renamed.png', 'translatorPresetAny', false],
-] as const)('reports an interrupted picker source %s once without importing or restoring it', async (displayName, importDestination, cleaned) => {
-    const discardSource = vi.fn(async () => cleaned)
-    vi.stubGlobal('window', Object.assign(new EventTarget(), { RisuSafBridge: { discardSource } }))
-    const failed = vi.fn()
-    const unexpected = vi.fn()
-    const route = createAndroidRisuSaveSpoolRoute({
-        confirmRestore: async () => true, restore: unexpected, discard: unexpected, unsupported: unexpected,
-        failed, onError: unexpected,
-    })
-    const dispatcher = createAndroidOpenedSpoolDispatcher({
-        enqueueRestore: route.enqueue, importCharacter: unexpected, importContentBatch: unexpected,
-        reportCharacterError: unexpected, reportDestinationRequired: unexpected,
-    })
-    const source = { token: 'synthetic-preset', displayName, bytes: 12, importDestination }
-    try {
-        const batch = { requestId: 'interrupted', ready: [source], failures: [] }
-        await dispatcher.enqueue(batch)
-        await dispatcher.enqueue(batch)
-        expect(discardSource).toHaveBeenCalledExactlyOnceWith(source.token)
-        expect(failed).toHaveBeenCalledExactlyOnceWith({ displayName, code: cleaned ? 'import-interrupted' : 'cleanup-failed' })
-        expect(unexpected).not.toHaveBeenCalled()
-    } finally { vi.unstubAllGlobals() }
-})
-
-it.each([false, true])('reports Android picker failures separately from opened files (setup complete %s)', async setup => {
-    const failures = [
-        { displayName: 'pick.json', code: 'import-interrupted', importDestination: 'preset' as const },
-        { displayName: 'pick.png', code: 'cleanup-failed', importDestination: 'translatorPresetAny' as const },
-    ]
-    const reported: { displayName: string, code: string }[] = []
-    const unexpected = vi.fn()
-    const dispatcher = createAndroidOpenedSpoolDispatcher({
-        enqueueRestore: async batch => { reported.push(...batch.failures.map(({ displayName, code }) => ({ displayName, code }))) },
-        importCharacter: unexpected, importContentBatch: unexpected,
-        reportCharacterError: unexpected, reportDestinationRequired: unexpected,
-    })
-    const deliveries: ImportIntakeDelivery[] = []
-    const route = createAndroidSpoolBatchRouter({
-        firstSetupDone: async () => setup,
-        loadIntake: async () => async delivery => { deliveries.push(delivery) },
-        dispatch: dispatcher.enqueue, discard: unexpected,
-    })
-    const backup = { token: 'opened', displayName: 'backup.risudat', bytes: 20 }
-    await route({ requestId: 'restart', ready: setup ? [backup] : [], failures })
-    await vi.waitFor(() => expect(reported).toEqual(failures.map(({ displayName, code }) => ({ displayName, code }))))
-    expect(deliveries).toEqual(setup ? [{ origin: 'opened', sources: [{ type: 'androidSpool', spool: backup }] }] : [])
-    expect(unexpected).not.toHaveBeenCalled()
 })

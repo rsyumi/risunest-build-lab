@@ -113,59 +113,6 @@ impl PersistentStore {
         Ok(())
     }
 
-    pub(in crate::persistent_store) fn lww_intent_set_aside(&self, request_id: &str) -> StoreResult<bool> {
-        Ok(self.device_store()?.connection().query_row(
-            "SELECT EXISTS(SELECT 1 FROM lww_intents JOIN lww_intent_failures USING(request_id) WHERE request_id=?1 AND complete=0 AND quarantined=1)",
-            [request_id], |row| row.get(0))?)
-    }
-
-    /// The commit that an unfinished intent holds, or `None` when it cannot be read.
-    pub(in crate::persistent_store) fn lww_unfinished_commit(&self, request_id: &str) -> StoreResult<Option<WorkingSetCommit>> {
-        let row: Option<(String, String)> = self.device_store()?.connection().query_row(
-            "SELECT body,digest FROM lww_intents WHERE request_id=?1 AND complete=0", [request_id],
-            |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-        Ok(row.and_then(|(body, digest)| match read_stored(&body, &digest) {
-            Ok(Stored::Whole(Intent::Commit { commit, .. })) => Some(commit),
-            _ => None,
-        }))
-    }
-
-    /// Replays an intent that was set aside once more. Returns whether the library holds it. One that fails again is
-    /// deleted when nothing of it was applied. Returns `None` for one whose changes are there without their receipt.
-    pub(in crate::persistent_store) fn lww_retry_set_aside(&mut self, request_id: &str) -> StoreResult<Option<bool>> {
-        let row: Option<(String, String, String, String)> = self.device_store()?.connection().query_row(
-            "SELECT authority,stamp,body,digest FROM lww_intents WHERE request_id=?1 AND complete=0", [request_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?;
-        if let Some((expected, stamp, body, digest)) = row {
-            match self.recover_intent(self.lww_binding_authority()?, request_id, expected, &stamp, &body, &digest) {
-                Ok(()) => self.invalidate_message_object_roots(),
-                Err(failure @ (StoreError::CommitBusy | StoreError::SnapshotReleased)) => return Err(failure),
-                Err(failure) if admission_failure(&failure) => return Err(failure),
-                Err(failure) => {
-                    crate::nlog!("warn", "intent {} that was set aside failed again: {}", request_id, failure);
-                    if !self.lww_delete_unapplied(request_id)? { return Ok(None); }
-                }
-            }
-        }
-        self.lww_request_recorded(request_id).map(Some)
-    }
-
-    /// Deletes an unfinished intent. Returns `false`, and keeps it, when its changes are there without their receipt.
-    pub(in crate::persistent_store) fn lww_delete_unapplied(&mut self, request_id: &str) -> StoreResult<bool> {
-        let admission = self.acquire_intent_admission()?;
-        self.require_unowned_intent_admission(&admission)?;
-        let library = &self.connection;
-        let tx = self.device_store.as_mut().map_err(|failure| error(failure))?.transaction()?;
-        let row: Option<(String, String)> = tx.query_row("SELECT body,digest FROM lww_intents WHERE request_id=?1 AND complete=0", [request_id],
-            |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-        let Some((body, digest)) = row else { return Ok(true) };
-        let disposition = quarantine_disposition(library, &tx, request_id, &body, &digest)?;
-        if disposition == QuarantineDisposition::Unfinished { return Ok(false); }
-        delete_intent(&tx, library, request_id, disposition, false)?;
-        tx.commit()?;
-        Ok(true)
-    }
-
     pub(crate) fn lww_complete_quarantined_intent(&mut self, request_id: &str, expected_token: &str, expected_revision: i64) -> StoreResult<bool> {
         let actual = current_revision(&self.connection)?;
         if actual != expected_revision { return Err(StoreError::RevisionConflict { expected: expected_revision, actual }); }
