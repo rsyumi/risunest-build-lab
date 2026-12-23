@@ -594,13 +594,13 @@ pub(crate) fn project_normalization(store: &PersistentStore, ticket: &Ticket, wi
 
 #[cfg(test)]
 fn failed<T>(store: &mut PersistentStore, owner: &Owner, error: PreparationError) -> StoreResult<Outcome<T>> {
-    let status = store.generation_fail_preparation(owner, error.recorded())?;
+    let status = store.generation_fail_preparation(owner, error.clone())?;
     Ok(if status.phase == Phase::Failed { Outcome::Failed { error, status } } else { Outcome::Existing(status) })
 }
 
 #[cfg(test)]
 fn failed_with_variables<T>(store: &mut PersistentStore, owner: &Owner, error: PreparationError, variables: &PreparedVariablePlan) -> StoreResult<Outcome<T>> {
-    let status = store.generation_fail_preparation_with_variables(owner, error.recorded(), variables)?;
+    let status = store.generation_fail_preparation_with_variables(owner, error.clone(), variables)?;
     Ok(if status.phase == Phase::Failed { Outcome::Failed { error, status } } else { Outcome::Existing(status) })
 }
 
@@ -1008,10 +1008,10 @@ fn start_store(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::Receive
     let (owner, stop) = (session.owner.clone(), session.lifecycle.preparing_cancel());
     let keep = {
         let (access, receive, owner) = (access.clone(), receive.clone(), owner.clone());
-        move |variables: &[_]| {
+        move |variables: &[_], records: &[_]| {
             let started = std::time::Instant::now();
             loop {
-                match receive.run(&*access, |store, _| store.generation_keep_waiting_variables(&owner, variables)) {
+                match receive.run(&*access, |store, _| store.generation_keep_waiting_writes(&owner, variables, records)) {
                     Ok(Some(kept)) => {
                         // The page can then show the button that ends the wait.
                         if let Some(page) = &page { page(Some(owner::HypaProgress::Stored(kept.after))); }

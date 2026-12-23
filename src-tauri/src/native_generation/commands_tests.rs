@@ -3210,7 +3210,7 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
 async fn a_start_trigger_script_that_does_not_load_shows_the_reason_and_records_only_its_cause() {
     let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
     let harness = setup_character(&server.origin, json!({}), None,
-        start_trigger(json!([{"type":"triggerlua","code":"error('Synthetic private script error secret=synthetic-value')"}])));
+        start_trigger(json!([{"type":"triggerlua","code":"error('Synthetic private script error api_key=synthetic-value')"}])));
     let ticket = harness.reserve().await;
     harness.execute(&ticket).await;
     let status = harness.settled(&ticket).await;
@@ -4685,7 +4685,7 @@ async fn stop_during_lua_output_confirmation_discards_the_answer_and_following_n
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_during_lua_edit_output_discards_the_answer_and_following_question() {
+async fn stop_during_lua_edit_output_keeps_what_the_listener_writes_and_skips_the_following_question() {
     for windowed in [false, true] {
         assert_output_dialog(windowed, OutputConfirmation::StopDuringEdit).await;
     }
@@ -4731,6 +4731,7 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
     let card = r#"
         listenEdit("editOutput", function(id, text)
             setDescription(id, "Before reply.")
+            setChatVar(id, "listened", "before reply")
             upsertLocalLoreBook(id, "entry", "Listener lore.", {})
             local edit = alertInput(id, "reply"):await()
             setDescription(id, text .. edit)
@@ -4850,8 +4851,9 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
             (Phase::Cancelled, Some(CancelReason::User), RouteOutput::None, 1));
         assert_eq!(harness.messages(), before);
         assert!(proof.output_message_id.is_none() && proof.receipts.output.is_none());
-        assert_eq!(saved["localLore"], json!([]));
-        assert_reopened_output(harness, saved, Some("Before reply."));
+        assert_eq!(saved["localLore"][0]["content"], "Listener lore.");
+        assert_eq!(saved["scriptstate"]["$listened"], "before reply");
+        assert_reopened_output(harness, saved, Some("Synthetic response. Edited"));
         return;
     }
     let phase = if stop { Phase::Cancelled } else { Phase::Completed };

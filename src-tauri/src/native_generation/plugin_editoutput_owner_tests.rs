@@ -350,10 +350,15 @@ async fn lost_choice_refresh_ack_reports_the_new_receipt_for_unchanged_text() {
 pub(super) async fn open_choice_dialog(port: &HostPort, consumer: uuid::Uuid, message: &str) -> DecimalU64 {
     let (id, call) = next_call(port, consumer, &mut None).await;
     assert_eq!(call, json!({"kind":"dialog","type":"input","msg":message,"deferred":true}));
+    show_dialog(port, consumer, id).await;
+    id
+}
+
+/// Tells that the page shows the question, which it answers later.
+pub(super) async fn show_dialog(port: &HostPort, consumer: uuid::Uuid, id: DecimalU64) {
     let opened = serde_json::from_value(json!({"id":id,"index":0,"last":true,"opened":true,"text":""})).unwrap();
     let result = port.exchange(consumer, false, Some(id), Some(opened), Duration::ZERO).await.unwrap();
     assert!(matches!(result, HostExchange::Idle), "{result:?}");
-    id
 }
 
 async fn interrupt_lua_choices(lose_ack: bool) {
@@ -362,6 +367,7 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         setChatVar(id, "seen", value)
         if value ~= "A" then
             local edit = alertInput(id, value):await()
+            setChatVar(id, "answered", value)
             if edit ~= "" then setChat(id, 0, edit) end
         end
         return value .. "-Lua"
@@ -383,13 +389,15 @@ async fn interrupt_lua_choices(lose_ack: bool) {
     let task = harness.execute(ready);
     let consumer = uuid::Uuid::new_v4();
     let id = open_choice_dialog(&port, consumer, "B").await;
-    assert_eq!(harness.conversation()["scriptstate"]["$seen"], "A");
+    // What the listener wrote before its dialog is stored, and what it writes after it once it ends.
+    assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":"B"}));
     let before = harness.messages();
     assert_eq!(before[2]["data"], "A-Lua");
     assert!(before[2].get("responseVariants").is_none());
     let revision = harness.store.revision().unwrap();
 
-    if lose_ack { harness.faults(vec![Some(Fault::LoseAcknowledgement)]); }
+    // The first access is the read after the dialog.
+    if lose_ack { harness.faults(vec![None, Some(Fault::LoseAcknowledgement)]); }
     let edit = if lose_ack { "" } else { "Edited by B" };
     let result = answer(&port, consumer, id, &json!({"ok":true,"value":edit}).to_string()).await;
     assert!(result.is_none());
@@ -400,7 +408,7 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         }
     } else {
         open_choice_dialog(&port, consumer, "C").await;
-        assert_eq!(harness.conversation()["scriptstate"]["$seen"], "B");
+        assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":"C","$answered":"B"}));
         assert_eq!(harness.messages()[0]["data"], edit);
         port.exchange(uuid::Uuid::new_v4(), false, None, None, Duration::ZERO).await.unwrap();
         finish(task).await
@@ -413,13 +421,13 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         assert_eq!((phase(&execution), evidence.cancel_decision), (Phase::Failed, None));
         assert_eq!(evidence.failure, failure("plugin", Some("lost"), Some("output")));
     }
-    assert_eq!(harness.conversation()["scriptstate"]["$seen"], "B");
+    assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":if lose_ack { "B" } else { "C" },"$answered":"B"}));
     let mut expected = before;
     if !lose_ack { expected[0]["data"] = json!(edit); }
     assert_eq!(harness.messages(), expected);
     let OutputState::Committed(saved) = evidence.output else { panic!("missing first choice") };
     assert_eq!(saved.source_sequence, 1);
-    assert_eq!(saved.receipt_revision, revision + 1);
+    assert_eq!(saved.receipt_revision, revision + if lose_ack { 1 } else { 2 });
     assert_eq!(harness.store.revision().unwrap(), saved.receipt_revision);
     assert_eq!(execution.output, Some(saved));
     assert_eq!(server.requests().len(), 1);

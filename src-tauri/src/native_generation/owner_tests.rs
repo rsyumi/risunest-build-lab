@@ -784,6 +784,7 @@ async fn live_model_settings_send_matches_fresh_typescript_oracle() {
         if id == "override-custom" { database["customModels"][0]["url"] = local(&db["root"]["customModels"][0]["url"]); }
         if id == "override-kobold" { database["botPresets"][0]["koboldURL"] = local(&db["preset"]["koboldURL"]); }
         let mut harness = setup_database(database);
+        harness.intent.host = Some(page_host());
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
         let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap_or_else(|error| panic!("{id}: {error:?}"));
@@ -6424,6 +6425,13 @@ fn page_cbs() -> crate::cbs_records::CbsHost {
     }
 }
 
+// What a page captures with every send.
+fn page_host() -> super::cbs::HostCapture {
+    let mut host = output_host(false);
+    host.cbs = Some(page_cbs());
+    host
+}
+
 fn output_records(store: &PersistentStore) -> Value {
     let character = store.read_character("character", None).unwrap().unwrap().value;
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
@@ -7464,8 +7472,9 @@ async fn multiline_same_text_receipt_cannot_acknowledge_a_failed_refresh_before_
     assert_eq!(first.source_sequence, 1);
     assert_eq!(first.output_hash, risunest_sync_wire::hash(b"A"));
     assert_eq!(chat["message"][harness.message_count]["data"], "A");
-    // B adds a variable and variants without changing A's text. Fail that write before it enters the store.
-    harness.faults(vec![Some(Fault::Unavailable)]);
+    // B reads the store after its dialog, then adds a variable and variants without changing A's text. Fail that write
+    // before it enters the store.
+    harness.faults(vec![None, Some(Fault::Unavailable)]);
     assert!(plugin_editoutput::answer(&port, consumer, id, r#"{"ok":true,"value":"second"}"#).await.is_none());
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");

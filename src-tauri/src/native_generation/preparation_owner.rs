@@ -14,7 +14,7 @@ use super::{
     scripts::ProcessEmotions,
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, LuaMode, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, OwnedVec, Text, Value};
 use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
 use tokio::{sync::Semaphore, task::JoinHandle, time::Instant};
@@ -727,11 +727,14 @@ fn failed_script_call(error: OwnerError, operation: &Operation) -> Result<HostRe
 }
 
 // The store calls of a waiting start trigger block.
-async fn with_waits<T: Send + 'static>(waits: &mut Option<StartWaits>, work: impl FnOnce(&mut StartWaits) -> T + Send + 'static) -> Option<T> {
-    let mut held = waits.take()?;
-    let (held, value) = tokio::task::spawn_blocking(move || { let value = work(&mut held); (held, value) }).await.ok()?;
-    *waits = Some(held);
-    Some(value)
+async fn with_waits<T: Send + 'static>(waits: &mut Option<StartWaits>, context: &mut Option<(PreparationSnapshot, Names)>,
+    work: impl FnOnce(&mut StartWaits, &PreparationSnapshot) -> T + Send + 'static) -> Result<Option<T>, OwnerError> {
+    let Some((snapshot, names)) = context.take_if(|_| waits.is_some()) else { return Ok(None) };
+    let mut held = waits.take().expect("checked above");
+    let work = move || { let value = work(&mut held, &snapshot); (held, snapshot, value) };
+    let (held, snapshot, value) = tokio::task::spawn_blocking(work).await.map_err(|_| OwnerError::Join)?;
+    (*waits, *context) = (Some(held), Some((snapshot, names)));
+    Ok(Some(value))
 }
 
 /// Whether TypeScript lets others go on while a start trigger waits for this request. A notice waits for nobody.
@@ -750,15 +753,8 @@ async fn go_on(work: &mut Work, waits: &mut Option<StartWaits>, context: &mut Op
     let (Work::Resume { core, .. } | Work::ResumeEmbedding { core, .. } | Work::ResumeHttp { core, .. }) = work else { return Ok(()) };
     let budget = resources.operation.budget().clone();
     if read {
-        if let Some((snapshot, names)) = context.take_if(|_| waits.is_some()) {
-            let budget = budget.clone();
-            let (snapshot, result) = with_waits(waits, move |waits| {
-                let result = waits.read(&[], true, &snapshot, &budget).map(drop);
-                (snapshot, result)
-            }).await.ok_or(OwnerError::Join)?;
-            *context = Some((snapshot, names));
-            result?;
-        }
+        let budget = budget.clone();
+        with_waits(waits, context, move |waits, snapshot| waits.read(&[], true, snapshot, &budget).map(drop)).await?.transpose()?;
     }
     let (Some(waits), Some((snapshot, _))) = (waits, context) else { return Ok(()) };
     let (stored, changed) = waits.settle(snapshot, &budget)?;
@@ -857,11 +853,16 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 }
                 let waiting = core.trigger_wait().filter(|_| waits.is_some() && lets_others_go_on(&request, &core));
                 let (waits_for_others, script) = (waiting.is_some(), matches!(&request, HostRequest::Lua { .. }));
+                let listener = matches!(&request, HostRequest::Lua { mode: LuaMode::EditRequest, .. });
                 if let (Some(mut waiting), Some(held)) = (waiting, &mut waits) {
-                    let variables = std::mem::take(&mut waiting.variables);
+                    let writes = std::mem::take(&mut waiting.writes);
                     held.begin(waiting);
-                    if script { held.call(variables); }
-                    else if !variables.is_empty() { with_waits(&mut waits, move |waits| waits.keep(&variables)).await; }
+                    if script { held.call(writes, listener); }
+                    else if !writes.is_empty() {
+                        if let Err(error) = with_waits(&mut waits, &mut context, move |waits, snapshot| waits.keep(&writes, snapshot)).await {
+                            return Completion::failed(error, FailureState::Core(core), resources);
+                        }
+                    }
                 }
                 match request {
                     HostRequest::Inlay(request) if context.is_some() => {
@@ -1032,7 +1033,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     mut request @ HostRequest::Lua { .. } if context.is_some() => {
                         core.seed_lua(&mut resources.lua);
                         if let (Some(waits), HostRequest::Lua { view, .. }) = (&mut waits, &mut request) {
-                            let late = if waits_for_others { Vec::new() } else { waits.late() };
+                            let late = if waits_for_others && !listener { Vec::new() } else { waits.late() };
                             let budget = resources.operation.budget();
                             let read = if late.is_empty() { Ok(()) } else { resources.lua.observe(&late.iter().collect::<Vec<_>>(), budget) };
                             if let Err(error) = read.and_then(|()| waits.show(view, budget)) {
