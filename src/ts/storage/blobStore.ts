@@ -87,15 +87,6 @@ export interface BlobListQuery {
 
 export type ConditionalBlobWrite = (data: Uint8Array, metadata: BlobWriteMetadata, sourceBytes: Uint8Array) => Promise<BlobMetadata | null>
 
-export interface SelectedAssetSource {
-    path: string
-    name: string
-    bytes?: number
-    image: boolean
-}
-
-export type DescribeSelectedAsset = (hash: string, imageExt: string | null) => Omit<AssetBlobMetadata, 'size'>
-
 export interface BlobImageSource {
     url: string
     metadata: BlobMetadata
@@ -105,16 +96,7 @@ export interface BlobImageSource {
     recordDimensions(width: number, height: number): Promise<void>
 }
 
-export interface NewInlayImageInput {
-    name: string
-    options?: InlayEncodeOptions
-    metadata?: Record<string, unknown>
-    /** Recheck a generation's authority immediately before publishing a reusable alias. */
-    assertCurrent?(): void
-}
-
 export interface BlobStore {
-    putSelectedAsset?(source: SelectedAssetSource, describe: DescribeSelectedAsset, beforeActivate: () => void): Promise<BlobMetadata>
     imageGeometry?: ImageGeometryStore
     resolveImageSource?(key: string): Promise<BlobImageSource | null>
     captureConditionalWrite?(key: string): Promise<ConditionalBlobWrite | null>
@@ -124,7 +106,7 @@ export interface BlobStore {
     putNewInlayImage?(
         key: string,
         data: Uint8Array,
-        input: NewInlayImageInput,
+        input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
     ): Promise<InlayBlobMetadata>
     read(key: string, range?: BlobReadRange, options?: BlobReadOptions): Promise<Uint8Array | null>
     stat(key: string): Promise<BlobMetadata | null>
