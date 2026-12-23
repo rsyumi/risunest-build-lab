@@ -42,9 +42,7 @@ const bridge = vi.hoisted(() => {
 })
 
 import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabaseLite, type Database, type Message } from '../../src/ts/storage/database.svelte'
-import { preparePersistentRootForWorkingSet } from '../../src/ts/storage/databasePreparation'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
-import type { PersistentRoot } from '../../src/ts/storage/persistentDataStore'
 import { createLocalDeviceMarkers } from '../../src/ts/storage/deviceMarkers'
 import { loadDeviceSettings } from '../../src/ts/storage/deviceSettings'
 import { characterFormatUpdate } from '../../src/ts/characters'
@@ -74,16 +72,14 @@ const file = JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base; de
 const tsSources = [
     'src/ts/text/textService.ts', 'src/ts/text/webEngine.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/parser/chatVar.svelte.ts',
     'src/ts/cbs.ts', 'src/ts/process/scripts.ts', 'src/ts/process/lorebook.svelte.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts',
-    'src/ts/storage/databasePreparation.ts',
 ]
 
 /** The records a case stores, once loaded. */
-async function load(entry: Partial<TextCase>) {
+function load(entry: Partial<TextCase>) {
     const conversation = { ...file.base.conversation, ...entry.conversation, message: entry.messages ?? file.base.messages }
     const character = { ...file.base.character, ...entry.character, chats: [conversation] }
-    const root = await preparePersistentRootForWorkingSet(structuredClone({ ...file.base.root, ...entry.root }) as unknown as PersistentRoot)
-    const database = normalizeDatabaseDefaults({ ...root, ...structuredClone({
-        botPresets: [{ ...file.base.preset, ...entry.preset }], characters: [character] }) } as unknown as Database)
+    const database = normalizeDatabaseDefaults(structuredClone({ ...file.base.root, ...entry.root,
+        botPresets: [{ ...file.base.preset, ...entry.preset }], characters: [character] }) as unknown as Database)
     characterFormatUpdate(database.characters[0])
     database.characters[0].creation_date = 1767225600000
     database.characters[0].lastInteraction = 1767225600000
@@ -203,7 +199,7 @@ it('records what the TypeScript engine makes of free text and what the client se
         for (const entry of set.cases) {
             const environment = pinEnvironment(entry)
             try {
-                await load(entry)
+                load(entry)
                 const { request, unsaved } = await sent(entry)
                 expect(environment.draws.count, entry.id).toBe(0)
                 const result = await evaluate(entry)

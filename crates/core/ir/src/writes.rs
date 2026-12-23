@@ -38,7 +38,6 @@ impl Places {
             Effect::ChatField { field, .. } => Name::Chat(field.units().collect()),
             Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } => Name::Character(field.units().collect()),
             Effect::PersonaPrompt { .. } => Name::Persona,
-            Effect::GlobalVariables { .. } => return None,
             Effect::Message(edit) => return self.message(edit, next),
         };
         stands(&mut self.names, name, next)
@@ -138,7 +137,6 @@ mod tests {
             Effect::ChatField { field, value } | Effect::CharacterValue { field, value } => format!("{}:{}", field.as_unicode().unwrap(), text(value)),
             Effect::CharacterField { field, value } => format!("{}:{}", field.as_unicode().unwrap(), value.as_unicode().unwrap()),
             Effect::PersonaPrompt { value } => format!("persona:{}", text(value)),
-            Effect::GlobalVariables { .. } => "globals".into(),
             Effect::Message(MessageEdit::SetData { index, data }) => format!("{index}<{}", text(data)),
             Effect::Message(MessageEdit::SetRole { index, .. }) => format!("{index}<role"),
             Effect::Message(MessageEdit::Append { data, .. }) => format!("+{}", text(data)),
