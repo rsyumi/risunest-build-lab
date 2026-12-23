@@ -1038,12 +1038,7 @@ async fn execute_with_progress<R: Runtime>(app: AppHandle<R>, ticket: Ticket,
         // Installed before the supervisor can begin, which then owns the claim, preparation, maintenance and recovery.
         let handoff = Arc::new(watch::channel(Handoff::Attached).0);
         let caller = Caller { handoff: handoff.clone(), detached: Arc::default(), scope: claim.scope.clone(), ticket: ticket.clone() };
-        let run = supervise(app.clone(), ticket.clone(), host, claim, handoff, caller.detached.clone());
-        tokio::spawn(async move {
-            run.await;
-            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            crate::heap_trim::soon();
-        });
+        tokio::spawn(supervise(app.clone(), ticket.clone(), host, claim, handoff, caller.detached.clone()));
         caller.attend().await?;
         #[cfg(test)]
         accepted_pause(&ticket).await;

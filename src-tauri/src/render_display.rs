@@ -952,8 +952,6 @@ async fn on_render_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + '
         .stack_size(STACK_BYTES)
         .spawn(move || {
             let _ = sender.send(work());
-            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            crate::heap_trim::soon();
         })
         .map_err(|_| "render_display_worker_failed".to_string())?;
     receiver.await.map_err(|_| "render_display_worker_failed".to_string())
