@@ -313,6 +313,7 @@ async function parseMarkdownForDisplay(
             captureContext: renderContext.scriptContext,
             cache: renderContext.scriptContext || native?.kind === 'declined' ? 'bypass' : 'normal',
             projectedChatID: renderContext.projectedChatID,
+            rowPart: mode === 'back',
             signal: renderContext.signal,
             variableReads: renderContext.variableReads,
             displayRequestOrder: renderContext.displayRequestOrder,

@@ -4325,7 +4325,7 @@ impl PersistentStore {
 
     /// Deletes a journal that does not decode, with the stream partials only it could claim. A later
     /// build's journal within the byte cap, and a read that fails in SQLite, stay in place.
-    pub(crate) fn generation_reset_undecodable_journal(&mut self) -> StoreResult<()> {
+    pub(super) fn generation_reset_undecodable_journal(&mut self) -> StoreResult<()> {
         let tx = self.device_store_mut()?.transaction()?;
         let stored: Option<(i64, i64, bool)> = tx.query_row(
             "SELECT rowid,length(CAST(value AS BLOB)),typeof(value)='text' FROM device_settings WHERE key=?1",
@@ -4366,7 +4366,7 @@ impl PersistentStore {
     /// changed or no longer reads. Nothing is settled or reissued and no library row changes; a record that has not
     /// ended ends Stale. Only the first renderer open of a process calls this, after the reset. A record that
     /// fails is logged and the next one is still checked.
-    pub(crate) fn generation_drop_unresolvable_attempts(&mut self) -> StoreResult<()> {
+    pub(super) fn generation_drop_unresolvable_attempts(&mut self) -> StoreResult<()> {
         let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(()) };
         let (library_identity, authority) = (self.library_identity()?, self.lww_binding_authority()?);
         let mut dropped = Vec::new();

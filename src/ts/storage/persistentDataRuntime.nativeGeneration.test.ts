@@ -2042,7 +2042,7 @@ describe('native generation guard in the save path', () => {
             expect(liveConversation().rerollRecovery).toBeUndefined()
         })
 
-        it.each([false, true])('restores the original beside a retained reroll after an intervening insert (resend=%s)', async resend => {
+        it.each([false, true])('keeps a retained reroll before its original after an intervening insert (resend=%s)', async resend => {
             const outputs = resend ? [row('parent'), NATIVE_ROW] : [NATIVE_ROW]
             const { store, answer, read, key } = await rerollCheckpoints(outputs)
             const { proof } = await answer()
@@ -2052,7 +2052,7 @@ describe('native generation guard in the save path', () => {
             })
             const { runtime, native } = await nativeRuntime({ store })
             native.port.finishReroll = async () => {
-                // Native keeps the first output as the anchor and releases every paid row from rollback.
+                // Native keeps the first output as the anchor and clears the copies, so no paid row counts as replaceable.
                 const recovery = (await read()).value.rerollRecovery!
                 recovery.startIndex = 2
                 recovery.outputs = {}
@@ -2066,8 +2066,12 @@ describe('native generation guard in the save path', () => {
             expect(runtime.revision).toBe(edited.revision + 1)
             expect(liveConversation().rerollRecovery).toMatchObject({ startIndex: 2, firstOutput: { id: outputs[0].chatId, offset: 0 } })
             await rollbackReroll(runtime)
-            expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['insert', 'insert row'], ['m2', 'm2 row'], ...rows(outputs)])
-            expect((await read()).value.rerollRecovery).toBeUndefined()
+            const [first, ...later] = rows(outputs)
+            expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['insert', 'insert row'], ['m2', first[1]], ...later])
+            const saved = (await read()).value
+            expect(saved.message[2].responseVariants?.candidates.map(({ messages }) => messages.map(({ data }) => data)))
+                .toEqual([['m2 row'], [first[1]]])
+            expect(saved.rerollRecovery).toBeUndefined()
         })
 
         it('fences a lost reroll acknowledgement until refresh adopts the one durable candidate', async () => {

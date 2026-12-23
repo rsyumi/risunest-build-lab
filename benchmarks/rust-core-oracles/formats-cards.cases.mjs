@@ -269,7 +269,7 @@ exported('export-wrong-types', { name: 7, desc: null, tags: 'tags', globalLore: 
 exported('export-version-number', { name: 'v', globalLore: [], additionalData: { character_version: 2.5, creator: null } })
 exported('export-unicode', { name: '내보내기 🐿️', desc: 'lone \udc00 low', globalLore: [lore({ key: '키, 열쇠 ,🔑', content: '내용' })] })
 exported('export-large', { name: 'Large', globalLore: Array.from({ length: 300 }, (_, index) => lore({ key: `k${index}, j${index % 11}`, insertorder: index, selective: index % 2 === 0, secondkey: `s${index}`, content: `c${index}` })) })
-exported('export-no-global-lore', { name: 'No lore' }, { decline: 'globalLore' })
+exported('export-no-global-lore', { name: 'No lore' })
 exported('export-lore-key-number', { name: 'x', globalLore: [lore({ key: 5 })] }, { decline: 'globalLore' })
 exported('export-lore-secondkey-missing', { name: 'x', globalLore: [lore({ selective: true, secondkey: undefined })] }, { decline: 'globalLore' })
 exported('export-lore-extentions-string', { name: 'x', globalLore: [lore({ extentions: 'x' })] }, { decline: 'globalLore' })
@@ -317,7 +317,7 @@ charx('charx-name-object', { name: { first: 'a' }, globalLore: [] })
 charx('charx-name-array', { name: ['a', null, ['b', 'c']], globalLore: [] })
 charx('charx-name-unicode', { name: '모듈 🐿️ \ud800', globalLore: [] })
 charx('charx-name-to-string', { name: { toString: 'x' }, globalLore: [] }, { decline: 'toPrimitive' })
-charx('charx-no-global-lore', { name: 'x' }, { decline: 'globalLore' })
+charx('charx-no-global-lore', { name: 'x' })
 charx('charx-proto-key', { name: 'x', globalLore: [], extentions: protoObject }, { decline: 'protoKey' })
 
 // Exported cards fed back into import. A character with only the usual fields exports `toggles: ''`,
