@@ -4,7 +4,7 @@
 //! `prepareUpstreamImport` (`src/ts/storage/importedIdentity.ts:6-20` with `prepareImportedIdentityState`,
 //! `src/ts/storage/effectiveIdentityState.ts:211-229`, [`prepare_upstream_import`]). `prepareDatabaseForPersistence`
 //! ([`crate::persistence`]) then runs `normalizeDatabaseDefaults`, `checkNewFormat`, and `assignIds` and
-//! `checkCharOrder` (`src/ts/storage/databasePreparation.ts:143-209`, [`assign_ids`], [`check_char_order`]).
+//! `checkCharOrder` (`src/ts/storage/databasePreparation.ts:146-213`, [`assign_ids`], [`check_char_order`]).
 //! [`prepare_web_file_import`] chains the steps as the web `.risudat` import runs them. Decoding and cold storage reads
 //! stay with the caller. TS runs `importColdPluginStorage` (`src/ts/process/coldPayloadExpansion.ts:156`) between the
 //! two import steps, so a native caller runs it between [`prepare_external_import`] and [`prepare_upstream_import`], or
@@ -24,7 +24,7 @@
 //! `chaId` and `chatId` (a truthy id that is not a string), and in [`prepare_web_file_import`] `coldPluginStorage`
 //! (cold plugin references, whose values TS drops) and the declines of [`crate::persistence`].
 
-use crate::js::{concat_texts, copy, copy_or_undefined, empty_array, empty_object, field, field_mut, has_proto_key, nullish, set, string, truthy, unsupported};
+use crate::js::{copy, copy_or_undefined, empty_array, empty_object, field, field_mut, has_proto_key, nullish, set, truthy, unsupported};
 use risunest_ir::budget::{Budget, Error, OwnedVec};
 use risunest_ir::json::parse_json;
 use risunest_ir::stage::StageError;
@@ -314,8 +314,8 @@ pub(crate) fn assign_ids_in(database: &mut Value, ids: &mut dyn Ids, budget: &Bu
     Ok(())
 }
 
-/// `checkCharOrder(database)`: appends missing live characters, removes stale entries and folder members, drops folders
-/// that were empty before that and repairs repeated entries. The playground stays out of the order.
+/// `checkCharOrder(database)`: appends missing live characters, removes stale entries and folder members,
+/// and drops folders that were empty before that. The playground stays out of the order.
 pub fn check_char_order(database: &Value, budget: &Budget) -> Result<Value, StageError> {
     if !matches!(database, Value::Object(_)) { return Err(unsupported("database")); }
     if has_proto_key(database, budget)? { return Err(unsupported("protoKey")); }
@@ -365,40 +365,7 @@ pub(crate) fn check_char_order_in(database: &mut Value, budget: &Budget) -> Resu
         retain(ids, budget, |id| Ok(named(&*id)))?;
         Ok(true)
     })?;
-    unique_char_order(order, budget)
-}
-
-/// `uniqueCharacterOrder(order)` (`src/ts/storage/characterOrderMutation.ts:50-73`) on an order whose entries are
-/// character ids and folders of them: keeps the first place of each character, drops a folder that repeats leave empty
-/// and numbers a repeated folder id.
-fn unique_char_order(order: &mut OwnedVec<Value>, budget: &Budget) -> Result<(), StageError> {
-    let mut characters = HashSet::new();
-    let mut folders = HashSet::new();
-    let mut first = |id: &Value| matches!(id, Value::Text(id) if characters.insert(units(id)));
-    retain(order, budget, |entry| {
-        if matches!(entry, Value::Text(_)) { return Ok(first(&*entry)); }
-        let Some(Value::Array(ids)) = field_mut(entry, "data", budget)? else { return Err(unsupported("characterOrder")) };
-        if !ids.as_slice().is_empty() {
-            retain(ids, budget, |id| Ok(first(&*id)))?;
-            if ids.as_slice().is_empty() { return Ok(false); }
-        }
-        let id = field(entry, "id", budget)?;
-        // A JS set never finds an object or an array of another folder again.
-        if matches!(id, Some(Value::Array(_) | Value::Object(_))) { return Ok(true); }
-        // It tells the text of a primitive from the primitive.
-        let text = string(id, budget)?;
-        if folders.insert((matches!(id, Some(Value::Text(_))), units(&text))) { return Ok(true); }
-        let mut number = 2;
-        loop {
-            budget.work(1)?;
-            let numbered = concat_texts(&[&text, &Text::from_str(&format!("-{number}"), budget)?], budget)?;
-            if folders.insert((true, units(&numbered))) {
-                set(entry, "id", Value::Text(numbered), budget)?;
-                return Ok(true);
-            }
-            number += 1;
-        }
-    })
+    Ok(())
 }
 
 /// The web `.risudat` import once the save is decoded (`src/ts/storage/risuSaveFileRoute.ts:382-414`), through the web

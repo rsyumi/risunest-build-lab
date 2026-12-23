@@ -1,7 +1,6 @@
 import { language } from '../../lang'
 import { alertActionConfirm } from '../alert'
 import { checkCharOrder, getFileSrc } from '../globalApi.svelte'
-import { uniqueCharacterOrder } from '../storage/characterOrderMutation'
 import type { folder } from '../storage/database.svelte'
 import { DBState } from '../stores.svelte'
 import { getCharacterIndexObject } from '../util'
@@ -23,9 +22,8 @@ export function themeColors(): { bgcolor: string, darkbg: string } {
 }
 
 export function findFolder(folderId: string): { index: number, folder: folder } | null {
-    const order = uniqueCharacterOrder(DBState.db.characterOrder)
-    const index = order.findIndex((entry) => typeof entry !== 'string' && entry.id === folderId)
-    return index === -1 ? null : { index, folder: order[index] as folder }
+    const index = DBState.db.characterOrder.findIndex((entry) => typeof entry !== 'string' && entry.id === folderId)
+    return index === -1 ? null : { index, folder: DBState.db.characterOrder[index] as folder }
 }
 
 /** Characters of the folder that still exist. */
@@ -69,9 +67,7 @@ export async function saveFolderManager(opened = folderManager.draft) {
     if (current) {
         const next = applyFolderDraft($state.snapshot(current.folder) as folder, draft)
         if (img !== undefined) next.img = img
-        const order = uniqueCharacterOrder(DBState.db.characterOrder)
-        order[current.index] = next
-        DBState.db.characterOrder = order
+        DBState.db.characterOrder[current.index] = next
     }
     closeFolderManager()
 }
@@ -89,7 +85,7 @@ export async function deleteFolderFromManager() {
         cancelLabel: language.cancel,
     })
     if (!confirmed || folderManager.folderId !== folderId) return
-    DBState.db.characterOrder = releaseFolder(uniqueCharacterOrder($state.snapshot(DBState.db.characterOrder) as (string | folder)[]), folderId)
+    DBState.db.characterOrder = releaseFolder($state.snapshot(DBState.db.characterOrder) as (string | folder)[], folderId)
     closeFolderManager()
     checkCharOrder()
 }

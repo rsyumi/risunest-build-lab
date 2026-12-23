@@ -170,17 +170,6 @@ impl MachineCore {
         if in_trigger { writes.retain(super::request_triggers::stored_at_once); }
         RequestView { records: None, writes, in_trigger }
     }
-    /// How the start trigger waits for the request this core yielded last, or none for a request of another stage.
-    pub(in crate::native_generation) fn trigger_wait(&mut self) -> Option<TriggerWait> { self.machine.take_trigger_wait() }
-    /// Tells the start trigger what [`PromptMachine::observe`] takes, before its request is resumed.
-    pub(in crate::native_generation) fn observe(&mut self, stored: bool, changed: Vec<Effect>, budget: &Budget) -> Result<(), StageError> {
-        // The counted effects are gone with the stored variables, and the remaining ones have no time.
-        if stored { self.trace.made.clear(); }
-        let read = super::super::wait_reads::beside_trigger(&changed);
-        if let Some(seed) = self.lua_seed.as_mut().filter(|_| !read.is_empty()) { seed.apply(&read, budget)?; }
-        self.machine.observe(stored, changed);
-        Ok(())
-    }
     pub(in crate::native_generation) fn seed_lua(&mut self, records: &mut super::lua_admission::LuaRecords) {
         if let Some(seed) = self.lua_seed.take() { records.set_seed(seed); }
     }

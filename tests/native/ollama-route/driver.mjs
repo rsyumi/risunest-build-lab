@@ -77,6 +77,14 @@ const pluginSendScenarios = ['PLUGIN-NATIVE', 'PLUGIN-EDITOUTPUT']
 const providerScenarios = ['PLUG-PROV', 'PLUG-PROV-STOP', 'PLUG-PROV-FAIL', 'PLUG-PROV-STREAM', 'PLUG-PROV-STREAM-STOP']
 const providerName = 'synthetic-route-provider'
 const providerPartial = 'Synthetic native'
+// An `output` script asks the plugin's model and puts the answer in place of the reply.
+const pluginModelScenarios = ['PLUG-LUA', 'PLUG-LUA-RELOAD']
+const pluginModelAnswer = 'Synthetic plugin answer.'
+const pluginModelTrigger = { comment: '', type: 'output', conditions: [], effect: [{ type: 'triggerlua', code: `
+onOutput = async(function(id)
+    local ok, answer = pcall(axLLM, id, {{ role = 'user', content = getChat(id, -1).data }})
+    setChat(id, -1, ok and answer.success and answer.result or 'Synthetic caught failure.')
+end)` }] }
 const pluginRoundTripScenarios = {
     'PLUG-REPL': 'forward',
     'PLUG-REPL-STOP': 'hang',
@@ -106,6 +114,8 @@ await Risuai.addProvider(${q(providerName)}, async (arg, signal) => {
     const observed = { entries: ++entries, mode: arg.mode, maxTokens: arg.max_tokens,
         composer: arg.prompt_chat.findLast(message => message.role === 'user')?.content };
     await save(observed);
+    if (scenario === 'PLUG-LUA') return { success: true, content: ${q(pluginModelAnswer)} };
+    if (scenario === 'PLUG-LUA-RELOAD') return new Promise(() => {});
     if (scenario === 'PLUG-PROV-FAIL') {
         if (entries === 1) throw new Error('First synthetic failure');
         return { success: false, content: 'Synthetic failure ' + entries };
@@ -309,7 +319,7 @@ export const singleChatImportScenario = 'IMPORT-SINGLE-CHAT-JSON'
 export const chatImportScenarios = [allChatsImportScenario, singleChatImportScenario]
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'MULTISEND-NATIVE', poScenario, inputScenario, duplicateChatScenario, ...chatExportScenarios, ...chatImportScenarios,
     directOpenRouterReserve, directNanoGptReserve, directDeepSeekReserve, directRerollReserve, ...Object.keys(directGeminiReserveModels), ...rerollScenarios, 'REROLL-AUTO-CONTINUE', ...continueScenarios, ...autoContinueScenarios, resendScenario, coldModuleScenario, 'NATIVE-NO-PROMOTION', 'NATIVE-HISTORY', 'LORE', 'MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginSendScenarios, ...providerScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginSendScenarios, ...providerScenarios, ...pluginModelScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON, numeric content and a streamed error line',
@@ -1397,6 +1407,15 @@ function memorySetup({ caseId, historyWindow }, origin) {
     return { seed, entry, observation, composer, window, fixtureSha256: expected.fixtureSha256 }
 }
 
+// These grants belong to one exact synthetic script in its fresh agent profile.
+async function grantPlugin(driver, plugin, permissions) {
+    const codeHash = sha256(plugin.script)
+    for (const permission of permissions) {
+        await driver.invoke('pds_write_plugin_permission', { codeHash, permission, granted: true })
+        await driver.invoke('pds_write_plugin_permission_grant', { pluginName: plugin.name, permission, lastGrantAt: Date.now() })
+    }
+}
+
 export async function startScenario(driver, name, origin) {
     assert.ok(scenarios.includes(name))
     if (name === unsupportedRunScenario) return startUnsupportedRun(driver, origin)
@@ -1493,6 +1512,13 @@ export async function startScenario(driver, name, origin) {
         await driver.seed(origin, Boolean(postParserLua), null, null, 2, null, 0, seed ? null : scriptstate?.before, seed)
     } else if (pluginSendScenarios.includes(name)) {
         await driver.seed(origin, false, null, null, 2, pluginFixture(name === 'PLUGIN-EDITOUTPUT'))
+    } else if (pluginModelScenarios.includes(name)) {
+        const plugin = pluginProviderFixture(name)
+        await driver.seed(origin, false, null, [pluginModelTrigger], 2, plugin, 0, null, {
+            ...fixtureData, preset: { ...fixtureData.preset, subModel: 'pluginmodel:::' + providerName },
+            character: { ...fixtureData.character, lowLevelAccess: true },
+        })
+        await grantPlugin(driver, plugin, ['provider'])
     } else if (providerScenarios.includes(name) || Object.hasOwn(pluginRoundTripScenarios, name)) {
         const provider = providerScenarios.includes(name)
         const plugin = provider ? pluginProviderFixture(name) : pluginRoundTripFixture(name)
@@ -1512,13 +1538,7 @@ export async function startScenario(driver, name, origin) {
                 customscript: driver.pluginAfter.database.characters[0].customscript } }
         }
         await driver.seed(origin, false, null, null, 2, plugin, 0, null, seed)
-        const codeHash = sha256(plugin.script)
-        // These grants belong to this exact synthetic script in its fresh agent profile.
-        const permissions = provider ? ['provider'] : name === 'PLUG-REPL' ? ['replacer', 'db'] : ['replacer']
-        for (const permission of permissions) {
-            await driver.invoke('pds_write_plugin_permission', { codeHash, permission, granted: true })
-            await driver.invoke('pds_write_plugin_permission_grant', { pluginName: plugin.name, permission, lastGrantAt: Date.now() })
-        }
+        await grantPlugin(driver, plugin, provider ? ['provider'] : name === 'PLUG-REPL' ? ['replacer', 'db'] : ['replacer'])
     } else if (Object.hasOwn(streamScenarios, name)) {
         driver.streamOracle = loadStreamOracle(name)
         const { rules } = driver.streamOracle.captured
@@ -1975,6 +1995,46 @@ async function runPluginProvider({ name, driver, fixture, manifest }) {
     assert.equal(witness.pluginCalls.count, entries)
     assert.deepEqual(witness.pluginCalls.delivered.map(call => call.kind), Array(entries).fill('provider'))
     return { name, passed: true, plugin, status, observation: observed, requests: fixture.requestCount, snapshot, witness }
+}
+
+async function runPluginModelScript({ name, driver, fixture, manifest, crash }) {
+    const plugin = await waitForSyntheticPlugin(driver, {}, true)
+    const observation = current => current.evaluate('globalThis.__risunestOllamaPluginRoundTrip()')
+    const lost = name === 'PLUG-LUA-RELOAD'
+    const text = lost ? reply : pluginModelAnswer
+    const before = await driver.messages()
+    fixture.setReply({ content: reply })
+    await driver.begin()
+    await driver.send()
+    const ticket = await driver.ticket()
+    await until(() => observation(driver), value => value?.entries >= 1, 'the script reaches the plugin model')
+    if (lost) {
+        assert.equal((await driver.status(ticket)).phase, 'running', 'The script waits for the plugin')
+        driver = await crash(driver)
+        await driver.begin()
+        await driver.startApp()
+        await waitForSyntheticPlugin(driver, {}, true)
+    }
+    const status = await driver.settled(ticket)
+    assert.deepEqual([status.phase, status.output], [lost ? 'failed' : 'completed', 'committed'])
+    if (lost) {
+        const { category, stage, field, sdkMessage } = status.failure
+        assert.deepEqual({ category, stage, field, sdkMessage },
+            { category: 'plugin', stage: 'output', field: 'lost', sdkMessage: replacerLost })
+        await driver.error(replacerLost, { exact: true })
+    }
+    await driver.idle()
+    const rows = await driver.messages()
+    assert.deepEqual(rows.slice(0, before.length), before)
+    assert.deepEqual(rows.slice(before.length).map(({ role, data }) => [role, data]), [['user', input], ['char', text]])
+    assert.equal(rows.at(-1).chatId, status.messageId)
+    await driver.shown(status.messageId, text, { exactBody: true })
+    assert.deepEqual(await observation(driver), { entries: 1, mode: 'v3', maxTokens: fixtureData.preset.maxResponse, composer: reply },
+        'The plugin is asked once, about the reply')
+    assert.equal(fixture.requestCount, 1, 'The provider is asked once')
+    const witness = await driver.witness()
+    verifyTerminalWitness(witness, ticket, status.phase)
+    return { name, passed: true, plugin, status, rows, requests: fixture.requestCount, witness }
 }
 
 async function runPluginAfterRequest({ name, driver, fixture, manifest }) {
@@ -4110,6 +4170,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (Object.hasOwn(triggerScenarios, name)) return runTriggerScenario({ name, driver, fixture, manifest, restart })
     if (pluginSendScenarios.includes(name)) return runPluginScenario({ name, driver, fixture, manifest })
     if (providerScenarios.includes(name)) return runPluginProvider({ name, driver, fixture, manifest })
+    if (pluginModelScenarios.includes(name)) return runPluginModelScript({ name, driver, fixture, manifest, crash })
     if (name === 'PLUG-AFTER') return runPluginAfterRequest({ name, driver, fixture, manifest })
     if (Object.hasOwn(pluginRoundTripScenarios, name)) return runPluginRoundTrip({ name, driver, fixture, manifest, crash, heap })
     if (rerollScenarios.includes(name)) return runRerollScenario({ name, driver, fixture, manifest, restart })

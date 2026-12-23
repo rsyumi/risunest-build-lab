@@ -19,7 +19,7 @@ vi.mock('src/ts/stores.svelte', async () => {
 vi.mock('src/lib/UI/DeferredMarkdown.svelte', async () => ({ default: (await import('./SuggestionLabel.test.svelte')).default }))
 
 import { language } from 'src/lang'
-import { beginGenerationEndRun, noteGenerationStarted } from 'src/ts/process/generationEnd'
+import { doingChat } from 'src/ts/process/index.svelte'
 import { DBState, selectedCharID } from 'src/ts/stores.svelte'
 import { deferred } from 'src/ts/storage/saveCoordinator.testSupport'
 import Suggestion from './Suggestion.svelte'
@@ -45,6 +45,7 @@ function open(...characters: ReturnType<typeof character>[]) {
 beforeEach(() => { mocks.translate.mockImplementation(async (text: string) => text) })
 afterEach(async () => {
     await unmount(mounted)
+    doingChat.set(false)
     vi.resetAllMocks()
 })
 
@@ -65,6 +66,27 @@ test('drops a request for the character that is no longer open', async () => {
     expect(labels()).toEqual([])
 })
 
+test.each([false, true])('asks for new suggestions after a reply unless another chat is open then (%s)', async left => {
+    mocks.requestChatData.mockResolvedValue({ type: 'success', result: '- New' })
+    open(character('first', ['old']), character('second', ['other']))
+    doingChat.set(true)
+    flushSync()
+    if (left) selectedCharID.set(1)
+    flushSync()
+    doingChat.set(false)
+    await vi.waitFor(() => { flushSync(); expect(labels()).toEqual([left ? 'other' : 'New']) })
+    expect(mocks.requestChatData).toHaveBeenCalledTimes(left ? 0 : 1)
+    expect(writeSuggestions.mock.calls.map(([suggestions]) => suggestions)).toEqual(left ? [] : [['New']])
+})
+
+test('asks for nothing when a chat with suggestions is opened during the reply of another', async () => {
+    doingChat.set(true)
+    open(character('first', ['old']))
+    doingChat.set(false)
+    await vi.waitFor(() => { flushSync(); expect(labels()).toEqual(['old']) })
+    expect(mocks.requestChatData).not.toHaveBeenCalled()
+})
+
 test('keeps the translations of the suggestions now shown', async () => {
     const slow = deferred<string>()
     mocks.translate.mockImplementation((text: string) => text === 'one' ? slow.promise : Promise.resolve(text + ' fr'))
@@ -78,23 +100,4 @@ test('keeps the translations of the suggestions now shown', async () => {
     await Promise.resolve()
     flushSync()
     expect(labels()).toEqual(['two fr'])
-})
-
-test('asks again only when the reply that finished belongs to the open chat', async () => {
-    mocks.requestChatData.mockResolvedValue({ type: 'success', result: '- new' })
-    writeSuggestions.mockResolvedValue(true)
-    open(character('first', ['former']), character('second'))
-    const finish = async (id: string) => {
-        const target = { characterId: id, conversationId: id + '-chat' }
-        const run = beginGenerationEndRun(target)
-        await run.capture(async () => noteGenerationStarted(target))
-        run.finish('completed')
-        flushSync()
-    }
-    await finish('second')
-    expect(loading()).toBe(false)
-    await finish('first')
-    expect(loading()).toBe(true)
-    await vi.waitFor(() => expect(writeSuggestions).toHaveBeenCalledExactlyOnceWith(['new'], expect.any(Function)))
-    expect(mocks.requestChatData).toHaveBeenCalledOnce()
 })
