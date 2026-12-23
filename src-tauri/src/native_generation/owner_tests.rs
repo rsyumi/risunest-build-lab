@@ -301,8 +301,6 @@ enum Fault {
     Admitted(oneshot::Sender<()>),
     // Commits, then loses the journal's resolution and the reply, as a crash after the library commit would.
     LoseReply,
-    // LoseReply at the commit after this many others, whichever segment holds it. The process ends there.
-    EndAtCommit(usize),
     // Interrupts after the intent is durable, then leaves it quarantined for exact recovery.
     InterruptedOffer,
     // Runs between the output snapshot and its commit, as another writer would.
@@ -395,7 +393,6 @@ impl OwnerStore for TestAccess {
                 "INSERT INTO lww_intent_failures(request_id,failures,error,quarantined) VALUES(?1,3,'synthetic',1)", [request_id]).unwrap();
             return Err(StoreError::Validation { message: "synthetic-interrupted-offer".into() });
         }
-        let ends_after = if let Some(Fault::EndAtCommit(others)) = &fault { Some(*others) } else { None };
         let lost = match fault {
             Some(Fault::Race(racer)) => {
                 generation::BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(racer as Box<dyn FnOnce()>));
@@ -405,7 +402,7 @@ impl OwnerStore for TestAccess {
                 lww::BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || { let _ = admitted.send(()); })));
                 None
             }
-            Some(Fault::LoseReply | Fault::EndAtCommit(_)) => {
+            Some(Fault::LoseReply) => {
                 let observer = store.open_native_job_store().unwrap();
                 let captured = Arc::new(Mutex::new(None));
                 let slot = captured.clone();
@@ -424,16 +421,7 @@ impl OwnerStore for TestAccess {
         lww::BEFORE_HELD_COMMIT.with(|hook| hook.borrow_mut().take());
         generation::BEFORE_CHECKPOINT_COMMIT.with(|hook| hook.borrow_mut().take());
         if let Some(captured) = lost {
-            let issued = captured.lock().unwrap().take();
-            if let Some(others) = ends_after {
-                let mut faults = self.faults.lock().unwrap();
-                if others > 0 || issued.is_none() {
-                    faults.push_front(Some(Fault::EndAtCommit(others - usize::from(issued.is_some()))));
-                    return Ok(());
-                }
-                faults.extend((0..32).map(|_| Some(Fault::Unavailable)));
-            }
-            let issued = issued.expect("the lost segment committed output");
+            let issued = captured.lock().unwrap().take().expect("the lost segment committed output");
             store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?1 WHERE key=?2", [issued.as_str(), JOURNAL_KEY]).unwrap();
             return Err(StoreError::Validation { message: "synthetic-lost-reply".into() });
         }
@@ -7449,42 +7437,6 @@ async fn multiline_lua_edits_the_first_answer_without_rewriting_its_variants() {
         assert_eq!(variants[1]["messages"][0]["data"], second);
         assert_eq!(*spoken.lock().unwrap(), [(first.to_owned(), false), (second.to_owned(), false)]);
         assert_eq!(server.requests().len(), 1);
-    }
-}
-
-// TS speaks every choice, then runs the output trigger, which here edits the reply after its dialog.
-#[tokio::test]
-async fn a_reply_is_spoken_before_the_output_trigger_that_waits_and_edits_it() {
-    use super::host_port::HostPort;
-    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let code = "onOutput = async(function(id) setChat(id, -1, alertInput(id, 'Question'):await()) end)";
-    for choices in [vec!["Only."], vec!["First.", "Second."]] {
-        let body = json!({"choices":choices.iter().enumerate()
-            .map(|(index, content)| json!({"index":index,"message":{"role":"assistant","content":content}})).collect::<Vec<_>>()});
-        let server = serve(vec![Reply::Respond { status: "200 OK", body: body.to_string().into_bytes() }]).await;
-        let mut harness = output_harness(&server.origin, &json!({
-            "root":{"genTime":choices.len(),"openAIKey":"synthetic-key","ttsAutoSpeech":true},"preset":{"aiModel":"gpt-5.5"},
-            "character":{"ttsMode":"webspeech","triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}
-        }));
-        harness.intent.host.as_mut().unwrap().page_calls = true;
-        let spoken = Arc::new(Mutex::new(Vec::new()));
-        let sink = spoken.clone();
-        harness.host = harness.host.clone().with_speech(Arc::new(move |text: String, streamed: bool| sink.lock().unwrap().push((text, streamed))));
-        let mut ready = harness.ready().await;
-        ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
-        let ticket = ready.ticket().clone();
-        let port = Arc::<HostPort>::default();
-        ready.attach_host_port(|| Some(port.clone()));
-        let task = harness.execute(ready);
-        let consumer = uuid::Uuid::new_v4();
-        let id = plugin_editoutput::open_choice_dialog(&port, consumer, "Question").await;
-        let expected: Vec<_> = choices.iter().map(|text| ((*text).to_owned(), false)).collect();
-        assert_eq!(*spoken.lock().unwrap(), expected);
-        assert!(matches!(harness.evidence(&ticket).output, OutputState::Committed(_)), "a status shows what is spoken only with a stored reply");
-        plugin_editoutput::answer(&port, consumer, id, r#"{"ok":true,"value":"Edited."}"#).await;
-        assert_eq!(phase(&finish(task).await), Phase::Completed);
-        assert_eq!(harness.messages().last().unwrap()["data"], "Edited.");
-        assert_eq!(*spoken.lock().unwrap(), expected);
     }
 }
 

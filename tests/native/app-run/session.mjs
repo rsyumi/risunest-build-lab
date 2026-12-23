@@ -56,7 +56,7 @@ export class Session {
     }
 
     answer(record) {
-        const prompt = JSON.stringify(record.body?.messages ?? record.body?.contents ?? [])
+        const prompt = JSON.stringify(record.body?.messages ?? [])
         const last = record.body?.messages?.at(-1)?.content ?? ''
         if (prompt.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
         if (prompt.includes('SUMMARY-PROMPT')) { record.kind = 'summary'; return { parts: [`Synthetic summary ${++this.summaries || (this.summaries = 1)}.`] } }
@@ -76,11 +76,6 @@ export class Session {
             await this.do('click', 'button[aria-label="Menu"]')
         } else assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
         await until(() => this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0), 'the character list', 60_000)
-        await this.clear()
-    }
-
-    /** Accepts the terms and the plugin of the library. */
-    async clear() {
         await delay(500)
         await this.app.evaluate(() => {
             const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))
@@ -116,24 +111,22 @@ export class Session {
         const there = () => this.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, message.at(-1).chatId)
         if (await there()) return
         await this.app.evaluate(id => document.querySelector(`[data-char-id="${id}"]`).click(), characterId)
-        await this.pressChat(name)
+        await until(() => this.app.evaluate(value => {
+            const found = __appRun.all('button[data-risu-chat-idx]').filter(element => __appRun.text(element).includes(value))
+            found[0]?.click()
+            return found.length === 1
+        }, name), `the chat ${name} in the list`)
         await until(there, `the last message of ${name}`, 60_000)
         await this.idle()
     }
 
-    /** Presses a chat in the list, which can still be on its way after another screen. */
-    pressChat(name) {
-        return until(() => this.app.evaluate(value => {
-            const found = __appRun.all('button[data-risu-chat-idx]').filter(element => __appRun.text(element).includes(value))
-            if (found.length > 1) throw new Error(`${found.length} chats named ${value}`)
-            found[0]?.click()
-            return found.length === 1
-        }, name), `the chat ${name} in the list`)
-    }
-
     async openChat(name, shown) {
         const from = Date.now()
-        await this.pressChat(name)
+        await this.app.evaluate(value => {
+            const found = __appRun.all('button[data-risu-chat-idx]').filter(element => __appRun.text(element).includes(value))
+            if (found.length !== 1) throw new Error(`${found.length} chats named ${value}`)
+            found[0].click()
+        }, name)
         await this.shown(shown)
         return Date.now() - from
     }

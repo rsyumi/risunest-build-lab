@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { once } from 'node:events'
 import { createWriteStream, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
 import { installPageTools } from './page.mjs'
 
@@ -83,12 +81,12 @@ async function freePort() {
 
 /** The agent app on its own synthetic profile, driven over the WebView2 debugging port. */
 export class App {
-    constructor({ binary, profile, output, data = resolve(process.env.LOCALAPPDATA ?? '', 'RisuNestProfiles-agent', profile, 'data') }) {
+    constructor({ binary, profile, output }) {
         assert.match(profile, /^agent-[a-z0-9-]{1,24}$/)
         this.binary = binary
         this.profile = profile
         this.output = output
-        this.data = data
+        this.data = resolve(process.env.LOCALAPPDATA ?? '', 'RisuNestProfiles-agent', profile, 'data')
         this.ipc = []
         this.console = []
         this.dialogs = []
@@ -256,7 +254,8 @@ export class App {
     async close(timeoutMs = 60_000) {
         if (!this.child) return undefined
         await this.collect().catch(() => {})
-        this.askToClose()
+        const { pid } = this.child
+        spawnSync('taskkill', ['/PID', String(pid)], { windowsHide: true })
         const ended = await Promise.race([this.exited, delay(timeoutMs)])
         if (!ended) {
             const evidence = await this.evaluate(() => globalThis.__appRun.modals().map(globalThis.__appRun.text)).catch(String)
@@ -265,18 +264,8 @@ export class App {
             await this.exited
             throw new Error(`the app did not close within ${timeoutMs / 1000} s; dialogs: ${JSON.stringify(evidence)}`)
         }
-        this.socket.close?.()
+        this.socket.close()
         return ended
-    }
-
-    askToClose() { spawnSync('taskkill', ['/PID', String(this.child.pid)], { windowsHide: true }) }
-
-    /** Presses Save in the dialog that asks for a file. */
-    async saveDialog() {
-        const pressed = spawn('pwsh', ['-NoProfile', '-File', fileURLToPath(new URL('./saveDialog.ps1', import.meta.url)),
-            '-ProcessId', String(this.child.pid)], { stdio: 'ignore', windowsHide: true })
-        const [code] = await once(pressed, 'exit')
-        assert.equal(code, 0, 'no save dialog opened')
     }
 
     /**

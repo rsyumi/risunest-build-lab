@@ -6,24 +6,20 @@ import { androidTarget } from '../../../benchmarks/support/androidTarget.mjs'
 import { AndroidApp } from './android.mjs'
 import { androidGroups } from './androidChecks.mjs'
 import { App } from './app.mjs'
-import { MacApp, SimulatorApp } from './apple/app.mjs'
-import { phoneChecks, PhoneSession } from './apple/phone.mjs'
 import { groups } from './checks.mjs'
 import { hookConsent } from './fixture.mjs'
 import { Session } from './session.mjs'
 
 const { values } = parseArgs({ options: {
-    binary: { type: 'string' }, output: { type: 'string' }, groups: { type: 'string' }, bridge: { type: 'string' }, device: { type: 'string' },
+    binary: { type: 'string' }, output: { type: 'string' }, groups: { type: 'string' },
     routes: { type: 'string', default: 'typescript,native' }, checks: { type: 'string' },
     apk: { type: 'string' }, serial: { type: 'string' }, avd: { type: 'string' }, 'adb-port': { type: 'string', default: '5037' },
 } })
-assert.ok(values.apk || process.platform === 'win32' || process.platform === 'darwin', 'The checks drive WebView2 or WKWebView, or an Android emulator with --apk')
+assert.ok(values.apk || process.platform === 'win32', 'The checks drive WebView2, or an Android emulator with --apk')
 assert.ok((values.binary || values.apk) && values.output, '--binary=<agent build> or --apk=<agent APK> --serial=<emulator> --avd=<disposable AVD>, --output=<new directory>')
-assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m>')
-// On a simulator the binary is the identifier of the installed app.
-const binary = values.device ? values.binary : resolve(values.apk ?? values.binary)
+const binary = resolve(values.apk ?? values.binary)
 const target = values.apk && androidTarget(values)
-const available = values.device ? [{ id: 'phone', checks: phoneChecks }] : target ? androidGroups(groups) : groups
+const available = target ? androidGroups(groups) : groups
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
 const wanted = values.groups?.split(',')
@@ -47,12 +43,10 @@ function* logFiles(directory) {
 async function runGroup(route, group) {
     const directory = join(output, `${group.id}-${route}`)
     const profile = `agent-app-run-${group.id}-${route === 'native' ? 'n' : 't'}`.slice(0, 32)
-    const options = { binary, profile, output: directory, bridge: values.bridge && resolve(values.bridge), device: values.device }
-    const app = target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin })
-        : values.device ? new SimulatorApp(options) : process.platform === 'win32' ? new App(options) : new MacApp(options)
-    if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
-    const session = new (values.device ? PhoneSession : Session)(app, route)
-    if (target) session.narrow = group.display === 'phone'
+    const app = target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin }) : new App({ binary, profile, output: directory })
+    assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
+    const session = new Session(app, route)
+    session.narrow = group.display === 'phone'
     session.spans = []
     try {
         await session.start(origin => group.options?.(origin) ?? {})
@@ -132,9 +126,7 @@ function judge(session, exit, directory) {
     const found = {
         exits: app.exits,
         failures: list(unexpected(app.failures), ({ kind, text }) => `${kind}: ${text}`),
-        // After this warning every answer of the core takes a slower way.
-        console: list(unexpected(app.console).filter(({ type, text }) => ['error', 'exception', 'assert'].includes(type)
-            || text.startsWith('IPC custom protocol failed')), ({ text }) => text),
+        console: list(unexpected(app.console).filter(({ type }) => ['error', 'exception', 'assert'].includes(type)), ({ text }) => text),
         dialogs: list(unexpected(app.dialogs).filter(({ text }) => !text.includes('To use RisuNest, accept') && !text.includes(hookConsent)), ({ text }) => text),
         refused: list(refused.filter(call => !raced(call)), ({ command, result }) => `${command}: ${JSON.stringify(result)?.slice(0, 300)}`),
         raced: list(refused.filter(raced), ({ command }) => command),
@@ -154,7 +146,7 @@ if (target) {
 for (const route of values.routes.split(',')) {
     for (const group of available) {
         if (wanted && !wanted.includes(group.id)) continue
-        if (route === 'typescript' && !group.short && !wanted && !values.device) continue
+        if (route === 'typescript' && !group.short && !wanted) continue
         await runGroup(route, group)
     }
 }
