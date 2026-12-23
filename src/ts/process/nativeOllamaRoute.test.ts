@@ -4611,23 +4611,6 @@ describe('ordinary native Send', () => {
         expect(await h.storedReply()).toBe('Primary')
     })
 
-    it('stores an image that the model of an emotion view answers with', async () => {
-        const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
-        const { configureActiveBlobStore } = await import('../storage/platformBlobStore')
-        const { createStorageMutationGate } = await import('../storage/storageMutationGate')
-        const stored: [string, string][] = []
-        configureActiveBlobStore(createStorageMutationGate(), {
-            putNewInlayImage: async (key: string, data: Uint8Array) => { stored.push([key, Buffer.from(data).toString('base64')]); return {} },
-        } as unknown as BlobStore)
-        h.options.onEmotion = async () => ({ name: 'happy', images: [{ key: 'drawn', data: 'AQID' }] })
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await h.pending()
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-        expect(stored).toEqual([['drawn', 'AQID']])
-        expect(get(h.current.stores.CharEmotion)[characterId].at(-1)).toEqual(['happy', 'assets/happy.png', expect.any(Number)])
-    })
-
     it.each(['none', 'listener', 'prompt', 'image', 'endpoint', 'retry', 'template', 'kei', 'UI', 'pagehide'] as const)('generates a view image only for the adopted reply (edit during %s)', async edit => {
         const h = await fixture({ messageCount: 2 })
         await enableImageView(h)

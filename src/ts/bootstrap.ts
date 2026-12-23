@@ -169,8 +169,7 @@ import {
     type RetainableReplacementFence,
 } from './storage/retainableReplacementFence'
 
-/** A cancelled send stores its end first, which takes seconds on a slow device. Past this it is stuck. */
-const NATIVE_GENERATION_EXIT_CLOSE_MILLIS = 10_000
+const NATIVE_GENERATION_EXIT_CLOSE_MILLIS = 1_500
 const NATIVE_GENERATION_EXIT_END_MILLIS = 5_000
 const appWindow = isTauri ? getCurrentWebviewWindow() : null
 let disposeLifecycleCommitListeners: (() => void) | undefined

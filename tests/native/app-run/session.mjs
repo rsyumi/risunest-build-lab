@@ -12,8 +12,6 @@ export class Session {
     constructor(app, route) {
         this.app = app
         this.route = route
-        /** The screen of a phone, which shows the sidebar over the chat only when it is asked for. */
-        this.narrow = false
         this.plans = []
         this.expected = []
     }
@@ -39,9 +37,9 @@ export class Session {
         }
         await setting('risuNestDefaultPluginsAttempted', JSON.stringify(['provider-manager', 'yumi-translator']))
         for (const key of ['risuNestNativeOllamaGeneration', 'risuNestNativeDisplayRender']) {
-            // An app with one route only refuses these settings by name. Which route it has shows in what a send runs.
+            // An app whose core always sends and renders refuses these settings by name.
             try { await setting(key, String(this.route === 'native')) }
-            catch (error) { if (!error.message.includes('is not a device setting')) throw error }
+            catch (error) { if (this.route !== 'native' || !error.message.includes('is not a device setting')) throw error }
         }
         // The onboarding keeps the first start open, and an unfinished start leads to the recovery screen.
         await app.invoke('boot_attempt_complete')
@@ -68,13 +66,10 @@ export class Session {
         return plan ?? { parts: ['An unplanned reply.'] }
     }
 
-    /** The sidebar is there, the terms are accepted and nothing else covers the screen. `answers` names the button for the text of a dialog that may come. */
-    async ready(answers = []) {
+    /** The sidebar is there, the terms are accepted and nothing else covers the screen. */
+    async ready() {
         const width = await this.app.evaluate('innerWidth')
-        if (this.narrow) {
-            await until(() => this.app.evaluate(() => __appRun.all('button[aria-label="Menu"]').length === 1), 'the menu button', 60_000)
-            await this.do('click', 'button[aria-label="Menu"]')
-        } else assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
+        assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
         await until(() => this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0), 'the character list', 60_000)
         await delay(500)
         await this.app.evaluate(() => {
@@ -86,10 +81,6 @@ export class Session {
             if (await this.app.evaluate(value => __appRun.modals().some(modal => __appRun.text(modal).includes(value)), hookConsent)) {
                 this.consents = (this.consents ?? 0) + 1
                 await this.choose('YES')
-                await delay(500)
-            }
-            for (const [text, button] of answers) if (await this.app.evaluate(value => __appRun.modals().some(modal => __appRun.text(modal).includes(value)), text)) {
-                await this.choose(button)
                 await delay(500)
             }
             return this.app.evaluate(() => __appRun.modals().length === 0)

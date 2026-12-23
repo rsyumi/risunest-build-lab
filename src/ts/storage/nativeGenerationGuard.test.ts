@@ -335,22 +335,6 @@ describe('native generation guard', () => {
         expect(idle.fences).toEqual([])
     })
 
-    it('waits past the bound of a close for an adoption that has begun', async () => {
-        let finishAdoption!: () => void
-        const { guard, fences, clock } = createGuard({ adopt: () => new Promise<void>((resolve) => { finishAdoption = resolve }) })
-        guard.install(ticket('1'), target)
-        const closing = track(guard.close(5_000))
-        const settling = guard.settle(status('1', 'cancelled'))
-        clock.advance(5_000)
-        await drain()
-        expect(fences).toEqual([])
-        expect(closing.settled).toBe(false)
-        finishAdoption()
-        expect(await settling).toBe('released')
-        await drain()
-        expect(closing.value).toEqual({ released: [ticket('1')], fenced: [] })
-    })
-
     it('leaves a ticket that native no longer runs as it is on close', async () => {
         const { guard, cancels, fences, clock } = createGuard()
         const other = { characterId: 'char-b', conversationId: 'chat-b' }

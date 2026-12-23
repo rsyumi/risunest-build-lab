@@ -59,8 +59,8 @@ const injecting = () => character('injecting', 'Injecting', [
     chat('injecting-long', 'Injecting long', longChat('H', 2000, index => index % 10 === 9 ? ' [[aside:{{char}}]]' : '')),
 ], { customscript: [{ comment: 'aside', type: 'editdisplay', in: '\\[\\[aside:.*?\\]\\]', out: '@@inject', flag: 'g', ableFlag: true }] })
 
-/** A PNG of one pixel, and with a card the character it carries. */
-export function pixel(red, green, blue, card) {
+/** A PNG of one pixel. */
+export function pixel(red, green, blue) {
     const chunk = (type, data) => {
         const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
         const framed = Buffer.alloc(body.length + 8)
@@ -71,7 +71,6 @@ export function pixel(red, green, blue, card) {
     }
     const header = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
-        ...(card ? [chunk('tEXt', Buffer.from(`chara\0${Buffer.from(JSON.stringify(card)).toString('base64')}`, 'latin1'))] : []),
         chunk('IDAT', deflateSync(Buffer.from([0, red, green, blue]))), chunk('IEND', Buffer.alloc(0))]).toString('base64')
 }
 /** Names of files that do not exist: which one the view asks for is what counts. */
