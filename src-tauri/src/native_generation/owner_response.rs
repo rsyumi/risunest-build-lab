@@ -457,6 +457,10 @@ impl Response {
         let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
         let active = super::owner::OutputLua::begin(cancel);
         let listener = matches!(request, HostRequest::Lua { mode: LuaMode::Script(_), .. });
+        // A listener whose writes the store takes runs on to its end after a Stop, as in the page. Those behind it do not run.
+        let runs_on = listener && output.is_some();
+        let stoppable = (!runs_on).then_some(&active);
+        records.stopped = runs_on.then(|| active.stop_signal());
         // A page that is gone, before the call or during it, ends the scripts that call it.
         let page_gone = page.is_some_and(|port| !port.page_available());
         let page = page.filter(|_| !page_gone);
@@ -472,7 +476,7 @@ impl Response {
         let answer = super::lua_admission::answer(request, snapshot, records, modules, budget, notice, &mut |call| {
             let call = match call {
                 LuaCall::OutputWait(call, effects) => {
-                    if listener || !active.stop_requested() {
+                    if runs_on || !active.stop_requested() {
                         let Some(wait) = output.as_mut() else {
                             return Served::Failed(StageError::Invalid("lua-output-wait".into()));
                         };
@@ -496,14 +500,15 @@ impl Response {
                 }
                 return answer;
             }
-            if matches!(call, LuaCall::Tokens(_) | LuaCall::Similarity { .. } | LuaCall::Request(_) | LuaCall::Model(_)) && active.stop_requested() {
+            if matches!(call, LuaCall::Tokens(_) | LuaCall::Similarity { .. } | LuaCall::Request(_) | LuaCall::Model(_))
+                && stoppable.is_some_and(super::owner::OutputLua::stop_requested) {
                 return Served::Failed(StageError::Cancelled);
             }
-            // Both editOutput and onOutput must stop after an open question, even without a variable publisher.
-            served(services.serve_until(call, Some(&active)))
+            // Another script must stop after an open question, even without a variable publisher.
+            served(services.serve_until(call, stoppable))
         });
         // The send ends here after a Stop. What the listener wrote stays, as every write of it does in the page.
-        if let (true, Ok((HostReply::Lua(reply), _)), Some(wait)) = (listener && active.stop_requested(), &answer, output.as_mut()) {
+        if let (true, Ok((HostReply::Lua(reply), _)), Some(wait)) = (active.stop_requested(), &answer, output.as_mut().filter(|_| runs_on)) {
             (wait.run)(LuaWait::Write(reply.effects.iter().map(|effect| effect.copy(budget)).collect::<Result<_, _>>()?))?;
         }
         match answer {

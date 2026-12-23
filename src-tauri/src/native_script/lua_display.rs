@@ -133,7 +133,8 @@ impl DisplayLua {
         let (sender, calls) = mpsc::sync_channel(CALL_QUEUE);
         let report = Arc::new(Report::default());
         let job = LuaJob { request, owner, triggers, snapshot, processor: Some(processor), budget: budget.clone(),
-            request_listener_notice: None, record_writes: false, interactions: true, output_waits: false, reread: false, calls: Some(sender) };
+            request_listener_notice: None, record_writes: false, interactions: true, output_waits: false, reread: false, calls: Some(sender),
+            stopped: None };
         let cancellation = Cancellation::default();
         let display = DisplayTurn { rows, observe, timeouts: self.timeouts.clone(), requested, row, report: report.clone(),
             cancellation: cancellation.clone() };

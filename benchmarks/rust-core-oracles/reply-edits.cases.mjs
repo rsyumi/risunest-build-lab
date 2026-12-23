@@ -492,6 +492,26 @@ end)` })
     add('output-back-script-stream', { ...flagged, replies: [{ stream: ['Synthetic reply.'] }], lua: `onOutput = async(function(id)${back("'1'")}end)` })
     add('output-back-script-continue', { ...flagged, continue: true, messages: continued, replies: [{ content: ' answer.' }], lua: `onOutput = async(function(id)${back("'1'")}end)` })
 }
+// A listener that runs when the user stops the send goes on to its end. The listener of a module behind it does not run.
+const next = { enabledModules: ['next'], modules: [{ id: 'next', name: 'Synthetic next', trigger: [{ comment: '', type: 'manual', conditions: [],
+    effect: [{ type: 'triggerlua', code: `listenEdit('editOutput', function(id, value) setChatVar(id, 'next', 'ran') return value end)` }] }] }] }
+const leaves = (wait) => `listenEdit('editOutput', function(id, value)
+    upsertLocalLoreBook(id, 'Added', 'before', {})
+    setChat(id, 0, 'Edited before.')
+    setChatVar(id, 'own', 'before')
+    setDescription(id, 'Before.')
+    setChatVar(id, 'waiting', 'yes')
+    ${wait}
+    upsertLocalLoreBook(id, 'Later', 'after', {})
+    setChat(id, 1, 'Edited after.')
+    setChatVar(id, 'own', 'after')
+    setName(id, 'After.')
+    return value
+end)`
+const stopped = { ...flagged, root: next, during: 'stop' }
+add('output-stopped-listeners', { ...stopped, lua: leaves('sleep(id, 400):await()') })
+add('output-stopped-listeners-asked', { ...stopped, within: 'dialog', lua: leaves(`setChatVar(id, 'answers', alertInput(id, 'name?'):await() .. alertInput(id, 'again?'):await())`) })
+add('output-stopped-listeners-continue', { ...stopped, continue: true, messages: continued, replies: [{ content: ' answer.' }], lua: leaves('sleep(id, 400):await()') })
 // A button that writes nothing lets the reroll go on.
 add('start-reroll-back', { ...rerolled, ...flagged, pressed: [set('picked', 'yes')], lua: `onStart = async(function(id)${back("'1'", '', `
         setChatVar(id, 'waiting', 'yes')

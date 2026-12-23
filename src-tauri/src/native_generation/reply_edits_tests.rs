@@ -385,7 +385,8 @@ async fn a_run_that_puts_the_earlier_values_back_after_a_wait_leaves_them_stored
 async fn a_script_that_waits_during_a_stop_puts_the_earlier_values_back() {
     for id in ["start-back-script-stopped", "start-back-listener-stopped", "start-back-trigger-stopped", "output-back-script-stopped",
         "output-back-listener-stopped", "output-back-trigger-stopped",
-        "output-back-choices-stopped", "output-back-continue-stopped", "output-back-dialog-stopped"] {
+        "output-back-choices-stopped", "output-back-continue-stopped", "output-back-dialog-stopped",
+        "output-stopped-listeners", "output-stopped-listeners-asked", "output-stopped-listeners-continue"] {
         let (case, expected) = recorded(id);
         let server = serve(tape(&case)).await;
         let mut harness = case_harness(&server.origin, &case);
@@ -408,7 +409,14 @@ async fn a_script_that_waits_during_a_stop_puts_the_earlier_values_back() {
             if let Some(port) = &port { asked = Some(open_choice_dialog(port, consumer, "name?").await); }
             else { stored_waiting(&harness.store, "yes", || task.is_finished()).await; }
             service::cancel_generation(&mut harness.store, &ticket).unwrap();
-            if let (Some(port), Some(call)) = (&port, asked) { answer(port, consumer, call, r#"{"ok":true,"value":"Edited."}"#).await; }
+            if let (Some(port), Some(call)) = (&port, asked) {
+                let edited = r#"{"ok":true,"value":"Edited."}"#;
+                answer(port, consumer, call, edited).await;
+                if id == "output-stopped-listeners-asked" {
+                    let call = open_choice_dialog(port, consumer, "again?").await;
+                    answer(port, consumer, call, edited).await;
+                }
+            }
             finish(task).await;
         }
         assert_eq!(stored(&harness, &case), recorded_state(&expected), "{id}");

@@ -709,9 +709,17 @@ impl<'a> OutputLua<'a> {
     }
 
     // An outstanding question may finish on Stop, but its answer must not start another paid request.
-    pub(super) fn stop_requested(&self) -> bool {
-        registry().entries.iter().any(|entry| entry.reason.is_some() && Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag()))
+    pub(super) fn stop_requested(&self) -> bool { stop_requested(&self.0.flag()) }
+
+    /// [`Self::stop_requested`] for the thread that runs the scripts.
+    pub(super) fn stop_signal(&self) -> crate::native_script::lua_thread::StopSignal {
+        let flag = self.0.flag();
+        Arc::new(move || stop_requested(&flag))
     }
+}
+
+fn stop_requested(flag: &Arc<AtomicBool>) -> bool {
+    registry().entries.iter().any(|entry| entry.reason.is_some() && Arc::ptr_eq(&entry.cancel.flag(), flag))
 }
 
 impl Drop for OutputLua<'_> {

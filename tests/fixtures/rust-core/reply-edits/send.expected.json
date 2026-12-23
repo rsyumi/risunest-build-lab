@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/reply-edits.oracle.test.ts",
-  "fixtureSha256": "0ec06f0ca6ec0393e79043dcd2769806ebc147ae88adc7c8ebde20451197813f",
+  "fixtureSha256": "107e961fc1c7f7ad8a445216e2e8abc298132d53c031229506d64339eae0ed2a",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "d0eed03831f06ae8a84dc421577109e7f18e2d42761c84d8173b0b2d530662a3",
+    "src/ts/process/index.svelte.ts": "cd49c761c63af9ce2b9167bee79e801285d4947bd9a81c52532e8f98291a48d7",
     "src/ts/process/generationResponseApplication.ts": "5996e082f936b5abc281f8b12ee874e77f7f4a10976467a958b87f073165911a",
     "src/ts/process/generationOutputPhase.ts": "473d3dd6ede9ffd23627afb418ef39d714c55ffa53bbcc817fd1b3e3ef46d2ab",
     "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a",
@@ -3361,16 +3361,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "content": "First answer.",
-            "role": "assistant"
+            "role": "assistant",
+            "content": "First answer."
           },
           {
-            "content": "Second question.",
-            "role": "user"
+            "role": "user",
+            "content": "Second question."
           },
           {
-            "role": "developer",
-            "content": "Synthetic global note.\n\nSynthetic author note."
+            "content": "Synthetic global note.\n\nSynthetic author note.",
+            "role": "developer"
           }
         ],
         "messages": [
@@ -10981,8 +10981,8 @@
             "role": "user"
           },
           {
-            "content": "Synthetic global note.\n\nOld note.",
-            "role": "developer"
+            "role": "developer",
+            "content": "Synthetic global note.\n\nOld note."
           }
         ],
         "messages": [
@@ -11083,12 +11083,12 @@
           "persona": "Their persona.",
           "prompt": [
             {
-              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
-              "role": "developer"
+              "role": "developer",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
             },
             {
-              "role": "assistant",
-              "content": "Synthetic greeting."
+              "content": "Synthetic greeting.",
+              "role": "assistant"
             },
             {
               "content": "First question.",
@@ -11103,8 +11103,8 @@
               "role": "user"
             },
             {
-              "content": "Synthetic global note.\n\nOld note.",
-              "role": "developer"
+              "role": "developer",
+              "content": "Synthetic global note.\n\nOld note."
             }
           ]
         }
@@ -11421,16 +11421,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "content": "First answer.",
-            "role": "assistant"
+            "role": "assistant",
+            "content": "First answer."
           },
           {
-            "content": "Second question.",
-            "role": "user"
+            "role": "user",
+            "content": "Second question."
           },
           {
-            "content": "Synthetic global note.\n\nOld note.",
-            "role": "developer"
+            "role": "developer",
+            "content": "Synthetic global note.\n\nOld note."
           }
         ],
         "messages": [
@@ -11536,28 +11536,28 @@
           "persona": "Their persona. mine",
           "prompt": [
             {
-              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
-              "role": "developer"
+              "role": "developer",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
             },
             {
-              "content": "Synthetic greeting.",
-              "role": "assistant"
+              "role": "assistant",
+              "content": "Synthetic greeting."
             },
             {
-              "content": "First question.",
-              "role": "user"
+              "role": "user",
+              "content": "First question."
             },
             {
-              "content": "First answer.",
-              "role": "assistant"
+              "role": "assistant",
+              "content": "First answer."
             },
             {
-              "content": "Second question.",
-              "role": "user"
+              "role": "user",
+              "content": "Second question."
             },
             {
-              "content": "Synthetic global note.\n\nOld note.",
-              "role": "developer"
+              "role": "developer",
+              "content": "Synthetic global note.\n\nOld note."
             }
           ]
         }
@@ -11878,16 +11878,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "content": "First answer.",
-            "role": "assistant"
+            "role": "assistant",
+            "content": "First answer."
           },
           {
-            "content": "Second question.",
-            "role": "user"
+            "role": "user",
+            "content": "Second question."
           },
           {
-            "content": "Synthetic global note.\n\nOld note.",
-            "role": "developer"
+            "role": "developer",
+            "content": "Synthetic global note.\n\nOld note."
           }
         ],
         "messages": [
@@ -11984,28 +11984,28 @@
           "persona": "Their persona.",
           "prompt": [
             {
-              "content": "Synthetic main.\n\nSynthetic description.\n\nBound persona.",
-              "role": "developer"
+              "role": "developer",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nBound persona."
             },
             {
-              "content": "Synthetic greeting.",
-              "role": "assistant"
+              "role": "assistant",
+              "content": "Synthetic greeting."
             },
             {
-              "content": "First question.",
-              "role": "user"
+              "role": "user",
+              "content": "First question."
             },
             {
-              "content": "First answer.",
-              "role": "assistant"
+              "role": "assistant",
+              "content": "First answer."
             },
             {
-              "content": "Second question.",
-              "role": "user"
+              "role": "user",
+              "content": "Second question."
             },
             {
-              "content": "Synthetic global note.\n\nOld note.",
-              "role": "developer"
+              "role": "developer",
+              "content": "Synthetic global note.\n\nOld note."
             }
           ]
         }
@@ -12020,16 +12020,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
-            "role": "developer",
-            "content": "Synthetic global note.\n\nSynthetic author note."
+            "content": "Synthetic global note.\n\nSynthetic author note.",
+            "role": "developer"
           }
         ],
         "messages": [
@@ -16702,8 +16702,8 @@
             "content": "Second question."
           },
           {
-            "content": "Synthetic global note.\n\nOld note.",
-            "role": "developer"
+            "role": "developer",
+            "content": "Synthetic global note.\n\nOld note."
           }
         ],
         "messages": [
@@ -16796,8 +16796,8 @@
           "persona": "Synthetic persona.",
           "prompt": [
             {
-              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
-              "role": "developer"
+              "role": "developer",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
             },
             {
               "role": "assistant",
@@ -16816,8 +16816,8 @@
               "content": "Second question."
             },
             {
-              "content": "Synthetic global note.\n\nOld note.",
-              "role": "developer"
+              "role": "developer",
+              "content": "Synthetic global note.\n\nOld note."
             }
           ]
         }
@@ -17588,6 +17588,464 @@
           "character": {
             "name": "Synthetic character",
             "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "backgroundHTML": "Page.",
+            "globalLore": [
+              {
+                "alwaysActive": false,
+                "comment": "Shared",
+                "content": "shared",
+                "insertorder": 100,
+                "key": "shared",
+                "mode": "normal",
+                "secondkey": "",
+                "selective": false,
+                "bookVersion": 2
+              }
+            ]
+          },
+          "persona": "Synthetic persona.",
+          "prompt": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "First question."
+            },
+            {
+              "role": "assistant",
+              "content": "First answer."
+            },
+            {
+              "role": "user",
+              "content": "Second question."
+            },
+            {
+              "role": "assistant",
+              "content": "Unfinished"
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Old note."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "output-stopped-listeners",
+      "result": {
+        "returned": false,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Old note."
+          }
+        ],
+        "messages": [
+          {
+            "chatId": "message-a",
+            "data": "Edited before.",
+            "role": "user",
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            },
+            "time": 100
+          },
+          {
+            "chatId": "message-b",
+            "data": "Edited after.",
+            "role": "char",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          }
+        ],
+        "note": "Old note.",
+        "scriptstate": {
+          "$busy": "0",
+          "$__state": "\"old\"",
+          "$own": "after",
+          "$waiting": "yes"
+        },
+        "records": {
+          "localLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Kept",
+              "content": "kept",
+              "insertorder": 100,
+              "key": "kept",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false,
+              "useRegex": false
+            },
+            {
+              "alwaysActive": false,
+              "comment": "Added",
+              "content": "before",
+              "insertorder": 100,
+              "key": "",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false,
+              "useRegex": false
+            },
+            {
+              "alwaysActive": false,
+              "comment": "Later",
+              "content": "after",
+              "insertorder": 100,
+              "key": "",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false,
+              "useRegex": false
+            }
+          ],
+          "character": {
+            "name": "After.",
+            "desc": "Before.",
+            "firstMessage": "Synthetic greeting.",
+            "backgroundHTML": "Page.",
+            "globalLore": [
+              {
+                "alwaysActive": false,
+                "comment": "Shared",
+                "content": "shared",
+                "insertorder": 100,
+                "key": "shared",
+                "mode": "normal",
+                "secondkey": "",
+                "selective": false,
+                "bookVersion": 2
+              }
+            ]
+          },
+          "persona": "Synthetic persona.",
+          "prompt": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "First question."
+            },
+            {
+              "role": "assistant",
+              "content": "First answer."
+            },
+            {
+              "role": "user",
+              "content": "Second question."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Old note."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "output-stopped-listeners-asked",
+      "result": {
+        "returned": false,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Old note."
+          }
+        ],
+        "messages": [
+          {
+            "chatId": "message-a",
+            "data": "Edited before.",
+            "role": "user",
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            },
+            "time": 100
+          },
+          {
+            "chatId": "message-b",
+            "data": "Edited after.",
+            "role": "char",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          }
+        ],
+        "note": "Old note.",
+        "scriptstate": {
+          "$busy": "0",
+          "$__state": "\"old\"",
+          "$own": "after",
+          "$waiting": "yes",
+          "$answers": "Edited.Edited."
+        },
+        "records": {
+          "localLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Kept",
+              "content": "kept",
+              "insertorder": 100,
+              "key": "kept",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false,
+              "useRegex": false
+            },
+            {
+              "alwaysActive": false,
+              "comment": "Added",
+              "content": "before",
+              "insertorder": 100,
+              "key": "",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false,
+              "useRegex": false
+            },
+            {
+              "alwaysActive": false,
+              "comment": "Later",
+              "content": "after",
+              "insertorder": 100,
+              "key": "",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false,
+              "useRegex": false
+            }
+          ],
+          "character": {
+            "name": "After.",
+            "desc": "Before.",
+            "firstMessage": "Synthetic greeting.",
+            "backgroundHTML": "Page.",
+            "globalLore": [
+              {
+                "alwaysActive": false,
+                "comment": "Shared",
+                "content": "shared",
+                "insertorder": 100,
+                "key": "shared",
+                "mode": "normal",
+                "secondkey": "",
+                "selective": false,
+                "bookVersion": 2
+              }
+            ]
+          },
+          "persona": "Synthetic persona.",
+          "prompt": [
+            {
+              "role": "system",
+              "content": "Synthetic main."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic description."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "First question."
+            },
+            {
+              "role": "assistant",
+              "content": "First answer."
+            },
+            {
+              "role": "user",
+              "content": "Second question."
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note."
+            },
+            {
+              "role": "system",
+              "content": "Old note."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "output-stopped-listeners-continue",
+      "result": {
+        "returned": false,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "Unfinished"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Old note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "role": "char",
+            "data": "Unfinished",
+            "chatId": "message-d",
+            "saying": "character",
+            "time": 400
+          }
+        ],
+        "note": "Old note.",
+        "scriptstate": {
+          "$busy": "0",
+          "$__state": "\"old\"",
+          "$own": "before",
+          "$waiting": "yes"
+        },
+        "records": {
+          "localLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Kept",
+              "content": "kept",
+              "insertorder": 100,
+              "key": "kept",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false,
+              "useRegex": false
+            }
+          ],
+          "character": {
+            "name": "Synthetic character",
+            "desc": "Before.",
             "firstMessage": "Synthetic greeting.",
             "backgroundHTML": "Page.",
             "globalLore": [

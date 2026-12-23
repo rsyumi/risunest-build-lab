@@ -594,13 +594,13 @@ pub(crate) fn project_normalization(store: &PersistentStore, ticket: &Ticket, wi
 
 #[cfg(test)]
 fn failed<T>(store: &mut PersistentStore, owner: &Owner, error: PreparationError) -> StoreResult<Outcome<T>> {
-    let status = store.generation_fail_preparation(owner, error.clone())?;
+    let status = store.generation_fail_preparation(owner, error.recorded())?;
     Ok(if status.phase == Phase::Failed { Outcome::Failed { error, status } } else { Outcome::Existing(status) })
 }
 
 #[cfg(test)]
 fn failed_with_variables<T>(store: &mut PersistentStore, owner: &Owner, error: PreparationError, variables: &PreparedVariablePlan) -> StoreResult<Outcome<T>> {
-    let status = store.generation_fail_preparation_with_variables(owner, error.clone(), variables)?;
+    let status = store.generation_fail_preparation_with_variables(owner, error.recorded(), variables)?;
     Ok(if status.phase == Phase::Failed { Outcome::Failed { error, status } } else { Outcome::Existing(status) })
 }
 

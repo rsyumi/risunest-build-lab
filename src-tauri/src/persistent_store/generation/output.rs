@@ -179,8 +179,9 @@ impl PersistentStore {
         require_owner(&previous, owner)?;
         let previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
         let execution = previous.execution.as_ref().ok_or_else(|| invalid("execution-evidence-lost"))?;
-        // A listener that runs when the user stops the send goes on to its end. Behind a stored choice it no longer writes.
-        let stopped = execution.cancel == Some(CancelReason::User) && choice.is_none();
+        // A listener that runs when the user stops the send goes on to its end. Behind a stored choice or a continued reply
+        // it no longer writes.
+        let stopped = execution.cancel == Some(CancelReason::User) && choice.is_none() && !continues(&previous);
         if previous.phase != Phase::Running || execution.cancel.is_some() && !stopped || execution.terminal.is_some() {
             return Ok(ListenerCommit::Closed);
         }

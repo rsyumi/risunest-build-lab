@@ -3210,7 +3210,7 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
 async fn a_start_trigger_script_that_does_not_load_shows_the_reason_and_records_only_its_cause() {
     let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
     let harness = setup_character(&server.origin, json!({}), None,
-        start_trigger(json!([{"type":"triggerlua","code":"error('Synthetic private script error api_key=synthetic-value')"}])));
+        start_trigger(json!([{"type":"triggerlua","code":"error('Synthetic private script error secret=synthetic-value')"}])));
     let ticket = harness.reserve().await;
     harness.execute(&ticket).await;
     let status = harness.settled(&ticket).await;
@@ -4844,7 +4844,8 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
     let (_, _, last_wait) = listener_waits.last().unwrap();
     let receipt = last_wait.receipts.effects.iter().find(|receipt| receipt["receiptRevision"] == last_wait.revision)
         .expect("missing description receipt");
-    assert!(proof.receipts.effects.contains(receipt), "listener write was replayed");
+    // The listener that a Stop leaves to its end writes the description again.
+    assert_eq!(proof.receipts.effects.contains(receipt), stop_at != Some("reply"), "listener write was replayed");
     let saved = harness.conversation();
     if stop_at == Some("reply") {
         assert_eq!((status.phase, status.cancel_decision, status.output, server.requests()),
