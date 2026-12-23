@@ -376,8 +376,7 @@ export async function applyLwwWorkingSetUnits(
         }
     }
     // A field that was removed shows its default again.
-    for (const id of new Set(keys.flatMap(([kind, id, owner]) => kind === 'character' || kind === 'conversation' ? [id]
-        : kind === 'order' && id === 'conversations' ? [owner] : []))) {
+    for (const id of new Set(keys.flatMap(([kind, id]) => kind === 'character' || kind === 'conversation' ? [id] : []))) {
         const live = charactersById.get(id), before = baselineById.get(id)
         if (live && !isWorkingSetCharacterStub(live)) restoreShownDefaults(live)
         if (before) fillShownDetail(before)

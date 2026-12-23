@@ -96,6 +96,15 @@ export function captureVariables(chat: { scriptstate?: unknown }): unknown {
     if (draft) return draftVariables(state)
     const tracker = tracked.get(state)
     if (tracker) return tracker.capture()
+    const installed = trackVariables(state)
+    // Subscribe to subsequent edits without subscribing to the tracker installation.
+    untrack(() => { chat.scriptstate = installed.proxy })
+    tracked.set(chat.scriptstate as Variables, installed)
+    return installed.capture()
+}
+
+// The variables stay in use after their chat is paged out, so nothing here may refer to the chat.
+function trackVariables(state: Variables) {
     let notify: (() => void) | undefined
     const subscribe = createSubscriber(update => {
         notify = update
@@ -173,10 +182,7 @@ export function captureVariables(chat: { scriptstate?: unknown }): unknown {
         nested.set(proxy, entry)
         return proxy
     }
-    // Subscribe to subsequent edits without subscribing to the tracker installation.
-    untrack(() => { chat.scriptstate = watch(state) })
-    tracked.set(chat.scriptstate as Variables, { capture, subscribe })
-    return capture()
+    return { proxy: watch(state), capture, subscribe }
 }
 
 /** Only an explicit replacement has no shared capture and needs a full key pass. */

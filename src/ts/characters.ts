@@ -709,8 +709,7 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
     updateInteraction?:boolean,
 } = {}){
     let cha = typeof(indexOrCharacter) === 'number' ? getCharacterByIndex(indexOrCharacter) : indexOrCharacter
-    const firstChatCreated = cha.chats.length === 0
-    if(firstChatCreated){
+    if(cha.chats.length === 0){
         cha.chats = [{
             message: [],
             note: '',
@@ -762,9 +761,8 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
         INTONATION_SCALE: 1,
         VOLUME_SCALE: 1
     }
-    // A synced chat or its note can still be missing, and a note written now would replace the one that arrives.
-    if(cha.postHistoryInstructions && !firstChatCreated && cha.chats[cha.chatPage].note !== undefined){
-        cha.chats[cha.chatPage].note = cha.chats[cha.chatPage].note + "\n" + cha.postHistoryInstructions
+    if(cha.postHistoryInstructions){
+        cha.chats[cha.chatPage].note = (cha.chats[cha.chatPage].note ?? '') + "\n" + cha.postHistoryInstructions
         cha.chats[cha.chatPage].note = cha.chats[cha.chatPage].note.trim()
         cha.postHistoryInstructions = null
     }
