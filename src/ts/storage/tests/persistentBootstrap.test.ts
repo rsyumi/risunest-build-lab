@@ -169,6 +169,7 @@ describe('bootstrapPersistentDatabase', () => {
         await store.replaceFromDatabase(persistent)
         const materializeDatabase = vi.spyOn(store, 'materializeDatabase')
         const readPreset = vi.spyOn(store, 'readPreset')
+        const queryPresets = vi.spyOn(store, 'queryPresets')
         const prepareDatabase = vi.fn(async () => {
             throw new Error('Full database preparation must not run in scalable boot')
         })
@@ -192,6 +193,7 @@ describe('bootstrapPersistentDatabase', () => {
         expect(prepareDatabase).not.toHaveBeenCalled()
         expect(readPreset).toHaveBeenCalledOnce()
         expect(readPreset).toHaveBeenCalledWith('preset-alpha')
+        expect(queryPresets).toHaveBeenCalledOnce()
         expect(projectScalableWorkingSet).toHaveBeenCalledWith(expect.objectContaining({
             activePreset: {
                 summary: expect.objectContaining({ id: 'preset-alpha', configuredIndex: 1 }),
