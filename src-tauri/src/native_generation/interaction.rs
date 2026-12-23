@@ -17,7 +17,7 @@ use super::{
     ollama_transport::TransportLimits,
     operation::StoredHistory,
     owner::{OwnerHost, OwnerLimits},
-    preparation_effects::{changed, converted, edit_rows, saved_text, stored, PreparedRecord, RecordUnit},
+    preparation_effects::{converted, edit_rows, replacement, saved_text, stored, PreparedRecord, RecordUnit},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
     redraw::trigger_row,
@@ -416,12 +416,11 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
     let (mut edits, mut splices) = (BTreeMap::new(), Vec::new());
     if let Some(result) = &segment.rows {
         if fence == run.fence {
-            splices.extend(changed(&run.rows, result).map(|(base, rows)| Splice { start: base.start as i64,
-                delete_count: base.len() as i64, messages: result[rows].to_vec() }));
+            splices.extend(replacement(&run.rows, result, 0).map(|range| Splice { start: range.start as i64,
+                delete_count: range.delete_count as i64, messages: range.rows }));
         } else {
             let lease = store.acquire_revision(revision)?.lease;
-            let whole = !run.rows.iter().any(generation::is_partial);
-            let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), whole, &lease);
+            let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), &lease);
             store.release_revision(&lease)?;
             match current? {
                 Ok(current) => match follow(&run.rows, result, &current) {
@@ -508,19 +507,15 @@ fn follow(started: &[Value], result: &[Value], current: &[Value]) -> Option<(BTr
         }
         if row != current[found] { edits.insert(found as i64, row); }
     }
-    let mut appended = result[started.len()..].to_vec();
-    for row in &mut appended {
-        let place = row["chatId"].as_str().and_then(|id| now.get(id).copied().flatten());
-        if let Some(fields) = row.as_object_mut() { generation::move_partial_row(fields, |_| place); }
-    }
-    let splices = (!appended.is_empty()).then(|| Splice { start: current.len() as i64, delete_count: 0, messages: appended });
+    let appended = &result[started.len()..];
+    let splices = (!appended.is_empty()).then(|| Splice { start: current.len() as i64, delete_count: 0, messages: appended.to_vec() });
     Some((edits, splices.into_iter().collect()))
 }
 
-/// Every row at a leased revision, or the name of the limit they exceed. TypeScript loads the whole conversation too,
-/// whatever its length. `whole` as `generation_read_rows` takes it.
-fn read_rows(store: &PersistentStore, target: &Target, total: usize, whole: bool, lease: &str) -> StoreResult<Result<Vec<Value>, &'static str>> {
-    match store.generation_read_rows(&target.character_id, &target.conversation_id, lease, 0..total, whole, MAX_HISTORY_BYTES) {
+/// The complete rows at a leased revision, or the name of the limit they exceed. TypeScript loads the whole conversation
+/// too, whatever its length.
+fn read_rows(store: &PersistentStore, target: &Target, total: usize, lease: &str) -> StoreResult<Result<Vec<Value>, &'static str>> {
+    match store.generation_message_range(&target.character_id, &target.conversation_id, lease, 0..total, MAX_HISTORY_BYTES) {
         Err(failure) if failure == generation::invalid("history-limit") => Ok(Err("history-limit")),
         rows => rows.map(Ok),
     }
@@ -1267,14 +1262,13 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
 /// The records of the conversation at a leased revision, or the name they decline with.
 fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, revision: i64, fence: &MessageFence, preset: &str, host: HostCapture)
     -> StoreResult<Result<PreparationSnapshot, &'static str>> {
-    let root = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
+    let root = store.read_root(Some(lease))?.value;
     let Some(stored) = store.read_preset(preset, Some(lease))? else { return Ok(Err("preset")) };
     let character = store.read_character(&target.character_id, Some(lease))?.ok_or_else(|| error("missing-character"))?.value;
     let metadata = store.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
         .ok_or_else(|| error("missing-conversation"))?.value;
     let total = usize::try_from(fence.count).map_err(|_| error("history-gap"))?;
-    let whole = prepare::names_stored_rows([&root, &stored.value, &character, &metadata.conversation]);
-    let messages = match read_rows(store, target, total, whole, lease)? { Ok(rows) => rows, Err(name) => return Ok(Err(name)) };
+    let messages = match read_rows(store, target, total, lease)? { Ok(rows) => rows, Err(name) => return Ok(Err(name)) };
     Ok(Ok(PreparationSnapshot {
         history: StoredHistory { revision, character, conversation: metadata.conversation, messages, window: None },
         hypa_v3_window: None, root, preset: stored.value, mode: SendMode::Ordinary, streaming: None, defer_streaming_display: None,
@@ -1326,4 +1320,4 @@ async fn status(operation: &str, halt: Option<Halt>, wait: Duration) -> Interact
 
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
-pub(super) mod tests;
+mod tests;

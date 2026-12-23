@@ -215,8 +215,6 @@ export interface NativeGenerationStatus {
     checkpoint: NativeGenerationDecimal
     committedRevision: number | null
     pendingCommit: boolean
-    /** A running send whose process has ended. Native still has to store what it left. */
-    recovering?: true
     /** The candidate decision is separate from the output commit. */
     rerollPending?: true
     /** Only the active list identifies an abandoned renderer. */
@@ -334,8 +332,7 @@ export interface NativeGenerationWitness {
 export interface NativeGenerationProof {
     ticket: NativeGenerationTicket
     revision: number
-    /** `preparing` before the request is sent. */
-    at: 'preparing' | 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
+    at: 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
     /** JSON-encoded unit keys, the encoding the unit projection consumes. */
     affectedUnitKeys: string[]
     outputRecordKeys?: string[]
@@ -615,12 +612,6 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''
     return `${prefix}${failure.sdkMessage}`.trim()
-}
-
-/** Refuses input in a conversation whose last send could not be settled after its process ended. */
-export function stalledRecoveryMessage(): string {
-    const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
-    return `${title}: ${codeIntentQuarantinedHelp}`
 }
 
 export function isUnknownNativeGenerationTicket(error: unknown): error is { code: 'validation'; message: string } {

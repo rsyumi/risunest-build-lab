@@ -16,7 +16,7 @@ import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
-    nativeGenerationPreview, nativeGenerationHostExchange, isUnknownNativeGenerationTicket, nativeGenerationEmotion, stalledRecoveryMessage,
+    nativeGenerationPreview, nativeGenerationHostExchange, isUnknownNativeGenerationTicket, nativeGenerationEmotion,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease, type NativeGenerationFailure,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
@@ -516,7 +516,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     }
     let consumedChoices = 0
     let primary: { message: string; messageId: string; continuedIndex?: number } | undefined
-    // The end of the page can cancel this ticket before the host sees the cancellation.
+    // An edit can cancel this ticket before either the page or the host sees the cancellation.
     const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
         entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
         && entry.characterId === target.characterId && entry.conversationId === target.conversationId
@@ -567,12 +567,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
         await adopt(committed)
         const { row, continuedIndex } = await readOutput(current)
-        // Another writer took the row or changed its text. Native ends the send as stale at its next step.
-        if (!row) return
+        if (!row) throw new PersistentMutationFencedError()
         const hash = new Sha256()
         hash.update(row.data)
         const digest = Array.from(hash.digestSync(), byte => byte.toString(16).padStart(2, '0')).join('')
-        if (digest !== outputHash) return
+        if (digest !== outputHash) throw new PersistentMutationFencedError()
         assertAuthority()
         hostSignal.throwIfAborted()
         signal?.throwIfAborted()
@@ -922,8 +921,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
-            // The page is free, so only a send that an ended process left can still hold the conversation.
-            if (error.message === 'native-generation:target-active') throw new Error(stalledRecoveryMessage())
             if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
                 const code = error.message.slice('native-generation:'.length)
                 const message = reservationFailureMessage(code)

@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_generation::operation::{Start, Target as GenerationTarget};
-use crate::persistent_store::{generation::test_rows::{add_unread, take_unread}, lww, WorkingSetCommit};
+use crate::persistent_store::{lww, WorkingSetCommit};
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Tape;
 
@@ -390,7 +390,7 @@ fn input_lua_revision_change_after_the_listener_is_terminal() {
 }
 
 #[test]
-fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
+fn a_moved_or_owned_target_ends_stale_without_writing() {
     let (_directory, mut store) = fixture();
     let moved = request(&store, "late");
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
@@ -410,9 +410,8 @@ fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
         binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
     assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
     let owned = request(&store, "during generation");
-    let reply = run(&mut store, &owned).unwrap();
-    assert!(!matches!(reply, InputReply::Stale { .. }), "{reply:?}");
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision + 1, 4));
+    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into(), lua: Default::default() });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 }
 
 #[test]
@@ -849,8 +848,6 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         character["chats"] = json!([view["conversation"]]);
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
-        let lists = cbs_stored_rows(&root.to_string()) || cbs_stored_rows(&case.to_string());
-        if !lists { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let given: std::collections::HashSet<&str> = view["conversation"]["message"].as_array().unwrap().iter()
             .filter_map(|row| row["chatId"].as_str()).collect();
         let (_directory, mut store) = stored(root);
@@ -891,8 +888,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             (InputReply::Failed { name, message: Some(message), .. }, Some(rejected)) if name == "plugin" && message == rejected => Vec::new(),
             (reply, rejected) => panic!("{id}: {reply:?}, TypeScript rejected {rejected:?}"),
         };
-        let mut conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-        if !lists { take_unread(&mut conversation["message"], &view["conversation"]["message"]); }
+        let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
         let mut rows: Vec<Value> = conversation["message"].as_array().unwrap().iter().map(|row| {
             let mut row = row.clone();
             if let Some(chat_id) = row.get("chatId").and_then(Value::as_str) {

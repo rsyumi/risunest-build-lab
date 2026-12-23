@@ -27,8 +27,8 @@ use text::{sanitize, separator, split, whitespace_only};
 
 /// The history the caller prepared (`HypaV3PreparedHistory`).
 pub enum HypaV3PreparedHistory {
-    /// A history window: orphan cleanup also counts the memos of the whole conversation, and its `greeting`, which has none.
-    Window { effective_memos: Vec<Text>, greeting: bool },
+    /// A history window: orphan cleanup also counts the memos of the whole conversation.
+    Window { effective_memos: Vec<Text> },
     /// A summary-aware history that already starts after `boundary_memo`.
     Boundary { boundary_memo: Text, effective_memos: Vec<Text>, history_start_index: usize },
 }
@@ -286,13 +286,12 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             if let Some(key) = key { memos.first(key, position, budget)?; }
         }
         let effective: &[Text] = match &config.prepared {
-            Some(HypaV3PreparedHistory::Window { effective_memos, .. } | HypaV3PreparedHistory::Boundary { effective_memos, .. }) => effective_memos,
+            Some(HypaV3PreparedHistory::Window { effective_memos } | HypaV3PreparedHistory::Boundary { effective_memos, .. }) => effective_memos,
             None => &[],
         };
         if !config.preserve_orphaned_memory {
             let mut additional = KeyIndex::new();
             for memo in effective { additional.first(Key::text(memo, budget)?, 0, budget)?; }
-            if matches!(config.prepared, Some(HypaV3PreparedHistory::Window { greeting: true, .. })) { additional.first(Key::memo(None, budget)?, 0, budget)?; }
             memory.clean(&memos, &additional, budget)?;
         }
         let tokens = input.current_tokens - config.max_response;
