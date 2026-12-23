@@ -1914,8 +1914,6 @@ export function createPersistentDataRuntime(
         isConversationOperationActive: dependencies.state.isConversationOperationActive,
         subscribeConversationOperationActive:
             dependencies.state.subscribeConversationOperationActive,
-        isConversationAwaitingReply: (characterId, conversationId) => nativeGuard.snapshot().some(entry =>
-            entry.characterId === characterId && entry.conversationId === conversationId),
         onConversationOwnerChange: () => {
             recheckGenerationOutputOwners()
             repinNativeBaselines()
@@ -3512,9 +3510,9 @@ export function createPersistentDataRuntime(
             // edits reach them first.
             dependencies.state.beforeCapture?.()
             const translated = translatePersistentRootUnitIntents(mutations)
-            const affectedKeys = unitIntentAffectedKeys(translated, conversations ?? [])
-            for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
-            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision) => {
+            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision, units) => {
+                const affectedKeys = unitIntentAffectedKeys(units, conversations ?? [])
+                for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
                 const windowed = workingSet.selectedConversationMode === 'windowed'
                 try { await projectAppliedUnits({ revision, affectedKeys }, undefined, true, projectionObserver) }
                 catch (error) {

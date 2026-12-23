@@ -86,6 +86,14 @@ impl TriggerInput {
         let field = |value: &Value, key: &str| -> Result<Value, StageError> {
             Ok(match value.get(key.as_bytes(), budget)? { Some(value) => copy_value(value, budget)?, None => Value::Undefined })
         };
+        // Opening a character shows these without storing them, so a stored record can lack them.
+        let text = |key: &str| -> Result<Value, StageError> {
+            Ok(match field(character, key)? { Value::Undefined | Value::Null => Value::Text(Text::from_str("", budget)?), value => value })
+        };
+        let first_message_index = match field(conversation, "fmIndex")? {
+            Value::Undefined | Value::Null => match field(character, "firstMsgIndex")? { Value::Undefined | Value::Null => Value::Number(-1.0), index => index },
+            index => index,
+        };
         let truthy = |value: &Value, key: &str| -> Result<bool, StageError> {
             Ok(value.get(key.as_bytes(), budget)?.is_some_and(Value::truthy))
         };
@@ -103,15 +111,15 @@ impl TriggerInput {
             scriptstate: field(conversation, "scriptstate")?,
             note: field(conversation, "note")?,
             author_note_binding: risunest_records::author_note::Binding::from_records(root, conversation, budget)?,
-            first_message_index: field(conversation, "fmIndex")?,
-            first_message: field(character, "firstMessage")?,
+            first_message_index,
+            first_message: text("firstMessage")?,
             alternate_greetings: field(character, "alternateGreetings")?,
             default_variables: field(character, "defaultVariables")?,
             template_default_variables: field(root, "templateDefaultVariables")?,
             previous_trigger_id: None,
             transient_display: false,
             global_lore: field(character, "globalLore")?,
-            desc: field(character, "desc")?,
+            desc: text("desc")?,
             replace_global_note: field(character, "replaceGlobalNote")?,
             persona_prompt: field(root, "personaPrompt")?,
             selected_persona: selected_persona(root, budget)?,
@@ -163,10 +171,7 @@ impl TriggerInput {
                 self.scriptstate.define(key, copy_value(value, budget)?, budget)?;
             }
             Effect::ChatField { field, value } => {
-                if field.equals_ascii(b"note") {
-                    self.note = copy_value(value, budget)?;
-                    self.author_note_binding = None;
-                }
+                if field.equals_ascii(b"note") { self.note = copy_value(value, budget)?; }
                 if [b"scriptstate".as_slice(), b"message", b"fmIndex"].iter().any(|read| field.equals_ascii(read)) {
                     return Err(unsupported("trigger-applied-effect"));
                 }

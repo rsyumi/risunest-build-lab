@@ -56,6 +56,8 @@ import {
 } from './selectedConversationLifecycle'
 import { isConversationStreaming, restoreStreamingConversationState } from './streamingConversationRegistry'
 import { fillLorebookText } from './lorebookText'
+import { conversationPatch, diffFields } from './persistentUnitCapture'
+import { forgetShownDefaults, isUnusedFirstChat, recordShownDefaults, restoreShownDefaults } from './shownDefaults'
 
 type CompleteCharacter = character
 
@@ -151,8 +153,6 @@ export interface ActiveWorkingSetDependencies {
     canUseWindowedSelectedConversation?(): boolean
     isConversationOperationActive?(): boolean
     subscribeConversationOperationActive?(listener: (active: boolean) => void): () => void
-    /** Whether a generation that left navigation open still has to place its reply in this conversation. */
-    isConversationAwaitingReply?(characterId: string, conversationId: string): boolean
     onConversationOwnerChange?(): void
     conversationViewportRowBudget?: number
     conversationPageSize?: number
@@ -390,6 +390,7 @@ export class ActiveWorkingSet {
     >()
 
     constructor(private readonly dependencies: ActiveWorkingSetDependencies) {
+        forgetShownDefaults()
         dependencies.subscribeConversationOperationActive?.((active) => {
             if (!active) this.scheduleSelectedConversationDemotion()
         })
@@ -1053,6 +1054,8 @@ export class ActiveWorkingSet {
 
         const resident = this.dependencies.getResidentCharacter?.(state.characterId)
         if (!resident) return false
+        // A windowed owner reads its rows from the store, which does not hold this chat yet.
+        if (isUnusedFirstChat(state.characterId, resident.chats)) return false
         const conversationIndex = resident.chats.findIndex(
             (conversation) => conversation === state.conversation,
         )
@@ -1763,6 +1766,7 @@ export class ActiveWorkingSet {
 
         characterValue = this.normalizeCharacterCandidate(
             characterValue,
+            persistedCharacterValue,
             options.normalize,
             true,
         )
@@ -1852,6 +1856,7 @@ export class ActiveWorkingSet {
 
         const normalized = this.normalizeCharacterCandidate(
             hydrated.character,
+            hydrated.persistedDetail,
             options.normalize,
         )
         if (
@@ -1882,13 +1887,13 @@ export class ActiveWorkingSet {
         const afterDetail = captureCharacterDetail(normalized)
         const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
         const activationChange: WindowedConversationActivationChange = {}
-        if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
+        if (diffFields(['character', id], { ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail).length > 0) {
             activationChange.character = {
                 before: beforeDetail,
                 after: afterDetail,
             }
         }
-        if (!conversationMetadataEqual(beforeMetadata, afterMetadata)) {
+        if (conversationPatch(beforeMetadata, afterMetadata)) {
             activationChange.conversation = {
                 before: beforeMetadata,
                 after: afterMetadata,
@@ -1922,8 +1927,7 @@ export class ActiveWorkingSet {
                 this.dependencies.getSelectedCharacterId()
         )
             return Promise.resolve(true)
-        const characterId = this.dependencies.getSelectedCharacterId()
-        if (this.canDirectlyActivateWindowed() && !(characterId && this.awaitsReply(characterId, id))) {
+        if (this.canDirectlyActivateWindowed()) {
             return this.startWindowedConversationActivation(id, options)
         }
         const preparation = this.prepareCompleteNavigation(
@@ -2250,20 +2254,14 @@ export class ActiveWorkingSet {
         })
     }
 
-    /** A conversation opened while its reply runs is opened whole, since the takeover of the reply rebases what the opening changed. */
-    private awaitsReply(characterId: string, conversationId: string): boolean {
-        return this.dependencies.isConversationOperationActive?.() === true &&
-            this.dependencies.isConversationAwaitingReply?.(characterId, conversationId) === true
-    }
-
     private canDirectlyActivateWindowed(
         options: CharacterActivationOptions = {},
     ): boolean {
         return (
             options.prepare === undefined &&
-            // A generation that needs the open chat whole closes navigation, so one that leaves it open reads its own history.
             this.dependencies.canActivateWorkingSet?.() !== false &&
             this.dependencies.canUseWindowedSelectedConversation?.() === true &&
+            this.dependencies.isConversationOperationActive?.() !== true &&
             this.dependencies.coordinator.runSelectedConversationTransition !==
                 undefined &&
             this.dependencies.coordinator.adoptWindowedSelectedConversation !==
@@ -2345,10 +2343,14 @@ export class ActiveWorkingSet {
 
     private normalizeCharacterCandidate(
         character: CompleteCharacter,
+        persisted: object,
         normalize?: (character: CompleteCharacter) => CompleteCharacter,
         allowFirstConversation = false,
     ): CompleteCharacter {
-        if (!normalize) return character
+        if (!normalize) {
+            restoreShownDefaults(character)
+            return character
+        }
         const characterId = character.chaId
         const conversations = [...character.chats]
         const conversationIds = conversations.map(
@@ -2374,8 +2376,10 @@ export class ActiveWorkingSet {
             allowFirstConversation &&
             conversations.length === 0 &&
             normalized.chats.length === 1
-        )
+        ) {
+            recordShownDefaults(persisted, 0, normalized)
             return normalized
+        }
         if (normalized.chats.length !== conversations.length) {
             throw new Error(
                 'Character normalization changed conversation membership',
@@ -2401,6 +2405,7 @@ export class ActiveWorkingSet {
                 )
             }
         }
+        recordShownDefaults(persisted, conversations.length, normalized)
         return normalized
     }
 
@@ -2494,7 +2499,6 @@ export class ActiveWorkingSet {
         } while (cursor !== undefined)
         if (summaries.length === 0) return 'complete-fallback'
         selectedSummary ??= summaries[0]
-        if (this.awaitsReply(id, selectedSummary.id)) return 'complete-fallback'
         const selectedIndex = summaries.indexOf(selectedSummary)
         const metadataVersion =
             await this.dependencies.store.readConversationMetadata(

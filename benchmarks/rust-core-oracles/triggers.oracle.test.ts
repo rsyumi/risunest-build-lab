@@ -25,7 +25,6 @@ vi.mock('../../src/ts/process/luaRuntime', async original => (await import('../g
 vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async (original) => ({
     ...await original<typeof import('../../src/ts/storage/persistentDataRuntime.svelte')>(),
     ...(await import('../../src/ts/process/tests/scriptingsTestHarness')).persistentRuntimeModule(() => runtime.session as never),
-    getActiveConversationSession: () => runtime.session as never,
 }))
 vi.mock('../../src/ts/alert', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).alertModule())
 vi.mock('../../src/ts/process/request/request', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).requestModule())
@@ -171,7 +170,9 @@ const base = (JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base })
 /** The database a case describes: base records shallowly overridden by the case's records. */
 function databaseFor(entry: TriggerCase): Fields {
     const chat = { ...base.chat, ...entry.chat }
-    const character = { ...base.character, ...entry.character, chats: [chat] }
+    const character: Fields = { ...base.character, ...entry.character, chats: [chat] }
+    // Opening a character gives a chat without a greeting index the character's, and does not store it.
+    chat.fmIndex ??= character.firstMsgIndex ?? -1
     return structuredClone({ ...base.root, ...entry.root, characters: [character] })
 }
 

@@ -4355,20 +4355,6 @@
                         "indent": 0
                       }
                     ]
-                  },
-                  {
-                    "type": "start",
-                    "comment": "",
-                    "conditions": [],
-                    "effect": [
-                      {
-                        "type": "v2SystemPrompt",
-                        "location": "promptend",
-                        "value": "Start of selected",
-                        "valueType": "value",
-                        "indent": 0
-                      }
-                    ]
                   }
                 ]
               },
@@ -4388,20 +4374,6 @@
                         "index": "0",
                         "indexType": "value",
                         "value": "inactive",
-                        "valueType": "value",
-                        "indent": 0
-                      }
-                    ]
-                  },
-                  {
-                    "type": "start",
-                    "comment": "",
-                    "conditions": [],
-                    "effect": [
-                      {
-                        "type": "v2SystemPrompt",
-                        "location": "promptend",
-                        "value": "Start of inactive",
                         "valueType": "value",
                         "indent": 0
                       }
@@ -4462,10 +4434,6 @@
           {
             "role": "system",
             "content": "Synthetic author note."
-          },
-          {
-            "role": "system",
-            "content": "Start of selected"
           }
         ]
       },

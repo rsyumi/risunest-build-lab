@@ -10,8 +10,6 @@ mod lua_edit;
 #[cfg(test)]
 mod lua_edit_tests;
 
-mod lua_model_call;
-
 pub(crate) mod lua_syntax;
 
 mod lua_values;
@@ -19,7 +17,7 @@ mod lua_values;
 mod lua_values_tests;
 
 mod lua_view;
-pub(crate) use lua_view::{apply_cbs_view, lore_start, ConversationSnapshot};
+pub(crate) use lua_view::{apply_cbs_view, lore_start};
 #[cfg(test)]
 pub(crate) use lua_view::Assigned;
 pub(crate) mod lua_variables;

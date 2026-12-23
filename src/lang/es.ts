@@ -388,7 +388,6 @@ export const languageSpanish = {
     "errors": {
         urlOpenFailed: "No se pudo abrir la URL.",
         "toomuchtoken": "Error: El mínimo requerido de tokens es mayor que el Tamaño Máximo del Contexto.",
-        chatTooLong: "No se pudo enviar el mensaje porque este chat es demasiado largo. Elimina los mensajes más antiguos o inténtalo de nuevo en un chat nuevo.",
         "unknownModel": "Error: Modelo seleccionado desconocido",
         "httpError": "Error: error en la solicitud:",
         unexpectedToolUse: "El modelo solicitó una herramienta que no se proporcionó.",

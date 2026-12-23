@@ -6,8 +6,8 @@ use risunest_ir::budget::Limits;
 use risunest_ir::clock::Fixed;
 use risunest_ir::json::stringify;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, MessageEdit, PluginHookKind, ScopedTextProcessor, ScriptMode, ScriptOutput, ScriptRequest,
-    ScriptRunner, StageError, Step, TextContext, TextOutput, TextProcessor, TextScope, TriggerRunner,
+    Effect, HostReply, HostRequest, PluginHookKind, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step,
+    TextContext, TextOutput, TextProcessor,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::response::{
@@ -42,10 +42,9 @@ pub fn parse(source: &str, budget: &Budget) -> Value { risunest_ir::parse_json(s
 pub fn copy(value: &Value, budget: &Budget) -> Value { parse(&json(value, budget), budget) }
 
 /// `risuChatParser` for `{{char}}`, `{{getvar::name}}`, `{{setvar::name::value}}` (a write only under `runVar`) and the
-/// documentation-only `{{emotion::name}}`, which stays as written. `{{lastmessage}}` reads only the output's own row
-/// after an `@@inject` wrote it. Any other function is refused, so a case outside these fails instead of passing on a
-/// wrong reading.
-pub struct LiteralCbs { name: Vec<u16>, variables: HashMap<Vec<u16>, Vec<u16>>, injected: Option<Vec<u16>> }
+/// documentation-only `{{emotion::name}}`, which stays as written. Any other function is refused, so a case outside
+/// these fails instead of passing on a wrong reading.
+pub struct LiteralCbs { name: Vec<u16>, variables: HashMap<Vec<u16>, Vec<u16>> }
 
 impl LiteralCbs {
     /// The character's name and the stored `scriptstate` (`$name` keys).
@@ -58,7 +57,7 @@ impl LiteralCbs {
                 if let Ok(value) = value.to_text(budget) { variables.insert(key[1..].to_vec(), units(&value)); }
             }
         }
-        Self { name: units(name), variables, injected: None }
+        Self { name: units(name), variables }
     }
 }
 
@@ -93,7 +92,6 @@ impl TextProcessor for LiteralCbs {
                     Some(value) => output.extend_from_slice(value),
                     None => return Err(StageError::Unsupported(Cow::Borrowed("cbs-getvar-missing"))),
                 },
-                ("lastmessage", 1) if self.injected.is_some() => output.extend(self.injected.iter().flatten()),
                 ("setvar", 3) if context.run_var => {
                     self.variables.insert(parts[1].to_vec(), parts[2].to_vec());
                     effects.push(Effect::ChatVariable { name: Text::from_units(parts[1], budget)?, value: Value::Text(Text::from_units(parts[2], budget)?) });
@@ -107,27 +105,10 @@ impl TextProcessor for LiteralCbs {
     }
 
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        match effect {
-            Effect::ChatVariable { name, value } => { self.variables.insert(units(name), units(&value.to_text(budget)?)); }
-            Effect::Message(MessageEdit::SetData { data, .. }) => self.injected = Some(units(&data.to_text(budget)?)),
-            _ => {}
+        if let Effect::ChatVariable { name, value } = effect {
+            self.variables.insert(units(name), units(&value.to_text(budget)?));
         }
         Ok(())
-    }
-}
-
-impl ScopedTextProcessor for LiteralCbs {
-    // Reads the variables the run started with. A case that writes one here is refused.
-    fn process_scoped(&mut self, input: &Text, context: &TextContext, _: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
-        let output = self.process(input, context, budget)?;
-        if !output.effects.is_empty() { return Err(StageError::Unsupported(Cow::Borrowed("cbs-scoped-setvar"))); }
-        Ok(output.text)
-    }
-}
-
-impl risunest_cbs_experimental::cbs::processor::Calculator for LiteralCbs {
-    fn calc_string(&self, _: &[u16], _: &Budget) -> Result<Option<Text>, StageError> {
-        Err(StageError::Unsupported(Cow::Borrowed("calculation")))
     }
 }
 
@@ -147,33 +128,6 @@ impl<P: TextProcessor> OutputScripts for Scripts<P> {
         })).collect()
     }
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> { self.0.processor().apply(effect, budget) }
-}
-
-/// The card's output triggers through the real `risunest_triggers::runner::TriggerRun`.
-#[derive(Default)]
-pub struct CardTriggers(Option<(Value, Text)>);
-
-struct NoIds;
-impl risunest_triggers::input::MessageIds for NoIds {
-    fn next_id(&mut self, _: &Budget) -> Result<Text, StageError> { panic!("no case appends a message") }
-}
-
-impl OutputTriggers for CardTriggers {
-    fn admit(&mut self, character: &Value, _: &Value, modules: &[Value], budget: &Budget) -> Result<(), StageError> {
-        assert!(modules.is_empty());
-        let name = match field(character, "name", budget) { Some(Value::Text(name)) => name.copy(budget)?, _ => text("", budget) };
-        self.0 = Some((copy(character, budget), name));
-        Ok(())
-    }
-
-    fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError> {
-        use risunest_tokenizer::{counter::{ChatAccounting, Counter}, id::TokenizerId};
-        let (character, name) = self.0.as_ref().expect("admitted");
-        let input = risunest_triggers::input::TriggerInput::from_card_records(&Value::Object(OwnedVec::new(budget)?), character, conversation, budget)?;
-        let processor = LiteralCbs::new(name, field(conversation, "scriptstate", budget), budget);
-        Ok(Box::new(risunest_triggers::runner::TriggerRun::new(input, processor, Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
-            risunest_regex::engine::JsPatternEngine::default(), risunest_ir::rng::Tape::new(Vec::new()), NoIds).for_buffered_output(true).with_records()))
-    }
 }
 
 /// The stage inputs an oracle entry records at `applyGenerationResponse`.
@@ -231,6 +185,7 @@ pub fn inputs(entry: &Value, budget: &Budget) -> Inputs {
         prompt_info: copy(field(entry, "promptInfo", budget).unwrap(), budget),
         settings: ResponseSettings {
             remove_incomplete_response: flag(field(settings, "removeIncompleteResponse", budget)),
+            output_listeners: count("chatOutput"), group_chat: false,
         },
     };
     Inputs { input, scripts, hooks: count("editoutput"), emotions, lua_listeners, name, scriptstate }
@@ -291,7 +246,7 @@ pub fn drive(stage: &mut ResponseStage, conversation: Value, drain: bool, budget
             owner.deliver(effects, budget);
             Ok(ResponseOutcome::Applied(applied))
         }
-        Ok(ResponseOutcome::Stale { result, effects }) => { owner.deliver(effects, budget); Ok(ResponseOutcome::Stale { result, effects: Vec::new() }) }
+        Ok(ResponseOutcome::Stale { effects }) => { owner.deliver(effects, budget); Ok(ResponseOutcome::Stale { effects: Vec::new() }) }
         Err(error) => { let effects = stage.take_effects(); owner.deliver(effects, budget); Err(error) }
     };
     (owner, result)

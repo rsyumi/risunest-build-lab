@@ -90,12 +90,8 @@ async function rootField(s, field) {
 
 /** How many messages of a seeded chat the page's own heap still holds. */
 async function held(s, prefix) {
-    const { usedSize, found, retainers } = await s.app.heap(tokenPattern(prefix))
-    const result = { heapMB: Math.round(usedSize / 1e6), held: found.size }
-    return found.size < 400 ? result : { ...result, by: retainers(token(prefix, 700)) }
-}
-function holdsLittle({ held, by }, when) {
-    assert.ok(held < 400, `the page holds ${held} messages ${when}: ${by?.join(' | ')}`)
+    const { usedSize, found } = await s.app.heap(tokenPattern(prefix))
+    return { heapMB: Math.round(usedSize / 1e6), held: found.size }
 }
 
 /** Turns the wheel over the chat; the chat loads older messages only for the user's own scrolling. */
@@ -177,24 +173,6 @@ const start = [
         return { ms: await s.openCharacter('long', token('A', 1999)) }
     }],
 ]
-
-/** Sends a question whose streamed reply stops in the middle until the provider releases it. */
-async function heldReply(s, question, label) {
-    await s.at('long', 'long-a')
-    const { message } = await s.conversation('long', 'long-a')
-    const from = s.main().length
-    s.plans.push({ parts: words(label, 12), delayMs: 40, holdAfter: 4 })
-    await s.submit(question)
-    const request = await s.request(from)
-    await until(() => request.held, 'the held stream')
-    await s.shown(label)
-    return message
-}
-
-/** Another chat than the answered one is paged in during a native reply. */
-function noWholeRead(s, mark) {
-    assert.equal(s.app.ipc.slice(mark).filter(({ command }) => command === 'pds_read_conversation').length, 0, 'whole chats read')
-}
 
 const sends = [
     ['2.1 streamed reply', s => exchange(s, { question: 'Question one.', label: 'STREAMED', plan: { parts: words('STREAMED', 20), delayMs: 60 } })],
@@ -296,9 +274,7 @@ const sends = [
         assert.ok(last(message).data.startsWith('AFTERWARDS'), 'the first part stays')
         await s.shown('CONTINUED')
         const { counts } = await s.ranOnRoute(mark)
-        const after = await held(s, 'A')
-        holdsLittle(after, 'after the reply')
-        return { stored: last(message).data, counts, ...after }
+        return { stored: last(message).data, counts }
     }],
     ['2.9 reroll with variants', async s => {
         await s.at('long', 'long-a')
@@ -324,9 +300,7 @@ const sends = [
         const { message } = await s.stored('long', 'long-a', value => last(value).data.startsWith('VARIANTTWO'), 'the second variant')
         const requests = s.main().length
         const { counts } = await s.ranOnRoute(marks)
-        const after = await held(s, 'A')
-        holdsLittle(after, 'after the variants')
-        return { requests, variants: Object.keys(last(message)), pages: await s.app.evaluate(() => __appRun.all('[aria-label="Response candidates"]').map(__appRun.text)), counts, ...after }
+        return { requests, variants: Object.keys(last(message)), pages: await s.app.evaluate(() => __appRun.all('[aria-label="Response candidates"]').map(__appRun.text)), counts }
     }],
     ['2.10 the settings change during a send', async s => {
         await s.at('long', 'long-a')
@@ -361,30 +335,10 @@ const sends = [
         await until(() => request.held, 'the held stream')
         const native = s.route === 'native'
         const done = s.expect()
-        const leaving = s.mark()
         await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
         // The app core goes on with a send whose chat is closed; the TypeScript route keeps the chat open.
         const notice = native ? null : await s.dialog('Wait until the current response finishes.')
-        let there
-        if (native) {
-            await s.shown('C0029z')
-            await scrollUp(s, 5)
-            noWholeRead(s, leaving)
-            there = await held(s, 'A')
-            holdsLittle(there, 'of the chat it left')
-            // Back in the answered chat the reply is shown as far as it got, below messages that load as before.
-            await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
-            await s.shown('LEFTCHAT')
-            const replies = async () => (await s.rows()).filter(({ text }) => text.includes('LEFTCHAT')).length
-            assert.equal(await replies(), 1)
-            await scrollUp(s, before.length - 150)
-            await scrollDown(s)
-            assert.equal(await replies(), 1)
-            const again = s.mark()
-            await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
-            await s.shown('C0029z')
-            noWholeRead(s, again)
-        }
+        if (native) await s.shown('C0029z')
         s.provider.release()
         const { message } = await s.stored('long', 'long-a', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
         // The store is ahead of the page now, so a click may have to read again.
@@ -398,63 +352,9 @@ const sends = [
         await done()
         await s.shown('LEFTCHAT')
         assert.equal(total(message, 'LEFTCHAT'), 1)
-        if (native) noWholeRead(s, mark)
         await editMessage(s, message.length - 2, 'EDITEDQUESTION after the return.')
         assert.equal((await s.conversation('second', 'second-c')).message.length, 30, 'the other chat stays as it was')
-        if (!native) return { notice, closed: request.closed }
-        const after = await held(s, 'A')
-        holdsLittle(after, 'after the reply')
-        return { closed: request.closed, opening, there, after }
-    }],
-    ['2.16 a reload in the middle of a reply', async s => {
-        const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
-        const done = s.expect()
-        await s.app.reload()
-        // What the new page does counts.
-        await done()
-        await s.ready()
-        const running = await s.app.invoke('native_generation_active')
-        const native = s.route === 'native'
-        // The composer stays busy until the reply ends, so the chat is opened by hand.
-        await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
-        await s.shown(native ? 'RELOADED' : 'Question sixteen.')
-        const live = native ? (await s.rows()).find(({ text }) => text.includes('RELOADED')).text : undefined
-        s.provider.release()
-        const { message } = await s.stored('long', 'long-a', value => value.length === before.length + (native ? 2 : 1)
-            && (!native || last(value).data.trim().endsWith('end.')), native ? 'the whole reply' : 'the question')
-        unchanged(message, before)
-        if (native) await s.shown('RELOADED')
-        const { request } = await exchange(s, { question: 'After the reload.', label: 'AFTERRELOAD' })
-        const after = await held(s, 'A')
-        if (native) holdsLittle(after, 'after the reply')
-        return { running: running.length, live, stored: last(message).data, request, after }
-    }],
-    ['2.17 the app closes in the middle of a reply', async s => {
-        const before = await heldReply(s, 'Question seventeen.', 'CLOSEDAPP')
-        const from = Date.now()
-        const done = s.expect()
-        const closing = s.app.close()
-        if (s.route !== 'native') {
-            // The TypeScript route finishes its reply first and asks.
-            await s.dialog('Waiting for changes to finish')
-            s.provider.release()
-            await s.stored('long', 'long-a', value => last(value).data.trim().endsWith('end.'), 'the whole reply')
-            await delay(1_000)
-            await s.choose('Keep waiting')
-        }
-        const exit = await closing
-        const ms = Date.now() - from
-        s.provider.release()
-        await s.app.launch()
-        await s.ready()
-        await done()
-        const { message } = await s.conversation('long', 'long-a')
-        unchanged(message, before)
-        assert.equal(message[before.length].data, 'Question seventeen.')
-        assert.ok(message.length <= before.length + 2 && total(message, 'CLOSEDAPP') <= 1, `${message.length - before.length} new messages`)
-        assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
-        const { request } = await exchange(s, { question: 'After the close.', label: 'AFTERCLOSE' })
-        return { ms, exit, stored: message.slice(before.length + 1).map(({ data }) => data), request }
+        return { notice, closed: request.closed, opening }
     }],
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')
@@ -510,16 +410,14 @@ const display = [
         const mark = s.mark()
         const ms = await s.openCharacter('scripted', token('D', 1999))
         await until(async () => (await s.rows()).find(({ index }) => index === 1999)?.text.includes('lua 2000'), 'the listener on the last message')
-        const rows = await until(async () => {
-            const shown = await s.rows()
-            return shown.every(({ index, text }) => index < 0 || text.includes('lua 2000')) && shown
-        }, 'the listener on every shown message')
+        await until(async () => (await s.rows()).every(({ index, text }) => index < 0 || text.includes('lua 2000')), 'the listener on every shown message')
+        const rows = await s.rows()
         const text = rows.find(({ index }) => index === 1999).text
         assert.match(text, /mood is calm\s+1999 of 1999 bright/)
         for (const { index, text } of rows) if (index >= 0) assert.ok(text.includes(token('D', index)) && text.includes('lua 2000'), `message ${index}: ${text.slice(-80)}`)
         const evidence = await s.evidence(mark)
         const heap = await held(s, 'D')
-        if (s.route === 'native') holdsLittle(heap, 'of 2,000')
+        if (s.route === 'native') assert.ok(heap.held < 400, `the page holds ${heap.held} of 2,000 messages`)
         return { ms, text: text.slice(-80), counts: evidence.counts, reads: evidence.reads, display: evidence.display, ...heap }
     }],
     ['3.2 a background with CBS', async s => {
