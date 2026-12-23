@@ -141,11 +141,9 @@ async fn stream(mut reply: ProviderReply<'_>, first: Option<Text>, limits: Trans
         // An explicit empty delta still runs editoutput. A stream with no deltas has no value to process.
         return delivery.publish_snapshot(Value::Undefined, limits, false, true).await;
     };
-    let too_long = |length: usize| length >= limits.max_output_value_units;
-    if too_long(latest.len_units()) { return Err(Failure::Limit("output-value-units")); }
     let mut pending = true;
     loop {
-        super::ollama_transport::next_read(budget)?;
+        if latest.len_units() >= limits.max_output_value_units { return Err(Failure::Limit("output-value-units")); }
         let unit = {
             let pull = receive(&mut reply, budget, true);
             tokio::pin!(pull);
@@ -159,10 +157,6 @@ async fn stream(mut reply: ProviderReply<'_>, first: Option<Text>, limits: Trans
                     unit = &mut pull => unit,
                 }
             } else { pull.await }
-        };
-        let unit = match unit {
-            Ok(Unit::Delta(delta)) if too_long(latest.len_units().saturating_add(delta.len_units())) => Err(Failure::Limit("output-value-units")),
-            unit => unit,
         };
         match unit {
             Ok(Unit::Delta(delta)) => {

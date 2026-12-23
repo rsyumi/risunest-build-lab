@@ -701,8 +701,7 @@ export interface NativeReceiveRecovery {
 export interface NativeReceiveStore {
     stageStored(request: LwwReceiveHeader): Promise<void>
     recover(): Promise<NativeReceiveRecovery[]>
-    /** `null` for a drain that would find nothing, neither rows that wait nor a change since the baseline. */
-    prepare(source: NativeReceiveSource, nativeBaseline?: NativeReceiveEvidence): Promise<NativeReceiveCapability | null>
+    prepare(source: NativeReceiveSource): Promise<NativeReceiveCapability>
     begin(request: NativeReceiveBegin): Promise<NativeReceiveBeginResult>
     advance(request: NativeReceiveAdvance): Promise<NativeReceiveAdvanceResult>
     readPage(request: NativeReceivePageRequest): Promise<NativeReceiveHistoryPage>

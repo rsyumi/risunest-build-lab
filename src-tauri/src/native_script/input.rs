@@ -350,7 +350,6 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
                 match reply.value {
                     Ir::Text(text) => lua.text = Some(lossy(&text)),
                     Ir::Undefined | Ir::Null => {}
-                    // TypeScript's send ends with an error too.
                     _ => return Err(StageError::Invalid(Cow::Borrowed("lua-edit-result"))),
                 }
                 effects.extend(reply.effects);

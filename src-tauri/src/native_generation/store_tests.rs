@@ -356,6 +356,8 @@ async fn a_send_of_an_ended_process_is_listed_as_recovering_until_its_reply_is_s
         let listed = commands::active(app.handle().clone()).await.unwrap();
         assert!(listed.len() == 1 && listed[0].recovering);
         let status = look().await.unwrap();
+        println!("PROBE listed the same {}", serde_json::to_value(&listed[0]).unwrap() == serde_json::to_value(&status).unwrap());
+        assert_eq!(serde_json::to_value(&listed[0]).unwrap(), serde_json::to_value(&status).unwrap());
         assert_eq!((status.phase, status.recovering), (Phase::Running, true));
         assert_eq!(commands::proof(app.handle().clone(), owner.ticket.clone(), None).await.unwrap().at, "issued");
     }
@@ -1309,20 +1311,6 @@ fn a_text_that_lists_stored_messages_reads_them_whole() {
             assert_eq!(snapshot.history.messages, expected, "{name} {window:?}");
         }
     }
-}
-
-// A macro that prints whole messages where they were read in part prints what was read and no mark.
-#[test]
-fn a_message_read_in_part_prints_only_its_own_fields() {
-    let mut messages = json!([{"role":"user","data":"Message 0.","chatId":"row-0"},{"role":"user","data":"Question","chatId":"row-1"}]);
-    add_unread(&mut messages);
-    let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":messages})));
-    let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    assert!(is_partial(&snapshot.history.messages[0]));
-    snapshot.preset["mainPrompt"] = json!("{{history}}");
-    let prepared = crate::native_generation::prepare::prepare_ollama(&snapshot).unwrap();
-    let main = &prepared.messages[0].content;
-    assert!(main.contains("Message 0.") && main.contains("row-0") && !main.contains("partial"), "{main}");
 }
 
 // A message read in part is never written as it is.

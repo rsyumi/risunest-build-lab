@@ -3395,21 +3395,22 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
         }
     }
 
-    // A script can build the name of a dialog, which only its run finds. Without the page the call raises in the script
-    // and the send goes on.
-    let server = serve("200 OK", &reply(json!("Synthetic reply.")), false).await;
+    // A script can build the name of a dialog, which only its run finds. Without the page the send then fails unsent and
+    // names the call. What the effects before it changed stays.
+    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
     let card = start_trigger(json!([
         {"type":"v2SetVar","var":"before","value":"yes","valueType":"value","operator":"=","indent":0},
-        {"type":"triggerlua","code":"onStart = async(function(id) _G['alert' .. 'Input'](id, 'name'):await() setChatVar(id, 'after', 'yes') end)"}
+        {"type":"triggerlua","code":"function onStart(id) _G['alert' .. 'Input'](id, 'name') end"}
     ]));
     let harness = setup_character(&server.origin, json!({}), None, card);
     let reservation = harness.reservation_with_host(page_host(false)).await;
     let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
     bounded(harness.execute(&ticket)).await;
     let status = harness.settled(&ticket).await;
-    assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{:?}", status.failure);
-    let conversation = harness.conversation();
-    assert_eq!((&conversation["scriptstate"]["$before"], conversation["scriptstate"].get("$after")), (&json!("yes"), None));
+    let failure = status.failure.unwrap();
+    assert_eq!((status.phase, failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), server.requests()),
+        (Phase::Failed, "invalid", Some("lua-host:alertInput"), Some("preparation"), 0));
+    assert_eq!(harness.conversation()["scriptstate"]["$before"], "yes");
 }
 
 fn set_before(effect: Value) -> Value {
@@ -6078,6 +6079,55 @@ async fn a_reply_that_cannot_be_stored_holds_only_its_own_chat_while_the_process
         assert_effect_receipts(&proof);
         only_the_first_chat_waits(&harness, &ticket).await;
     }
+}
+
+async fn probe_cancel(harness: &Harness, ticket: &Ticket, reason: CancelReason, name: &str, log: &mut Vec<String>) {
+    let short = |status: &commands::RouteStatus| {
+        let value = serde_json::to_value(status).unwrap();
+        ["phase", "dispatch", "output", "pendingCommit", "recovering", "cancelDecision", "streaming", "checkpoint", "committedRevision"].map(|key| format!("{key}={}", value[key])).join(" ")
+    };
+    let listed = commands::active(harness.handle()).await.unwrap();
+    let looked = harness.status(ticket).await;
+    let listed = listed.iter().find(|status| &status.ticket == ticket).unwrap();
+    log.push(format!("{name} {reason:?} before: {} | listed the same {}", short(&looked), serde_json::to_value(listed).unwrap() == serde_json::to_value(&looked).unwrap()));
+    let answer = bounded(commands::cancel(harness.handle(), ticket.clone(), reason)).await;
+    log.push(format!("{name} {reason:?} cancel: {}", answer.as_ref().map(short).unwrap_or_else(|error| format!("{error:?}"))));
+    for _ in 0..2 {
+        let after = bounded(commands::status(harness.handle(), ticket.clone(), None)).await;
+        log.push(format!("{name} {reason:?} after: {}", after.as_ref().map(short).unwrap_or_else(|error| format!("{error:?}"))));
+    }
+    let proof = bounded(commands::proof(harness.handle(), ticket.clone(), None)).await;
+    log.push(format!("{name} {reason:?} proof: {}", proof.map(|proof| proof.at.to_owned()).unwrap_or_else(|error| format!("{error:?}"))));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_what_a_cancel_answers_for_a_send_given_up() {
+    let mut log = Vec::new();
+    for reason in [CancelReason::Lifecycle, CancelReason::Authority, CancelReason::User] {
+        let server = serve("200 OK", &reply(json!("Kept.")), false).await;
+        let harness = two_chats(&server.origin, false, false);
+        let ticket = harness.reserve().await;
+        refuse_messages(&harness);
+        let _ = bounded(commands::execute(harness.handle(), ticket.clone())).await;
+        harness.wait_until(&ticket, |status| status.recovering).await;
+        probe_cancel(&harness, &ticket, reason, "preparation", &mut log).await;
+        for streaming in [false, true] {
+            let body = if streaming { "{\"message\":{\"role\":\"assistant\",\"content\":\"Kept.\"},\"done\":false}\n{\"done\":true}\n".to_owned() }
+                else { reply(json!("Kept.")) };
+            let server = serve("200 OK", &body, true).await;
+            let harness = two_chats(&server.origin, streaming, true);
+            let ticket = harness.reserve().await;
+            let execute = spawn_execute(&harness, &ticket);
+            server.requested(1).await;
+            refuse_messages(&harness);
+            harness.issued(&ticket).await;
+            server.release();
+            harness.wait_until(&ticket, |status| status.recovering).await;
+            let _ = bounded(execute).await.unwrap();
+            probe_cancel(&harness, &ticket, reason, if streaming { "streamed" } else { "buffered" }, &mut log).await;
+        }
+    }
+    panic!("PROBE\n{}\nEND", log.join("\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

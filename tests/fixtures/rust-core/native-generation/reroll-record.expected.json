@@ -3,19 +3,19 @@
   "generator": "benchmarks/generation-send/reroll-record.oracle.test.ts",
   "fixtureSha256": "0dc59b9936eb12c73a091cfb610c6fb6b11e585524ee13268c34a61e2d18eb06",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "711db8614f678ed702e56f910fc3ee4b48f69767a690a8362d50f0adbbab9514",
+    "src/ts/process/index.svelte.ts": "4a61664011b67138d90d77313837ae448c2a9bf1ca6028113fc7f05de021cd19",
     "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
     "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
     "src/ts/globalApi.svelte.ts": "d9b774917e8250fee2fba8c5c3e93dde81b6068948da55f5a243d6146efbe54d",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
-    "src/ts/process/generationResponseApplication.ts": "5996e082f936b5abc281f8b12ee874e77f7f4a10976467a958b87f073165911a",
+    "src/ts/process/generationResponseApplication.ts": "fae0b0ef82726df00f02c676eef8fedb6150be802413908affa72256411f959b",
     "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
     "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
     "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
-    "src/ts/responseVariants.ts": "27192c2bcaf2d857b3ab1e0c90521fc54ebd2fcba550b09fe7b99bd77724e6f6",
+    "src/ts/responseVariants.ts": "48c9b5b48a7921ed40a2ee814b665c4f31d491d573f321d8b03ad91b3f060a2b",
     "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a"
   },
   "node": "v24.12.0",
@@ -3821,12 +3821,17 @@
               "id": "{reply-1}",
               "offset": 0
             },
-            "outputs": [],
+            "outputs": [
+              {
+                "id": "{reply-1}",
+                "data": "Question. More."
+              }
+            ],
             "recovered": [
               {
                 "id": "original",
                 "role": "char",
-                "data": "Question. More."
+                "data": "Original reply."
               }
             ],
             "recoveredUntracked": [
@@ -4063,7 +4068,7 @@
             "outputs": [
               {
                 "id": "{reply-1}",
-                "data": "Partial reply"
+                "data": "Edited partial More."
               }
             ],
             "recovered": [
@@ -4075,7 +4080,7 @@
               {
                 "id": "original",
                 "role": "char",
-                "data": "Edited partial More."
+                "data": "Original reply."
               }
             ],
             "recoveredUntracked": [
@@ -4608,14 +4613,14 @@
                 "data": "Question."
               },
               {
+                "id": "original",
+                "role": "char",
+                "data": "Original reply."
+              },
+              {
                 "id": "partial",
                 "role": "char",
                 "data": "Edited partial"
-              },
-              {
-                "id": "original",
-                "role": "char",
-                "data": "The boat drifted"
               }
             ],
             "recoveredUntracked": [
@@ -4626,6 +4631,11 @@
               },
               {
                 "id": "original",
+                "role": "char",
+                "data": "Original reply."
+              },
+              {
+                "id": "partial",
                 "role": "char",
                 "data": "Edited partial"
               },
@@ -4681,14 +4691,14 @@
                 "data": "Question."
               },
               {
+                "id": "original",
+                "role": "char",
+                "data": "Original reply."
+              },
+              {
                 "id": "partial",
                 "role": "char",
                 "data": "Edited partial"
-              },
-              {
-                "id": "original",
-                "role": "char",
-                "data": "The boat drifted across the river."
               }
             ],
             "recoveredUntracked": [
@@ -4699,6 +4709,11 @@
               },
               {
                 "id": "original",
+                "role": "char",
+                "data": "Original reply."
+              },
+              {
+                "id": "partial",
                 "role": "char",
                 "data": "Edited partial"
               },

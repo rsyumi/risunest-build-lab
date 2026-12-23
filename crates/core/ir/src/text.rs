@@ -142,17 +142,6 @@ impl Text {
             self.units = units;
             return Ok(());
         }
-        // An isolated surrogate stays isolated unless this end and that start make a pair, so most parts are added in place.
-        if let TextData::Utf16(left) = &mut self.data {
-            let high = left.as_slice().last().is_some_and(|unit| (0xd800..=0xdbff).contains(unit));
-            if !(high && other.units().next().is_some_and(|unit| (0xdc00..=0xdfff).contains(&unit))) {
-                budget.work(other.units)?;
-                left.reserve(other.units)?;
-                left.data.extend(other.units());
-                self.units = units;
-                return Ok(());
-            }
-        }
         let mut next = TextBuilder::new(&budget)?;
         for unit in self.units().chain(other.units()) { next.unit(unit)?; }
         *self = next.finish()?;

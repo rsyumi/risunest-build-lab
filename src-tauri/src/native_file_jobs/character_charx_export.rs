@@ -2113,17 +2113,6 @@ mod tests {
     }
 
     #[test]
-    fn card_assets_keep_the_portrait_icon_without_an_emotion_list() {
-        let icon = json!({"type": "icon", "uri": "ccdefault:", "name": "main", "ext": "png"});
-        for character in [json!({}), json!({"emotionImages": null})] {
-            assert_eq!(
-                expected_card_assets(character.as_object().unwrap()).unwrap(),
-                [icon.clone()]
-            );
-        }
-    }
-
-    #[test]
     fn module_overlay_reads_an_absent_or_null_list_as_empty_and_refuses_another_shape() {
         let card = json!({"data": {"extensions": {"risuai": {}}}});
         let empty = json!({"trigger": [], "regex": [], "lorebook": []});

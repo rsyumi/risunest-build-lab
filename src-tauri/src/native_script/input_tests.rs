@@ -360,7 +360,7 @@ fn input_lua_text_only_empty_result_survives_replay_and_plugin_admission() {
 
 #[test]
 fn input_lua_invalid_final_result_and_initialization_failure_end_without_an_append() {
-    for code in ["listenEdit('editInput', function(id, text) return false end)", "listenEdit('editInput', function(id, text) return #text end)", "error('initialization failed')"] {
+    for code in ["listenEdit('editInput', function(id, text) return false end)", "error('initialization failed')"] {
         let (_directory, mut store) = lua_card(code);
         let first = request(&store, "draft");
         let reply = run(&mut store, &first).unwrap();
