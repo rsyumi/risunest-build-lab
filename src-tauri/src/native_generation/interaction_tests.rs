@@ -4,7 +4,6 @@ use crate::native_generation::ollama_transport_tests::generation::loopback;
 use crate::native_generation::operation::{Owner, Start, Target as GenerationTarget};
 use crate::native_script::input::{input_in, InputHost, InputPhase, InputPlugins, InputReply, InputRequest, Zone};
 use crate::native_script::input_host::{exchange, shared, HostEnd};
-use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
 
@@ -378,7 +377,6 @@ async fn every_press_does_what_the_typescript_press_did() {
             root["subModel"] = json!("ollama-hosted");
             root["botPresets"][0]["subModel"] = json!("ollama-hosted");
         }
-        if !prepare::cbs_stored_rows(&root.to_string()) { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let (_directory, store) = stored_database(root);
         let read = |store: &PersistentStore| (store.read_character("character", None).unwrap().unwrap().value, conversation(store));
         let (character_before, before) = read(&lock(&store));
@@ -390,8 +388,7 @@ async fn every_press_does_what_the_typescript_press_did() {
                 assert!(matches!(send_input(&mut store, text), InputReply::Committed { .. }), "{id}");
             }
         }
-        let (character, mut saved) = read(&store);
-        if before["message"][0].get("imported").is_some() { take_unread(&mut saved["message"], &before["message"]); }
+        let (character, saved) = read(&store);
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
         let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
         assert_eq!(others(&saved, &chat), others(&before, &chat), "{id}");

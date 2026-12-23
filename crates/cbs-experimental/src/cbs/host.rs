@@ -226,9 +226,7 @@ fn defined(value: &Value) -> Option<Json> {
 pub(super) fn row(value: &Value) -> Arc<Row> {
     row_from_fields(json_fields(value.stored_fields()), value.object().is_some(), None, None)
 }
-fn row_from_fields(mut fields: Vec<(Units, Json)>, writable: bool, time: Option<Units>, held: Option<Charge>) -> Arc<Row> {
-    // The store marks a message it read in part with such a name.
-    fields.retain(|(name, _)| name.first() != Some(&0));
+fn row_from_fields(fields: Vec<(Units, Json)>, writable: bool, time: Option<Units>, held: Option<Charge>) -> Arc<Row> {
     let get = |name: &str| {
         let name = units(name);
         fields.iter().find(|(k, _)| *k == name).map(|(_, v)| v)

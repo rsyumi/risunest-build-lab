@@ -80,8 +80,6 @@ impl PersistentStore {
                 }
             });
         }
-        let target = &previous.target;
-        complete_rows(&self.connection, &target.library_identity, &target.character_id, &target.conversation_id, &mut rows)?;
         Ok(Some(EditedRows { start, delete_count, rows, reply_at, reply_role: edits.reply_role.clone(), place }))
     }
 

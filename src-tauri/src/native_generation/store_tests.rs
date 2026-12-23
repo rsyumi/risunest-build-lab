@@ -1,5 +1,4 @@
 use super::*;
-use super::test_rows::{add_unread, as_read};
 use crate::persistent_store::{device_store, lww, RootMutation};
 use crate::native_generation::service::{self, PreparedGeneration};
 use std::{panic::{catch_unwind, AssertUnwindSafe}, path::Path, process::Command, sync::{mpsc, Barrier}, thread};
@@ -1062,77 +1061,6 @@ fn a_history_past_the_byte_limit_keeps_every_row_its_memory_needs() {
         }
         assert_eq!(effects_conversation(&store)["message"], case["messages"], "{memory}");
     }
-}
-
-// A stored prompt, the other candidates of a reply and what an import added are no part of what a send reads.
-#[test]
-fn stored_prompts_and_rerolls_count_for_no_history_limit() {
-    for memory in ["none", "supa", "hypaV2", "hanurai", "hypaV3"] {
-        let mut case = hypa_v3_summary_case();
-        case["character"]["supaMemory"] = json!(memory != "none");
-        for (setting, on) in [("hypaV3", "hypaV3"), ("hypav2", "hypaV2"), ("hanuraiEnable", "hanurai")] { case["root"][setting] = json!(memory == on); }
-        case["conversation"]["hypaV3Data"]["summaries"] = json!([{"text":"First summary.","chatMemos":["first"],"isImportant":false}]);
-        let bound = stored_bytes(case["messages"].as_array().unwrap());
-        add_unread(&mut case["messages"]);
-        let (_directory, mut store, mut intent) = hypa_v3_summary_store(&case);
-        intent.host = None;
-        let rows = case["messages"].as_array().unwrap();
-        assert!(stored_bytes(rows) > 2 * bound);
-        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, bound).unwrap_or_else(|error| panic!("{memory}: {error:?}"));
-        assert_eq!((snapshot.history.window, &snapshot.history.messages), (None, &as_read(rows, 0)), "{memory}");
-        if memory != "none" {
-            assert!(matches!(store.generation_reservation_snapshot(&intent, bound - 1), Err(GenerationError::Store(error))
-                if error == invalid("history-limit")), "{memory}");
-        }
-        assert_eq!(effects_conversation(&store)["message"], case["messages"], "{memory}");
-    }
-}
-
-// `{{history}}` and the like list the messages with every stored field.
-#[test]
-fn a_text_that_lists_stored_messages_reads_them_whole() {
-    use crate::native_generation::inputs::HistoryWindowRequest;
-    for (name, patch, whole) in [
-        ("character", json!({"character":{"desc":"{{ History }}"}}), true),
-        ("preset", json!({"preset":{"mainPrompt":"{{char_messages}}"}}), true),
-        ("message", json!({"messages":[["user", "Quoted {{userhistory}}"], ["user", "Question"]]}), true),
-        ("one field", json!({"character":{"desc":"{{history::role}}"}}), false),
-        ("none", json!({}), false),
-    ] {
-        let mut case = patch;
-        let last = case["messages"].take();
-        let mut messages: Vec<_> = (0..4).map(|index| json!({"role":"user","data":format!("Message {index}."),"chatId":format!("row-{index}")})).collect();
-        for (index, row) in last.as_array().into_iter().flatten().enumerate() {
-            messages.push(json!({"role":row[0],"data":row[1],"chatId":format!("last-{index}")}));
-        }
-        case["messages"] = json!(messages);
-        add_unread(&mut case["messages"]);
-        let rows = case["messages"].as_array().unwrap();
-        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
-        for window in [None, Some(HistoryWindowRequest { multiplier: 1.0 })] {
-            intent.history_window = window;
-            let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
-            let offset = snapshot.history.offset();
-            assert!(snapshot.history.messages.len() > 1);
-            let expected = if whole { rows[offset..].to_vec() } else { as_read(rows, offset) };
-            assert_eq!(snapshot.history.messages, expected, "{name} {window:?}");
-        }
-    }
-}
-
-// A message read in part is never written as it is.
-#[test]
-fn a_message_read_in_part_cannot_replace_the_stored_one() {
-    let mut case = hypa_v3_summary_case();
-    add_unread(&mut case["messages"]);
-    let (_directory, mut store, _) = hypa_v3_summary_store(&case);
-    let mut rows = as_read(case["messages"].as_array().unwrap(), 0);
-    let revision = store.revision().unwrap();
-    let result = store.commit(&WorkingSetCommit { expected_revision: revision,
-        conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
-            start: 0, delete_count: 1, messages: vec![rows.swap_remove(0)], conversation: None, configured_index: None, patch: None }]), ..Default::default() });
-    assert!(matches!(&result, Err(error) if *error == invalid("partial-message")), "{result:?}");
-    assert_eq!((store.revision().unwrap(), &effects_conversation(&store)["message"]), (revision, &case["messages"]));
 }
 
 // Three old messages of 6 MiB pass the size up to which every send holds the whole conversation, two do not.
@@ -2289,7 +2217,7 @@ fn owned_preparation_reads_current_configuration_and_preserves_other_conversatio
     assert_eq!(snapshot.root["futureRoot"], json!({"newer":true}));
     assert_eq!(snapshot.preset["mainPrompt"], "Current main.");
     assert_eq!(snapshot.history.revision, store.revision().unwrap());
-    assert_eq!(snapshot.history.messages, as_read(normalized["message"].as_array().unwrap(), 0));
+    assert_eq!(snapshot.history.messages, normalized["message"].as_array().unwrap().clone());
     let prepared = crate::native_generation::prepare::prepare_ollama(&snapshot).unwrap();
     assert_eq!(prepared.messages[0].content, "Current main.");
     store.generation_mark_prepared(&owner).unwrap();
@@ -2323,7 +2251,7 @@ fn native_snapshot_and_checkpoints_preserve_history_metadata_and_newer_variables
     let (owner, history) = start(&mut store);
     assert_eq!(history.revision, store.revision().unwrap());
     assert_eq!(history.character["chaId"], "char-b");
-    assert_eq!(history.messages, as_read(before["message"].as_array().unwrap(), 0));
+    assert_eq!(history.messages, before["message"].as_array().unwrap().clone());
     assert_eq!(history.conversation["futureMetadata"], before["futureMetadata"]);
     let first = store.generation_checkpoint(&owner, &checkpoint(1, "first")).unwrap();
     let variables = json!({"same": "newer", "other": 17});
@@ -2390,14 +2318,14 @@ fn history_bytes_include_the_exact_limit_and_one_over_reads_the_newest_rows() {
     let bytes = stored_bytes(messages);
     let target = &intent.target;
     let readers = store.revision_leases.len();
-    let result = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, false, bytes - 1);
+    let result = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, bytes - 1);
     assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "limit:history"), "{result:?}");
     assert_eq!(store.revision_leases.len(), readers);
     assert_error(store.generation_snapshot_limited(&intent.target, true, bytes - 1), "history-limit");
     let (snapshot, ..) = store.generation_reservation_snapshot(&intent, bytes - 1).unwrap();
     assert_eq!((snapshot.history.offset(), &snapshot.history.messages[..]), (1, &messages[1..]));
     for max_bytes in [bytes, bytes + 1] {
-        let rows = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, false, max_bytes).unwrap();
+        let rows = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, max_bytes).unwrap();
         assert_eq!(&rows, messages);
         assert_eq!(store.revision_leases.len(), readers);
         let (history, _) = store.generation_snapshot_limited(&intent.target, true, max_bytes).unwrap();
@@ -2419,9 +2347,9 @@ fn history_bytes_include_the_exact_limit_and_one_over_reads_the_newest_rows() {
     assert_eq!(snapshot.messages.last().unwrap()["data"], "A new reply.");
     assert_error(store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), bytes - 1), "history-limit");
     assert_error(store.generation_snapshot_limited(&intent.target, true, bytes), "history-limit");
-    assert!(matches!(store.generation_aux_messages(&target.character_id, &target.conversation_id, target.expected_revision, false),
+    assert!(matches!(store.generation_aux_messages(&target.character_id, &target.conversation_id, target.expected_revision),
         Err(GenerationError::Store(StoreError::RevisionConflict { .. }))));
-    let rows = store.generation_aux_messages(&target.character_id, &target.conversation_id, store.revision().unwrap(), false).unwrap();
+    let rows = store.generation_aux_messages(&target.character_id, &target.conversation_id, store.revision().unwrap()).unwrap();
     assert_eq!(rows, snapshot.messages);
     assert_eq!(store.revision_leases.len(), readers);
 }
@@ -3256,7 +3184,8 @@ fn rerolled(store: &mut PersistentStore, owner: &Owner) -> (Vec<Value>, Value) {
 
 #[test]
 fn a_reroll_replaces_from_the_present_place_of_its_anchor() {
-    for named in [true, false] { for change in ["none", "insert", "remove", "append", "delete"] {
+    for (named, change) in [true, false].into_iter().flat_map(|named| ["none", "insert", "remove", "append", "delete"].map(|change| (named, change)))
+        .chain([(true, "settled")]) {
         let case = format!("{change}, {named}");
         let mut messages = json!([{"role":"user","chatId":"first","data":"First."},
             {"role":"char","chatId":"second","data":"Second."}, {"role":"user","data":"Question."}]);
@@ -3285,11 +3214,15 @@ fn a_reroll_replaces_from_the_present_place_of_its_anchor() {
             continue;
         }
         assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed, "{case}");
-        let before = before["message"].as_array().unwrap().clone();
+        let mut before = before["message"].as_array().unwrap().clone();
+        if change == "settled" {
+            edit_effect_history(&mut store, 0, 1, Vec::new());
+            before.remove(0);
+        }
         let (rows, candidate) = rerolled(&mut store, &owner);
         assert_eq!((rows.len(), &rows[..before.len()]), (before.len() + 1, &before[..]), "{case}");
         assert_eq!((candidate.as_array().unwrap().len(), &candidate[0]["data"]), (1, &json!("Another.")), "{case}");
-    } }
+    }
 }
 
 #[test]
@@ -3543,14 +3476,16 @@ fn a_script_commit_joins_a_running_send_and_waits_only_for_its_open_commit() {
 #[test]
 fn a_variable_keeps_the_value_written_last() {
     for (own, foreign) in [("early", "late"), ("late", "early")] {
-        let (_directory, mut store, intent) = effects_fixture(json!({"conversation":{"scriptstate":{"$mood":"old","$other":"old"}}}));
+        let (_directory, mut store, intent) = effects_fixture(json!({"conversation":{"scriptstate":{"$mood":"old","$tone":"old","$other":"old"}}}));
         let (owner, _) = issued(&mut store, &intent);
-        variable_map(&mut store, json!({"$mood":"elsewhere","$other":"elsewhere"}));
-        let plan = PreparedVariablePlan { original: [("$mood".into(), Some(json!("old")))].into(), assignments: vec![("mood".into(), json!("sent"))],
-            written_at: [("mood".into(), if own == "early" { 0 } else { u64::MAX })].into(), ..Default::default() };
+        variable_map(&mut store, json!({"$mood":"elsewhere","$tone":"elsewhere","$other":"elsewhere"}));
+        let names = ["mood", "tone"];
+        let plan = PreparedVariablePlan { original: names.map(|name| (format!("${name}"), Some(json!("old")))).into(),
+            assignments: names.map(|name| (name.to_owned(), json!("sent"))).into(),
+            written_at: names.map(|name| (name.to_owned(), if own == "early" { 0 } else { u64::MAX })).into(), ..Default::default() };
         store.generation_output_commit(&owner, &checkpoint(1, "Reply."), &plan, &partial_output("").info).unwrap();
-        assert_eq!(effects_conversation(&store)["scriptstate"],
-            json!({"$mood": if foreign == "late" { "elsewhere" } else { "sent" }, "$other":"elsewhere"}), "{own}");
+        let kept = if foreign == "late" { "elsewhere" } else { "sent" };
+        assert_eq!(effects_conversation(&store)["scriptstate"], json!({"$mood":kept,"$tone":kept,"$other":"elsewhere"}), "{own}");
     }
 }
 
@@ -7917,7 +7852,7 @@ fn preparing_prefix_settles_before_ready_and_modern_memory_keeps_sets_or_deletes
         let after = effects_conversation(&store);
         assert_eq!(after["scriptstate"]["$__internal_ka_a"], "true");
         assert_eq!(after["note"], "New note.");
-        assert_eq!(after["message"].as_array().unwrap(), &unchanged["message"].as_array().unwrap()[2..]);
+        assert_eq!(after["message"], json!(snapshot.history.messages[2..]));
         assert_eq!(after["supaMemoryData"], "new summary");
         assert_eq!(after.get("lastMemory").cloned(), match memory { "keep" => Some(json!("old marker")), "set" => Some(json!("new marker")), _ => None });
         assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
@@ -9177,7 +9112,7 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
 // A history edit after the preparation read the rows stays, and the trigger's edits and variables join it.
 #[test]
 fn message_edits_join_a_history_edit_since_the_preparation() {
-    for foreign in ["edit", "aba", "append"] {
+    for foreign in ["edit", "aba", "append", "reorder"] {
         let (_directory, mut store, intent) = effects_fixture(json!({}));
         let appended = uuid::Uuid::new_v4().to_string();
         let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| placed_message_edits(budget, &appended));
@@ -9189,6 +9124,10 @@ fn message_edits_join_a_history_edit_since_the_preparation() {
             let row = json!({"role":"user","data":"Added elsewhere.","chatId":uuid::Uuid::new_v4().to_string()});
             edit_effect_history(&mut store, read.len() as i64, 0, vec![row.clone()]);
             expected.push(row);
+        } else if foreign == "reorder" {
+            edit_effect_history(&mut store, 6, 2, vec![read[7].clone(), read[6].clone()]);
+            // The added message stays behind the one it was added to.
+            expected[4..].rotate_left(1);
         } else {
             let mut row = read[7].clone();
             row["data"] = json!("Edited elsewhere.");
@@ -9205,47 +9144,6 @@ fn message_edits_join_a_history_edit_since_the_preparation() {
         assert_eq!(store.generation_checkpoint(&owner, &checkpoint(1, "Reply.")).unwrap().checkpoint.0, 1, "{foreign}");
         let rows = stored_rows(&store);
         assert_eq!((&rows[..expected.len()], rows.len(), &rows[expected.len()]["data"]), (&expected[..], expected.len() + 1, &json!("Reply.")), "{foreign}");
-    }
-}
-
-// What the send did not read of a message stays on it, wherever another writer put the message.
-#[test]
-fn message_edits_keep_what_the_send_did_not_read_beside_another_writer() {
-    use risunest_ir::stage::{Effect, MessageEdit};
-    for foreign in ["none", "insert", "swap", "reroll", "remove"] {
-        let mut messages: Value = (0..8).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" },
-            "data":format!("Message {index}."),"chatId":format!("row-{index}")})).collect();
-        add_unread(&mut messages);
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":messages})));
-        let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| vec![
-            Effect::Message(MessageEdit::SetData { index: 1.0, data: text_value("First edit.", budget) }),
-            Effect::Message(MessageEdit::Remove { index: 2.0 }),
-            Effect::Message(MessageEdit::SetData { index: 3.0, data: text_value("Second edit.", budget) }),
-            Effect::Message(MessageEdit::Insert { index: 1.0, role: risunest_ir::chat::MessageRole::Char, data: text_value("Inserted.", budget),
-                chat_id: risunest_ir::Text::from_str("inserted", budget).unwrap() }),
-        ]);
-        let lifecycle = uuid::Uuid::new_v4().to_string();
-        store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
-        let mut rows = messages.as_array().unwrap().clone();
-        match foreign {
-            "insert" => {
-                let row = json!({"role":"user","data":"Added elsewhere.","chatId":"elsewhere","promptInfo":{"promptName":"Elsewhere"}});
-                edit_effect_history(&mut store, 0, 0, vec![row.clone()]);
-                rows.insert(0, row);
-            }
-            "swap" => { rows.swap(4, 5); edit_effect_history(&mut store, 4, 2, rows[4..6].to_vec()); }
-            "reroll" => { rows[4]["responseVariants"] = json!({"selectedId":"elsewhere"}); edit_effect_history(&mut store, 4, 1, vec![rows[4].clone()]); }
-            "remove" => { rows.remove(4); edit_effect_history(&mut store, 4, 1, vec![]); }
-            _ => {}
-        }
-        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running, "{foreign}");
-        let at = |rows: &[Value], id: &str| rows.iter().position(|row| row["chatId"] == id);
-        rows.remove(at(&rows, "row-2").unwrap());
-        let edited = at(&rows, "row-1").unwrap();
-        rows[edited]["data"] = json!("First edit.");
-        rows.insert(edited, json!({"role":"char","data":"Inserted.","chatId":"inserted"}));
-        if let Some(edited) = at(&rows, "row-4") { rows[edited]["data"] = json!("Second edit."); }
-        assert_eq!(stored_rows(&store), rows, "{foreign}");
     }
 }
 

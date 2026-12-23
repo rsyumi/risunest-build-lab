@@ -3,10 +3,7 @@ use super::{
     buffered_oracle, buffered_oracle_database, finish, journal, phase, serve, service, setup_database, Harness, PersistentStore, Phase,
     ReadyPreparation, RegistryLimits, Reply, Ticket,
 };
-use crate::{
-    native_generation::{inputs::{HistoryWindowRequest, PreparationError, SendMode}, operation::FollowUp, service::GenerationError},
-    persistent_store::generation::test_rows::{add_unread, read_bytes},
-};
+use crate::native_generation::{inputs::{HistoryWindowRequest, PreparationError, SendMode}, operation::FollowUp, service::GenerationError};
 use serde_json::{json, Value};
 use std::process::Command;
 
@@ -205,7 +202,7 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
             for (index, request) in requests.iter().enumerate() {
                 harness.intent.target.expected_revision = harness.store.revision().unwrap();
                 let reserved = if read == Read::PastTheLimit {
-                    let bytes = read_bytes(&harness.messages());
+                    let bytes: usize = harness.messages().iter().map(|row| serde_json::to_vec(row).unwrap().len()).sum();
                     harness.store.generation_reserve_ollama_limited(&harness.intent, parent.as_ref(), bytes - 1)
                 } else { service::reserve_ollama_with_route(&mut harness.store, &harness.intent, parent.as_ref()) };
                 let (ticket, ..) = reserved.unwrap_or_else(|error| panic!("{id} {read:?} round {index}: admission failed: {error:?}"));
@@ -234,88 +231,4 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
         }
     }
     assert_eq!(windowed, 28);
-}
-
-/// A window that starts after a summary of the greeting sends and stores what the whole conversation does.
-#[tokio::test]
-async fn a_summary_that_begins_with_the_greeting_gives_the_same_send_from_a_window() {
-    let row = |id: &str, role: &str| json!({ "role": role, "data": format!("Message {id}."), "chatId": id });
-    let messages = json!([row("first", "user"), row("older", "char"), row("boundary", "user"), row("recent", "char"), row("question", "user")]);
-    let summaries = json!([{ "text": "First summary.", "chatMemos": [null, "first"], "isImportant": false },
-        { "text": "Second summary.", "chatMemos": ["older", "boundary"], "isImportant": false }]);
-    let mut sends = Vec::new();
-    for windowed in [false, true] {
-        let server = serve(vec![super::reply(r#""A reply.""#, None)]).await;
-        let mut harness = super::output_harness(&server.origin, &json!({
-            "root": { "hypaV3": true, "supaModelType": "subModel", "hypaV3Settings": { "summarizationModel": "subModel", "memoryTokensRatio": 0.2,
-                "recentMemoryRatio": 1, "similarMemoryRatio": 0, "queryChatCount": 1, "preserveOrphanedMemory": false } },
-            "preset": { "subModel": "ollama-hosted" }, "character": { "supaMemory": true, "firstMessage": "A greeting." },
-            "conversation": { "hypaV3Data": { "summaries": summaries } }, "messages": messages,
-        }));
-        let ticket = if windowed {
-            let bytes = messages.as_array().unwrap()[2..].iter().map(|row| row.to_string().len()).sum();
-            harness.store.generation_reserve_ollama_limited(&harness.intent, None, bytes).unwrap().0
-        } else { harness.reserve() };
-        let journal: Value = serde_json::from_str(&journal(&harness.store)).unwrap();
-        let start = &journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"];
-        assert_eq!(start.as_u64(), windowed.then_some(2));
-        let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
-        assert_eq!(phase(&finish(harness.execute(ready)).await), Phase::Completed);
-        let body: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
-        let stored = harness.conversation();
-        assert_eq!((&stored["message"].as_array().unwrap()[..5], stored["message"].as_array().unwrap().len()), (&messages.as_array().unwrap()[..], 6));
-        sends.push((body, stored["hypaV3Data"].clone()));
-    }
-    assert_eq!(sends[0], sends[1]);
-    let kept: Vec<&Value> = sends[1].1["summaries"].as_array().unwrap().iter().map(|summary| &summary["text"]).collect();
-    assert_eq!(kept, ["First summary.", "Second summary."]);
-    assert!(sends[1].0["messages"].to_string().contains("First summary."));
-}
-
-/// Stored prompts and other candidates past every limit on a conversation stay on each message a send writes.
-#[tokio::test]
-async fn a_send_writes_heavy_messages_back_with_what_it_did_not_read() {
-    const HEAVY: usize = 6 * 1024 * 1024;
-    let mut messages = json!((0..12).map(|index| json!({ "role": if index % 2 == 0 { "user" } else { "char" },
-        "data": format!("Message {index}."), "chatId": format!("row-{index}") })).collect::<Vec<_>>());
-    messages[0].as_object_mut().unwrap().remove("chatId");
-    messages[3]["chatId"] = json!("");
-    add_unread(&mut messages);
-    let heavy = "a".repeat(HEAVY);
-    for row in messages.as_array_mut().unwrap() { row["promptInfo"]["promptText"][0]["content"] = json!(heavy); }
-    let server = serve(vec![super::reply(r#""A reply.""#, None)]).await;
-    let mut harness = super::output_harness(&server.origin, &json!({
-        "root": { "supaModelType": "subModel", "hypaV3": false }, "preset": { "subModel": "ollama-hosted" },
-        "character": { "supaMemory": true, "triggerscript": [
-            { "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "v2ModifyChat", "indexType": "value", "index": "1", "valueType": "value",
-                "value": "Edited before the request.", "indent": 0 }] },
-            { "comment": "", "type": "manual", "conditions": [], "effect": [{ "type": "triggerlua", "code": r#"
-                listenEdit("editOutput", function(id, text) setChat(id, 2, "Edited by a listener.") return text end)
-                function onOutput(id)
-                    insertChat(id, 0, "user", "Inserted.")
-                    setChatRole(id, 4, "user")
-                    setChat(id, 5, "Edited after the reply.")
-                end"# }] },
-        ] },
-        "messages": messages,
-    }));
-    let ready = harness.ready().await;
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-    let stored = harness.messages();
-    let texts: Vec<&str> = stored.iter().map(|row| row["data"].as_str().unwrap()).collect();
-    assert_eq!(texts, ["Inserted.", "Message 0.", "Edited before the request.", "Edited by a listener.", "Message 3.", "Edited after the reply.",
-        "Message 5.", "Message 6.", "Message 7.", "Message 8.", "Message 9.", "Message 10.", "Message 11.", "A reply."]);
-    assert_eq!(stored[4]["role"], "user");
-    let given = messages.as_array().unwrap();
-    for (row, given) in stored[1..13].iter().zip(given) {
-        assert!(row["chatId"].as_str().is_some_and(|id| !id.is_empty()));
-        // Without the text, which is too long to print.
-        let unread = |row: &Value| (row["promptInfo"] == given["promptInfo"], row["imported"].clone(), row.get("responseVariants").cloned());
-        assert_eq!(unread(row), unread(given), "{}", row["data"]);
-        assert_eq!(row.as_object().unwrap().len(), given.as_object().unwrap().len() + usize::from(given.get("chatId").is_none()));
-    }
-    let sent: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
-    let sent = sent["messages"].to_string();
-    assert!(sent.contains("Message 0.") && sent.contains("Edited before the request.") && !sent.contains("aaaa"));
 }

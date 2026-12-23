@@ -125,7 +125,6 @@ pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &Plan
             if let (Some(fields), PlannedRow::Kept { set, removed, .. }) = (row.as_object_mut(), &planned.rows[*at]) {
                 for field in removed { fields.shift_remove(*field); }
                 for (field, value) in set { fields.insert((*field).clone(), (*value).clone()); }
-                move_partial_row(fields, |_| None);
             }
             places[*at] = Some(rows.len());
             rows.push(row);
@@ -133,14 +132,8 @@ pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &Plan
         let position = kept.map(|(.., position)| *position);
         for at in inserted.remove(&position).into_iter().flatten() {
             let PlannedRow::New(row) = &planned.rows[at] else { continue };
-            let mut row = (*row).clone();
-            if is_partial(&row) {
-                let now = find(message_id(&row))?;
-                if let Some(fields) = row.as_object_mut() { move_partial_row(fields, |_| now.and_then(|index| usize::try_from(index).ok())); }
-            }
-            complete_rows(db, &target.library_identity, &target.character_id, &target.conversation_id, std::slice::from_mut(&mut row))?;
             places[at] = Some(rows.len());
-            rows.push(row);
+            rows.push((*row).clone());
         }
         rows.extend(others.remove(&position).into_iter().flatten().cloned());
     }
@@ -197,9 +190,7 @@ pub(super) fn message_edits(db: &Connection, record: &Record, plan: &PreparedVar
     } else { stored_tail };
     if record.joined.is_none() {
         if base_count != count { return Err(invalid("variable-plan")); }
-        let mut messages = edits.rows.clone();
-        complete_rows(db, &target.library_identity, &target.character_id, &target.conversation_id, &mut messages)?;
-        let Some(messages) = patched(db, target, plan, start, messages)? else { return Ok(None) };
+        let Some(messages) = patched(db, target, plan, start, edits.rows.clone())? else { return Ok(None) };
         return Ok(Some(MessageEdits { range: Some(range(start, delete_count, messages)), count: integer(edits.count())?, tail, rows, joined: None }));
     }
     let placed = place(db, target, record.fence.count, &PlannedRange { start, count: base_count, before: edits.before.as_deref(),
