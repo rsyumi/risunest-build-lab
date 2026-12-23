@@ -28,7 +28,7 @@ on:
         type: string
         default: '45'
       files_run:
-        description: Earlier run of the Rust command workflow whose returned files the commands read in $EXEC_IN
+        description: Earlier run of the Rust command workflow whose returned files the commands read in $EXEC_IN; a second one after a comma goes to $EXEC_IN/../second/files
         type: string
         default: ''
 permissions:
@@ -119,7 +119,10 @@ jobs:
           pnpm --dir .tmp/test-reference-dependencies/pocket install --no-frozen-lockfile
       - uses: actions/download-artifact@v5
         if: inputs.files_run != ''
-        with: { name: rust-exec, run-id: '${{ inputs.files_run }}', github-token: '${{ github.token }}', path: '${{ runner.temp }}/exec-in' }
+        with: { name: rust-exec, run-id: "${{ fromJSON(format('[{0}]', inputs.files_run))[0] }}", github-token: '${{ github.token }}', path: '${{ runner.temp }}/exec-in' }
+      - uses: actions/download-artifact@v5
+        if: contains(inputs.files_run, ',')
+        with: { name: rust-exec, run-id: "${{ fromJSON(format('[{0}]', inputs.files_run))[1] }}", github-token: '${{ github.token }}', path: '${{ runner.temp }}/exec-in/second' }
       - run: rm -f "$RUNNER_TEMP/session-round"
       - uses: ./control/.github/actions/session-round
         with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
