@@ -14,9 +14,11 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 // A native read can hold two audio buffers while growing. Android holds the base64 reply and
-// the decoded bytes together. Leave room for both paths and the encoded reference voice.
+// the decoded bytes together. Leave room for both paths and the encoded reference voice. The page runs three speeches at
+// once; the other sessions are for those it no longer waits for because their server does not answer. Their bytes
+// together must fit a 32-bit `usize`.
 const CAPS: Caps = Caps {
-    sessions: 3,
+    sessions: 5,
     session_bytes: 704 << 20,
     response_bytes: 256 << 20,
 };

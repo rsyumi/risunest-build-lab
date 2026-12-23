@@ -15,6 +15,10 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits> }
 
+impl KeyPatterns {
+    pub(crate) fn new(limits: Arc<OutputLimits>) -> Self { Self { limits, ..Self::default() } }
+}
+
 struct KeyPattern { pattern: Option<LimitedPattern> }
 
 impl Pattern for KeyPattern {
@@ -95,6 +99,6 @@ impl<C: TokenCounter> LoreSelector for Selection<C> {
 pub(super) fn stage<C: TokenCounter + Send + 'static>(capture: CapturedLore, text: SharedText, counter: C, rng: SharedRng,
     limits: Arc<OutputLimits>) -> Box<dyn LoreSelector + Send> {
     let selector = capture.input.map(|input| LoreSelection::with_policy(input, text, counter,
-        KeyPatterns { limits, ..KeyPatterns::default() }, rng, LorePolicy::Owned));
+        KeyPatterns::new(limits), rng, LorePolicy::Owned));
     Box::new(Selection { selector })
 }

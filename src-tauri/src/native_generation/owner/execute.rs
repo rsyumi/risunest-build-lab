@@ -209,7 +209,7 @@ pub(in crate::native_generation) async fn replace_after_text(text: &Text, mode: 
 
 fn read_replacer_messages(value: ir::Value, budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
     let ir::Value::Array(mut values) = value else { return Err(CompatError::Type { operation: "prompt-messages" }) };
-    values.as_mut_slice().iter_mut().map(|value| PromptMessage::from_value(
+    values.as_mut_slice().iter_mut().map(|value| PromptMessage::from_request_value(
         std::mem::replace(value, ir::Value::Undefined), budget)).collect()
 }
 
@@ -224,7 +224,7 @@ pub(in crate::native_generation) fn check_first_system(first_system: bool, messa
 
 pub(in crate::native_generation) fn copy_attempt_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
     // Formatting owns and can mutate its input.
-    messages.iter().map(|message| PromptMessage::from_value(message.to_value(budget)?, budget)).collect()
+    messages.iter().map(|message| PromptMessage::from_request_value(message.to_value(budget)?, budget)).collect()
 }
 
 // A model owns its original prompt and the exact JSON of the preceding attempt. The caller
@@ -464,11 +464,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let _preparation_retention = data.retention.take();
     let PreparedData { variables, mut prepared, mut config, mut fallbacks, mut response, .. } = data;
     response.lua_transport = limits.transport;
-    response.waits = Some({
-        let (access, owner) = (access.clone(), owner.clone());
-        Arc::new(move |seen: i64, messages: Option<&WaitedMessages>, fences: &[_]|
-            run_segment(&*access, |store| store.generation_waited(&owner, seen, messages, fences)).ok().flatten())
-    });
     let mut schema_variables = if prepared.schema.is_some() && (response.has_before_request() || fallbacks.after_request) {
         Some(response.take_schema_variables(variables))
     } else {

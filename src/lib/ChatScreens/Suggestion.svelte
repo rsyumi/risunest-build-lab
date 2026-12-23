@@ -11,6 +11,7 @@
     import { language } from "src/lang";
     import { getUserName, replacePlaceholders } from "../../ts/util";
     import { onDestroy } from 'svelte';
+    import { get } from 'svelte/store';
     import DeferredMarkdown from "src/lib/UI/DeferredMarkdown.svelte";
     import {defaultAutoSuggestPrompt} from "../../ts/storage/defaultPrompts.js";
     import {
@@ -61,7 +62,8 @@
     }
 
     const requestSuggestions = async () => {
-        if($doingChat || $selectedCharID <= -1 || (suggestMessages && suggestMessages.length > 0) || activeRequest){
+        // `$doingChat` still has its old value while the subscription below runs.
+        if(get(doingChat) || $selectedCharID <= -1 || (suggestMessages && suggestMessages.length > 0) || activeRequest){
             return
         }
 
@@ -130,13 +132,19 @@
         }
     }
 
-    const unsub = doingChat.subscribe(async (v) => {
+    // The chat that the running reply belongs to, which can be left before the reply ends. Null when it began unseen.
+    let replying: string | null | undefined
+    let subscribed = false
+    const unsub = doingChat.subscribe((v) => {
+        const conversationId = currentRequestIdentity()?.conversationId
         if(v) {
             cancelSuggestionRequest()
             suggestMessages = []
-            return
+            replying = subscribed ? conversationId : null
+        } else if(!subscribed || conversationId === replying) {
+            void requestSuggestions()
         }
-        void requestSuggestions()
+        subscribed = true
     })
 
     onDestroy(() => {

@@ -4,8 +4,7 @@
   "fixtureSha256": "d045db98ab9a0e8b88d32a4bb519a6e555c9d629fc3d97b8b88cfe07badc5862",
   "tsSourceSha256": {
     "src/ts/process/mcp/mcplib.ts": "211429452257f5957d3abe9b6614f26b2a2c7bcdf5a1e71bbeadbc45b90880fe",
-    "src/ts/process/mcp/mcp.ts": "ba95491ee60205d7e8a8574339caa9d3c2de819721a442a7cd19997627ea9d01",
-    "src/ts/process/mcp/stdio.ts": "eef5863e2b83afc43e21f63fc94d425c19b1f84379f3fb7054f87aec14414128",
+    "src/ts/process/mcp/mcp.ts": "d13da399be16834b12b451eaaebb4e08753c55d1c7e8b09329d6616b46556aac",
     "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
   },

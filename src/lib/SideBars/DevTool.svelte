@@ -161,6 +161,11 @@
             <div class="p-2 text-center">{token.persistant} {language.tokens}</div>
             <span>{language.editorText.dynamic}</span>
             <div class="p-2 text-center">{token.dynamic} {language.tokens}</div>
+        {:catch}
+            <span>{language.editorText.persistent}</span>
+            <div class="p-2 text-center">? {language.tokens}</div>
+            <span>{language.editorText.dynamic}</span>
+            <div class="p-2 text-center">? {language.tokens}</div>
         {/await}
         {#await getChatToken(DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage])}
             <span>{language.editorText.current}</span>
@@ -168,6 +173,9 @@
         {:then token}
             <span>{language.editorText.current}</span>
             <div class="p-2 text-center">{token} {language.tokens}</div>
+        {:catch}
+            <span>{language.editorText.current}</span>
+            <div class="p-2 text-center">? {language.tokens}</div>
         {/await}
         {#if DBState.db.promptTemplate}
             {#await tokenizePreset(DBState.db.promptTemplate)}
@@ -176,6 +184,9 @@
             {:then token}
                 <span>{language.promptTemplate}</span>
                 <div class="p-2 text-center">{token} {language.tokens}</div>
+            {:catch}
+                <span>{language.promptTemplate}</span>
+                <div class="p-2 text-center">? {language.tokens}</div>
             {/await}
         {/if}
     </div>
@@ -236,10 +247,16 @@
         if($doingChat){
             return
         }
+        const owner = captureSelectedConversationTarget()
         for(let i=0;i<autopilot.length;i++){
+            // Another chat can be opened during a reply. The rest is not for that one.
+            const target = captureSelectedConversationTarget()
+            if(target?.navigationGeneration !== owner?.navigationGeneration || target?.conversationId !== owner?.conversationId){
+                return
+            }
             const db = (DBState.db)
-            let currentChar = db.characters[$selectedCharID]
-            let currentChat = currentChar.chats[currentChar.chatPage]
+            const currentChar = db.characters[$selectedCharID]
+            const currentChat = currentChar.chats[currentChar.chatPage]
             appendCurrentConversationMessage(
                 currentChar,
                 currentChat,
@@ -258,8 +275,6 @@
             db.characters[$selectedCharID] = currentChar
             doingChat.set(false)
             await sendChat({ nativeIntent: 'ordinary' });
-            currentChar = db.characters[$selectedCharID]
-            currentChat = currentChar.chats[currentChar.chatPage]
         }
         doingChat.set(false)
     }}>{language.run}</Button>
