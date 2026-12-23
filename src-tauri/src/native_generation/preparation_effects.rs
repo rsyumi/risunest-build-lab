@@ -1,4 +1,4 @@
-use super::{inputs::{PreparationError, PreparationSnapshot}, root_defaults};
+use super::inputs::{PreparationError, PreparationSnapshot};
 use crate::persistent_store::generation::{move_partial_row, GenerationScriptVariables};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, MessageEdit};
@@ -93,11 +93,6 @@ impl RecordUnit {
             field => CHARACTER_RECORD_FIELDS.iter().find(|name| **name == field).map(|name| Self::Character(name)),
         }
     }
-
-    /// The stored `value` as a script reads it: a lorebook with the texts that its entries lack.
-    pub(crate) fn loaded(&self, value: Option<Value>) -> Option<Value> {
-        if matches!(self, Self::LocalLore | Self::Character("globalLore")) { value.map(root_defaults::record_lorebook) } else { value }
-    }
 }
 
 /// A record write as TS's next save stores it (`None` removes the field) and the value the stage read (`None` when
@@ -107,32 +102,6 @@ pub(crate) struct PreparedRecord {
     pub unit: RecordUnit,
     pub value: Option<Value>,
     pub original: Option<Value>,
-}
-
-impl PreparedRecord {
-    /// Whether the stored `current` is what the script's write started from.
-    pub(crate) fn holds_original(&self, current: Option<&Value>) -> bool {
-        current == self.original.as_ref() || self.unit.loaded(current.cloned()) == self.unit.loaded(self.original.clone())
-    }
-}
-
-/// `record` over the value that is stored now. A value the run has not read stays, and the lorebook takes the entries the
-/// run put into the one it read.
-pub(crate) fn settled(record: &PreparedRecord, current: Option<Value>) -> Option<PreparedRecord> {
-    let value = match &record.unit {
-        RecordUnit::LocalLore => {
-            fn entries(lore: Option<&Value>) -> &[Value] { lore.and_then(Value::as_array).map_or(&[], Vec::as_slice) }
-            let (mut before, written) = (entries(record.original.as_ref()).iter(), entries(record.value.as_ref()));
-            let kept = written.iter().take_while(|entry| before.any(|held| held == *entry)).count();
-            let stored = record.unit.loaded(current.clone());
-            let mut lore = entries(stored.as_ref()).to_vec();
-            for entry in &written[kept..] { crate::native_script::put_lore(&mut lore, entry.clone()); }
-            Some(Value::Array(lore))
-        }
-        _ if record.holds_original(current.as_ref()) => record.value.clone(),
-        _ => return None,
-    };
-    Some(PreparedRecord { unit: record.unit.clone(), value, original: current })
 }
 
 /// The ID of the persona the root selects, which a `v2SetPersonaDesc` write changes.
@@ -381,16 +350,6 @@ pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[E
     converted(snapshot, effects)
 }
 
-/// The value of `unit` in the records the stage read. The persona is the selected one.
-pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUnit) -> Option<&'a Value> {
-    match unit {
-        RecordUnit::Character(field) => snapshot.history.character.get(*field),
-        RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
-            .and_then(|persona| persona.get("personaPrompt")),
-        RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
-    }
-}
-
 pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
@@ -408,8 +367,13 @@ pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIt
             record.value = value;
             return Ok(());
         }
-        let original = read_record(snapshot, &unit).cloned();
-        plan.records.push(PreparedRecord { unit, value, original });
+        let original = match &unit {
+            RecordUnit::Character(field) => snapshot.history.character.get(*field),
+            RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
+                .and_then(|persona| persona.get("personaPrompt")),
+            RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
+        };
+        plan.records.push(PreparedRecord { unit, value, original: original.cloned() });
         Ok(())
     };
     let convert = |plan: &mut PreparedVariablePlan, edited: &mut Option<Edited>| -> Result<(), PreparationError> {
@@ -505,7 +469,7 @@ pub(super) struct SavedResponse {
     records: BTreeMap<RecordUnit, Option<Value>>,
     rows: BTreeMap<usize, String>,
     variables: BTreeMap<String, Option<Value>>,
-    note: Option<Option<Value>>,
+    note: Option<Value>,
     patched_rows: BTreeSet<usize>,
     /// The index of the first history row in the store.
     offset: usize,
@@ -513,9 +477,6 @@ pub(super) struct SavedResponse {
     reply_id: String,
     /// The history row the reply takes, the row after the history for a new one. `None` for a reply without choices.
     reply_at: Option<usize>,
-    /// The messages after another writer's change, with every message edit before the effect `from`.
-    history: Option<Vec<Value>>,
-    from: usize,
     /// The messages as the last stored edits that move them left them.
     slots: Option<Vec<Slot>>,
 }
@@ -554,43 +515,6 @@ impl SavedResponse {
         }));
     }
 
-    /// Takes over the chat variables as they are stored now. Returns those that another writer changed.
-    pub(super) fn observe_variables(&mut self, snapshot: &PreparationSnapshot, stored: &Map<String, Value>) -> Vec<(String, Option<Value>)> {
-        let read = snapshot.history.conversation.get("scriptstate").and_then(Value::as_object);
-        let names: BTreeSet<&String> = read.into_iter().flat_map(Map::keys).chain(self.variables.keys()).chain(stored.keys()).collect();
-        let known = |name: &str| self.variables.get(name).map_or_else(|| read.and_then(|read| read.get(name)), Option::as_ref);
-        let changed: Vec<_> = names.into_iter().filter(|name| known(name) != stored.get(*name))
-            .map(|name| (name.clone(), stored.get(name).cloned())).collect();
-        self.variables.extend(changed.iter().cloned());
-        changed
-    }
-
-    /// The value of a record as this response stored it last, or read it.
-    pub(super) fn record(&self, snapshot: &PreparationSnapshot, unit: &RecordUnit) -> Option<Value> {
-        self.records.get(unit).cloned().unwrap_or_else(|| read_record(snapshot, unit).cloned())
-    }
-
-    /// Takes over a record as another writer stored it.
-    pub(super) fn observe_record(&mut self, unit: RecordUnit, value: Option<Value>) { self.records.insert(unit, value); }
-
-    /// Takes over the note of the chat as another writer stored it, over which the response writes its own.
-    pub(super) fn observe_note(&mut self, note: Option<Value>) { self.note = Some(note); }
-
-    /// Goes on over the stored messages after another writer's change, which hold the reply at `reply_at` and every message
-    /// edit before the effect `from`.
-    pub(super) fn rebase(&mut self, messages: Vec<Value>, reply_at: Option<usize>, from: usize) {
-        self.rows.clear();
-        self.patched_rows.clear();
-        (self.reply_at, self.from) = (reply_at, from);
-        self.slots = Some(self.stored_slots(&messages));
-        self.history = Some(messages);
-    }
-
-    /// The history under the reply's message edits.
-    pub(super) fn messages<'a>(&'a self, snapshot: &'a PreparationSnapshot) -> &'a [Value] {
-        self.history.as_deref().unwrap_or(&snapshot.history.messages)
-    }
-
     /// Whether [`Self::moves`] stores the message edits of `effects`, every one since the reply arrived.
     pub(super) fn moving(&self, effects: &[ResponseEffect]) -> bool { self.slots.is_some() || edits_rows(effects) }
 
@@ -605,10 +529,10 @@ impl SavedResponse {
         for (name, value) in plan.assignments {
             self.variables.insert(format!("${name}"), (!plan.removed.contains(&name)).then_some(value));
         }
-        if let Some(note) = plan.note { self.note = Some(Some(note.value)); }
+        if let Some(note) = plan.note { self.note = Some(note.value); }
         if let Some(edits) = plan.reply_edits {
             let offset = snapshot.history.offset();
-            let mut slots = self.slots.take().unwrap_or_else(|| self.stored_slots(self.messages(snapshot)));
+            let mut slots = self.slots.take().unwrap_or_else(|| self.stored_slots(snapshot));
             let rows: Vec<_> = edits.rows.into_iter().map(|row| match row {
                 EditedRow::New { row, base } => Slot { origin: Origin::New(base.and_then(|at| slots[edits.start - offset + at].origin.history())),
                     changes: match row { Value::Object(changes) => changes, _ => Map::new() } },
@@ -682,7 +606,7 @@ impl SavedResponse {
         let (mut plan, result) = converted(snapshot, writes);
         result?;
         if let Some(value) = note {
-            let original = self.note.clone().unwrap_or_else(|| snapshot.history.conversation.get("note").cloned());
+            let original = self.note.as_ref().or_else(|| snapshot.history.conversation.get("note")).cloned();
             plan.selected_preset_id = snapshot.selected_preset_id.clone();
             plan.note = Some(PreparedNote { value: self::stored(value).unwrap_or(Value::Null), original });
         }
@@ -732,13 +656,13 @@ impl SavedResponse {
     }
 
     /// The rows in the store before any edit that moves them, with the reply in its place.
-    fn stored_slots(&self, messages: &[Value]) -> Vec<Slot> {
-        let length = messages.len();
-        (0..self.reply_at.map_or(length, |at| length.max(at + 1))).map(|index| Slot { origin: self.origin(index),
-            changes: self.rows.get(&index).map(|data| ("data".to_owned(), data.clone().into())).into_iter().collect() }).collect()
+    fn stored_slots(&self, snapshot: &PreparationSnapshot) -> Vec<Slot> {
+        let length = snapshot.history.messages.len();
+        let mut slots: Vec<_> = (0..self.reply_at.unwrap_or(length)).map(|index| Slot { origin: Origin::History(index),
+            changes: self.rows.get(&index).map(|data| ("data".to_owned(), data.clone().into())).into_iter().collect() }).collect();
+        if self.reply_at.is_some() { slots.push(Slot { origin: Origin::Reply, changes: Map::new() }); }
+        slots
     }
-
-    fn origin(&self, index: usize) -> Origin { if self.reply_at == Some(index) { Origin::Reply } else { Origin::History(index) } }
 
     /// Every message edit since the reply arrived as one range over the stored rows and the reply, by the index rules of
     /// `risunest_records::edits::edit_window_messages`. A reply its scripts have not appended yet is the last row. `None`
@@ -746,7 +670,7 @@ impl SavedResponse {
     /// value the store cannot hold is stored as TS's next save writes it.
     pub(super) fn moves(&self, snapshot: &PreparationSnapshot, effects: &[ResponseEffect]) -> Result<Option<ReplyEdits>, PreparationError> {
         if !self.moving(effects) { return Ok(None); }
-        let rows = self.messages(snapshot);
+        let rows = &snapshot.history.messages;
         let offset = snapshot.history.offset();
         if self.reply_at.is_some_and(|at| at > rows.len()) { return Err(PreparationError::Invalid("effect.message".into())); }
         let object = |origin| match origin { Origin::History(index) => rows[index].is_object(), _ => true };
@@ -759,9 +683,11 @@ impl SavedResponse {
             Slot { origin: Origin::New(None), changes: row }
         };
         let reply = || Slot { origin: Origin::Reply, changes: Map::new() };
-        let mut slots: Vec<_> = (0..rows.len()).map(|index| Slot { origin: self.origin(index), changes: Map::new() }).collect();
+        let mut slots: Vec<_> = (0..self.reply_at.unwrap_or(rows.len()))
+            .map(|index| Slot { origin: Origin::History(index), changes: Map::new() }).collect();
         let mut waiting = self.reply_at == Some(rows.len());
-        for effect in effects.iter().skip(self.from) {
+        if self.reply_at.is_some() && !waiting { slots.push(reply()); }
+        for effect in effects {
             let edit = match effect {
                 ResponseEffect::Conversation(Effect::Message(edit)) => edit,
                 ResponseEffect::AppendMessage(_) if waiting => { slots.push(reply()); waiting = false; continue }
@@ -798,7 +724,7 @@ impl SavedResponse {
                     if let Some(at) = window_splice_index(*index, offset, length) { slots.insert(at, added(role, data, chat_id)); }
                 }
                 MessageEdit::Replace { messages } =>
-                    slots = self.replaced_slots(rows, &slots, self.reply_at.is_some() && !waiting, messages),
+                    slots = self.replaced_slots(&rows[..self.reply_at.unwrap_or(rows.len())], &slots, self.reply_at.is_some() && !waiting, messages),
                 _ => return Err(PreparationError::Invalid("effect".into())),
             }
         }
@@ -806,7 +732,7 @@ impl SavedResponse {
         // The response stage holds the reply's text.
         for slot in slots.iter_mut().filter(|slot| slot.origin == Origin::Reply) { slot.changes.retain(|field, _| field == "role"); }
 
-        let base = self.slots.clone().unwrap_or_else(|| self.stored_slots(rows));
+        let base = self.slots.clone().unwrap_or_else(|| self.stored_slots(snapshot));
         let holds = |saved: &Slot, field: &str, value: &Value| match (saved.changes.get(field), saved.origin) {
             (Some(saved), _) => saved == value,
             (None, Origin::History(index)) => !self.patched_rows.contains(&(offset + index)) && rows[index].get(field) == Some(value),
@@ -872,7 +798,7 @@ impl SavedResponse {
         }).collect();
         let froms: Vec<_> = list_origins(&before, &row_keys(&replacement)).into_iter().map(|at| slots[at?].origin.history()).collect();
         let mut ids: BTreeMap<&str, Option<usize>> = BTreeMap::new();
-        for (index, row) in rows.iter().enumerate().filter(|(index, _)| self.reply_at != Some(*index)) {
+        for (index, row) in rows.iter().enumerate() {
             if let Some(id) = row["chatId"].as_str() { ids.entry(id).and_modify(|index| *index = None).or_insert(Some(index)); }
         }
         replacement.into_iter().zip(froms).map(|(row, from)| {

@@ -28,7 +28,6 @@ fn database(character: &Json, emotions: &Json, modules: &[Json]) -> Json {
         "enabledModules": (0..modules.len()).map(id).collect::<Vec<_>>(),
         "characters": [{
             "type": "character", "chaId": "character", "name": "Aster", "chatPage": 0, "additionalAssets": character, "emotionImages": emotions,
-            "globalLore": [],
             "customscript": [{"comment": "", "in": "smiles", "out": "@@emo emotion 000003", "type": "editdisplay"}],
             "chats": [{"id": "conversation", "name": "Chat", "note": "", "localLore": [], "message": [{"role": "char", "data": "Aster smiles", "chatId": "m0"}]}],
         }],
@@ -101,21 +100,12 @@ fn numbered(name: &str, count: usize) -> Json {
 
 fn asset(path: &str) -> Json { json!({"srcPaths": [path], "ext": "png"}) }
 
-fn lore(name: &str, count: usize) -> Json {
-    (0..count).map(|at| json!({"key": "", "secondkey": "", "comment": format!("{name} {at:06}"), "content": "x".repeat(64), "bookVersion": 2})).collect()
-}
-
-/// Rows cost the same however many assets and lorebook entries the character, its chat and its modules have, with or without
-/// a lookup of an asset.
+/// Rows cost the same however many assets the character and its modules have, with or without a lookup.
 #[test]
-fn a_row_does_not_grow_with_the_lists() {
+fn a_row_does_not_grow_with_the_asset_lists() {
     on_stack(|| {
         let peaks = |count: usize| {
-            let mut library = database(&numbered("asset", count), &numbered("emotion", count), &[numbered("module", count)]);
-            library["modules"][0]["lorebook"] = lore("module", count);
-            library["characters"][0]["globalLore"] = lore("character", count);
-            library["characters"][0]["chats"][0]["localLore"] = lore("chat", count);
-            let (_directory, store, _) = stored(&library);
+            let (_directory, store, _) = stored(&database(&numbered("asset", count), &numbered("emotion", count), &[numbered("module", count)]));
             let revision = store.revision().unwrap();
             let (store, conversations) = (shared(store).1, Conversations::default());
             let host: DisplayHost = serde_json::from_value(json!({"viewportWidth": 800, "viewportHeight": 600, "browserLanguage": "en-US",
@@ -158,7 +148,7 @@ fn the_texts_and_the_display_of_a_character_share_an_index_until_two_others_were
         let text = |id: &str| {
             let target = RecordTarget { character_id: Some(id.to_owned()), conversation_id: None, preset_id: None };
             let records = StoredConversation::evaluation(&access, &target, None).unwrap();
-            let list = records.list(AssetOwner::Additional).unwrap();
+            let list = records.assets(AssetOwner::Additional).unwrap();
             // The page sends the list again with another unsaved field.
             let mut unsaved = Vec::new();
             let fields = json!({"desc": "new", "additionalAssets": if id == "character" { assets.clone() } else { numbered(id, 400) }});
@@ -221,57 +211,5 @@ fn a_later_revision_finds_its_own_assets_and_keeps_the_index_of_each_unchanged_l
         assert!(Arc::ptr_eq(&old_module, &list(&later, AssetOwner::Module(1))));
         // A display of the earlier revision keeps reading that one.
         assert_eq!(find(&records, &names, &budget), json!([asset("asset/000003.png"), asset("module/000003.png"), null]));
-    });
-}
-
-/// Each row shows the lorebooks of its own revision and chat, and an unchanged one stays parsed for the later rows.
-#[test]
-fn a_row_after_a_lorebook_changed_shows_the_new_entries() {
-    on_stack(|| {
-        let library = |global: &str, local: &str| {
-            let mut library = database(&json!([]), &json!([]), &[json!([])]);
-            // Without a version the entries are read in the form a load gives them.
-            let mut module = lore("module", 200);
-            for entry in module.as_array_mut().unwrap() { entry.as_object_mut().unwrap().remove("bookVersion"); }
-            library["modules"][0]["lorebook"] = module;
-            let character = &mut library["characters"][0];
-            character["customscript"] = json!([{"comment": "", "in": "smiles", "out": "{{lorebook}}", "type": "editdisplay"}]);
-            character["globalLore"] = lore(global, 200);
-            character["chats"][0]["localLore"] = lore(local, 200);
-            let mut other = character["chats"][0].clone();
-            (other["id"], other["name"], other["localLore"]) = (json!("other"), json!("Other"), lore("other chat", 200));
-            character["chats"].as_array_mut().unwrap().push(other);
-            library
-        };
-        let (_directory, store, _) = stored(&library("old", "chat"));
-        let first = store.revision().unwrap();
-        let (store, access) = shared(store);
-        let conversations = Conversations::default();
-        let host: DisplayHost = serde_json::from_value(json!({"viewportWidth": 800, "viewportHeight": 600, "browserLanguage": "en-US",
-            "appVersion": "1.0.0", "tauri": true, "currentTime": 10000.0, "timeZone": {"transitions": [[-1000, 0]], "end": 100000}})).unwrap();
-        // The first word of each comment a row lists, in order, and the parsed module lorebook.
-        let row = |revision: i64, conversation_id: &str| {
-            let budget = budget();
-            let open = conversations.open(&access, &DisplayTarget { conversation_id, ..TARGET }, revision, None).unwrap();
-            let records = open.display(History::new(open.clone(), 1, &[]).unwrap(), &budget).unwrap();
-            let module = lists(&records).unwrap().list(AssetOwner::ModuleLore(0)).unwrap();
-            let scripts = DisplayScriptHost { regex_excluded: false, display_recovery: false, plugin_edit_display: 0 };
-            let mut pass = DisplayPass::new(records, &host, &scripts, None, true, &budget).unwrap();
-            let Step::Done(output) = pass.start(DisplayScriptRow::Stored(0), &Text::from_str("smiles", &budget).unwrap(), &budget).unwrap()
-                else { panic!("a row asked its host") };
-            let entries: Vec<String> = serde_json::from_str(output.text.as_unicode().unwrap()).unwrap();
-            assert_eq!(entries.len(), 600);
-            let mut names: Vec<String> = entries.iter().map(|entry| serde_json::from_str::<Json>(entry).unwrap())
-                .map(|entry| { assert_eq!(entry["bookVersion"], 2); entry["comment"].as_str().unwrap().split(' ').next().unwrap().to_owned() }).collect();
-            names.dedup();
-            (names, module.values().unwrap())
-        };
-        let (names, module) = row(first, "conversation");
-        assert_eq!(names, ["old", "chat", "module"]);
-        assert_eq!(row(first, "other").0, ["old", "other", "module"]);
-        let second = replace(&store, &library("new", "changed"));
-        let (names, later) = row(second, "conversation");
-        assert_eq!(names, ["new", "changed", "module"]);
-        assert!(Arc::ptr_eq(&module, &later));
     });
 }

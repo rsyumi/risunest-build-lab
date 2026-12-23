@@ -117,6 +117,8 @@ import { presetRootFields } from './effectiveIdentityState'
 export { canonicalJson }
 
 const SAVE_DEBOUNCE_MS = 500
+/** Passes of one save that may follow each other without a commit or a newer edit. */
+const UNCHANGED_PASS_LIMIT = 8
 /** Official publishes upload the full database snapshot, so they are spaced like upstream's save loop. */
 const OFFICIAL_PUBLISH_MIN_INTERVAL_MS = 3_000
 /** How long changes that a save left can be put off by further ones. Above the checkpoint interval of a reply. */
@@ -462,6 +464,8 @@ export interface ConversationMutationPersistenceHandle {
 interface ConversationMutationProjection {
     exactMutations: ConversationMutation[] | null
     coveredPending: PendingConversationMutation[]
+    /** Conversations whose capture holds the recorded rows beside metadata that changed after the last record. */
+    rowsCovered?: { characterId: string; conversationId: string }[]
     character?: CharacterDetail
     coveredActivation?: PendingWindowedActivationChange
     coveredChatList?: PendingWindowedChatListChange
@@ -3814,9 +3818,16 @@ export class SaveCoordinator {
             await this.retryPublicationCleanup()
         }
         this.restUnsavedAt = null
+        let previousPass = ''
+        let repeatedPasses = 0
         while (true) {
             localState.settled = false
             if (this.passedNativeRevisions) await this.holdPassedNativeRevisions(this.passedNativeRevisions)
+            // Without a commit or a newer edit, the next pass finds what this one did. The retry timer spaces such passes out.
+            const pass = `${this.revision}:${this.dirtyGeneration}`
+            repeatedPasses = pass === previousPass ? repeatedPasses + 1 : 0
+            previousPass = pass
+            if (repeatedPasses > UNCHANGED_PASS_LIMIT) throw new Error('Pending changes could not be settled')
             // The previous pass no longer reads its entries, so they may fold again.
             releaseConversationMutationCaptures(capturedConversationMutations)
             if (this.pendingCharacterAddition && !this.pendingCharacterAddition.locallyAdded) {
@@ -3961,6 +3972,14 @@ export class SaveCoordinator {
                     commit.replaceCharacter = addition.character
                     replacementIsAddition = true
                 }
+            }
+
+            // Rows that are back at their stored state leave no difference, but only a commit settles their records.
+            for (const target of conversationProjection?.rowsCovered ?? []) {
+                if (commit.replaceCharacter || commit.conversations?.some((mutation) => mutation.type !== 'reorder' &&
+                    mutation.characterId === target.characterId && mutation.conversationId === target.conversationId)) continue
+                commit.conversations = [...(commit.conversations ?? []),
+                    { type: 'replace-range', ...target, start: 0, deleteCount: 0, messages: [] }]
             }
 
             if (
@@ -4764,8 +4783,7 @@ export class SaveCoordinator {
     }
 
     private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote',
-        queued?: ConversationEdits, captured?: WindowedMetadata): void {
-        const localCommit = origin === 'local'
+        queued?: ConversationEdits): void {
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
         // A closed app can leave a streaming flag saved. This document's own replies decide the state.
@@ -4775,22 +4793,21 @@ export class SaveCoordinator {
         }
         const owner = this.dependencies.captureSelectedCharacter()
         stored = withShownConversationDefaults(owner?.chaId, stored)
-        const resident = owner?.chats.find((chat) => chat.id === stored.id)
+        // The open conversation already holds what a local save stored, or a newer edit, which can equal the old value.
+        const resident = origin === 'local' ? undefined : owner?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
-            // A user can restore the old value while the captured prefix is being written.
-            const base = captured ?? old
             // Reapply the in-flight keys first, then merge newer edits against that
             // prefix. A newer delete or restoration can equal the old baseline.
             const prefix = queued && { set: [], delete: [], scriptstate: queued }
             const merged = prefix
-                ? mergeWindowedMetadata(withConversationPatch(base, prefix), local, withConversationPatch(stored, prefix))
-                : mergeWindowedMetadata(base, local, stored)
+                ? mergeWindowedMetadata(withConversationPatch(old, prefix), local, withConversationPatch(stored, prefix))
+                : mergeWindowedMetadata(old, local, stored)
             if (origin === 'patch' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) {
                 const map = (resident.scriptstate ??= {})
                 writeVariables(map, variableEdits(variableMap(local.scriptstate) ? local.scriptstate : {}, merged.scriptstate))
                 if (merged.scriptstate === stored.scriptstate) stored = { ...stored, scriptstate: captureVariables(resident) as Chat['scriptstate'] }
-            } else if (!localCommit && variableMap(stored.scriptstate)) {
+            } else if (variableMap(stored.scriptstate)) {
                 resident.scriptstate = stored.scriptstate
                 const snapshot = captureVariables(resident) as Chat['scriptstate']
                 if (variableMap(merged.scriptstate) && merged.scriptstate !== stored.scriptstate) {
@@ -4799,10 +4816,10 @@ export class SaveCoordinator {
                 stored = { ...stored, scriptstate: snapshot }
             }
             for (const key of Object.keys(resident)) {
-                if (key !== 'message' && (!localCommit || key !== 'scriptstate') && !Object.hasOwn(merged, key)) delete resident[key]
+                if (key !== 'message' && !Object.hasOwn(merged, key)) delete resident[key]
             }
             for (const key of Object.keys(merged)) {
-                if (key === 'scriptstate' && (localCommit || (variableMap(stored.scriptstate) && variableMap(merged.scriptstate)))) continue
+                if (key === 'scriptstate' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) continue
                 if (!canonicalValuesEqual(resident[key], merged[key])) resident[key] = safeStructuredClone(merged[key])
             }
         }
@@ -4825,6 +4842,15 @@ export class SaveCoordinator {
                 list.before = withSelectedMetadata(list.before, stored)
                 list.beforeCanonical = shellCanonical(list.before)
             }
+            this.dropSettledChatListChange()
+        }
+    }
+
+    /** No commit follows to settle a chat-list change that the stored state already holds. */
+    private dropSettledChatListChange(): void {
+        const list = this.pendingWindowedChatListChange
+        if (list && shellCanonical(list.after) === list.beforeCanonical && shellVariablesEqual(list.before, list.after)) {
+            this.pendingWindowedChatListChange = null
         }
     }
 
@@ -4894,7 +4920,12 @@ export class SaveCoordinator {
                     if (changed && this.dependencies.officialPublisher) this.deferPublication(durable)
                     const activation = this.pendingWindowedActivationChange?.change.conversation
                     if (activation && metadataChanged) activation.after = mergeWindowedMetadata(expectedMetadata, localMetadata, activation.after)
-                    this.installWindowedMetadata(baseline, metadata, 'local', undefined, journalMetadata ? selected : undefined)
+                    const list = this.pendingWindowedChatListChange
+                    const listed = list?.after.chats.find((chat) => chat.id === authority.conversationId)
+                    if (list && listed && metadataChanged) {
+                        list.after = withSelectedMetadata(list.after, mergeWindowedMetadata(expectedMetadata, localMetadata, listed))
+                    }
+                    this.installWindowedMetadata(baseline, metadata, 'local')
                     if (patch) this.dependencies.onLiveUnitsCommitted?.(conversationPatchKeys(conversations))
                     await this.prepareWindowedRevision(durable)
                     if (changed) this.dependencies.onLocalRevision?.(durable, overlay.storedCount)
@@ -5632,6 +5663,7 @@ export class SaveCoordinator {
 
         let exactConversationValues = true
         const coveredSet = new Set<PendingConversationMutation>()
+        const rowsCovered: { characterId: string; conversationId: string }[] = []
         const mutationsByPending = new Map<PendingConversationMutation, ConversationMutation[]>()
         for (const [conversationId, conversationPending] of pendingByConversation) {
             if (captured.conversationStubIds.has(conversationId)) continue
@@ -5720,6 +5752,10 @@ export class SaveCoordinator {
                     break
                 }
             }
+            if (coveredCount < conversationPending.length && conversationMutations.length === conversationPending.length &&
+                conversationMatchesAfterIdNormalization({ ...capturedMatches[0], message: conversation.message }, capturedMatches[0])) {
+                rowsCovered.push({ characterId: projected.chaId, conversationId })
+            }
             if (coveredCount === 0 || !coveredConversation) continue
             if (!conversationJsonEquals(coveredConversation, capturedMatches[0])) exactConversationValues = false
             let before: { scriptstate?: unknown } = baselineConversation
@@ -5745,6 +5781,7 @@ export class SaveCoordinator {
                     ? mutations
                     : null,
             coveredPending,
+            rowsCovered,
         }
     }
 
@@ -6249,6 +6286,7 @@ export class SaveCoordinator {
     private async commitAtRevision(input: WorkingSetCommit): Promise<{ revision: DataRevision }> {
         this.operationTrace?.phase('write-entry', input.expectedRevision)
         const result = await this.dependencies.store.commit(input)
+        noteStoredFirstChats(input, result.revision)
         this.operationTrace?.phase('write-outcome', result.revision)
         return this.recordLocalCommit(input, result)
     }
@@ -6939,6 +6977,14 @@ export class SaveCoordinator {
                 const shell = selectedMetadata ? withSelectedMetadata(projected, selectedMetadata) : projected
                 this.windowedCharacterBaseline.shell = shell
                 this.windowedCharacterBaseline.shellCanonical = shellCanonical(shell)
+                const list = this.pendingWindowedChatListChange
+                if (list) {
+                    // The live character holds the applied units and the unsaved list change.
+                    list.before = shell
+                    list.beforeCanonical = shellCanonical(shell)
+                    list.after = captureWindowedCharacterShell(selected as CompleteCharacter)
+                    this.dropSettledChatListChange()
+                }
             }
             if (authority.overlay?.revision === revision) return
             if (!authority.overlay && this.lastCommitExpectedRevision > authority.storeRevision) preserveSelectedRows = selectedMessagesUntouched = false

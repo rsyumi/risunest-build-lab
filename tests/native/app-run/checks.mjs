@@ -66,14 +66,30 @@ async function setStreaming(s, value) {
     await until(async () => (await rootField(s, 'useStreaming')) === value, 'the saved streaming option')
     await closeSettings(s)
 }
-async function openSettings(s) {
+async function setHistoryLimit(s, value) {
+    await openSettings(s, 'RisuNest')
+    await s.app.evaluate(wanted => {
+        const found = __appRun.all('label').filter(element => element.querySelector('input[type="checkbox"]') && __appRun.text(element) === 'Skip loading older messages')
+        if (found.length !== 1) throw new Error(`${found.length} loading limit options`)
+        if (found[0].querySelector('input').checked !== wanted) found[0].click()
+    }, value)
+    await until(async () => JSON.parse(await s.app.invoke('pds_get_device_setting', { key: 'risuNestDeviceSettings' }) ?? '{}').generationHistoryLimitEnabled === value, 'the saved loading limit')
+    await closeSettings(s)
+}
+/** The checks after this one expect the limit to be off, also when it fails. */
+async function withHistoryLimit(s, run) {
+    await s.at('long', 'long-a')
+    await setHistoryLimit(s, true)
+    try { return await run() } finally { await setHistoryLimit(s, false) }
+}
+async function openSettings(s, page = 'Chat Bot') {
     await s.app.evaluate(() => {
         if (!document.querySelector('.menu-popup')) __appRun.click('button[aria-label="Menu"]')
     })
     await until(() => s.app.evaluate(() => !!document.querySelector('.menu-popup button')), 'the sidebar menu')
     await s.app.evaluate(() => document.querySelector('.menu-popup button').click())
     await until(() => s.app.evaluate(() => __appRun.all('.rs-setting-cont-3').length === 1), 'the settings')
-    await s.do('clickText', 'Chat Bot')
+    await s.do('clickText', page)
 }
 async function closeSettings(s) {
     // The close button is the only control of the open settings page without a name.
@@ -95,8 +111,8 @@ async function held(s, prefix) {
     return found.size < 400 ? result : { ...result, by: retainers(token(prefix, 700)) }
 }
 function holdsLittle(s, { held, by }, when) {
-    // The TypeScript route keeps the results of its scripts for up to 1,000 texts.
-    assert.ok(held < (s.route === 'native' ? 400 : 1_400), `the page holds ${held} messages ${when}: ${by?.join(' | ')}`)
+    // The TypeScript route keeps a chat whole once a send has loaded it.
+    if (s.route === 'native') assert.ok(held < 400, `the page holds ${held} messages ${when}: ${by?.join(' | ')}`)
 }
 
 /** Turns the wheel over the chat; the chat loads older messages only for the user's own scrolling. */
@@ -190,6 +206,45 @@ async function heldReply(s, question, label) {
     await until(() => request.held, 'the held stream')
     await s.shown(label)
     return message
+}
+
+/** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
+async function atRest(s) {
+    const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
+    await until(() => Date.now() - (s.app.ipc.findLast(working)?.at ?? 0) > 1_000, 'the page at rest')
+}
+
+/** The messages above the last reply keep what the screen built for them, and the page reads no whole chat. */
+async function rowsStay(s, index) {
+    await atRest(s)
+    await s.do('watchRows', index)
+    const mark = s.mark()
+    return async () => {
+        await delay(3_000)
+        const { watched, counts } = await s.do('builtRows')
+        assert.ok(watched > 4, `${watched} messages were on the screen`)
+        if (s.route === 'native') {
+            assert.equal(Object.keys(counts).length, 0, `messages above the reply were built again: ${JSON.stringify(counts)}`)
+            noWholeRead(s, mark)
+        }
+        return { watched, built: Object.values(counts).reduce((sum, value) => sum + value, 0) }
+    }
+}
+
+/** Continues the last reply of the chat and returns what is stored. */
+async function continues(s, label) {
+    const before = (await s.conversation('long', 'long-a')).message
+    const from = s.main().length
+    s.plans.push({ parts: [`${label} `, 'here ', 'to ', 'the ', 'close.'], delayMs: 60 })
+    await s.menu('Continue Response')
+    await s.request(from)
+    await s.shown(label)
+    await s.idle()
+    const { message } = await s.stored('long', 'long-a', value => value.length === before.length && last(value).data.endsWith('the close.'), 'the continued reply')
+    unchanged(message.slice(0, -1), before.slice(0, -1))
+    assert.ok(last(message).data.startsWith(last(before).data.trimEnd()), 'the first part stays')
+    await s.shown(label)
+    return last(message)
 }
 
 /** Another chat than the answered one is paged in during a native reply. */
@@ -286,26 +341,22 @@ const sends = [
     ['2.8 continue', async s => {
         await s.at('long', 'long-a')
         const before = (await s.conversation('long', 'long-a')).message
-        const from = s.main().length
         const mark = s.mark()
-        s.plans.push({ parts: ['CONTINUED ', 'here ', 'to ', 'the ', 'close.'], delayMs: 60 })
-        await s.menu('Continue Response')
-        await s.request(from)
-        await s.shown('CONTINUED')
-        await s.idle()
-        const { message } = await s.stored('long', 'long-a', value => value.length === before.length && last(value).data.endsWith('the close.'), 'the continued reply')
-        assert.ok(last(message).data.startsWith('AFTERWARDS'), 'the first part stays')
-        await s.shown('CONTINUED')
+        const rows = await rowsStay(s, before.length - 1)
+        const stored = await continues(s, 'CONTINUED')
+        assert.ok(stored.data.startsWith('AFTERWARDS'), 'the first part stays')
         const { counts } = await s.ranOnRoute(mark)
+        const stay = await rows()
         const after = await held(s, 'A')
         holdsLittle(s, after, 'after the reply')
-        return { stored: last(message).data, counts, ...after }
+        return { stored: stored.data, counts, stay, ...after }
     }],
     ['2.9 reroll with variants', async s => {
         await s.at('long', 'long-a')
         const before = (await s.conversation('long', 'long-a')).message
         const index = before.length - 1
         const marks = s.mark()
+        const rows = await rowsStay(s, index)
         for (const label of ['VARIANTTWO', 'VARIANTTHREE']) {
             const from = s.main().length
             s.plans.push({ parts: words(label, 6), delayMs: 40 })
@@ -325,9 +376,106 @@ const sends = [
         const { message } = await s.stored('long', 'long-a', value => last(value).data.startsWith('VARIANTTWO'), 'the second variant')
         const requests = s.main().length
         const { counts } = await s.ranOnRoute(marks)
+        const stay = await rows()
         const after = await held(s, 'A')
         holdsLittle(s, after, 'after the variants')
-        return { requests, variants: Object.keys(last(message)), pages: await s.app.evaluate(() => __appRun.all('[aria-label="Response candidates"]').map(__appRun.text)), counts, ...after }
+        return { requests, stay, variants: Object.keys(last(message)), pages: await s.app.evaluate(() => __appRun.all('[aria-label="Response candidates"]').map(__appRun.text)), counts, ...after }
+    }],
+    ['2.22 quick presses of the arrows of a reply', async s => {
+        await s.at('long', 'long-a')
+        const before = (await s.conversation('long', 'long-a')).message
+        const index = before.length - 1
+        const { candidates, selectedId } = last(before).responseVariants
+        assert.equal(candidates.length, 3)
+        const rows = await rowsStay(s, index)
+        const starts = candidates.map(({ messages }) => last(messages).data.slice(0, 12))
+        const step = async (selector, times, position) => {
+            // A step draws the reply again, so its buttons can be gone for a moment.
+            for (let i = 0; i < times; i++) await until(() => s.press(index, selector).then(() => true, () => false), selector)
+            await s.shown(starts[position])
+            await s.stored('long', 'long-a', value => last(value).data.startsWith(starts[position]), `variant ${position + 1}`)
+        }
+        const at = candidates.findIndex(({ id }) => id === selectedId)
+        await step('button[title="Next response"]', 2 - at, 2)
+        for (let round = 0; round < 3; round++) {
+            await step('.button-icon-unreroll', 2, 0)
+            await step('button[title="Next response"]', 2, 2)
+        }
+        const { message } = await s.conversation('long', 'long-a')
+        unchanged(message.slice(0, -1), before.slice(0, -1))
+        assert.equal(last(message).responseVariants.candidates.length, 3)
+        return { starts, stay: await rows() }
+    }],
+    ['2.19 continue and reroll with the loading limit on', s => withHistoryLimit(s, async () => {
+        await s.at('long', 'long-a')
+        const before = (await s.conversation('long', 'long-a')).message
+        const index = before.length - 1
+        const rows = await rowsStay(s, index)
+        const from = s.main().length
+        s.plans.push({ parts: words('LIMITED', 6), delayMs: 40 })
+        await s.press(index, '.button-icon-reroll')
+        await s.request(from)
+        await s.shown('LIMITED')
+        await s.idle()
+        await s.stored('long', 'long-a', value => value.length === before.length && last(value).data.startsWith('LIMITED'), 'the new variant')
+        const { data } = await continues(s, 'CONTINUEDLIMITED')
+        const { message } = await s.conversation('long', 'long-a')
+        unchanged(message.slice(0, -1), before.slice(0, -1))
+        return { data, variants: last(message).responseVariants.candidates.length, stay: await rows() }
+    })],
+    ['2.20 a reroll is stopped, then the reply is continued', async s => {
+        await s.at('long', 'long-a')
+        const before = (await s.conversation('long', 'long-a')).message
+        const index = before.length - 1
+        const rows = await rowsStay(s, index)
+        const from = s.main().length
+        const done = s.expect()
+        s.plans.push({ parts: words('REROLLSTOPPED', 20), delayMs: 40, holdAfter: 8 })
+        await s.press(index, '.button-icon-reroll')
+        const request = await s.request(from)
+        await until(() => request.held, 'the held stream')
+        await s.shown('REROLLSTOPPED')
+        await s.stop()
+        await s.idle(15_000)
+        await done()
+        s.provider.release()
+        const { message } = await s.stored('long', 'long-a', (value, chat) => !chat.rerollRecovery, 'no unfinished reroll')
+        assert.equal(message.length, before.length)
+        assert.equal(last(message).data, last(before).data, 'the former reply is back')
+        await s.shown(last(before).data.slice(0, 20))
+        const { data } = await continues(s, 'AFTERTHESTOP')
+        return { data, stay: await rows() }
+    }],
+    ['2.21 a reload in the middle of a reroll', async s => {
+        await s.at('long', 'long-a')
+        const before = (await s.conversation('long', 'long-a')).message
+        const index = before.length - 1
+        const from = s.main().length
+        s.plans.push({ parts: words('REROLLRELOADED', 20), delayMs: 40, holdAfter: 8 })
+        await s.press(index, '.button-icon-reroll')
+        const request = await s.request(from)
+        await until(() => request.held, 'the held stream')
+        await s.shown('REROLLRELOADED')
+        const done = s.expect()
+        await s.app.reload()
+        await done()
+        await s.ready()
+        const native = s.route === 'native'
+        await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
+        if (native) await s.shown('REROLLRELOADED')
+        s.provider.release()
+        const { message } = await s.stored('long', 'long-a', (value, chat) => !chat.rerollRecovery && value.length === before.length, 'the settled reroll')
+        unchanged(message.slice(0, -1), before.slice(0, -1))
+        const former = last(before).responseVariants.candidates.length
+        const { candidates } = last(message).responseVariants
+        assert.equal(candidates.length, former + (native ? 1 : 0), 'the variants')
+        assert.equal(last(message).data.startsWith('REROLLRELOADED'), native)
+        await s.idle()
+        const { data } = await continues(s, 'AFTERTHERELOAD')
+        await atRest(s)
+        const after = await held(s, 'A')
+        if (native) holdsLittle(s, after, 'after the reroll and the continued reply')
+        return { stored: last(message).data, data, ...after }
     }],
     ['2.10 the settings change during a send', async s => {
         await s.at('long', 'long-a')
@@ -642,8 +790,7 @@ const display = [
         const stored = await s.stored('injecting', 'injecting-long', value => last(value).data.endsWith('[[aside:Injecting]]'), 'the injected text')
         assert.equal(stored.message.length, 2000)
         // The text can be stored while the other rows still load. A page that writes again and again never rests.
-        const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
-        await until(() => Date.now() - s.app.ipc.findLast(working).at > 1_000, 'the page at rest')
+        await atRest(s)
         const mark = s.mark()
         await delay(3_000)
         const idle = await s.evidence(mark)

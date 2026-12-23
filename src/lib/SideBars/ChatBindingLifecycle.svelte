@@ -6,7 +6,7 @@
     import { doingChat } from 'src/ts/process/generationState'
     import { isConversationSummaryStub } from 'src/ts/storage/conversationResidency'
     import { activeRerollConversations, openRerollTail, recoverInterruptedReroll, type ResponseTailWindow } from 'src/ts/durableReroll'
-    import { getHistoryWindowMemoryMode, openSelectedHistoryWindow } from 'src/ts/process/index.svelte'
+    import { openSelectedHistoryWindow, opensResponseTail } from 'src/ts/process/index.svelte'
     import {
         acquireCompleteConversation,
         captureSelectedConversationTarget,
@@ -15,6 +15,7 @@
         waitForNativeGenerationTarget,
     } from 'src/ts/storage/persistentDataRuntime.svelte'
     import { alertError } from 'src/ts/alert'
+    import { language } from 'src/lang'
     import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator'
     import { refreshAuthorNoteCopy } from 'src/ts/chatBindings.svelte'
     // During pagehide the old wrapper can end before the next document claims its native reply.
@@ -43,12 +44,18 @@
             try {
                 // A restored native ticket may still commit its output and recovery evidence together.
                 if (await waitForNativeGenerationTarget(target) === 'fenced') return
-                const recovery = isSelected()?.rerollRecovery
+                let recovery = isSelected()?.rerollRecovery
                 const currentTarget = captureSelectedConversationTarget()
                 if (!recovery || currentTarget?.characterId !== characterId || currentTarget.conversationId !== conversationId) return
-                if (getHistoryWindowMemoryMode(true) !== null) {
-                    window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart }), recovery)
-                    if (!window || window.chat.id !== conversationId || window.chat.rerollRecovery?.attemptId !== attemptId || !isSelected()) return
+                if (opensResponseTail()) {
+                    // A change of the chat beside the reads refuses the window.
+                    for (let attempt = 0; attempt < 4 && recovery && !window; attempt++) {
+                        window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart }), recovery)
+                        recovery = isSelected()?.rerollRecovery
+                    }
+                    if (!recovery) return
+                    if (!window) throw new Error(language.chatConversationActionFailed)
+                    if (window.chat.id !== conversationId || window.chat.rerollRecovery?.attemptId !== attemptId) return
                     recoverInterruptedReroll(window.chat, window.controller)
                 } else {
                     lease = await acquireCompleteConversation('recover-reroll', currentTarget)
