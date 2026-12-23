@@ -786,6 +786,7 @@ fn device_settings_accept_only_the_assigned_keys() {
             "official-account.asset-continuation.v1",
             "sync-conflict-backups.index.v1",
             "native-file-restore-receipts.v1",
+            "native-server-receive-receipt.v1",
         ]
     );
 
@@ -1455,6 +1456,7 @@ mod section_exchange {
             "official-account.asset-continuation.v1",
             "sync-conflict-backups.index.v1",
             "native-file-restore-receipts.v1",
+            "native-server-receive-receipt.v1",
             "risuNestServerSyncRestoreHold",
             "risuNestDisplayRecovery",
             "risu_lastsaved",

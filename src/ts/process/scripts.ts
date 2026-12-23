@@ -15,12 +15,14 @@ import { getModuleAssets, getModuleRegexScripts, type RisuModule } from "./modul
 import { runLuaEditTrigger } from "./scriptings";
 import { pluginV2 } from "../plugins/plugins.svelte";
 import { runTrigger } from "./triggers";
-import { getRegexExecutionPlan, type RegexExecutionPlanEntry } from "./regexExecutionPlan";
+import { canExecuteRegexPlanInWorker, getRegexExecutionPlan, type RegexExecutionPlanEntry, type RegexExecutionResult } from "./regexExecutionPlan";
 import { projectDisplayCbsContext } from './displayCbsCompiler';
+import { isRegexWorkerAvailable } from "./regexWorkerClient";
 import { RegexExecutor, RegexRuleSkippedError, regexRuleKey } from './regexExecutor';
 import { generationRegexTimeoutScope, type RegexTimeoutScope } from './regexTimeoutScope';
 import { getGenerationRegexScope } from './generationState';
 import type { RegexOperationResults } from './regexOperations';
+import { tryExecuteNativeRegexBatch } from "./nativeRegexBatch";
 import { cacheScript, getScriptCache } from "./scriptResultCache";
 import { createConversationOperationContext, type ConversationOperationContext, type ConversationCommitObserver } from "./conversationOperationContext";
 import { peekActiveConversationSession } from "../storage/persistentDataRuntime.svelte";
@@ -1044,7 +1046,18 @@ async function applyScriptRegex(
             }
     }
 
-    const result = await executor.execute(plan, data, async (value, ruleInput) => {
+    let result: RegexExecutionResult | undefined
+    if ((options.regexWorker ?? isRegexWorkerAvailable()) && mode === 'editoutput'
+        && !prepareHistory && canExecuteRegexPlanInWorker(plan, data)) {
+        try {
+            result = await tryExecuteNativeRegexBatch(plan, data, { signal: options.signal })
+            options.signal?.throwIfAborted()
+        } catch (error) {
+            options.signal?.throwIfAborted()
+            console.error(error)
+        }
+    }
+    result ??= await executor.execute(plan, data, async (value, ruleInput) => {
         data = ruleInput
         try { await parseReplacement(value) }
         catch (error) {

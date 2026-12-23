@@ -73,6 +73,15 @@ mod platform_tls;
 mod portable_backup;
 #[cfg(feature = "official-publication-upload-pilot")]
 mod publication_upload;
+#[cfg(any(
+    test,
+    target_os = "windows",
+    target_os = "android",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "macos"
+))]
+mod regex_shadow;
 mod render_display;
 mod render_display_cbs;
 mod render_display_context;
@@ -330,6 +339,17 @@ fn window_state_plugin(directory: &std::path::Path) -> tauri::plugin::TauriPlugi
         .with_default_maximized(true)
         .with_show_after_restore(!cfg!(windows))
         .build()
+}
+
+#[tauri::command(async)]
+fn lua_request<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    url: Option<String>,
+) -> impl std::future::Future<Output = Result<String, &'static str>> + Send + 'static {
+    // Tauri enforces the local origin. Only the main document's bridge may use this command.
+    let request = (webview.label() == "main" && webview.window().label() == "main")
+        .then(|| native_services::lua_request::request(webview.app_handle(), url));
+    async move { Ok(request.ok_or("main webview required")?.await) }
 }
 
 /// Keeps IPC responses on the custom protocol after a failed body read.
@@ -766,6 +786,14 @@ fn builder_with_main_window(
                             .join("screenshot-output"),
                     ),
                 );
+                #[cfg(any(
+                    target_os = "windows",
+                    target_os = "android",
+                    target_os = "linux",
+                    target_os = "ios",
+                    target_os = "macos"
+                ))]
+                app.manage(regex_shadow::RegexCancellationRegistry::default());
                 Ok(())
             })();
             if let Err(error) = setup_result {
@@ -1252,6 +1280,22 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         account_credential::account_credential_read,
         account_credential::account_credential_write,
         account_credential::account_credential_clear,
+        #[cfg(any(
+            target_os = "windows",
+            target_os = "android",
+            target_os = "linux",
+            target_os = "ios",
+            target_os = "macos"
+        ))]
+        regex_shadow::regex_execute_batch,
+        #[cfg(any(
+            target_os = "windows",
+            target_os = "android",
+            target_os = "linux",
+            target_os = "ios",
+            target_os = "macos"
+        ))]
+        regex_shadow::regex_cancel_batch,
         #[cfg(windows)]
         windows_appearance::windows_set_appearance,
         #[cfg(desktop)]
@@ -1268,6 +1312,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_script::input::native_script_input,
         native_generation::interaction::native_script_interaction,
         native_generation::interaction::native_script_interaction_status,
+        lua_request,
         native_mcp::native_mcp_open,
         native_mcp::native_mcp_connect,
         native_mcp::native_mcp_list_tools,

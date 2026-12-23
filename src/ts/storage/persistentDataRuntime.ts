@@ -27,9 +27,9 @@ import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
 import { canCopyReceiveEdits, prepareReceiveCopy, receiveCopyRevision } from './receiveConflictCopy'
 import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceValue'
 import { captureMaterializedCharacter } from './persistentUnitCapture'
-import type { NativeConflictCopyRequest, NativeReceiveCapability, NativeReceiveCompletion, NativeReceiveState } from './persistentDataStore'
+import type { NativeConflictCopyRequest, NativeReceiveCapability, NativeReceiveCompletion, NativeReceiveEvidence, NativeReceiveState } from './persistentDataStore'
 import { translatePersistentRootUnitIntents } from './persistentIdentityHooks'
-import type { LwwReceiveHeader, LwwStageReceive, LwwStoredReceive, LwwApplyResult, PersistentUnitMutation, ConversationMutation, WholeMessageIntent, GeneratingConversation } from './persistentDataStore'
+import type { LwwReceiveHeader, LwwStageReceive, LwwStoredReceive, LwwApplyReceive, LwwApplyResult, PersistentUnitMutation, ConversationMutation, WholeMessageIntent, GeneratingConversation } from './persistentDataStore'
 import { isTauri } from '../platform'
 import type { PersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import type { Chat, Database, Message, botPreset, character } from './database.svelte'
@@ -497,7 +497,7 @@ export interface PersistentDataRuntime {
     setActivatedLibraryRecoveryLifecycle(token: PersistentMutationToken, lifecycle: ActivatedLibraryRecoveryLifecycle): void
     refreshActivatedLibraryUnderPause(token: PersistentMutationToken): Promise<CommittedApplyOutcome>
     applyLwwReceive(request: LwwStageReceive, signal?: AbortSignal): Promise<LwwApplyResult | NativeReceiveCompletion>
-    applyStoredLwwReceive(request: LwwStoredReceive, signal?: AbortSignal): Promise<NativeReceiveCompletion>
+    applyStoredLwwReceive(request: LwwStoredReceive, apply?: (request: LwwApplyReceive) => Promise<LwwApplyResult>, signal?: AbortSignal): Promise<LwwApplyResult | NativeReceiveCompletion>
     captureStoredReceiveDiscard(characterId: string, conversationId: string): PersistentReceiveDiscardAction | null
     resolveStoredReceiveConflict(request: PersistentReceiveConflictRequest): Promise<PersistentReceiveConflictOutcome>
     drainLwwDeferred(expectedAuthorityEpoch?: number): Promise<void>
@@ -839,6 +839,7 @@ export function createPersistentDataRuntime(
         retry(): Promise<CommittedApplyOutcome>
         captureDiscard(characterId: string, conversationId: string): PersistentReceiveDiscardAction | null
     } | null = null
+    let lastStoredReceiveProjection: { bindingAuthority: string; requestId: string } | null = null
     let pendingRefreshChangeSet: ReplacementChangeSet | null = null
     /** A receive was refused for good, so only a reload shows the rows it stored. */
     let refusedReceive = false
@@ -2673,7 +2674,7 @@ export function createPersistentDataRuntime(
                 discardedConversations.some(target => target.characterId === journalAuthority.characterId &&
                     target.conversationId === journalAuthority.conversationId))
             if (recovery && journalAuthority && !recovery.discard && !removedWindow) {
-                const changed = result.affectedKeys.some(key => {
+                const changed = (recovery.exactReceiveKeys ?? result.affectedKeys).some(key => {
                     const [kind, owner, conversation] = JSON.parse(key) as string[]
                     return kind === 'messages' && owner === journalAuthority.characterId && conversation === journalAuthority.conversationId
                 })
@@ -2879,6 +2880,10 @@ export function createPersistentDataRuntime(
             }
         }
         return reopenConversation
+    }
+    const fenceUnknownStoredReceive = () => {
+        fenceUnknownPluginStorageDrain()
+        dependencies.state.onPluginDeviceStorageChanged?.()
     }
     const fenceReceivedPluginStorage = (keys: readonly string[]) => {
         for (const unit of keys) {
@@ -3490,9 +3495,135 @@ export function createPersistentDataRuntime(
                 throw error
             })
         },
-        async applyStoredLwwReceive(request, signal) {
-            if (!dependencies.store.nativeReceive) throw new Error('LWW receive is unavailable')
-            return traceNativeReceive({ bindingAuthority: request.bindingAuthority, requestId: request.requestId }, signal)
+        async applyStoredLwwReceive(request, apply, signal) {
+            if (dependencies.store.nativeReceive) return traceNativeReceive({
+                bindingAuthority: request.bindingAuthority, requestId: request.requestId,
+            }, signal)
+            const stored = canonicalClone(request)
+            if (!apply) throw new Error('LWW receive is unavailable')
+            return coordinator.withPausedPersistentWrites('lww-receive', async (token) => {
+                const store = dependencies.store
+                if (!store.lwwFinishReceive) throw new Error('LWW receive is unavailable')
+                const database = dependencies.state.captureWorkingSetDatabase?.()
+                let baseline = database ? captureLwwWorkingSetBaseline(database, captureLiveRootEntries(), dependencies.state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline()) : undefined
+                const header = { bindingAuthority: stored.bindingAuthority, requestId: stored.requestId }
+                let journalBaselineLease: PersistentRevisionLease | undefined = await store.acquireRevision(token.revision)
+                let nativeBaseline: import('./persistentDataStore').NativeReceiveEvidence | undefined
+                try { nativeBaseline = await store.readNativeReceiveEvidence?.(journalBaselineLease) }
+                catch (error) { await releasePersistentRevisionLease(journalBaselineLease); throw error }
+                const retiredJournalLeases = new Set<PersistentRevisionLease>()
+                const releaseRetiredJournalLeases = async () => {
+                    for (const lease of retiredJournalLeases) {
+                        await releasePersistentRevisionLease(lease)
+                        retiredJournalLeases.delete(lease)
+                    }
+                }
+                const releaseJournalLeases = async () => {
+                    await releaseRetiredJournalLeases()
+                    if (journalBaselineLease) {
+                        await releasePersistentRevisionLease(journalBaselineLease)
+                        journalBaselineLease = undefined
+                    }
+                }
+                const nativeRequest = { ...header, generating: generating(), ...(nativeBaseline ? { nativeBaseline } : {}) }
+                let possiblyCommitted = false
+                let coordinatorBaselineCoherent = true
+                const complete = async (recoveryOwner?: symbol, capturedDiscard?: CapturedReceiveConversationEdits) => {
+                    const discard = capturedDiscard && baseline ? {
+                        ...prepareLwwReceiveDiscardBaseline(baseline, capturedDiscard),
+                        captured: capturedDiscard, publication: capturedDiscard.prepareDiscard(),
+                    } : undefined
+                    const projectionBaseline = discard?.baseline ?? baseline
+                    await releaseRetiredJournalLeases()
+                    let result: LwwApplyResult
+                    try { result = await apply(nativeRequest) }
+                    catch (error) {
+                        if (!possiblyCommitted && error && typeof error === 'object' && 'receiveNotApplied' in error && error.receiveNotApplied === true) throw error
+                        possiblyCommitted = true
+                        fenceUnknownStoredReceive()
+                        result = await apply(nativeRequest)
+                    }
+                    possiblyCommitted = true
+                    const projected = lastStoredReceiveProjection?.bindingAuthority === header.bindingAuthority && lastStoredReceiveProjection.requestId === header.requestId
+                    const receivedKeys = projected ? [] : result.pluginStorageChangedKeys ?? result.affectedKeys
+                    fenceReceivedPluginStorage(receivedKeys)
+                    const fencedKeys = new Set(receivedKeys)
+                    if (result.currentStateRecoveryRequired) fenceUnknownStoredReceive()
+                    let revision = result.revision
+                    let lease: PersistentRevisionLease
+                    while (true) {
+                        let candidate: PersistentRevisionLease | undefined
+                        try {
+                            candidate = await store.acquireRevision(revision)
+                            const evidence = await store.readNativeReceiveEvidence?.(candidate)
+                            if (evidence && nativeBaseline) {
+                                const before = nativeBaseline.identity, current = evidence.identity
+                                if (before.storeId !== current.storeId || before.libraryEpoch !== current.libraryEpoch ||
+                                    before.generation !== current.generation || before.selectionEpoch !== current.selectionEpoch ||
+                                    evidence.bindingAuthority !== header.bindingAuthority) {
+                                    throw new ConversationJournalConflictError('receive-authority-changed')
+                                }
+                                const expected = result.nativeDevicePluginFence
+                                if (!expected || expected.instanceId !== evidence.devicePlugins.instanceId || expected.revision !== evidence.devicePlugins.revision) {
+                                    dependencies.state.onPluginDeviceStorageChanged?.()
+                                }
+                            }
+                            lease = candidate
+                            break
+                        } catch (error) {
+                            if (candidate) await releasePersistentRevisionLease(candidate)
+                            if (!(error instanceof RevisionConflictError) || error.actualRevision === revision) throw error
+                            fenceUnknownStoredReceive()
+                            revision = error.actualRevision
+                        }
+                    }
+                    try {
+                        const rebased = (result.currentStateRecoveryRequired || revision !== result.revision || revision !== token.revision) && database && projectionBaseline
+                            ? await readLwwReceiveRebaseKeys(database, projectionBaseline, lease, token.revision, result.currentStateRecoveryRequired)
+                            : null
+                        if (rebased?.unknownPluginChanges) fenceUnknownStoredReceive()
+                        const keys = [...new Set([...(projected ? [] : result.affectedKeys), ...(rebased?.keys ?? []), ...(discard?.keys ?? [])])]
+                        // A receive applied at the immediate successor explains that revision. A broader
+                        // recovery uses the union because another writer may have changed this history.
+                        const exactReceiveKeys = !result.currentStateRecoveryRequired && revision === result.revision &&
+                            (revision === token.revision || (result.affectedKeys.length > 0 && revision === token.revision + 1))
+                            ? result.affectedKeys : undefined
+                        fenceReceivedPluginStorage((rebased?.keys ?? []).filter(key => !fencedKeys.has(key)))
+                        for (let attempt = 0; ; attempt++) {
+                            try {
+                                await projectAppliedUnits({ ...result, revision, affectedKeys: keys }, projectionBaseline, false, undefined,
+                                    { owner: recoveryOwner, lease, baselineLease: journalBaselineLease, allowLocalFields: rebased !== null || discard !== undefined, exactReceiveKeys, discard,
+                                        journalPublished: () => {
+                                            coordinatorBaselineCoherent = false
+                                            if (discard) baseline = discard.baseline
+                                            if (journalBaselineLease && journalBaselineLease !== lease) retiredJournalLeases.add(journalBaselineLease)
+                                            journalBaselineLease = lease
+                                        }, coordinatorPublished: () => { coordinatorBaselineCoherent = true } })
+                                break
+                            } catch (error) {
+                                if (discard || !(error instanceof ConversationJournalConflictError) || error.reason !== 'journal-changed' || attempt >= 7) throw error
+                            }
+                        }
+                        lastStoredReceiveProjection = header
+                    } finally {
+                        try {
+                            if (lease !== journalBaselineLease) await releasePersistentRevisionLease(lease)
+                            await releaseRetiredJournalLeases()
+                        } finally { await store.lwwFinishReceive!(header) }
+                    }
+                    return result
+                }
+                try {
+                    const result = await complete()
+                    await releaseJournalLeases()
+                    return result
+                } catch (error) {
+                    if (!possiblyCommitted) { await releaseJournalLeases(); throw error }
+                    fenceUnknownStoredReceive()
+                    retainReceiveRecovery(error, complete, releaseJournalLeases, () => coordinatorBaselineCoherent)
+                    throw error
+                }
+            })
         },
         captureStoredReceiveDiscard: (characterId, conversationId) => pendingStoredReceiveRecovery?.captureDiscard(characterId, conversationId) ?? null,
         async resolveStoredReceiveConflict(request): Promise<PersistentReceiveConflictOutcome> {
