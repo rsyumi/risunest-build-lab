@@ -2108,6 +2108,11 @@ impl PersistentStore {
         }
     }
     pub(crate) fn prepare_native_receive(&self, source: &Source) -> StoreResult<Capability> {
+        // Without a baseline even a drain always has something to show.
+        self.prepare_native_receive_with_work(source, None)?.ok_or_else(|| invalid("native-receive-candidate-missing"))
+    }
+    /// `None` for a drain that would find nothing, which spares the commit of each of its steps.
+    pub(crate) fn prepare_native_receive_with_work(&self, source: &Source, baseline: Option<&NativeReceiveEvidence>) -> StoreResult<Option<Capability>> {
         let device = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Deferred)?;
         let library = Transaction::new_unchecked(&self.connection, TransactionBehavior::Deferred)?;
         let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
@@ -2120,8 +2125,17 @@ impl PersistentStore {
                 [], |row| row.get::<_, bool>(0))? {
             return Err(invalid("native-receive-drain-quarantined"));
         }
-        coordinator.candidate(source.mode(), digest(&(source.mode(), origin))?, identity_digest(&device, &library)?)
+        if source.mode() == Mode::Drain && !drain_has_work(&device, &library, &coordinator, baseline)? { return Ok(None); }
+        coordinator.candidate(source.mode(), digest(&(source.mode(), origin))?, identity_digest(&device, &library)?).map(Some)
     }
+}
+/// A drain also shows the caller what changed since its `baseline`. A completed row counts, because a drain
+/// removes the ones whose receive has finished.
+fn drain_has_work(device: &Connection, library: &Connection, coordinator: &Coordinator, baseline: Option<&NativeReceiveEvidence>) -> StoreResult<bool> {
+    let any = |db: &Connection, rows: &str| db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {rows})"), [], |row| row.get::<_, bool>(0));
+    Ok(baseline_gap(device, library, baseline)? != Foreign::default() ||
+        coordinator.active_producer.is_some() || coordinator.local_history.is_some() || any(device, "lww_intents WHERE complete=0")? ||
+        any(device, "lww_receive_rows")? || any(library, "lww_receive_rows")?)
 }
 
 // Only row witnesses and bounded keys survive the clock-observation transaction.
@@ -3988,6 +4002,38 @@ mod tests {
         }
         assert!(matches!(store.read_native_receive_state(&first),
             Err(StoreError::Validation { message }) if message == "native-receive-producer-changed"));
+    }
+    #[test]
+    fn a_drain_is_prepared_only_for_what_it_would_find() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let source = Source::Drain { binding_authority: store.lww_binding_authority().unwrap() };
+        let baseline = settle_evidence(&mut store);
+        let prepared = |store: &PersistentStore| store.prepare_native_receive_with_work(&source, Some(&baseline)).unwrap();
+        assert!(prepared(&store).is_none());
+        assert!(store.prepare_native_receive_with_work(&source, None).unwrap().is_some());
+        let mut earlier = baseline.clone();
+        earlier.identity.revision -= 1;
+        assert!(store.prepare_native_receive_with_work(&source, Some(&earlier)).unwrap().is_some());
+        for (device, table, columns) in [
+            (false, "lww_receive_rows", "'page','[\"root\",\"language\"]','{}','{}','deferred'"),
+            (false, "lww_receive_rows", "'page','[\"root\",\"language\"]','{}','{}','done'"),
+            (true, "lww_receive_rows", "'page','[\"plugin-local\",\"a\"]','{}','{}','held'"),
+            (true, "lww_intents", "'intent','1','{}','{}','digest',0"),
+        ] {
+            let db = if device { store.device_store().unwrap().connection() } else { &store.connection };
+            db.execute(&format!("INSERT INTO {table} VALUES({columns})"), []).unwrap();
+            assert!(prepared(&store).is_some(), "{table} {columns}");
+            db.execute(&format!("DELETE FROM {table}"), []).unwrap();
+            assert!(prepared(&store).is_none(), "{table} {columns}");
+        }
+        let request = BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source: source.clone(), native_baseline: None };
+        store.begin_local_native_receive(&request).unwrap();
+        assert!(prepared(&store).is_some());
+        step_until(&store, &request.candidate, |store| sealed(store, &request.candidate));
+        assert_eq!(active_producer(&store), None);
+        let baseline = settle_evidence(&mut store);
+        assert!(store.prepare_native_receive_with_work(&source, Some(&baseline)).unwrap().is_some(), "its delivery is open");
     }
     #[test]
     fn local_admission_recovers_partition_boundaries_without_recreating_producing_history() {

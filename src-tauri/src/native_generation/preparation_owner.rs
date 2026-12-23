@@ -667,7 +667,7 @@ pub(super) async fn trigger_wait(milliseconds: u32, cancel: &Cancellation, budge
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
-    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_limits).unwrap_or_default());
+    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_notice));
     let stage = if resources.preview { AdmissionStage::Preview { body: !resources.prompt_only } } else { AdmissionStage::Owned };
     // Boxed, because each caller up to the send's task would hold this state inline and copy it on its stack.
     let completion = Box::pin(drive(Work::Build(snapshot, stage, resources.cache.clone(), emotions.clone()), resources)).await;

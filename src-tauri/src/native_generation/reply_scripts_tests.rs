@@ -1,7 +1,6 @@
 //! CBS and regex scripts on a reply.
 
 use super::*;
-use super::super::stuck_pattern;
 
 #[tokio::test]
 async fn a_rule_with_an_unevaluable_pattern_is_left_out_of_the_send() {
@@ -43,12 +42,12 @@ async fn a_rule_with_an_unevaluable_pattern_is_left_out_of_the_send() {
 async fn a_rule_past_a_native_limit_is_left_out_of_the_send() {
     use std::sync::atomic::Ordering;
     let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
-    let text = format!("{}!", "a".repeat(3000));
+    let text = format!("{}!", "a".repeat(40));
     for kind in ["editprocess", "editoutput"] {
         let server = serve(vec![reply(&json!(text).to_string(), None)]).await;
         let rule = |pattern: &str, replacement: &str| json!({"type":kind,"in":pattern,"out":replacement});
         let mut harness = output_harness(&server.origin, &json!({
-            "character":{"customscript":[rule(&nested, "X"), rule(&stuck_pattern(), "X"), rule("!", "?")]},
+            "character":{"customscript":[rule(&nested, "X"), rule("(a+)+b", "X"), rule("!", "?")]},
             "messages":[{"role":"user","chatId":"first","data":text},{"role":"char","chatId":"second","data":text},
                 {"role":"user","chatId":"third","data":text}]
         }));
@@ -68,53 +67,6 @@ async fn a_rule_past_a_native_limit_is_left_out_of_the_send() {
         assert_output_row(&harness, &ticket, &execution, stored);
         assert_eq!(notices.load(Ordering::SeqCst), 1, "{kind}");
     }
-}
-
-#[tokio::test]
-async fn a_rule_over_a_long_block_changes_the_prompt_and_the_reply() {
-    let thinking = format!("<thinking>{}</thinking>", "A line of thought.\n".repeat(1000));
-    let server = serve(vec![reply(&json!(format!("{thinking}Answer.")).to_string(), None)]).await;
-    let rule = |kind: &str| json!({"type":kind,"in":"<thinking>(.|\\n)*?</thinking>","out":""});
-    let mut harness = output_harness(&server.origin, &json!({
-        "character":{"customscript":[rule("editprocess"), rule("editoutput")]},
-        "messages":[{"role":"char","chatId":"first","data":format!("{thinking}Earlier.")},{"role":"user","chatId":"second","data":"Next."}]
-    }));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    let request = String::from_utf8(server.requests()[0].body.clone()).unwrap();
-    assert!(request.contains("Earlier.") && !request.contains("A line of thought."), "{} bytes", request.len());
-    assert_output_row(&harness, &ticket, &execution, "Answer.");
-}
-
-/// A search a limit stopped finds nothing, in the triggers before, around and after the request.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_trigger_search_past_a_limit_leaves_the_send_going() {
-    use std::sync::atomic::Ordering;
-    let text = format!("{}!", "a".repeat(3000));
-    let test = |var: &str| json!({"type":"v2RegexTest","valueType":"value","value":text,"regexType":"value","regex":stuck_pattern(),
-        "flagsType":"value","flags":"","outputVar":var,"indent":0});
-    let trigger = |kind: &str, effect: Value| json!({"comment":"","type":kind,"conditions":[],"effect":effect});
-    let server = serve(vec![reply(r#""Reply.""#, None)]).await;
-    let mut harness = output_harness(&server.origin, &json!({
-        "character":{"triggerscript":[trigger("start", json!([test("before")])), trigger("output", json!([test("after")])),
-            trigger("request", json!([test("around"),
-                {"type":"v2SetRequestState","indexType":"value","index":"0","valueType":"var","value":"around","indent":0}]))]}
-    }));
-    let notices = Arc::new(AtomicUsize::new(0));
-    let seen = notices.clone();
-    harness.host = harness.host.clone().with_regex_notice(Arc::new(move || { seen.fetch_add(1, Ordering::SeqCst); }));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
-    assert_eq!(request["messages"][0]["content"], "0");
-    let state = harness.conversation()["scriptstate"].clone();
-    assert_eq!((&state["$before"], &state["$after"]), (&json!("0"), &json!("0")));
-    assert_output_row(&harness, &ticket, &execution, "Reply.");
-    assert_eq!(notices.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

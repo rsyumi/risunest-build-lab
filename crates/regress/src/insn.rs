@@ -214,8 +214,4 @@ pub struct CompiledRegex {
 
     // Flags controlling matching.
     pub flags: api::Flags,
-
-    // What a controlled search can leave out.
-    #[cfg(all(feature = "std", feature = "utf16"))]
-    pub(crate) hints: crate::hints::SearchHints,
 }
