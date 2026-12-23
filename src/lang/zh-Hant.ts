@@ -325,10 +325,8 @@ export const languageChineseTraditional = {
     "errors": {
         urlOpenFailed: "無法開啟網址。",
         "toomuchtoken": "錯誤：最低所需 Token 數已超過最大上下文長度",
-        chatTooLong: "聊天內容過長，無法傳送訊息。請刪除較早的訊息，或在新聊天中重試。",
         "unknownModel": "錯誤：無法識別所選的模型",
         "httpError": "錯誤：請求發生錯誤：",
-        unexpectedToolUse: "模型要求使用未提供的工具。",
         "noData": "檔案格式錯誤或資料已損毀",
         "onlyOneChat": "至少需要保留一個對話",
         "noUserIcon": "請先設定您的個人頭像",
@@ -340,7 +338,7 @@ export const languageChineseTraditional = {
             "這可能是 CORS 錯誤。由於瀏覽器限制，此問題只會在網頁版發生。請嘗試使用桌面本機版或其他版本的 RisuNest",
         "networkFetchPlain": "這可能是一般 Fetch 錯誤。請嘗試在設定中停用「強制一般 Fetch」",
         "requestLogRemoved": "此請求記錄已被移除",
-        "requestLogRemovedDesc": "重新啟動應用程式或重新整理畫面後，請求記錄就會刪除。",
+        "requestLogRemovedDesc": "只會保留最近的請求記錄，重新啟動應用程式或重新整理畫面後就會刪除。",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `無法復原 ${characterNames || "未知角色"} 的冷儲存資料。${unresolvedCount > 0 ? `有 ${unresolvedCount} 個項目無法連結到角色。` : ""}\n\n若繼續，${unavailableCount} 個冷儲存項目將無法使用，受影響的角色或對話資料可能永久遺失。${includeQuestion ? "\n\n仍要繼續不完整的復原嗎？" : ""}`,
     },
@@ -2013,7 +2011,6 @@ export const languageChineseTraditional = {
         downloadThenConnect: "下載後連線",
         downloadFailedNotConnected: "無法下載檔案，因此未進行連線。請重試，或不下載直接連線。",
         previousStorageUnavailable: "無法取得僅儲存在先前使用的伺服器或外部儲存庫中的檔案，同步已停止。請在可以連線時重試。",
-        disconnectServerFirst: "請在設定的「個人同步伺服器」中選擇「中斷連線」，然後重新連線。",
         registrationRevoked: "此裝置在伺服器上的註冊已被移除，無法同步。請在伺服器上重新註冊此裝置，然後輸入新的註冊碼。",
         registrationUsed: "已使用過的註冊碼無法用於連線。請在同步伺服器上點選「기기 등록」，然後輸入新取得的註冊碼。",
         registrationUsedOnboarding: "已使用過的註冊碼無法用於連線。請在同步伺服器上點選「기기 등록」，然後輸入新取得的註冊碼。",
