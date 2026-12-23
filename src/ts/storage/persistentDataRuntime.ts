@@ -1914,8 +1914,6 @@ export function createPersistentDataRuntime(
         isConversationOperationActive: dependencies.state.isConversationOperationActive,
         subscribeConversationOperationActive:
             dependencies.state.subscribeConversationOperationActive,
-        isConversationAwaitingReply: (characterId, conversationId) => nativeGuard.snapshot().some(entry =>
-            entry.characterId === characterId && entry.conversationId === conversationId),
         onConversationOwnerChange: () => {
             recheckGenerationOutputOwners()
             repinNativeBaselines()
