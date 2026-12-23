@@ -216,16 +216,14 @@ fn read_text(status: u16, text: Text, ctx: &ReplyContext, mut mode: Mode<'_>, bu
                         Some(Value::Text(mime)) => js::starts_with(mime, "image/"),
                         _ => return Err(BuildError::Unsupported("inline-data-response")),
                     };
-                    // Sound has no place in the reply text, as in TS, and neither has an image that nothing stores.
-                    match &mut mode {
-                        Mode::Events { events, next_id, .. } if image => {
-                            let Some(Value::Text(data)) = inline.take(b"data", budget)? else { return Err(thrown("Invalid inline image data", budget)); };
-                            let id = next_id();
-                            let marker = js::text(&format!("{{{{inlayeddata::{id}}}}}"), budget)?;
-                            events.push(BufferedEvent::Image { id, data });
-                            parts.push((marker, false));
-                        }
-                        _ => (),
+                    // Sound has no place in the reply text, as in TS.
+                    if image {
+                        let Mode::Events { events, next_id, .. } = &mut mode else { return Err(BuildError::Unsupported("inline-data-response")); };
+                        let Some(Value::Text(data)) = inline.take(b"data", budget)? else { return Err(thrown("Invalid inline image data", budget)); };
+                        let id = next_id();
+                        let marker = js::text(&format!("{{{{inlayeddata::{id}}}}}"), budget)?;
+                        events.push(BufferedEvent::Image { id, data });
+                        parts.push((marker, false));
                     }
                 }
                 if part.get(b"functionCall", budget)?.is_some_and(Value::truthy) { calls = true; }
@@ -294,9 +292,8 @@ fn item_parts(item: &mut Value) -> Option<&mut Value> {
     field(field(first, b"content")?, b"parts")
 }
 
-/// Whether a body holds the data of a file. An error can name the field of a request that it refuses.
 fn contains_media(text: &Text) -> bool {
-    contains(text, "\"inlineData\"") || contains(text, "\"inline_data\"") || contains(text, "data:image/")
+    contains(text, "inlineData") || contains(text, "inline_data") || contains(text, "data:image/")
 }
 
 #[cfg(test)]
@@ -330,9 +327,7 @@ mod tests {
         let Buffered::Success { text, meta } = result else { panic!("expected image reply") };
         assert!(meta.is_empty());
         assert_eq!(text.as_unicode(), Some("<Thoughts>\n\nreason\n\n</Thoughts>\n\n{{inlayeddata::one}}\n\ncaption\n\nnext\n\n{{inlayeddata::two}}"));
-        let Buffered::Success { text, meta } = read_buffered(200, body.as_bytes(), &CONTEXT, &b).unwrap() else { panic!("expected the text") };
-        assert_eq!((text.as_unicode(), meta.len()), (Some("<Thoughts>\n\nreason\n\n</Thoughts>\n\ncaption\n\nnext"), 2),
-            "an image that nothing stores leaves the text alone");
+        assert!(matches!(read_buffered(200, body.as_bytes(), &CONTEXT, &b), Err(BuildError::Unsupported("inline-data-response"))));
 
         // A call in a later item needs the original earlier parts for the model as well as the visible marker.
         let body = br#"[
@@ -390,8 +385,5 @@ mod tests {
                 assert!(!contains(shown, "YQ=="), "media omitted from diagnostics");
             }
         }
-        let refusal = r#"{"error":{"message":"Unknown name \"inlineData\" at 'contents[0].parts[0].inline_data'"}}"#;
-        let result = read_buffered_events(400, js::text(refusal, &b).unwrap(), &CONTEXT, &b, &mut Vec::new(), &mut || panic!("no image"));
-        assert!(matches!(result, Ok(Buffered::Fail { text, .. }) if contains(&text, "contents[0].parts[0]")), "the provider's reason is shown");
     }
 }

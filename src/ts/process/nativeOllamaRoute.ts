@@ -23,7 +23,7 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
-import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
+import { capturePreparingProviders, captureStartedHost, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -153,7 +153,6 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
     let result: ViewResult
     window.addEventListener('pagehide', hide, { once: true })
     try {
-        // Native ends the host at once if the view asks the page for nothing.
         const start = run && (local || plugins) ? (await import('./nativePluginHost')).startNativeEmotionHost : undefined
         if (!run || hidden || signal?.aborted || !current()) {
             await nativeGenerationEmotion(ticket, null)
@@ -336,6 +335,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const reportedLuaNotices = new Set<string>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
+    let viewPlugins: typeof preparingProviders
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     let inferenceHost: ReturnType<typeof startNativeInferenceHost> | undefined
     let bans: ReturnType<typeof watchPreparationBans> | undefined
@@ -709,6 +709,9 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
+            // Native has no port for a view that asks the page for nothing, which ends its host at once.
+            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length || selectsImageModel()
+                ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             providerPins = pinNativeProviders(host.plugins)
@@ -876,7 +879,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             const owner = ticket
             const local = status.emotionLocalEmbedding === true
             const imageView = status.imageView === true
-            const plugins = preparingProviders
+            const plugins = viewPlugins
             options.onEmotionPending((run, signal) => finishNativeEmotion(options, owner, local, plugins, imageView, run, signal), imageView)
         }
         assertAuthority()
