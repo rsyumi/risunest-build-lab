@@ -203,6 +203,159 @@ fn held_and_deferred_rows_keep_their_page_until_the_drain_releases_them() {
 }
 
 #[test]
+fn a_page_costs_the_same_however_many_rows_wait_for_their_records() {
+    const FIELDS: [&str; 8] = ["name", "desc", "notes", "personality", "scenario", "creatorNotes", "systemPrompt", "creator"];
+    let fields = |ids: &[String]| ids.iter().flat_map(|id| FIELDS.map(|field|
+        change(&["character", id, field], 2, serde_json::json!(format!("{field} of {id}"))))).collect::<Vec<_>>();
+    // Looking at every waiting row again would cost the square of a first receive.
+    let work = [16, 32].map(|count| {
+        let (_dir, mut store) = store();
+        let ids: Vec<String> = (0..=count).map(|index| format!("waiting-{index:02}")).collect();
+        let first = page(&store, "first", "server", None, 1, fields(&ids[..count]));
+        deliver(&mut store, &first, vec![]);
+        let next = page(&store, "next", "server", None, 2, fields(&ids[count..]));
+        let work = database_work(&mut store, |store| { deliver(store, &next, vec![]); });
+        assert_eq!(receive_rows(&store), ((ids.len() * FIELDS.len()) as i64, 0));
+
+        let records = ids.iter().map(|id| change(&["exists", "character", id], 2, serde_json::json!({"type":"character"}))).collect();
+        let records = page(&store, "records", "server", None, 3, records);
+        deliver(&mut store, &records, vec![]);
+        assert_eq!(receive_rows(&store), (0, 0));
+        for id in &ids {
+            let character = store.read_character(id, None).unwrap().unwrap().value;
+            for field in FIELDS { assert_eq!(character[field], format!("{field} of {id}")); }
+        }
+        work
+    });
+    assert!(work[1] * 10 <= work[0] * 11, "{work:?}");
+}
+
+#[test]
+fn a_record_that_arrives_releases_every_kind_of_row_that_waits_for_it_and_no_other() {
+    let (_dir, mut store) = store();
+    let id = "waiting \"가\", 1";
+    let records = [
+        change(&["exists", "character", id], 2, serde_json::json!({"type":"character"})),
+        change(&["exists", "preset", id], 2, serde_json::json!(true)),
+        change(&["exists", "persona", id], 2, serde_json::json!(true)),
+        change(&["exists", "modules", id], 2, serde_json::json!(true)),
+    ];
+    let waiting = vec![
+        Change { key: unit_key(&["archive", id]).unwrap(), stamp: stamp(2), value: UnitValue::Deleted },
+        change(&["character", id, "name"], 2, serde_json::json!("held-name")),
+        change(&["conversation", id, "chat", "name"], 2, serde_json::json!("held-chat")),
+        change(&["exists", "conversation", id, "chat"], 2, serde_json::json!(true)),
+        Change { key: unit_key(&["messages", id, "chat"]).unwrap(), stamp: stamp(2), value: incoming_message_value(&store, id, "chat", "held-message") },
+        change(&["order", "conversations", id], 2, serde_json::json!({"ids":["chat"],"folders":[]})),
+        change(&["persona", id, "name"], 2, serde_json::json!("held-persona")),
+        change(&["preset", id, "name"], 2, serde_json::json!("held-preset")),
+        change(&["record", "modules", id], 2, serde_json::json!({"id":id,"name":"held-module"})),
+    ];
+    let other = change(&["character", "waiting", "name"], 2, serde_json::json!("other-name"));
+    let keys: BTreeSet<UnitKey> = waiting.iter().map(|change| change.key.clone()).collect();
+    let first = page(&store, "waiting", "server", None, 1, waiting.iter().cloned().chain([other.clone()]).collect());
+    assert_eq!(deliver(&mut store, &first, vec![]).held_keys.len(), waiting.len() + 1);
+    let parents = page(&store, "records", "server", None, 2, records.to_vec());
+    let applied: BTreeSet<UnitKey> = deliver(&mut store, &parents, vec![]).affected_keys.into_iter().collect();
+    assert!(keys.is_subset(&applied), "{:?}", keys.difference(&applied).collect::<Vec<_>>());
+    assert_eq!(receive_rows(&store), (1, 0));
+    let character = store.read_character(id, None).unwrap().unwrap().value;
+    assert_eq!(character["name"], "held-name");
+    for change in &waiting { assert_eq!(read_unit(&store.connection, &change.key).unwrap().unwrap().1, change.value); }
+
+    let parent = page(&store, "other", "server", None, 3,
+        vec![change(&["exists", "character", "waiting"], 2, serde_json::json!({"type":"character"}))]);
+    assert!(deliver(&mut store, &parent, vec![]).affected_keys.contains(&other.key));
+    assert_eq!(receive_rows(&store), (0, 0));
+}
+
+/// An archive that a newer restore replaced, in every order in which the two can meet the records of their character.
+#[test]
+fn a_restored_character_arrives_with_its_chats_in_whatever_order_its_older_archive_comes() {
+    let (_source_dir, mut source) = store();
+    create_conversation(&mut source, "char", "older chat");
+    source.archive_character("char", source.revision().unwrap(), 10).unwrap();
+    let archive = unit_key(&["archive", "char"]).unwrap();
+    let archived = vec![Change { key: archive.clone(), stamp: stamp(3), value: read_unit(&source.connection, &archive).unwrap().unwrap().1 }];
+    let restored = vec![Change { key: archive, stamp: stamp(4), value: UnitValue::Deleted }];
+    let records = vec![change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"})),
+        change(&["exists", "conversation", "char", "chat"], 5, serde_json::json!(true))];
+    let fields = vec![change(&["character", "char", "name"], 5, serde_json::json!("received-name")),
+        change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat")),
+        Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5), value: incoming_message_value(&source, "char", "chat", "received-text") }];
+    let join = |parts: &[&Vec<Change>]| parts.iter().flat_map(|part| part.iter().cloned()).collect::<Vec<Change>>();
+    // The request ids decide in which order waiting rows of one key are read.
+    let orders = [
+        vec![("a", archived.clone()), ("b", join(&[&restored, &fields])), ("c", records.clone())],
+        vec![("a", archived.clone()), ("b", restored.clone()), ("c", records.clone()), ("d", fields.clone())],
+        vec![("a", restored.clone()), ("b", join(&[&records, &archived])), ("c", fields.clone())],
+        vec![("a", restored.clone()), ("b", join(&[&records, &archived, &fields]))],
+        vec![("b", restored.clone()), ("a", archived.clone()), ("c", records.clone()), ("d", fields.clone())],
+        vec![("a", archived.clone()), ("b", join(&[&records, &restored])), ("c", fields.clone())],
+    ];
+    for (order, pages) in orders.into_iter().enumerate() {
+        let (_dir, mut store) = store();
+        copy_objects(&source, &store);
+        for (cursor, (id, changes)) in pages.into_iter().enumerate() {
+            let next = page(&store, id, "server", None, cursor as u64 + 1, changes);
+            store.lww_stage_receive(&next).unwrap();
+            store.lww_apply_receive(&ApplyReceive { header: next.header.clone(), generating: vec![] })
+                .unwrap_or_else(|error| panic!("order {}, page {id}: {error:?}", order + 1));
+            store.lww_finish_receive(&next.header).unwrap();
+        }
+        assert_received_chat(&store);
+    }
+}
+fn assert_received_chat(store: &PersistentStore) {
+    let library = store.materialize(None).unwrap();
+    let (character, chat) = (&library["characters"][0], &library["characters"][0]["chats"][0]);
+    assert_eq!([&character["name"], &chat["id"], &chat["name"], &chat["message"][0]["data"]], ["received-name", "chat", "received-chat", "received-text"]);
+    assert_eq!(receive_rows(store), (0, 0));
+}
+
+/// The state that an older archive left behind when it was applied after the chat and before the restore.
+#[test]
+fn a_page_with_rows_of_a_chat_that_the_library_lost_makes_the_chat_again() {
+    let (_dir, mut store) = store();
+    let records = page(&store, "records", "server", None, 1, vec![change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"})),
+        change(&["exists", "conversation", "char", "chat"], 5, serde_json::json!(true)), change(&["character", "char", "name"], 5, serde_json::json!("received-name"))]);
+    deliver(&mut store, &records, vec![]);
+    let tx = store.connection.transaction().unwrap();
+    let generation = active_generation(&tx).unwrap();
+    commit::delete_character_contents(&tx, &generation, "char").unwrap();
+    tx.commit().unwrap();
+    let message = incoming_message_value(&store, "char", "chat", "received-text");
+    let fields = page(&store, "fields", "server", None, 2, vec![change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat")),
+        Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5), value: message }]);
+    let affected = deliver(&mut store, &fields, vec![]).affected_keys;
+    assert!(affected.contains(&unit_key(&["exists", "conversation", "char", "chat"]).unwrap()), "{affected:?}");
+    assert_received_chat(&store);
+}
+
+#[test]
+fn a_change_on_this_device_releases_waiting_rows_with_the_next_page() {
+    let (_dir, mut store) = store();
+    create_conversation(&mut store, "archived", "chat");
+    store.archive_character("archived", store.revision().unwrap(), 10).unwrap();
+    let time = next_time(&store);
+    let held = change(&["character", "archived", "name"], time, serde_json::json!("archived-name"));
+    let mut cursor = 0;
+    let mut deliver_next = |store: &mut PersistentStore, changes: Vec<Change>| {
+        cursor += 1;
+        let next = page(store, &format!("page-{cursor}"), "server", None, cursor, changes);
+        deliver(store, &next, vec![]).affected_keys
+    };
+    deliver_next(&mut store, vec![held.clone()]);
+    assert_eq!(deliver_next(&mut store, vec![]), vec![]);
+    assert_eq!(receive_rows(&store), (1, 0));
+
+    store.restore_character("archived", store.revision().unwrap()).unwrap();
+    assert_eq!(deliver_next(&mut store, vec![]), vec![held.key.clone()]);
+    assert_eq!(store.read_character("archived", None).unwrap().unwrap().value["name"], "archived-name");
+    assert_eq!(receive_rows(&store), (0, 0));
+}
+
+#[test]
 fn the_deferred_drain_reads_its_rows_through_the_status_index() {
     let (_dir, store) = store();
     for db in [&store.connection, store.device_store().unwrap().connection()] {
@@ -975,267 +1128,5 @@ fn quarantined_completion_rejects_missing_rows_receipt_and_changed_device_withou
         assert!(!current.recoverable && !current.discardable);
         assert_eq!(device_count(&store, "SELECT count(*) FROM lww_intent_failures WHERE quarantined=1"), 1);
         assert_eq!(store.revision().unwrap(), revision);
-    }
-}
-
-#[test]
-fn a_page_through_the_receive_kernel_costs_the_same_however_many_rows_wait() {
-    const FIELDS: [&str; 8] = ["name", "desc", "notes", "personality", "scenario", "creatorNotes", "systemPrompt", "creator"];
-    let fields = |ids: &[String]| ids.iter().flat_map(|id| FIELDS.map(|field|
-        change(&["character", id, field], 2, serde_json::json!(format!("{field} of {id}"))))).collect::<Vec<_>>();
-    // Looking at every waiting row again would cost the square of a first receive.
-    let work = [16, 32].map(|count| {
-        let (_dir, mut store) = store();
-        let ids: Vec<String> = (0..=count).map(|index| format!("waiting-{index:02}")).collect();
-        kernel_receive(&mut store, "first", 1, fields(&ids[..count]));
-        let page = database_work(&mut store, |store| kernel_receive(store, "next", 2, fields(&ids[count..])));
-        // Small beside a page, so it is counted on its own.
-        let pruning = database_work(&mut store, |store| store.prune_receive_history().unwrap());
-        assert_eq!(receive_rows(&store), ((ids.len() * FIELDS.len()) as i64, 0));
-
-        let records = ids.iter().map(|id| change(&["exists", "character", id], 2, serde_json::json!({"type":"character"}))).collect();
-        kernel_receive(&mut store, "records", 3, records);
-        assert_eq!(receive_rows(&store), (0, 0));
-        for id in &ids {
-            let character = store.read_character(id, None).unwrap().unwrap().value;
-            for field in FIELDS { assert_eq!(character[field], format!("{field} of {id}")); }
-        }
-        [page, pruning]
-    });
-    for part in 0..2 { assert!(work[1][part] * 10 <= work[0][part] * 11, "{work:?}"); }
-}
-
-#[test]
-fn a_record_that_arrives_brings_every_kind_of_waiting_row_through_the_receive_kernel() {
-    let (_dir, mut store) = store();
-    let id = "waiting \"가\", 1";
-    let waiting = vec![
-        Change { key: unit_key(&["archive", id]).unwrap(), stamp: stamp(2), value: UnitValue::Deleted },
-        change(&["character", id, "name"], 2, serde_json::json!("held-name")),
-        change(&["conversation", id, "chat", "name"], 2, serde_json::json!("held-chat")),
-        change(&["exists", "conversation", id, "chat"], 2, serde_json::json!(true)),
-        Change { key: unit_key(&["messages", id, "chat"]).unwrap(), stamp: stamp(2), value: incoming_message_value(&store, id, "chat", "held-message") },
-        change(&["order", "conversations", id], 2, serde_json::json!({"ids":["chat"],"folders":[]})),
-        change(&["persona", id, "name"], 2, serde_json::json!("held-persona")),
-        change(&["preset", id, "name"], 2, serde_json::json!("held-preset")),
-        change(&["record", "modules", id], 2, serde_json::json!({"id":id,"name":"held-module"})),
-    ];
-    let other = change(&["character", "waiting", "name"], 2, serde_json::json!("other-name"));
-    let gone = change(&["character", "gone", "name"], 2, serde_json::json!("gone-name"));
-    kernel_receive(&mut store, "waiting", 1, waiting.iter().cloned().chain([other, gone.clone()]).collect());
-    assert_eq!(receive_rows(&store), (waiting.len() as i64 + 2, 0));
-    let mut records = vec![change(&["exists", "character", id], 2, serde_json::json!({"type":"character"}))];
-    records.extend(["modules", "persona", "preset"].map(|kind| change(&["exists", kind, id], 2, serde_json::json!(true))));
-    records.push(Change { key: unit_key(&["exists", "character", "gone"]).unwrap(), stamp: stamp(3), value: UnitValue::Deleted });
-    kernel_receive(&mut store, "records", 2, records);
-    assert_eq!(receive_rows(&store), (1, 0));
-    assert_eq!(store.read_character(id, None).unwrap().unwrap().value["name"], "held-name");
-    for change in &waiting { assert_eq!(read_unit(&store.connection, &change.key).unwrap().unwrap().1, change.value); }
-    assert!(read_unit(&store.connection, &gone.key).unwrap().is_none(), "the fields end with a deleted record");
-
-    kernel_receive(&mut store, "other", 3, vec![change(&["exists", "character", "waiting"], 2, serde_json::json!({"type":"character"}))]);
-    assert_eq!(store.read_character("waiting", None).unwrap().unwrap().value["name"], "other-name");
-    assert_eq!(receive_rows(&store), (0, 0));
-}
-
-#[test]
-fn a_character_that_comes_back_releases_its_waiting_rows_through_the_receive_kernel() {
-    let (_dir, mut store) = store();
-    for id in ["restored", "received"] {
-        create_conversation(&mut store, id, "chat");
-        store.archive_character(id, store.revision().unwrap(), 10).unwrap();
-    }
-    let time = device_store::now_ms().unwrap() as u64 + 100_000;
-    let name = |store: &PersistentStore, id: &str| store.read_character(id, None).unwrap().unwrap().value["name"].clone();
-    kernel_receive(&mut store, "names", 1, ["received", "restored"]
-        .map(|id| change(&["character", id, "name"], time, serde_json::json!(format!("name of {id}")))).into());
-    kernel_receive(&mut store, "nothing", 2, vec![]);
-    assert_eq!(receive_rows(&store), (2, 0));
-
-    store.restore_character("restored", store.revision().unwrap()).unwrap();
-    kernel_receive(&mut store, "after-restore", 3, vec![]);
-    assert_eq!(name(&store, "restored"), "name of restored");
-    // The archive that the sender opened again brings the character back in the middle of the scan.
-    assert_eq!(receive_rows(&store), (1, 0));
-    kernel_receive(&mut store, "opened", 4, vec![Change { key: unit_key(&["archive", "received"]).unwrap(), stamp: stamp(time), value: UnitValue::Deleted }]);
-    assert_eq!(name(&store, "received"), "name of received");
-    assert_eq!(receive_rows(&store), (0, 0));
-}
-
-/// An archive that a newer restore replaced, in every order in which the two can meet the records of their character.
-#[test]
-fn a_restored_character_arrives_with_its_chats_in_whatever_order_its_older_archive_comes() {
-    let (_source_dir, mut source) = store();
-    create_conversation(&mut source, "char", "older chat");
-    source.archive_character("char", source.revision().unwrap(), 10).unwrap();
-    let archive = unit_key(&["archive", "char"]).unwrap();
-    let archived = vec![Change { key: archive.clone(), stamp: stamp(3), value: read_unit(&source.connection, &archive).unwrap().unwrap().1 }];
-    let restored = vec![Change { key: archive, stamp: stamp(4), value: UnitValue::Deleted }];
-    let records = vec![change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"})),
-        change(&["exists", "conversation", "char", "chat"], 5, serde_json::json!(true))];
-    let fields = vec![change(&["character", "char", "name"], 5, serde_json::json!("received-name")),
-        change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat")),
-        Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5), value: incoming_message_value(&source, "char", "chat", "received-text") }];
-    let join = |parts: &[&Vec<Change>]| parts.iter().flat_map(|part| part.iter().cloned()).collect::<Vec<Change>>();
-    // The request ids decide in which order waiting rows of one key are read.
-    let orders = [
-        vec![("a", archived.clone()), ("b", join(&[&restored, &fields])), ("c", records.clone())],
-        vec![("a", archived.clone()), ("b", restored.clone()), ("c", records.clone()), ("d", fields.clone())],
-        vec![("a", restored.clone()), ("b", join(&[&records, &archived])), ("c", fields.clone())],
-        vec![("a", restored.clone()), ("b", join(&[&records, &archived, &fields]))],
-        vec![("b", restored.clone()), ("a", archived.clone()), ("c", records.clone()), ("d", fields.clone())],
-        vec![("a", archived.clone()), ("b", join(&[&records, &restored])), ("c", fields.clone())],
-    ];
-    for (order, pages) in orders.iter().enumerate() {
-        for kernel in [false, true] {
-            println!("order {}, kernel {kernel}", order + 1);
-            let (_dir, mut store) = store();
-            copy_objects(&source, &store);
-            for (cursor, (id, changes)) in pages.iter().enumerate() {
-                let cursor = cursor as u64 + 1;
-                if kernel {
-                    kernel_receive(&mut store, id, cursor, changes.clone());
-                } else {
-                    let next = page(&store, id, "server", None, cursor, changes.clone());
-                    deliver(&mut store, &next, vec![]);
-                }
-            }
-            assert_received_chat(&store);
-        }
-    }
-}
-fn assert_received_chat(store: &PersistentStore) {
-    let library = store.materialize(None).unwrap();
-    let (character, chat) = (&library["characters"][0], &library["characters"][0]["chats"][0]);
-    assert_eq!([&character["name"], &chat["id"], &chat["name"], &chat["message"][0]["data"]], ["received-name", "chat", "received-chat", "received-text"]);
-    assert_eq!(library_count(store, "SELECT count(*) FROM lww_receive_rows WHERE status<>'done'"), 0);
-}
-
-/// The state that an older archive left behind when it was applied after the chat and before the restore.
-#[test]
-fn a_page_with_rows_of_a_chat_that_the_library_lost_makes_the_chat_again() {
-    use crate::persistent_store::receive_batches::{HistoryPage, Outcome, PageKind, Partition, ReadPage, Source};
-    let chat = unit_key(&["exists", "conversation", "char", "chat"]).unwrap();
-    for kernel in [false, true] {
-        let (_dir, mut store) = store();
-        let records = page(&store, "records", "server", None, 1, vec![change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"})),
-            change(&["exists", "conversation", "char", "chat"], 5, serde_json::json!(true)), change(&["character", "char", "name"], 5, serde_json::json!("received-name"))]);
-        deliver(&mut store, &records, vec![]);
-        let tx = store.connection.transaction().unwrap();
-        let generation = active_generation(&tx).unwrap();
-        commit::delete_character_contents(&tx, &generation, "char").unwrap();
-        tx.commit().unwrap();
-        let message = incoming_message_value(&store, "char", "chat", "received-text");
-        let fields = vec![change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat")),
-            Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5), value: message }];
-        let affected: Vec<String> = if kernel {
-            let header = stage_kernel_rows(&mut store, "fields", fields);
-            let capability = begin_kernel_from(&mut store, Source::Staged { header });
-            assert_eq!(seal_kernel(&store, &capability), Outcome::Processed);
-            let read = ReadPage { capability, partition: Partition::Library, kind: PageKind::Effects, ordinal: 0.into(), previous_digest: "0".repeat(64) };
-            let HistoryPage::Effects { page, .. } = store.read_native_receive_page(&read).unwrap() else { panic!("effects expected") };
-            page.effects.into_iter().filter(|effect| effect.affected).map(|effect| effect.key).collect()
-        } else {
-            let next = page(&store, "fields", "server", None, 2, fields);
-            deliver(&mut store, &next, vec![]).affected_keys.iter().map(|key| key.as_str().to_owned()).collect()
-        };
-        assert!(affected.iter().any(|key| key == chat.as_str()), "{affected:?}");
-        assert_received_chat(&store);
-    }
-}
-
-fn picture_unit(body: &[u8]) -> Change {
-    change(&["asset", "picture"], 2, serde_json::json!({"kind": "asset", "key": "picture", "objectHash": risunest_sync_wire::hash(body),
-        "size": body.len(), "mime": "image/png", "name": "picture", "ext": "png", "inlayType": null}))
-}
-
-/// The records and their rows arrive while another page, which may hold a part of them, waits for a picture.
-#[test]
-fn rows_that_come_with_a_record_that_waits_for_a_picture_appear_with_it() {
-    let body = b"a picture that comes later";
-    let character = |time| change(&["exists", "character", "char"], time, serde_json::json!({"type":"character"}));
-    let chat = |time| change(&["exists", "conversation", "char", "chat"], time, serde_json::json!(true));
-    let records = [character(2), chat(5), change(&["character", "char", "name"], 5, serde_json::json!("received-name")),
-        change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat"))];
-    let cases = [(vec![chat(3)], false), (vec![character(2)], false), (vec![], false), (vec![chat(3)], true)];
-    for (case, (waits, together)) in cases.iter().enumerate() {
-        // A device that lost its own database keeps the rows of the library as they arrived, without a receipt.
-        for left_behind in [false, true] {
-            println!("case {}, left behind {left_behind}", case + 1);
-            let (directory, mut store) = store();
-            let message = Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5),
-                value: incoming_message_value(&store, "char", "chat", "received-text") };
-            stage_kernel_rows(&mut store, "server-page", std::iter::once(picture_unit(body)).chain(waits.iter().cloned()).collect());
-            let (before, with): (Vec<_>, Vec<_>) = if *together { (vec![], vec![message]) } else { (vec![message], vec![]) };
-            kernel_receive(&mut store, "messages", 1, before);
-            kernel_receive(&mut store, "between", 2, vec![change(&["root", "language"], 6, serde_json::json!("ko"))]);
-            kernel_receive(&mut store, "records", 3, records.iter().cloned().chain(with).collect());
-            let staged = "SELECT count(*) FROM lww_receive_rows WHERE status='staged' AND request_id<>'server-page'";
-            assert_eq!(library_count(&store, staged), 0, "a receive that ended has looked at its rows");
-            if left_behind {
-                store.connection.execute("UPDATE lww_receive_rows SET status='staged' WHERE status='held'", []).unwrap();
-                store.device_store().unwrap().connection().execute("DELETE FROM lww_receive", []).unwrap();
-                kernel_receive(&mut store, "without the picture", 4, vec![]);
-                assert!(store.read_character("char", None).unwrap().is_some());
-                assert_eq!(library_count(&store, "SELECT count(*) FROM lww_receive_rows WHERE status<>'done'"), 1, "the picture waits");
-            }
-
-            crate::asset_repository::PayloadCas::new(store.repository_root()).unwrap().prepare_bytes(body).unwrap();
-            drop(store);
-            let mut store = PersistentStore::open(directory.path()).unwrap();
-            kernel_receive(&mut store, "after", 5, vec![]);
-            assert_received_chat(&store);
-        }
-    }
-}
-
-/// A record waits for a picture of another page. The receive that brought it ends early, and nothing else changes the library.
-#[test]
-fn a_record_left_by_an_unfinished_receive_appears_with_the_next_one() {
-    use crate::persistent_store::receive_batches::{kernel_test::Limits, DeliveryRequest, Outcome, Phase, ReleaseRequest, ReleaseResult, RetireRequest, Source};
-    for damaged in [false, true] {
-        let (directory, mut store) = store();
-        let body = b"a picture that comes later";
-        stage_kernel_rows(&mut store, "picture", vec![picture_unit(body),
-            change(&["character", "new", "name"], 2, serde_json::json!("new-name"))]);
-        kernel_receive(&mut store, "before", 1, vec![]);
-        let created = page(&store, "created", "external", Some(EXTERNAL_WRITER), 1,
-            vec![change(&["exists", "character", "new"], 2, serde_json::json!({"type": "character"}))]);
-        store.lww_stage_receive_source(&created).unwrap();
-        let cap = begin_kernel_from(&mut store, Source::Staged { header: created.header.clone() });
-        let limits = Limits::set(1, 100_000);
-        while library_count(&store, r#"SELECT count(*) FROM lww_receive_rows WHERE status='held' AND key='["exists","character","new"]'"#) == 0 {
-            step_kernel(&store, &cap).unwrap();
-        }
-        assert_eq!(store.read_native_receive_state(&cap).unwrap().phase, Phase::Producing);
-        drop(store);
-        let mut store = PersistentStore::open(directory.path()).unwrap();
-        if damaged { store.device_store().unwrap().connection().execute("UPDATE device_settings SET value='{}' WHERE key LIKE '%:manifest'", []).unwrap(); }
-        let mut state = store.recover_native_receive().unwrap().remove(0).state;
-        let ended = loop {
-            match store.release_native_receive(None, &ReleaseRequest { capability: cap.clone(), expected_progress_token: state.progress_token }).unwrap() {
-                ReleaseResult::Advanced { state: next, .. } if next.phase == Phase::Sealed => break Some(next),
-                ReleaseResult::Advanced { state: next, .. } => state = next,
-                ReleaseResult::Abandoned => break None,
-                ReleaseResult::Stale { .. } => panic!("nothing else writes"),
-            }
-        };
-        drop(limits);
-        assert_eq!(ended.is_none(), damaged);
-        if let Some(state) = ended {
-            assert_eq!(state.outcome, Some(Outcome::Superseded));
-            let roots = state.roots.unwrap();
-            let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
-            let projection = store.read_native_receive_evidence(&lease).unwrap();
-            store.release_revision(&lease).unwrap();
-            store.acknowledge_native_receive_delivery(&DeliveryRequest { capability: cap.clone(), roots: roots.clone(), projection }).unwrap();
-            store.retire_native_receive(None, &RetireRequest { capability: cap.clone(), roots }).unwrap();
-            while !store.cleanup_native_receive(&cap).unwrap() {}
-        }
-        assert!(store.read_character("new", None).unwrap().is_none(), "its name waits for the picture");
-
-        crate::asset_repository::PayloadCas::new(store.repository_root()).unwrap().prepare_bytes(body).unwrap();
-        kernel_receive(&mut store, "after", 2, vec![]);
-        assert_eq!(store.read_character("new", None).unwrap().expect("nothing is missing any more").value["name"], "new-name");
     }
 }
