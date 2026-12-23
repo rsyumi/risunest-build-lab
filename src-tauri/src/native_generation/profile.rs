@@ -167,7 +167,7 @@ impl Profile {
     }
 
     fn select_target(id: &str, preset: &Value, root: &Value, host: Option<&HostCapture>) -> Self {
-        if is_plugin_model(id) && host.is_some_and(|host| host.provider_for(id, preset, root).is_some()) { return Self::Plugin; }
+        if is_plugin_model(id) && host.is_some_and(|host| host.provider_for(id, preset).is_some()) { return Self::Plugin; }
         Self::select_model(id, preset, root, host)
     }
 
@@ -379,7 +379,7 @@ impl SendTarget<'_> {
             }
             Profile::NovelList => novellist_config_for(&source, snapshot, snapshot.mode.is_continue(), &budget)?,
             Profile::Plugin => {
-                let provider = snapshot.host.as_ref().and_then(|host| host.provider_for(id, &snapshot.preset, &snapshot.root));
+                let provider = snapshot.host.as_ref().and_then(|host| host.provider_for(id, &snapshot.preset));
                 CompatibleProvider::Plugin(Box::new(PluginConfig::capture(&source, &budget, id, "model", provider)?))
             }
         }) })();
@@ -551,7 +551,7 @@ fn select_tokenizer(id: &str, root: &Value, provider: Option<&PluginProvider>, h
 }
 
 pub(super) fn snapshot_tokenizer(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<SelectedTokenizer, PreparationError> {
-    let provider = snapshot.host.as_ref().and_then(|host| host.tokenizer_provider(&snapshot.preset, &snapshot.root));
+    let provider = snapshot.host.as_ref().and_then(|host| host.tokenizer_provider(&snapshot.preset));
     select_tokenizer(super::inputs::base_model(&snapshot.preset), &snapshot.root, provider, snapshot.host.as_ref(), budget)
 }
 

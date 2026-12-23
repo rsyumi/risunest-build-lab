@@ -102,9 +102,6 @@ pub(crate) struct End {
     pub stopped: bool,
     /// A script reached the time limit.
     pub timed_out: bool,
-    /// A pattern of the trigger went past a limit and was left out.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub regex_timed_out: bool,
     /// The text TypeScript throws. The writes TypeScript keeps are stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -571,7 +568,7 @@ struct Handler { trigger: usize, code: Text, low_level: bool }
 struct Listeners { codes: Vec<(Text, bool)>, text: String }
 
 enum Work {
-    Trigger { request: TriggerRequest, run: Box<ManualRun>, regex_stopped: Arc<AtomicBool>, cut: DependencyCut, input: Option<Listeners> },
+    Trigger { request: TriggerRequest, run: Box<ManualRun>, cut: DependencyCut, input: Option<Listeners> },
     Batch { handlers: Vec<Handler>, entry: &'static str, data: Vec<String> },
 }
 
@@ -682,16 +679,14 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
-            let patterns = triggers::Patterns::new(None);
-            let regex_stopped = patterns.stopped();
-            let run = TriggerRun::new(trigger, text, counter, patterns, runtime.rng.clone(), RandomIds(OsEntropy))
+            let run = TriggerRun::new(trigger, text, counter, triggers::Patterns::new(None), runtime.rng.clone(), RandomIds(OsEntropy))
                 .with_lua().with_records().with_llm().with_page_calls();
             let run = if searches {
                 let search: Box<dyn SimilaritySearch + Send> = Box::new(Search::capture(&env.db, runtime.cut.clone(),
                     env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
                 run.with_similarity(search)
             } else { run };
-            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), regex_stopped, cut: runtime.cut.clone(), input: listeners }, records, ran });
+            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), cut: runtime.cut.clone(), input: listeners }, records, ran });
         }
     };
     let ran = matches!(&work, Work::Batch { handlers, .. } if !handlers.is_empty());
@@ -768,16 +763,13 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T { tokio::runti
 impl Thread {
     fn drive(&mut self, program: Program) -> Outcome {
         let Program { work, mut records, ran } = program;
-        let (mut text, mut regex_stopped) = (None, Arc::default());
+        let mut text = None;
         let verdict = match work {
-            Work::Trigger { request, run, regex_stopped: stopped, cut, input } => {
-                regex_stopped = stopped;
-                match self.trigger(request, *run, cut, &mut records)
-                    .and_then(|()| input.map(|input| self.listen(input, &mut records)).transpose()) {
-                    Ok(edited) => { text = edited; Verdict::Whole(None) }
-                    Err(error) => Verdict::WithoutMessages(error),
-                }
-            }
+            Work::Trigger { request, run, cut, input } => match self.trigger(request, *run, cut, &mut records)
+                .and_then(|()| input.map(|input| self.listen(input, &mut records)).transpose()) {
+                Ok(edited) => { text = edited; Verdict::Whole(None) }
+                Err(error) => Verdict::WithoutMessages(error),
+            },
             Work::Batch { handlers, entry, data } => match self.batch(&handlers, entry, &data, &mut records) {
                 Ok(()) => Verdict::Whole(None),
                 Err(StageError::Host(message)) => Verdict::Whole(Some(String::from_utf16_lossy(&message))),
@@ -788,8 +780,7 @@ impl Thread {
         let sends = if stopped { Vec::new() } else { std::mem::take(&mut self.sends) };
         // TypeScript has sent these by now, so a failure no longer gives the run back.
         self.ledger.acted |= !sends.is_empty();
-        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire),
-            regex_timed_out: regex_stopped.load(Ordering::Relaxed), text,
+        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire), text,
             listener_error: self.listener_error.lock().unwrap_or_else(PoisonError::into_inner).clone(), ..End::default() };
         let whole = match verdict {
             Verdict::Whole(error) => { end.error = error; true }
@@ -1271,7 +1262,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
 /// The records of the conversation at a leased revision, or the name they decline with.
 fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, revision: i64, fence: &MessageFence, preset: &str, host: HostCapture)
     -> StoreResult<Result<PreparationSnapshot, &'static str>> {
-    let root = store.read_root(Some(lease))?.value;
+    let root = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
     let Some(stored) = store.read_preset(preset, Some(lease))? else { return Ok(Err("preset")) };
     let character = store.read_character(&target.character_id, Some(lease))?.ok_or_else(|| error("missing-character"))?.value;
     let metadata = store.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?

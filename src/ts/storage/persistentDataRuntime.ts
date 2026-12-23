@@ -2741,6 +2741,8 @@ export function createPersistentDataRuntime(
         }
         if (!receivedPublication) notifyReceivedChanges()
         if (!projectionObserver && !recovery?.discard) refreshSelectedSession()
+        // The session of a deleted chat is closed now, so no further row can follow.
+        if (reselect && !recovery?.discard) coordinator.dropDeletedConversationMutations(result.affectedKeys)
         notifyDisplayedDataChange(result.affectedKeys)
         for (const key of result.affectedKeys) {
             const [kind, owner, name] = JSON.parse(key)
@@ -3510,9 +3512,9 @@ export function createPersistentDataRuntime(
             // edits reach them first.
             dependencies.state.beforeCapture?.()
             const translated = translatePersistentRootUnitIntents(mutations)
-            const affectedKeys = unitIntentAffectedKeys(translated, conversations ?? [])
-            for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
-            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision) => {
+            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision, units) => {
+                const affectedKeys = unitIntentAffectedKeys(units, conversations ?? [])
+                for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
                 const windowed = workingSet.selectedConversationMode === 'windowed'
                 try { await projectAppliedUnits({ revision, affectedKeys }, undefined, true, projectionObserver) }
                 catch (error) {

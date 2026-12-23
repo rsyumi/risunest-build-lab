@@ -143,7 +143,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
         return Err(Response::fail(BLOCKED_PLUGIN_MESSAGE.into(), false));
     }
     // The page captures the provider of the model it selected. It still checks the plugin's permission when it is called.
-    let providers = host.and_then(|host| host.provider_for(id, &snapshot.preset, &snapshot.root)).map(std::slice::from_ref).unwrap_or_default();
+    let providers = host.and_then(|host| host.provider_for(id, &snapshot.preset)).map(std::slice::from_ref).unwrap_or_default();
     let mut target = resolve_attempt(mode, id, options, snapshot, db, providers, user_agent)?;
     if let Some(config) = target.attempt.openai_mut() {
         // A pending settings save must not change how many choices the caller pays for.

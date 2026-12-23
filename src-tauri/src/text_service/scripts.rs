@@ -4,11 +4,9 @@
 use super::cbs::{message_time, CbsOptions, Draws, TextCbs, TriggerText};
 use super::records::{TextRecords, TextTarget};
 use super::{optional, MessageTime, TextHost};
-use crate::native_generation::Patterns;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::DisplayReadError;
-use crate::render_display_regex::display_limits;
 use crate::script_records;
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, MessageEdit, ScriptMode, ScriptRequest,
@@ -18,10 +16,10 @@ use risunest_records::modules::SelectedModules;
 use risunest_records::root::{copy, is_text};
 use risunest_records::{character::Character, conversation::Conversation};
 use risunest_regex::cache::ResultLimits;
+use risunest_regex::engine::JsPatternEngine;
 use risunest_regex::runner::{Runner, ScriptRunnerConfig};
 use risunest_triggers::{input::RandomIds, runner::TriggerRun};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::Ordering;
 
 /// The part of an `editdisplay` pass that a request runs: the `display` triggers of the selected character and modules,
 /// then the scripts of the preset and the modules. The page's plugin hooks run between the two.
@@ -107,9 +105,8 @@ impl TokenCounter for NoTokens {
 }
 
 /// `runTrigger(character, 'display', { displayMode: true, displayData })` with the selected character. `None` keeps the text.
-/// Sets `skipped` when a limit stopped a pattern.
 fn display_triggers<R: Rng + Send>(text: &mut TextCbs<R>, records: &TextRecords, modules: &SelectedModules, host: &TextHost, shown: &Text,
-    skipped: &mut bool, budget: &Budget) -> Result<Option<Text>, StageError> {
+    budget: &Budget) -> Result<Option<Text>, StageError> {
     let total = records.history.len();
     let Some(first) = display_history(&records.input.character, modules, total, budget)? else { return Ok(None) };
     let mut input = crate::native_generation::trigger_input(&records.input, modules, budget)?;
@@ -121,10 +118,7 @@ fn display_triggers<R: Rng + Send>(text: &mut TextCbs<R>, records: &TextRecords,
         trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
     };
     let draws = text.draws();
-    let patterns = Patterns::new(Some(display_limits()));
-    let stopped = patterns.stopped();
-    let step = TriggerRun::new(input, TriggerText(text), NoTokens, patterns, draws, RandomIds(OsEntropy)).run(request, budget);
-    *skipped = stopped.load(Ordering::Relaxed);
+    let step = TriggerRun::new(input, TriggerText(text), NoTokens, JsPatternEngine::default(), draws, RandomIds(OsEntropy)).run(request, budget);
     match step {
         Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
         Ok(_) => Err(StageError::Invalid("display-trigger".into())),
@@ -158,21 +152,19 @@ fn run_scripts<R: Rng + Send>(records: &TextRecords, request: &TextScriptsReques
     config.message_count = Some(records.history.len());
     let revision = records.revision();
     let mut input = request.text.text(budget)?;
-    let mut skipped = false;
     // Without a character `runTrigger` throws.
     if matches!(request.display, Some(DisplayPart::All | DisplayPart::Triggers)) && records.character_id.is_some() {
-        if let Some(shown) = display_triggers(&mut text, records, &modules, &request.host, &input, &mut skipped, budget)? { input = shown; }
+        if let Some(shown) = display_triggers(&mut text, records, &modules, &request.host, &input, budget)? { input = shown; }
     }
     if request.display == Some(DisplayPart::Triggers) {
         budget.check()?;
-        return Ok(TextScriptsReply::Text { revision, text: WireText::of(&input), edits: Vec::new(), emotions: Vec::new(), skipped });
+        return Ok(TextScriptsReply::Text { revision, text: WireText::of(&input), edits: Vec::new(), emotions: Vec::new(), skipped: false });
     }
     let script = ScriptRequest {
         mode: if request.display.is_some() { ScriptMode::EditDisplay } else { ScriptMode::EditProcess }, input, chat_index: index,
         conditions: CbsConditions { first_message: request.first_message, chat_role: optional(&request.chat_role, budget)? },
     };
     let mut runner = Runner::new(config, text, ResultLimits::NORMAL);
-    if request.display.is_some() { runner.set_output_limits(display_limits()); }
     let mut step = runner.run(script, budget);
     while let Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index }))) = step {
         let source = repeat_back(runner.processor(), records, chat_index, budget)?;
@@ -184,7 +176,7 @@ fn run_scripts<R: Rng + Send>(records: &TextRecords, request: &TextScriptsReques
         }
     }
     let Step::Done(output) = step? else { return Err(StageError::Invalid("script-host".into())) };
-    skipped |= runner.report().skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_)));
+    let skipped = runner.report().skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_)));
     let mut edits = Vec::new();
     for effect in &output.effects {
         let Effect::Message(MessageEdit::SetData { index, data: Value::Text(data) }) = effect else {
