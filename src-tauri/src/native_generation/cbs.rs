@@ -4,7 +4,7 @@ use risunest_cbs_experimental::cbs::processor::{Calculator, LocalTime, Processor
 use risunest_ir::clock::Clock;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
-use risunest_ir::{json::parse_json, Budget, Charge, Text, Value};
+use risunest_ir::{json::parse_json, Budget, Charge, OwnedVec, Text, Value};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::modules::{module_lorebooks, SelectedModules};
 use risunest_records::root::copy;
@@ -98,15 +98,16 @@ pub(super) fn processor_with_runtime(input: &PromptInput, budget: &Budget, rng: 
 
 trait LuaProcessor: Send + Sync {
     fn processor(&self) -> Box<dyn ScopedTextProcessor + Send>;
-    fn with(&self, effects: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError>;
+    fn with_history(&self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError>;
 }
 
 impl<R: Rng + Send + Sync + Clone + 'static> LuaProcessor for Processor<R> {
     fn processor(&self) -> Box<dyn ScopedTextProcessor + Send> { Box::new(self.clone()) }
 
-    fn with(&self, effects: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError> {
+    fn with_history(&self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError> {
         let mut next = self.clone();
-        for effect in effects { next.apply(effect, budget)?; }
+        next.apply(&Effect::Message(risunest_ir::stage::MessageEdit::Replace { messages }), budget)?;
+        for edit in edits { next.apply(edit, budget)?; }
         Ok(Arc::new(next))
     }
 }
@@ -115,6 +116,7 @@ impl<R: Rng + Send + Sync + Clone + 'static> LuaProcessor for Processor<R> {
 /// and continues drawing from the stage's clock and random source.
 #[derive(Clone)]
 pub(crate) struct LuaSeed {
+    /// The entries of the module lorebooks, as one lorebook.
     pub(crate) module_lore: Arc<[Value]>,
     pub(crate) lore_rng: super::lua_lore::LoreRng,
     pub(crate) max_context: f64,
@@ -145,8 +147,9 @@ impl LuaSeed {
         let lore_rng = super::lua_lore::LoreRng::new(rng.clone());
         let processor = Processor::with_clock(snapshot, rng, clock);
         // The CBS host converts entries to its JSON representation. Lua's exact comment lookup needs the original fields.
-        let module_lore = entries.into_iter().map(|entry| copy(entry, budget)).collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { module_lore: module_lore.into(), lore_rng, max_context, template_default_variables, username, persona_prompt,
+        let mut module_lore = OwnedVec::new(budget)?;
+        for entry in entries { module_lore.push(copy(entry, budget)?)?; }
+        Ok(Self { module_lore: [Value::Array(module_lore)].into(), lore_rng, max_context, template_default_variables, username, persona_prompt,
             factory: Arc::new(processor), _charge: Arc::new(charge) })
     }
 
@@ -154,13 +157,7 @@ impl LuaSeed {
 
     /// A later listener sees the current rows and earlier character and local lore edits together.
     pub(super) fn set_history(&mut self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<(), StageError> {
-        let messages = Effect::Message(risunest_ir::stage::MessageEdit::Replace { messages });
-        self.apply(&[&[&messages][..], edits].concat(), budget)
-    }
-
-    /// The next jobs read the records as `effects` leave them.
-    pub(super) fn apply(&mut self, effects: &[&Effect], budget: &Budget) -> Result<(), StageError> {
-        self.factory = self.factory.with(effects, budget)?;
+        self.factory = self.factory.with_history(messages, edits, budget)?;
         Ok(())
     }
 }
@@ -250,6 +247,10 @@ mod tests {
             Some(AssetEntries::Loaded(entries)) => list(entries),
             Some(AssetEntries::Stored(reader)) => format!("{reader:?}"),
         };
+        let lore = |lorebooks: &[AssetEntries]| format!("[{}]", lorebooks.iter().flat_map(|entries| match entries {
+            AssetEntries::Loaded(entries) => entries.iter().map(json),
+            AssetEntries::Stored(_) => panic!("a send reads whole records"),
+        }).collect::<Vec<_>>().join(","));
         let map = |values: &HashMap<Units, Units>| {
             format!("{:?}", values.iter().map(|(key, value)| (text(key), text(value))).collect::<BTreeMap<_, _>>())
         };
@@ -270,7 +271,7 @@ mod tests {
             opt(&sub_model), opt(&trigger_id)).unwrap();
         writeln!(out, "viewport={viewport:?} language={} platform={platform:?} local_time={local_time:?}", opt(&language)).unwrap();
         let modules = modules.iter().map(|module| format!("{}:{}", json(&module.namespace), assets(&module.assets))).collect::<Vec<_>>();
-        writeln!(out, "modules={modules:?} module_lorebooks={}", list(&module_lorebooks)).unwrap();
+        writeln!(out, "modules={modules:?} module_lorebooks={}", lore(&module_lorebooks)).unwrap();
         writeln!(out, "model_info={}", model_info.as_ref().map_or("<none>".to_owned(), json)).unwrap();
         let Some(Card { id, name, nickname, personality, description, scenario, example_message, first_message, alternate_greetings,
             default_variables, global_lore, emotion_images, additional_assets, prebuilt_asset_command, prebuilt_asset_exclude, chat }) = character
@@ -283,7 +284,7 @@ mod tests {
         writeln!(out, "first_message={} alternate_greetings={:?} default_variables={:?}", opt(&first_message),
             alternate_greetings.iter().map(|greeting| text(greeting)).collect::<Vec<_>>(), text(&default_variables)).unwrap();
         writeln!(out, "global_lore={} emotion_images={} additional_assets={} prebuilt_asset_command={prebuilt_asset_command} \
-            prebuilt_asset_exclude={}", list(&global_lore), assets(&emotion_images), assets(&additional_assets),
+            prebuilt_asset_exclude={}", lore(&[global_lore]), assets(&emotion_images), assets(&additional_assets),
             entries(&prebuilt_asset_exclude)).unwrap();
         let Chat { id, first_message_index, note, variables, unreadable_variables, local_variables, messages,
             local_lore, window_start } = chat;
@@ -291,7 +292,7 @@ mod tests {
             note.as_ref().map_or("<undefined>".to_owned(), json)).unwrap();
         writeln!(out, "variables={} unreadable_variables={:?} local_variables={}", map(&variables),
             unreadable_variables.iter().map(|key| text(key)).collect::<std::collections::BTreeSet<_>>(), map(&local_variables)).unwrap();
-        writeln!(out, "messages={} local_lore={} window_start={window_start:?}", list(&messages), list(&local_lore)).unwrap();
+        writeln!(out, "messages={} local_lore={} window_start={window_start:?}", list(&messages), lore(&[local_lore])).unwrap();
         out
     }
 

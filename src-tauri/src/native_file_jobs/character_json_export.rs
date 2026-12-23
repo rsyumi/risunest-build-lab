@@ -126,6 +126,7 @@ mod tests {
                 ["first", shared.key.clone(), "BIN"],
                 ["second", shared.key.clone(), "bIn"]
             ],
+            "emotionImages": [],
             "triggerscript": [{"comment": "trigger"}],
             "customscript": [{"comment": "regex"}],
             "chats": []
@@ -309,15 +310,7 @@ mod tests {
         let actual_field = format!("\"modification_date\":{actual_seconds}");
         let expected_field = format!("\"modification_date\":{}", input["now"].as_u64().unwrap() / 1000);
         assert_eq!(actual.matches(&actual_field).count(), 1);
-        // The frozen card names the portrait, and the export embeds the fallback for a character without one. It is
-        // also the card of the bare record, while the page exports the opened character with an empty version.
-        let portrait = format!("\"uri\":\"data:image/webp;base64,{}\"", base64::Engine::encode(&BASE64_STANDARD, FALLBACK_PORTRAIT));
-        assert_eq!(
-            actual.replacen(&actual_field, &expected_field, 1),
-            expected["result"]["ok"].as_str().unwrap()
-                .replacen("\"uri\":\"ccdefault:\"", &portrait, 1)
-                .replacen("\"character_version\":\"undefined\"", "\"character_version\":\"\"", 1)
-        );
+        assert_eq!(actual.replacen(&actual_field, &expected_field, 1), expected["result"]["ok"].as_str().unwrap());
     }
 
     #[test]
@@ -664,7 +657,6 @@ mod tests {
 
     #[test]
     fn script_metadata_reads_an_absent_or_null_list_as_empty_on_either_side() {
-        let icon = json!({"type": "icon", "uri": "ccdefault:", "name": "main", "ext": "png"});
         let validate = |card_scripts: Value, mut character: Value| {
             character["chaId"] = json!("current-character");
             character["name"] = json!("Current");
@@ -674,7 +666,7 @@ mod tests {
                 &json!({
                     "spec": "chara_card_v3",
                     "spec_version": "3.0",
-                    "data": {"name": "Current", "assets": [icon], "extensions": {"risuai": card_scripts}}
+                    "data": {"name": "Current", "assets": [], "extensions": {"risuai": card_scripts}}
                 }),
             )
         };
@@ -738,24 +730,13 @@ pub(super) fn project_metadata<T: Send>(
     job: &JobControl,
     project: impl FnOnce(&IrValue, &mut usize, &Budget) -> Result<T, StageError> + Send,
 ) -> Result<T, NativeJobError> {
-    // The page exports a character that opening completed. Without this the card's version is the text `undefined`.
-    if character.is_object() && character.get("additionalData").is_none_or(Value::is_null) {
-        let mut opened = character.clone();
-        opened["additionalData"] = json!({"tag": [], "creator": "", "character_version": ""});
-        return project_metadata_with_refusal(&opened, job, |_| projection_declined(), project);
-    }
-    project_metadata_with_refusal(character, job, |_| projection_declined(), project)
-}
-
-pub(super) enum ProjectionRefusal {
-    Limit,
-    Unsupported,
+    project_metadata_with_refusal(character, job, projection_declined, project)
 }
 
 pub(super) fn project_metadata_with_refusal<T: Send>(
     source_value: &Value,
     job: &JobControl,
-    refuse: impl Fn(ProjectionRefusal) -> NativeJobError,
+    refuse: impl Fn() -> NativeJobError,
     project: impl FnOnce(&IrValue, &mut usize, &Budget) -> Result<T, StageError> + Send,
 ) -> Result<T, NativeJobError> {
     let mut source = LimitedWriter::new(Vec::new(), MAX_MAPPED_CARD_BYTES);
@@ -764,7 +745,7 @@ pub(super) fn project_metadata_with_refusal<T: Send>(
             cancelled("character export cancelled before encoding")
         } else if error.is_io() {
             // The in-memory writer only refuses input that exceeds its byte limit.
-            refuse(ProjectionRefusal::Limit)
+            refuse()
         } else {
             invalid_input("pinned character metadata could not be encoded")
         }
@@ -789,8 +770,7 @@ pub(super) fn project_metadata_with_refusal<T: Send>(
         Ok(metadata) => Ok(metadata),
         Err(_) if job.is_cancel_requested() => Err(cancelled("character export cancelled before encoding")),
         Err(StageError::Cancelled) => Err(cancelled("character export cancelled before encoding")),
-        Err(StageError::Unsupported(_)) => Err(refuse(ProjectionRefusal::Unsupported)),
-        Err(StageError::Limit(_)) => Err(refuse(ProjectionRefusal::Limit)),
+        Err(StageError::Unsupported(_) | StageError::Limit(_)) => Err(refuse()),
         Err(_) => Err(invalid_input("character metadata projection failed")),
     }
 }
@@ -1145,8 +1125,7 @@ pub(super) fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec
             }));
         }
     }
-    // An absent or null list is an empty one, and the portrait icon does not depend on it.
-    if let Some(emotions) = character.get("emotionImages").filter(|value| !value.is_null()) {
+    if let Some(emotions) = character.get("emotionImages") {
         for tuple in emotions
             .as_array()
             .ok_or_else(|| invalid_input("pinned character emotionImages must be an array"))?
@@ -1161,13 +1140,13 @@ pub(super) fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec
                 "ext": "png",
             }));
         }
+        assets.push(json!({
+            "type": "icon",
+            "uri": "ccdefault:",
+            "name": "main",
+            "ext": "png",
+        }));
     }
-    assets.push(json!({
-        "type": "icon",
-        "uri": "ccdefault:",
-        "name": "main",
-        "ext": "png",
-    }));
     Ok(assets)
 }
 

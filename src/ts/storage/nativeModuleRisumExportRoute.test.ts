@@ -136,7 +136,7 @@ describe.each([
 describe('native module CharX picker', () => {
     const module = { id: 'second', name: 'Selected', description: '' }
 
-    it('retries a projection limit with selected module metadata and the same destination', async () => {
+    it('retries a declined export with selected module metadata and the same destination', async () => {
         const selected: RisuModule = {
             ...module,
             description: 'Synthetic notes',
@@ -157,7 +157,7 @@ describe('native module CharX picker', () => {
             authorityEpoch: () => 5,
             runExport: async request => {
                 requests.push(request)
-                if (!request.card) throw new NativeFileJobError('native-module-charx-projection-limit', 'limit')
+                if (!request.card) throw new NativeFileJobError('native-module-export-declined', 'declined')
                 return result
             },
         })).resolves.toBe(result)
@@ -191,7 +191,7 @@ describe('native module CharX picker', () => {
     it.each(['identity', 'scope', 'revision', 'native conflict'] as const)('does not retry with a changed %s', async change => {
         const modules = [{ ...module, name: 'Other' }, module]
         const failure = new NativeFileJobError(
-            change === 'native conflict' ? 'revision-conflict' : 'native-module-charx-projection-limit',
+            change === 'native conflict' ? 'revision-conflict' : 'native-module-export-declined',
             'Native export refused',
         )
         let epoch = 5

@@ -43,6 +43,20 @@ impl From<AssetEntries> for Assets {
     }
 }
 
+// A lorebook: its converted entries, of which None is undefined, or what reads them.
+enum Lore {
+    Loaded(Vec<Option<Json>>),
+    Stored(Arc<dyn AssetReader>),
+}
+impl From<AssetEntries> for Lore {
+    fn from(entries: AssetEntries) -> Self {
+        match entries {
+            AssetEntries::Loaded(values) => Self::Loaded(values.iter().map(defined).collect()),
+            AssetEntries::Stored(reader) => Self::Stored(reader),
+        }
+    }
+}
+
 struct Character {
     name: Units,
     nickname: Units,
@@ -61,14 +75,12 @@ struct Character {
     count: usize,
     rows: Vec<Arc<Row>>,
     window_start: Option<usize>,
-    // globalLore then localLore; None entries are undefined.
-    lore: Vec<Option<Json>>,
+    global_lore: Lore,
+    local_lore: Lore,
     emotion_images: Option<Assets>,
     additional_assets: Option<Assets>,
     prebuilt_asset_command: bool,
     prebuilt_asset_exclude: Option<Vec<Option<Json>>>,
-    // How many entries of `lore` are the character's own.
-    global_count: usize,
 }
 
 struct Module {
@@ -91,7 +103,7 @@ struct Data {
     trigger_id: Option<Units>,
     viewport: (u32, u32),
     modules: Vec<Module>,
-    module_lorebooks: Vec<Option<Json>>,
+    module_lorebooks: Vec<Lore>,
     model_info: Option<Value>,
     language: Option<Units>,
     platform: Platform,
@@ -313,12 +325,12 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
                 count: c.chat.messages.len(),
                 rows: c.chat.messages.iter().map(row).collect(),
                 window_start: c.chat.window_start,
-                lore: c.global_lore.iter().chain(&c.chat.local_lore).map(defined).collect(),
+                global_lore: c.global_lore.into(),
+                local_lore: c.chat.local_lore.into(),
                 emotion_images: c.emotion_images.map(Assets::from),
                 additional_assets: c.additional_assets.map(Assets::from),
                 prebuilt_asset_command: c.prebuilt_asset_command,
                 prebuilt_asset_exclude: c.prebuilt_asset_exclude.map(|values| values.iter().map(defined).collect()),
-                global_count: c.global_lore.len(),
             })
         }
     };
@@ -328,7 +340,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
         .collect();
     let data = Data {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, jailbreak_toggle,
-        max_context, trigger_id, viewport, modules, module_lorebooks: module_lorebooks.iter().map(defined).collect(),
+        max_context, trigger_id, viewport, modules, module_lorebooks: module_lorebooks.into_iter().map(Lore::from).collect(),
         model_info, language, platform, local_time,
     };
     let host = Host {
@@ -1479,14 +1491,35 @@ pub(super) fn lorebook(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
     let Some(character) = &data.character else { return Ok(Out::Preserve) };
     let written = host(c)?.written.global_lore.clone();
-    let global = written.as_ref().map_or(&character.lore[..character.global_count], |written| &written.0[..]);
     let written_local = host(c)?.written.local_lore.clone();
-    let local = written_local.as_ref().map_or(&character.lore[character.global_count..], |written| &written.0[..]);
-    let mut values = Vec::new();
-    for entry in global.iter().chain(local).chain(&data.module_lorebooks) {
+    let limit = c.env.budget.max_output;
+    let (mut values, mut units) = (Vec::new(), 0usize);
+    let mut add = |entry: Option<&Json>| -> Result<(), String> {
         c.env.budget.tick()?;
-        values.push(entry.as_ref().map_or(Json::Null, |entry| Json::Str(json_string(entry))));
-    }
+        let text = entry.map(json_string);
+        // The array holds at least the text of every entry.
+        units = units.saturating_add(text.as_ref().map_or(0, Vec::len));
+        if units > limit { return Err("output-limit".into()); }
+        values.push(text.map_or(Json::Null, Json::Str));
+        Ok(())
+    };
+    let mut list = |lore: &Lore, written: Option<&[Option<Json>]>| -> Result<(), String> {
+        match (lore, written) {
+            (_, Some(entries)) => entries.iter().try_for_each(|entry| add(entry.as_ref())),
+            (Lore::Loaded(entries), None) => entries.iter().try_for_each(|entry| add(entry.as_ref())),
+            (Lore::Stored(reader), None) => {
+                let mut added = Ok(());
+                reader.read(&mut |entry| {
+                    added = add(defined(entry).as_ref());
+                    added.is_ok()
+                }).map_err(reason)?;
+                added
+            }
+        }
+    };
+    list(&character.global_lore, written.as_ref().map(|written| &written.0[..]))?;
+    list(&character.local_lore, written_local.as_ref().map(|written| &written.0[..]))?;
+    for lorebook in &data.module_lorebooks { list(lorebook, None)?; }
     json_array(c, values)
 }
 pub(super) fn moduleenabled(c: &mut Call) -> Result<Out, String> {

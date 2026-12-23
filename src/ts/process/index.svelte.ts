@@ -2,7 +2,7 @@ import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusa
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { openGenerationRequestPhase } from './generationRequestPhase'
-import { rerollRows, withOwnRerollWrites } from '../responseVariants'
+import { rerollRows } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
@@ -116,7 +116,7 @@ import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
-import { activeRerollConversations, type NativeRerollAttempt } from '../durableReroll'
+import type { NativeRerollAttempt } from '../durableReroll'
 import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
 import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
 import { runNativeOllamaPreview, runNativeOllamaRoute, type FinishNativeEmotion } from './nativeOllamaRoute'
@@ -146,7 +146,6 @@ import {
     type HistoryWindowPreparationInput,
 } from './historyWindowGeneration'
 import { readHistoryWindowTail, type HistoryWindowHypaPlan, type HistoryWindowReader } from './historyWindowSelection'
-import { settleInterruptedReroll } from './interruptedReroll'
 import { captureHistoryWindowSource, writeHistoryWindowChat } from './historyWindowWrite'
 
 export { doingChat } from './generationState'
@@ -385,14 +384,6 @@ export function getHistoryWindowMemoryMode(historyLimit: boolean | undefined): H
         hypav2: !!DBState.db.hypav2,
         hypaV3: !!DBState.db.hypaV3,
     })
-}
-
-/**
- * Whether work on the last response opens only the end of the conversation. In the app the core reads the rest, and
- * loading and dropping it in the page would build every row on screen again.
- */
-export function opensResponseTail(): boolean {
-    return getHistoryWindowMemoryMode(true) !== null || (isTauri && getNativeOllamaGeneration())
 }
 
 function sameConversationTarget(
@@ -965,7 +956,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         throw error
     }
     const initialCharacter = DBState.db.characters[get(selectedCharID)]
-    let initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
+    const initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
     const { nativeReroll } = arg
     if (nativeReroll && (nativeReroll.page?.departure.aborted || initialConversation?.rerollRecovery?.attemptId !== nativeReroll.attemptId)) return false
     const characterId = initialCharacter?.chaId
@@ -1140,20 +1131,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     try {
         if (trackDocument) window.addEventListener('pagehide', documentHidden, { once: true })
         if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
-        // Before the route is chosen, so that no engine has to go on from the record of a reroll that no longer runs.
-        if (lifecycle.reroll && !nativeReroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
-            const openTail = opensResponseTail()
-                ? (tailStart: (total: number) => number) => openSelectedHistoryWindow({ tailStart, signal: arg.signal }) : null
-            const refusal = await settleInterruptedReroll(openTail, arg.onConversationCommit, arg.signal)
-            if (refusal !== null) {
-                if (isTargetCurrent() && !arg.signal?.aborted) alertError(refusal)
-                return false
-            }
-            if (!isTargetCurrent()) return false
-            lifecycle.reroll = false
-            const character = DBState.db.characters[get(selectedCharID)]
-            initialConversation = character.chats[character.chatPage]
-        }
         let preparedPreset: (() => boolean) | undefined
         if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
             const runtime = getPersistentDataRuntime()
@@ -1664,8 +1641,6 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         if (start === -1) return chat
         let end = parsed.length
         while (parsed[end - 1] === messages[end - 1]) end--
-        const { rerollRecovery } = chat
-        if (rerollRecovery) Object.assign(chat, withOwnRerollWrites({ rerollRecovery }, messages, parsed))
         if (!controller.applyRange(start, end - start, parsed.slice(start, end), end - start === 1 ? 'edit' : 'replace-range')) {
             throw new PersistentMutationFencedError()
         }
@@ -3744,7 +3719,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         checkpoint: {
             savePath: () => lifecycle.savePath(),
             capturesImmutableCharacters,
-            flush: (untilSettled) => flushPendingDataLocallyForCheckpoint('generation-checkpoint', untilSettled),
+            flush: () => flushPendingDataLocallyForCheckpoint('generation-checkpoint'),
         },
     })
     waitingAnswers.delete(abortSignal)

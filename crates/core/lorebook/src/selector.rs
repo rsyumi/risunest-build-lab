@@ -210,9 +210,7 @@ impl LoreInput {
             messages.push(LoreMessage { user: matches!(role, Value::Text(role) if role.equals_ascii(b"user")), data, name });
         }
 
-        // A chat without a greeting of its own shows the character's.
-        let greeting = match get(conversation, "fmIndex", budget)? { index if nullish(index) => get(character, "firstMsgIndex", budget)?, index => index };
-        let greeting = greeting.stored_number(budget)?.unwrap_or(-1.0) + 1.0;
+        let greeting = get(conversation, "fmIndex", budget)?.stored_number(budget)?.unwrap_or(-1.0) + 1.0;
         let mut variables = ChatVariables::default();
         for (key, value) in get(conversation, "scriptstate", budget)?.stored_fields() {
             budget.work(1)?;

@@ -3,7 +3,6 @@ import { flushSync, mount, unmount } from 'svelte'
 import { get, writable, type Writable } from 'svelte/store'
 import type { Chat, Message } from 'src/ts/storage/database.svelte'
 import { attachHistoryWindow } from 'src/ts/process/historyWindowIndex'
-import { language } from 'src/lang'
 import ChatBindingLifecycle from './ChatBindingLifecycle.svelte'
 import { DBState, selectedCharID } from 'src/ts/stores.svelte'
 import { doingChat } from 'src/ts/process/generationState'
@@ -34,7 +33,7 @@ vi.mock('src/ts/storage/database.svelte', () => ({
 }))
 vi.mock('src/ts/storage/conversationResidency', () => ({ isConversationSummaryStub: () => false }))
 vi.mock('src/ts/process/index.svelte', () => ({
-    opensResponseTail: () => mocks.windowed,
+    getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.windowed ? 'none' : null,
     openSelectedHistoryWindow: mocks.openWindow,
 }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
@@ -100,21 +99,17 @@ afterEach(() => {
     selectedCharID.set(0)
 })
 
-it.each([
-    ['its recorded start', 99, [98], 0],
-    ['its recorded start after the chat changed beside three reads', 99, [98], 3],
-    ['an earlier place after messages before it were deleted', 160, [100, 84], 0],
-])('recovers an interrupted reroll of the adopted native tail at %s without loading the conversation', async (_name, startIndex, expectedStarts, refused) => {
+it('recovers an interrupted reroll from the adopted native tail without loading the conversation', async () => {
     const { stored, shell } = interruptedConversation()
-    const recovery = { ...structuredClone($state.snapshot(shell().rerollRecovery!)), startIndex }
+    const recovery = structuredClone($state.snapshot(shell().rerollRecovery!))
     shell().rerollRecovery = { ...recovery, startIndex: 100, outputs: {} }
     let settle!: (result: 'released') => void
     mocks.waitForNativeGeneration.mockReturnValueOnce(new Promise(resolve => { settle = resolve }))
     const starts: number[] = []
-    const released = vi.fn()
+    let released!: () => void
+    const done = new Promise<void>((resolve) => { released = resolve })
     mocks.acquireComplete.mockImplementation(async () => ({ session: null, release: released }))
     mocks.openWindow.mockImplementation(async ({ tailStart }: { tailStart: (total: number) => number }) => {
-        if (refused-- > 0) return null
         const start = tailStart(stored.length)
         starts.push(start)
         const { message: _message, ...metadata } = structuredClone($state.snapshot(shell()))
@@ -144,28 +139,20 @@ it.each([
     expect(mocks.openWindow).not.toHaveBeenCalled()
     shell().rerollRecovery = recovery
     settle('released')
-    await vi.waitFor(() => expect(mocks.flush).toHaveBeenCalledWith('recover-reroll'))
-    await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(expectedStarts.length))
+    await done
 
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
-    expect(starts).toEqual(expectedStarts)
+    expect(starts).toEqual([98])
     expect(stored.map((entry) => entry.data)).toEqual([
         ...Array.from({ length: 99 }, (_, index) => `m${index}`),
         'original',
     ])
     expect(shell().rerollRecovery).toBeUndefined()
+    expect(mocks.flush).toHaveBeenCalledWith('recover-reroll')
     expect(mocks.error).not.toHaveBeenCalled()
 })
 
-it('tells the user when an interrupted reroll cannot be recovered over the changing chat', async () => {
-    const { shell } = interruptedConversation()
-    mocks.openWindow.mockResolvedValue(null)
-    instance = mount(ChatBindingLifecycle, { target: document.body })
-    await vi.waitFor(() => expect(mocks.error.mock.calls).toEqual([[new Error(language.chatConversationActionFailed)]]))
-    expect(shell().rerollRecovery?.attemptId).toBe('attempt')
-})
-
-it('recovers over the complete conversation where work on the last response loads it', async () => {
+it('recovers over the complete conversation when the loading limit does not apply', async () => {
     mocks.windowed = false
     const { stored, shell } = interruptedConversation()
     let released!: () => void

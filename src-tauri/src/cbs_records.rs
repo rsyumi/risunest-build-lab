@@ -8,7 +8,7 @@ use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::machine::PromptInput;
-use risunest_records::modules::{module_lorebooks, select_conversation_modules_with_integration, ModuleSources};
+use risunest_records::modules::{select_conversation_modules_with_integration, ModuleSources};
 use risunest_records::root::{copy, is_text, Root};
 use risunest_records::{character::Character, conversation::Conversation, persona, preset::Preset, settings::Settings};
 use std::collections::HashMap;
@@ -186,7 +186,7 @@ pub(crate) fn values(value: Option<&Value>, budget: &Budget) -> Result<Option<Ve
     }
 }
 
-/// An asset list, which stays unread when the record only refers to it.
+/// An asset list or a lorebook, which stays unread when the record only refers to it.
 pub(crate) fn assets(value: Option<&Value>, lists: Option<&AssetLists>, budget: &Budget) -> Result<Option<AssetEntries>, StageError> {
     if let Some(entries) = stored_entries(value, lists, budget)? { return Ok(Some(entries)); }
     Ok(values(value, budget)?.map(AssetEntries::Loaded))
@@ -202,8 +202,8 @@ pub(crate) fn modules<'a>(selected: impl IntoIterator<Item = &'a Value>, lists: 
 
 /// The records of `input` as the send's CBS reads them, with `getModelInfo(db.aiModel)` from `model_info`, which gets the
 /// resolved settings and the stored `aiModel`. The database leaves the host state at its defaults: no window size, no
-/// local time and no platform. `lore` also copies the lore entries of the character, the chat and the selected modules.
-/// `lists` has the asset lists the records refer to.
+/// local time and no platform. `lore` also reads the lorebooks of the character, the chat and the selected modules.
+/// `lists` has the lists the records refer to.
 pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, budget: &Budget,
     model_info: impl FnOnce(&Settings<'_>, Option<&Value>) -> Result<Option<Value>, StageError>) -> Result<Records, StageError> {
     let root = Root::new(&input.root)?;
@@ -249,7 +249,7 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
         .iter().map(|row| copy(row, budget)).collect::<Result<_, _>>()?;
     let alternate_greetings = character.alternate_greetings(budget)?.iter()
         .map(|greeting| optional(Some(greeting), budget).map(Option::unwrap_or_default)).collect::<Result<_, _>>()?;
-    let entries = |value: Option<&Value>| if lore { values(value, budget).map(Option::unwrap_or_default) } else { Ok(Vec::new()) };
+    let lorebook = |value: Option<&Value>| if lore { assets(value, lists, budget).map(Option::unwrap_or_default) } else { Ok(AssetEntries::default()) };
     let card = Card {
         id: field_text("chaId")?.unwrap_or_default(),
         name: field_text("name")?.unwrap_or_default(),
@@ -258,10 +258,10 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
         description: Some(field_text("desc")?.unwrap_or_default()),
         scenario: Some(field_text("scenario")?.unwrap_or_default()),
         example_message: Some(field_text("exampleMessage")?.unwrap_or_default()),
-        first_message: Some(field_text("firstMessage")?.unwrap_or_default()),
+        first_message: field_text("firstMessage")?,
         alternate_greetings,
         default_variables: field_text("defaultVariables")?.unwrap_or_default(),
-        global_lore: entries(field("globalLore")?)?,
+        global_lore: lorebook(field("globalLore")?)?,
         emotion_images: assets(field("emotionImages")?, lists, budget)?,
         additional_assets: assets(field("additionalAssets")?, lists, budget)?,
         prebuilt_asset_command: character.truthy("prebuiltAssetCommand", budget)?,
@@ -274,7 +274,7 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
             unreadable_variables: Default::default(),
             local_variables: strings(conversation.get("GLGlobalVariables", budget)?, budget)?,
             messages,
-            local_lore: entries(conversation.get("localLore", budget)?)?,
+            local_lore: lorebook(conversation.get("localLore", budget)?)?,
             window_start: input.history_start,
         },
     };
@@ -283,9 +283,7 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
     let model_info = model_info(&settings, model_value)?;
     let sources = ModuleSources::for_conversation(&input.root, &input.character, &input.conversation, budget)?;
     let selected = select_conversation_modules_with_integration(&sources, setting("moduleIntergration")?, budget)?;
-    let module_lorebooks = if lore {
-        module_lorebooks(&selected, budget)?.into_iter().map(|entry| copy(entry, budget)).collect::<Result<_, _>>()?
-    } else { Vec::new() };
+    let module_lorebooks = selected.iter().map(|module| lorebook(module.get(b"lorebook", budget)?)).collect::<Result<_, StageError>>()?;
     let database = Database {
         modules: modules(selected, lists, budget)?,
         module_lorebooks,
