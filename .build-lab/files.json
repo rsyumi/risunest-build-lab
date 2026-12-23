@@ -34059,14 +34059,14 @@
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 10801,
-      "sha256": "f0d56c2fb162d2b4e790e8d1bc5f48a8a17706595bdb006e434faac8e36b4e5d"
+      "bytes": 11106,
+      "sha256": "8e69e97c521a7c5e9b69207b5da6e629ea4c9bb05c4443dc8d532ecdaf53541d"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
       "mode": "100644",
-      "bytes": 9141,
-      "sha256": "7cc18f07ab90d9034dee5bad11f126f9175ad9994961f5167987ee509c45697d"
+      "bytes": 8994,
+      "sha256": "12d2fe91290131beb3b95019acc9a2d688922164240186a039be1225bedb5a4d"
     },
     {
       "path": "tests/native/app-run/apple/measure.mjs",

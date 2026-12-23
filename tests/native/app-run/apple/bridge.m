@@ -143,14 +143,10 @@ static void perform(NSString *action, NSDictionary *input, void (^done)(id value
     // A quit waits in a loop of its own, which must not run inside a block of the main queue.
     NSArray *modes = @[ NSRunLoopCommonModes ];
     if ([action isEqualToString:@"quit"]) { [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0 inModes:modes]; done(@YES, nil); return; }
-    if ([action isEqualToString:@"save"]) {
-        for (NSWindow *window in NSApp.windows) {
-            if (!window.visible || ![window isKindOfClass:NSSavePanel.class]) continue;
-            [window performSelector:@selector(ok:) withObject:nil afterDelay:0 inModes:modes];
-            done(@YES, nil);
-            return;
-        }
-        done(@NO, nil);
+    if ([action isEqualToString:@"panel"]) {
+        BOOL open = NO;
+        for (NSWindow *window in NSApp.windows) open |= window.visible && [window isKindOfClass:NSSavePanel.class];
+        done(@(open), nil);
         return;
     }
 #endif

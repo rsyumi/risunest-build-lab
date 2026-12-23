@@ -176,10 +176,17 @@ export class MacApp extends AppleApp {
     checkRoots(roots) { assert.equal(roots.data, this.data, 'The app opened its own synthetic profile') }
     async placed() { this.display = await this.act('frame', { width: 1400, height: 1000 }) }
     askToClose() { this.act('quit').catch(() => {}) }
-    /** Presses Save in the panel that asks for a file. Another process draws it, and it takes no press before its content is there. */
+    /** Accepts the panel that asks for a file. Another process draws it and takes only real keys, once its content is there. */
     async saveDialog() {
-        await until(() => this.act('save'), 'the save panel')
-        await until(async () => { await delay(500); return !await this.act('save') }, 'the end of the save panel')
+        await until(() => this.act('panel'), 'the save panel')
+        await until(async () => {
+            await delay(1_000)
+            if (!await this.act('panel')) return true
+            const pressed = spawnSync('osascript', ['-e', 'tell application "System Events" to key code 36'], { encoding: 'utf8' })
+            assert.equal(pressed.status, 0, pressed.stderr)
+            await delay(1_000)
+            return !await this.act('panel')
+        }, 'the end of the save panel')
     }
     kill() { this.child?.kill('SIGKILL') }
 }
