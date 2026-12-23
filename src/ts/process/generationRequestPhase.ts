@@ -145,8 +145,8 @@ export async function withNativeOutputVariables<T>(
     return result
 }
 
-// Only metadata patches can use a held native request. Public setters retain their normal
-// cancellation path and must never be awaited by the callback that holds their ticket.
+// Only metadata patches can use a held native request. Public setters are stored beside it with
+// an ordinary commit.
 const nativeRequests = new Map<string, { scope: NativeGenerationPatchScope; writes: Promise<unknown>[] }>()
 
 export function openNativeGenerationRequestPhase(scope: NativeGenerationPatchScope): () => Promise<void> {

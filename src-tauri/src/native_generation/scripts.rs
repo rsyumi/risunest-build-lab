@@ -100,7 +100,9 @@ pub(super) fn record_emotion(names: &mut Vec<String>, name: &Text) {
 pub(super) struct ProcessEmotions { names: Arc<Mutex<Vec<String>>>, pub(super) limits: Arc<OutputLimits> }
 
 impl ProcessEmotions {
-    pub(super) fn new(limits: Arc<OutputLimits>) -> Self { Self { names: Arc::default(), limits } }
+    pub(super) fn new(limit_notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        Self { names: Arc::default(), limits: Arc::new(OutputLimits::new(limit_notice)) }
+    }
 
     pub(super) fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.names.lock().unwrap_or_else(PoisonError::into_inner))

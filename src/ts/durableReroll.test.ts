@@ -184,6 +184,64 @@ describe('durable response candidates', () => {
         expect(recoverInterruptedReroll(crashed!, null)).toBe(false)
     })
 
+    it.each([
+        ['a single response', async () => {}],
+        ['a response with candidates', async (f: ReturnType<typeof fixture>) => {
+            expect(await generateResponseCandidate(f.options)).toBe(true)
+        }],
+    ] as const)('keeps a finished reroll of %s when its record is still there', async (_name, prepare) => {
+        const f = fixture()
+        await prepare(f)
+        let record: Chat['rerollRecovery']
+        f.options.generate = async () => {
+            for (const data of ['first', 'second']) {
+                const output = message(data)
+                trackRerollOutput(f.chat, output)
+                f.chat.message.push(output)
+            }
+            record = structuredClone(f.chat.rerollRecovery)
+            return true
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(true)
+        const finished = structuredClone(f.chat)
+        f.chat.rerollRecovery = record
+
+        expect(recoverInterruptedReroll(f.chat, null)).toBe(true)
+        expect(f.chat).toEqual(finished)
+        expect(f.chat.message.map(row => row.data)).toEqual(['question', 'first', 'second'])
+    })
+
+    it.each<[string, (rows: Message[], former: Message) => Message[], string[], string[]]>([
+        ['is removed', ([question]) => [question], ['question', 'new'], ['original', 'new']],
+        ['gets another ID', ([question, partial]) => [question, { ...partial, chatId: 'other' }],
+            ['question', 'new', 'partial'], ['original', 'new']],
+        ['is removed with the message before it', () => [message('earlier', 'user'), message('later', 'user')],
+            ['earlier', 'new', 'later'], ['original', 'new']],
+        ['gives way to a copy of the former response', ([question], former) => [question, { ...former, chatId: 'other', responseVariants: undefined }],
+            ['question', 'new'], ['original', 'new']],
+        ['gives way to an edit of the former response', ([question], former) => [question, { ...former, data: 'edited', responseVariants: undefined }],
+            ['question', 'edited'], ['original', 'new', 'edited']],
+    ])('keeps the former response and its candidates once when the first message of an interrupted reply %s', async (_name, change, rows, candidates) => {
+        const f = fixture()
+        expect(await generateResponseCandidate(f.options)).toBe(true)
+        const former = structuredClone(f.chat.message.at(-1)!)
+        f.options.generate = async () => {
+            const output = message('partial')
+            trackRerollOutput(f.chat, output)
+            f.chat.message.push(output)
+            f.chat.message.splice(0, Infinity, ...change([...f.chat.message], former))
+            return false
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(false)
+
+        const chat = f.persisted()
+        expect(chat.rerollRecovery).toBeUndefined()
+        expect(chat.message.map(row => row.data)).toEqual(rows)
+        expect(chat.message.find(row => row.responseVariants)?.responseVariants?.candidates.map(({ messages }) => messages.map(row => row.data)))
+            .toEqual(candidates.map(data => [data]))
+        expect(new Set(chat.message.map(row => row.chatId)).size).toBe(rows.length)
+    })
+
     it('does not generate if the original checkpoint fails to save', async () => {
         const f = fixture()
         f.options.flush = async () => {

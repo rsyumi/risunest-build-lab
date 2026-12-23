@@ -19,11 +19,15 @@ pub(super) enum HistoryRead<'a> {
     Metadata,
     Complete,
     Suffix(StoredWindow, &'a Fence),
+    /// Through the message a Continue takes or the one before a streamed reply. Another writer's messages can follow.
+    BeforeReply(&'a Record),
     AfterReply(&'a Record),
 }
 
 impl<'a> HistoryRead<'a> {
     pub(super) fn recorded(record: &'a Record) -> Self {
+        if record.joined.is_some() && (continues(record) || record.stream_place.is_some() && record.checkpoint == 0) && record.preparation.as_ref()
+            .is_some_and(|value| matches!(value.normalization, Normalization::Settled { .. })) { return Self::BeforeReply(record); }
         record.preparation.as_ref().and_then(|value| value.window)
             .map_or(Self::Complete, |window| Self::Suffix(window, &record.fence))
     }
@@ -31,7 +35,7 @@ impl<'a> HistoryRead<'a> {
     pub(super) fn window(self) -> Option<StoredWindow> {
         match self {
             Self::Suffix(window, _) => Some(window),
-            Self::AfterReply(record) => record.preparation.as_ref().and_then(|value| value.window),
+            Self::BeforeReply(record) | Self::AfterReply(record) => record.preparation.as_ref().and_then(|value| value.window),
             Self::Metadata | Self::Complete => None,
         }
     }
@@ -252,14 +256,19 @@ impl PersistentStore {
         // Return the changed fence to the caller before interpreting that obsolete range.
         if !matches!(history, HistoryRead::Metadata)
             && !matches!(history, HistoryRead::Suffix(_, expected) if expected != fence)
-            && !matches!(history, HistoryRead::AfterReply(record) if record.fence != *fence) {
+            && !matches!(history, HistoryRead::BeforeReply(record) | HistoryRead::AfterReply(record) if record.fence != *fence) {
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
             let start = history.window().map_or(0, |window| window.start);
             // The owned output has its own byte limit. Keep the original limit on every other row.
             let end = match history {
+                HistoryRead::BeforeReply(record) => {
+                    let end = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))? + usize::from(continues(record));
+                    if end > total { return Err(invalid("stale-output")); }
+                    end
+                }
                 HistoryRead::AfterReply(record) => {
                     let index = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?;
-                    if index >= total || record.reply_place.is_none() && index + 1 != total { return Err(invalid("stale-output")); }
+                    if index >= total || record.reply_place.is_none() && record.joined.is_none() && index + 1 != total { return Err(invalid("stale-output")); }
                     index
                 }
                 _ => total,
@@ -269,7 +278,7 @@ impl PersistentStore {
                 let row = self.generation_output_row(target, output_index(record), lease)?;
                 if row["chatId"].as_str() != Some(output_message_id(record))
                     || row["data"].as_str().is_none_or(|text| text.len() > MAX_OUTPUT_BYTES
-                        || record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
+                        || record.joined.is_none() && record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
                     return Err(invalid("stale-output"));
                 }
                 messages.push(row);

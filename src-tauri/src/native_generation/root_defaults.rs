@@ -6,7 +6,7 @@ use super::{inputs::{array, truth}, preparation_effects::stored as saved, prepar
 use risunest_formats::{database_defaults::{normalize_database_defaults, Platform}, ids::RandomIds, persistence::check_new_format};
 use risunest_ir::{clock::System, rng::OsEntropy, stage::StageError, Budget, Text, Value as Ir};
 use serde_json::{json, Map, Value};
-use std::sync::{atomic::AtomicBool, Arc, LazyLock};
+use std::sync::{atomic::AtomicBool, Arc};
 
 /// Lists of stored records, for which a default entry would name a record the library does not hold, and the setting
 /// whose default reads one of them.
@@ -67,37 +67,11 @@ pub(crate) fn fill(root: &mut Map<String, Value>) {
     let _ = update(root);
 }
 
-/// The settings a load gives an empty root.
-static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| match load(std::iter::empty()).ok().as_ref().and_then(saved) {
-    Some(Value::Object(defaults)) => defaults,
-    _ => Map::new(),
-});
-
-/// Reads the settings `names` with the values that `fill` gives them. `read` returns the stored ones of the names it gets.
-/// The displays and texts read this often, so a load runs only for a setting that it rebuilds.
-pub(crate) fn read_filled<E>(names: &[&str], read: impl FnOnce(&[&str]) -> Result<Value, E>) -> Result<Value, E> {
-    let rebuilt = names.iter().any(|name| REBUILT.contains(name));
-    let mut stored: Vec<_> = names.iter().copied().chain(["formatversion"]).collect();
-    if rebuilt { stored.extend(REBUILT.iter().filter(|name| !names.contains(name))); }
-    let mut root = read(&stored)?;
-    let Some(fields) = root.as_object_mut() else { return Ok(root) };
-    if rebuilt { fill(fields); } else {
-        for name in names.iter().filter(|name| !RECORDS.contains(name)) {
-            if fields.get(*name).is_some_and(|value| !value.is_null()) { continue; }
-            if let Some(value) = DEFAULTS.get(*name) { fields.insert((*name).into(), value.clone()); }
-        }
-        let _ = update(fields);
-    }
-    fields.retain(|name, _| names.contains(&name.as_str()));
-    Ok(root)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::native_generation::{aux_request, cbs::PluginProvider, inputs::effective_settings};
-    use crate::persistent_store::{generation::preparation_tests::{database, stored as library}, named_fields::FieldRecord};
-    use crate::render_display_cbs::records::{PRESET_SETTINGS, ROOT_FIELDS as DISPLAY};
+    use crate::persistent_store::generation::preparation_tests::{database, stored as library};
 
     const CASES: &str = include_str!("../../../tests/fixtures/rust-core/formats/prepare.cases.json");
     const EXPECTED: &str = include_str!("../../../tests/fixtures/rust-core/formats/prepare.expected.json");
@@ -143,13 +117,6 @@ mod tests {
             let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
             let read = store.generation_root_at_lease(false, &lease).unwrap();
             let stored = store.read_root(Some(&lease)).unwrap().value;
-            // A reader of a few settings gets the same values.
-            for names in [DISPLAY.to_vec(), [&DISPLAY[..], &PRESET_SETTINGS].concat()] {
-                let named = read_filled(&names, |names| store.read_named_fields(FieldRecord::Root, names, Some(&lease))
-                    .map(|fields| Value::Object(fields.unwrap()))).unwrap();
-                let same: Map<_, _> = names.iter().filter_map(|name| Some(((*name).to_owned(), read.get(name)?.clone()))).collect();
-                assert_eq!(named, Value::Object(same), "{id}");
-            }
             for list in RECORDS { assert_eq!(read.get(list), stored.get(list).filter(|_| list != "plugins"), "{id} {list}"); }
             for (key, loaded) in recorded.as_object().unwrap() {
                 // The web build clears `promptInfoInsideChat`.
@@ -180,11 +147,7 @@ mod tests {
     fn a_root_of_an_older_format_reads_as_the_app_loads_it() {
         let mut compared = 0;
         for (id, mut root, recorded) in recorded("new-format") {
-            let stored = root.clone();
             fill(root.as_object_mut().unwrap());
-            let named = read_filled(&["loreBookToken", "modules"], |names| Ok::<_, ()>(names.iter()
-                .filter_map(|name| Some(((*name).to_owned(), stored.get(name)?.clone()))).collect::<Map<_, _>>().into())).unwrap();
-            assert_eq!((&named["loreBookToken"], &named["modules"]), (&root["loreBookToken"], &root["modules"]), "{id}");
             if recorded["loreBookToken"].is_number() { assert_eq!(root["loreBookToken"], recorded["loreBookToken"], "{id}"); }
             let modules: Vec<_> = array(&root["modules"]).iter().filter(|module| !module.is_null()).collect();
             assert_eq!(json!(modules), recorded["modules"], "{id}");
