@@ -47,14 +47,11 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     if case["effects"].is_array() {
         triggers.push(json!({"comment":"","type":"output","conditions":[],"effect":case["effects"]}));
     }
-    if case["pressed"].is_array() {
-        triggers.push(json!({"comment":"Synthetic button","type":"manual","conditions":[],"effect":case["pressed"]}));
-    }
     if !triggers.is_empty() { character["triggerscript"] = json!(triggers); }
     for (target, field) in [(&mut root, "root"), (&mut preset, "preset"), (&mut character, "character")] {
         if let Some(patch) = case[field].as_object() { target.as_object_mut().unwrap().extend(patch.clone()); }
     }
-    let mut harness = output_harness(origin, &json!({"second":case["second"],"root":root,"preset":preset,"character":character,
+    let mut harness = output_harness(origin, &json!({"root":root,"preset":preset,"character":character,
         "conversation":case["conversation"],"messages":case["messages"]}));
     if case["continue"] == true { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
     harness
@@ -113,13 +110,7 @@ async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
 
 async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<usize>) -> (Harness, Ticket, OwnerExecution) {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let mut replies = tape(case);
-    let mut pressed = case["pressed"].is_array().then(|| Arc::new(Notify::new()));
-    if let Some(release) = &pressed {
-        let first = replies.remove(0);
-        replies.insert(0, gated(release, first));
-    }
-    let server = serve(replies).await;
+    let server = serve(tape(case)).await;
     let mut harness = case_harness(&server.origin, case);
     harness.intent.history_window = window.map(|_| crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
     let mut next = ready(&mut harness, &server).await;
@@ -129,15 +120,7 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     assert_eq!(record["preparation"]["window"]["start"].as_u64(), window.map(|start| start as u64), "{id}");
     let (ticket, execution) = loop {
         let ticket = next.ticket().clone();
-        let task = harness.execute(next);
-        if let Some(release) = pressed.take() {
-            use crate::native_generation::interaction::{tests::press, InteractionReply};
-            server.seen().await;
-            let reply = press(&mut harness.store, "Synthetic button").await;
-            assert!(matches!(&reply, InteractionReply::Committed { end: Some(end), .. } if end.ran && end.failed.is_none()), "{id}: {reply:?}");
-            release.notify_one();
-        }
-        let execution = finish(task).await;
+        let execution = finish(harness.execute(next)).await;
         let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
         if let Some(crate::native_generation::operation::FollowUp::Continue { used_continue_tokens, .. }) = follow_up {
             harness.intent.mode = SendMode::Continue { used_continue_tokens };
@@ -165,11 +148,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     };
     assert_eq!(phase(&execution), outcome, "{id}: {:?}", execution.diagnostic);
     (harness, ticket, execution)
-}
-
-#[tokio::test]
-async fn a_button_pressed_while_the_answer_is_awaited_writes_beside_the_send() {
-    for id in ["pressed-append", "pressed-continue-append", "pressed-edit-cut"] { replay(id).await; }
 }
 
 #[tokio::test]
@@ -237,21 +215,19 @@ async fn an_output_trigger_moves_messages_around_the_stored_reply() {
     }
 }
 
-// The later effects of the trigger read what the command left. In TypeScript they still read the messages from before it.
+// TypeScript stores the same messages. Its trigger does not read what the command wrote.
 #[tokio::test]
 async fn a_command_of_an_output_trigger_moves_messages_around_the_stored_reply() {
-    for (id, read) in [
-        ("command-send", json!({"$after":"5","$seen":"Added by a command."})),
-        ("command-send-as", json!({"$seen":"Asked by a command."})),
-        ("command-comment", json!({"$seen":"Synthetic reply.<Comment>\nA remark.\n</Comment>"})),
-        ("command-cut-before", json!({"$rows":"1","$seen":"First question."})),
-        ("command-cut-reply", json!({})),
-        ("command-del", json!({"$rows":"2"})),
-        ("command-stream-send", json!({"$after":"5"})),
-    ] {
-        let (case, mut expected) = recorded(id);
-        expected["scriptstate"].as_object_mut().unwrap().extend(read.as_object().unwrap().clone());
-        replay_case(id, &case, &expected, None).await;
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    for id in ["command-send", "command-send-as", "command-comment", "command-cut-before", "command-cut-reply", "command-del", "command-stream-send"] {
+        let (case, expected) = recorded(id);
+        let server = serve(tape(&case)).await;
+        let mut harness = case_harness(&server.origin, &case);
+        let ready = ready(&mut harness, &server).await;
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(stored(&harness, &case)["messages"], expected["messages"], "{id}: {:?}", execution.diagnostic);
+        let kept = expected["messages"].as_array().unwrap().iter().any(|row| row.get("reply").is_some());
+        assert_eq!(phase(&execution), if kept { Phase::Completed } else { Phase::Stale }, "{id}: {:?}", execution.diagnostic);
     }
 }
 
@@ -460,17 +436,18 @@ async fn a_reply_outlives_a_process_that_ends_before_the_edits_after_it() {
 }
 
 #[tokio::test]
-async fn the_edits_of_an_output_trigger_follow_a_change_before_them() {
+async fn a_change_before_the_edits_of_an_output_trigger_never_moves_them() {
     let sent = Moved::new("append-then-cut");
     let (_, edits) = sent.writes().await;
+    let edited = |mut rows: Value| { rows[0]["data"] = json!("Edited in the race."); rows };
     for race in [true, false] {
         let (harness, ticket, execution) = sent.run(|harness, _| {
             let mut other = harness.store.open_native_job_store().unwrap();
             at(edits, vec![Some(if race { Fault::Race(Box::new(move || edit_first_message(&mut other, "Edited in the race."))) }
                 else { Fault::Before(Box::new(|store| edit_first_message(store, "Edited in the race."))) })])
         }).await;
-        // The trigger cuts the message that changed.
-        assert_eq!((phase(&execution), sent.rows(&harness)), (Phase::Completed, sent.moved.clone()), "{:?}", execution.diagnostic);
+        assert_eq!(phase(&execution), Phase::Stale, "{:?}", execution.diagnostic);
+        assert_eq!(sent.rows(&harness), edited(sent.replied.clone()));
         assert!(matches!(harness.evidence(&ticket).output, OutputState::Committed(_)));
     }
     // A write outside the conversation leaves the positions valid.
@@ -517,116 +494,4 @@ async fn a_rerolled_reply_keeps_its_variants_when_its_output_trigger_moves_messa
     assert_eq!((&finished[0], &finished[2]), (&rows[0], &rows[2]));
     let candidates = finished[1]["responseVariants"]["candidates"].as_array().unwrap();
     assert_eq!(candidates.iter().map(|candidate| &candidate["messages"][0]["data"]).collect::<Vec<_>>(), ["Original.", "Synthetic reply."]);
-}
-
-// What a person meets after a reply that the output trigger removed from a changed conversation.
-struct Seen { label: String, rows: Vec<String>, ended: String, pending: bool, recovered: String, reconciled: String, same_chat: String, other_chat: String, pressed: String }
-
-impl Seen {
-    fn ended_well(&self) -> bool { !self.pending && self.reconciled.starts_with("Ok") && self.other_chat.starts_with("Ok") }
-}
-
-async fn probe_once(label: &str, case: &Value, press_first: bool, faults: Vec<Option<Fault>>) -> Seen {
-    use crate::native_generation::interaction::tests::press;
-    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let mut case = case.clone();
-    case["second"] = json!(true);
-    let mut replies = tape(&case);
-    let release = press_first.then(|| Arc::new(Notify::new()));
-    if let Some(release) = &release {
-        let first = replies.remove(0);
-        replies.insert(0, gated(release, first));
-    }
-    replies.push(reply(r#""Later reply.""#, None));
-    let server = serve(replies).await;
-    let mut harness = case_harness(&server.origin, &case);
-    let ready = ready(&mut harness, &server).await;
-    let ticket = ready.ticket().clone();
-    harness.faults(faults);
-    let mut task = harness.execute(ready);
-    if let Some(release) = &release {
-        server.seen().await;
-        let pressed = press(&mut harness.store, "Synthetic button").await;
-        eprintln!("PROBE {label}: press {pressed:?}");
-        release.notify_one();
-    }
-    let ended = match tokio::time::timeout(std::time::Duration::from_secs(20), &mut task).await {
-        Ok(execution) => { let execution = execution.unwrap(); format!("{:?} diagnostic {:?}", execution.result, execution.diagnostic) }
-        Err(_) => { task.abort(); "NEVER ENDED".into() }
-    };
-    let texts = |harness: &Harness| harness.messages().iter().map(|row| row["data"].as_str().unwrap_or("?").to_owned()).collect::<Vec<_>>();
-    let rows = texts(&harness);
-    let record: Value = serde_json::from_str(&journal(&harness.store)).unwrap();
-    let record = record["journal"]["records"][ticket.sequence.0.to_string()].clone();
-    eprintln!("PROBE {label}: phase {} attempt {} joined {} place {}", record["phase"], record["attempt"], record["joined"], record["reply_place"]);
-    harness.faults(Vec::new());
-    restart_owner(&harness.store, &ticket);
-    let mut store = PersistentStore::open(harness.directory.path()).unwrap();
-    store.generation_reset_undecodable_journal().unwrap();
-    store.generation_drop_unresolvable_attempts().unwrap();
-    let recovered = format!("{:?}", store.generation_recover(&ticket));
-    let reconciled = format!("{:?}", store.generation_reconcile_orphans());
-    let pending = !serde_json::from_str::<Value>(&journal(&store)).unwrap()["journal"]["records"][ticket.sequence.0.to_string()]["attempt"].is_null();
-    let pressed = if case["pressed"].is_array() { format!("{:?}", press(&mut harness.store, "Synthetic button").await) } else { "none".into() };
-    harness.intent.target.expected_revision = harness.store.revision().unwrap();
-    let mut starts = Vec::new();
-    for chat in ["conversation", "other"] {
-        harness.intent.target.conversation_id = chat.into();
-        harness.intent.target.expected_revision = harness.store.revision().unwrap();
-        starts.push(match service::reserve_ollama(&mut harness.store, &harness.intent) {
-            Err(error) => format!("Err(reserve {error:?})"),
-            Ok(ticket) => match harness.prepare(&ticket).await {
-                Ok(ReadyPreparation::Ready(_)) => "Ok(ready)".into(),
-                Ok(other) => format!("Err(not ready {other:?})"),
-                Err(error) => format!("Err(prepare {error:?})"),
-            },
-        });
-    }
-    let other_chat = starts.pop().unwrap();
-    let seen = Seen { label: label.into(), rows, ended, pending, recovered, reconciled, same_chat: starts.pop().unwrap(), other_chat, pressed };
-    eprintln!("PROBE {label}: rows {:?}\n  ended {}\n  after restart: pending {} recover {}\n  reconcile {}\n  same chat {}\n  other chat {}\n  button {}",
-        seen.rows, seen.ended, seen.pending, seen.recovered, seen.reconciled, seen.same_chat, seen.other_chat, seen.pressed);
-    seen
-}
-
-#[tokio::test]
-async fn probe_a_removed_reply_after_a_press() {
-    let (mut cut, _) = recorded("pressed-append");
-    cut["effects"] = json!([{"type":"v2CutChat","start":"0","startType":"value","end":"4","endType":"value","indent":0}]);
-    let mut script = cut.clone();
-    script["effects"] = Value::Null;
-    script["lua"] = json!("onOutput = async(function(id)\nremoveChat(id, -1)\nend)");
-    let mut streamed = cut.clone();
-    streamed["replies"] = json!([{"stream":["Synthetic ","reply."]}]);
-    let mut seen = Vec::new();
-    for (label, case) in [("cut", &cut), ("script", &script), ("streamed", &streamed)] { seen.push(probe_once(label, case, true, Vec::new()).await); }
-    let failed: Vec<_> = seen.iter().filter(|seen| !seen.ended_well()).map(|seen| &seen.label).collect();
-    assert!(failed.is_empty(), "{failed:?}");
-}
-
-#[tokio::test]
-async fn probe_a_removed_reply_beside_an_edit() {
-    let mut failed = Vec::new();
-    for id in ["cut-reply", "continue-cut-reply", "lua-remove-reply"] {
-        let (case, _) = recorded(id);
-        for segment in 0..9 {
-            let label = format!("{id} edit before segment {segment}");
-            let seen = probe_once(&label, &case, false, at(segment, vec![Some(Fault::Before(Box::new(|store| edit_first_message(store, "Edited meanwhile."))))])).await;
-            if !seen.ended_well() { failed.push(label); }
-        }
-    }
-    assert!(failed.is_empty(), "{failed:?}");
-}
-
-#[tokio::test]
-async fn probe_a_provider_that_offers_no_answer_beside_an_edit() {
-    let (mut case, _) = recorded("append-user");
-    case["replies"] = json!([{"multiline":[]}]);
-    let mut failed = Vec::new();
-    for segment in 0..9 {
-        let label = format!("no answer, edit before segment {segment}");
-        let seen = probe_once(&label, &case, false, at(segment, vec![Some(Fault::Before(Box::new(|store| edit_first_message(store, "Edited meanwhile."))))])).await;
-        if !seen.ended_well() { failed.push(label); }
-    }
-    assert!(failed.is_empty(), "{failed:?}");
 }

@@ -255,35 +255,22 @@ fn id_delta(row: &NormalizedResidentRow) -> IdDelta {
         original_id_state: (&row.original_id_state).into(), assigned_id: row.assigned_id.clone() }
 }
 
-/// How long a proof waits for an open commit of a running send.
-const OPEN_COMMIT_WAIT: Duration = Duration::from_secs(2);
-
 pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normalization: Option<NormalizationInput>) -> StoreResult<Proof> {
     let mut updates = changes().subscribe();
-    let deadline = tokio::time::Instant::now() + OPEN_COMMIT_WAIT;
     let (status, normalization_evidence, output, effects, revision) = loop {
         let read_ticket = ticket.clone();
-        let ((status, publishing), normalization, output, effects, revision) = blocking(&app, move |store| loop {
-            let revision = store.revision()?;
+        let ((status, publishing), normalization, output, effects, revision) = blocking(&app, move |store| {
             let (mut status, publishing) = read(store, &read_ticket)?;
-            if !status.phase.terminal() {
-                status.output_record_keys = if status.dispatch == RouteDispatch::Issued { store.generation_output_record_units(&read_ticket)? }
-                    else { store.generation_record_units(&read_ticket)? };
+            if !status.phase.terminal() && status.dispatch == RouteDispatch::Issued {
+                status.output_record_keys = store.generation_output_record_units(&read_ticket)?;
             }
             let normalization = service::resolve_normalization(store, &read_ticket)?.evidence;
             let output = service::owner_status(store, &read_ticket)?.output;
             let effects = store.generation_effects_evidence(&read_ticket)?;
-            // A commit in between may be the send's own, whose units the evidence before it does not name.
-            if store.revision()? == revision { return Ok(((status, publishing), normalization, output, effects, revision)); }
+            Ok(((status, publishing), normalization, output, effects, store.revision()?))
         }).await?;
         if !publishing {
-            match effects {
-                Some(effects) => break (status, normalization, output, effects, revision),
-                None if status.phase.terminal() || tokio::time::Instant::now() >= deadline => return Err(invalid("proof-unavailable")),
-                // The send has a commit open, which it records in a moment.
-                None => { let _ = tokio::time::timeout(Duration::from_millis(25), updates.changed()).await; }
-            }
-            continue;
+            break (status, normalization, output, effects.ok_or_else(|| invalid("proof-unavailable"))?, revision);
         }
         #[cfg(test)]
         publication_observed(&ticket);
@@ -291,7 +278,7 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normali
     };
     let at = if status.phase.terminal() { phase_name(&status.phase) }
         else if status.dispatch == RouteDispatch::Issued { "issued" }
-        else { "preparing" };
+        else { return Err(invalid("proof-unavailable")) };
     let mapping = match normalization {
         Some(NormalizationInput { witness, original, current }) => {
             let (ticket, witness) = (ticket.clone(), NormalizationWitness::from(witness));

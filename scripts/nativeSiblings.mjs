@@ -7,7 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // `1` builds the frontend with the native siblings and `0` without them. Unset, a frontend built for the app follows
 // `onByDefault`, and the web build never uses them.
 export const nativeSiblingsVariable = 'RISUNEST_NATIVE_SIBLINGS'
-const onByDefault = false
+const onByDefault = true
 
 // The Tauri CLI sets TAURI_ENV_PLATFORM for the dev server and the frontend build it starts.
 export function usesNativeSiblings(env = process.env) {

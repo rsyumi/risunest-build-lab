@@ -5,7 +5,7 @@ use risunest_sync_wire::stamp::DecimalU64;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::{fmt, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, MutexGuard, PoisonError}, time::Duration};
-use tokio::{sync::{oneshot, Notify, OwnedMutexGuard}, time::{timeout_at, Instant}};
+use tokio::{sync::{oneshot, Notify}, time::{timeout_at, Instant}};
 use uuid::Uuid;
 use super::prepare;
 
@@ -205,8 +205,6 @@ pub(crate) struct HostPort {
     follow_up: bool,
     main_request: bool,
     renderer_reset: Option<Arc<AtomicBool>>,
-    /// The page serves one call at a time, so the calls of requests that are open together take turns.
-    turns: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 pub(super) struct DialogReply<'a> {
@@ -244,17 +242,6 @@ impl HostPort {
     /// and a silent page ends them.
     pub(super) fn follow_up(&self) -> Self {
         Self { follow_up: true, preparing: false, main_request: false, mcp: false, ..self.clone() }
-    }
-
-    /// For requests that are open at the same time: a call waits until the page has answered the others.
-    pub(super) fn taking_turns(&self) -> Self { Self { turns: Some(Arc::default()), ..self.clone() } }
-
-    async fn turn(&self, cancel: &Cancellation) -> Result<Option<OwnedMutexGuard<()>>, HostAnswer> {
-        let Some(turns) = &self.turns else { return Ok(None) };
-        tokio::select! { biased;
-            _ = cancel.cancelled() => Err(HostAnswer::Cancelled),
-            turn = turns.clone().lock_owned() => Ok(Some(turn)),
-        }
     }
 
     // Preview and nested requests can use the same replacers and mode as the issued request.
@@ -358,10 +345,11 @@ impl HostPort {
     async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize,
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
-        let _turn = match self.turn(cancel).await { Ok(turn) => turn, Err(error) => return error };
-        let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
-            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_) |
-            HostCall::StoreInlay { .. } | HostCall::LocalChat { .. });
+        // A model that runs in the page can keep its thread, and so its polls, busy for any time. The owner still ends
+        // that wait when the document is replaced.
+        let model = matches!(call, HostCall::Embed { .. } | HostCall::InlayCaption(_) | HostCall::LocalSummary(_) | HostCall::LocalChat { .. });
+        let watch = !model && (self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::InlayImage(_) |
+            HostCall::AssetImage(_) | HostCall::StoreInlay { .. }));
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -426,16 +414,7 @@ impl HostPort {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
         let call = HostCall::Provider { name, argument, collect_stream: (self.preparing || self.follow_up) && read_stream };
         let (id, first) = self.offer(call, cancel, budget, MAX_REQUEST_BYTES, None, None)?;
-        Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget, _turn: None })
-    }
-
-    /// [`Self::provider`] once the page has answered the calls of the other open requests, which then wait for this reply.
-    pub(super) async fn provider_in_turn<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation,
-        budget: &'a Budget) -> Result<ProviderReply<'a>, HostAnswer> {
-        let turn = self.turn(cancel).await?;
-        let mut reply = self.provider(name, argument, read_stream, cancel, budget)?;
-        reply._turn = turn;
-        Ok(reply)
+        Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
     }
 
     async fn watch_page(&self, id: DecimalU64) {
@@ -690,7 +669,6 @@ pub(super) struct ProviderReply<'a> {
     first: Option<oneshot::Receiver<Result<AnswerParts, HostAnswer>>>,
     cancel: &'a Cancellation,
     budget: &'a Budget,
-    _turn: Option<OwnedMutexGuard<()>>,
 }
 
 impl ProviderReply<'_> {
@@ -1248,16 +1226,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn send_inlay_and_tool_calls_wait_through_active_polls_but_lose_a_silent_page() {
+    async fn send_inlay_and_tool_calls_wait_through_active_polls_but_only_a_model_outlasts_a_silent_page() {
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
-        for call in [
-            HostCall::InlayCaption(Text::from_str("photo", &budget).unwrap()),
-            HostCall::Mcp { entry: Text::from_str("plugin:synthetic", &budget).unwrap(), action: McpAction::List, in_round: false },
-            HostCall::Embed { model: Text::from_str("MiniLM", &budget).unwrap(),
-                texts: vec![Text::from_str("memory", &budget).unwrap()], phase: EmbeddingPhase::Tool },
+        let text = |value| Text::from_str(value, &budget).unwrap();
+        let embed = || HostCall::Embed { model: text("MiniLM"), texts: vec![text("memory")], phase: EmbeddingPhase::Tool };
+        for (call, model, after_reply) in [
+            (HostCall::InlayImage(text("photo")), false, false),
+            (HostCall::Mcp { entry: text("plugin:synthetic"), action: McpAction::List, in_round: false }, false, false),
+            (HostCall::InlayCaption(text("photo")), true, false),
+            (HostCall::LocalSummary(text("Two turns.")), true, false),
+            (HostCall::LocalChat { model: text("synthetic"), messages: Value::Array(OwnedVec::new(&budget).unwrap()) }, true, false),
+            (embed(), true, false),
+            (embed(), true, true),
         ] {
             let port = HostPort::default().with_mcp();
+            let port = if after_reply { port.follow_up() } else { port };
             let owner = port.call(call, &cancel, &budget);
             tokio::pin!(owner);
             started(owner.as_mut());
@@ -1268,7 +1252,13 @@ mod tests {
                 assert!(matches!(step(&port, DOCUMENT, false, Some(id), None).await, HostExchange::Idle));
             }
             tokio::time::advance(PARK * 4).await;
-            assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "silent page retained a host call");
+            if model {
+                started(owner.as_mut());
+                step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true,"value":"late"}"#))).await;
+                assert!(matches!(owner.await, HostAnswer::Value(_)), "a busy page lost its model call");
+            } else {
+                assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "silent page retained a host call");
+            }
         }
     }
 

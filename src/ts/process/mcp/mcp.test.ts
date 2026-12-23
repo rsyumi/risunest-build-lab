@@ -9,8 +9,10 @@ const mocks = vi.hoisted(() => ({
     toasts: [] as string[],
     input: vi.fn(),
     openURL: vi.fn(),
-    startLocal: vi.fn(),
+    /** The web page connects to remote servers by itself. The app core has the local ones. */
+    app: false,
 }))
+vi.mock('@tauri-apps/api/core', async () => (await import('src/ts/globalApi.testSupport')).tauriCoreModule())
 vi.mock(import('src/ts/globalApi.svelte'), () => ({ fetchNative: vi.fn(), openURL: mocks.openURL }))
 vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => mocks.db, getCurrentChat: () => undefined }))
 vi.mock('src/ts/stores.svelte', async () => ({
@@ -21,9 +23,7 @@ vi.mock('../modules', () => ({ getModuleMcps: () => [...mocks.configured] }))
 vi.mock('src/ts/alert', () => ({ alertError: vi.fn(), alertInput: mocks.input, alertConfirm: async () => true, alertNormal: vi.fn(),
     alertToast: (text: string) => { mocks.toasts.push(text) },
 }))
-vi.mock('src/ts/util', () => ({ sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)) }))
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: 'tauri', os: 'windows' })))
-vi.mock('@tauri-apps/plugin-shell', () => ({ Command: { create: mocks.startLocal } }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: mocks.app ? 'tauri' : 'web', os: 'windows' })))
 vi.mock('./pluginmcp', () => ({ registeredCustomPluginMCPs: new Map() }))
 vi.mock('./risuaccess', () => ({ RisuAccessClient: class {
     async checkHandshake() {}
@@ -31,6 +31,7 @@ vi.mock('./risuaccess', () => ({ RisuAccessClient: class {
     destroy() {}
 } }))
 
+import { invoke } from '@tauri-apps/api/core'
 import { fetchNative } from 'src/ts/globalApi.svelte'
 
 const legacy = 'https://legacy.invalid/sse'
@@ -42,44 +43,32 @@ const json = (value: object, status = 200) =>
 
 const local = 'stdio:' + JSON.stringify({ command: 'npx', args: ['-y', 'synthetic'] })
 /** The synthetic local server: seconds until it reads its input, and what became of its processes. */
-let install: { seconds: number, starts: number, running: number, unread: number, exit: () => void }
+let install: { seconds: number, starts: number, running: number, fails: string, exit: () => void }
 
-function startLocal() {
-    const listeners: { close?: () => void, line?: (line: string) => void } = {}
-    let running = false
-    let unread: string[] = []
-    const read = () => {
-        for (const line of unread.splice(0)) {
-            const message = JSON.parse(line)
-            const result = message.method === 'ping' ? {} : answer(message, 'local')?.result
-            if (running && result) listeners.line!(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
-        }
-    }
-    const end = () => {
-        if (!running) return
-        running = false
-        install.running--
-        listeners.close!()
-    }
-    let reads = false
-    return {
-        on: (_: 'close', listener: () => void) => { listeners.close = listener },
-        stdout: { on: (_: 'data', listener: (line: string) => void) => { listeners.line = listener } },
-        spawn: async () => {
-            running = true
+/** The app core with one local server. It answers a start once the server has answered the handshake. */
+async function ownLocal(command: string, data?: unknown) {
+    const args = data as { entry?: string, instance?: number }
+    switch (command) {
+        case 'native_mcp_order': return
+        case 'native_mcp_open': {
+            if (install.fails) return { state: 'failed', message: install.fails }
             install.starts++
             install.running++
-            install.exit = end
-            if (install.seconds < Infinity) setTimeout(() => { reads = true; read() }, install.seconds * 1000)
-            return {
-                kill: async () => end(),
-                write: async (line: string) => {
-                    unread.push(line)
-                    install.unread = Math.max(install.unread, unread.join('').length)
-                    if (reads) read()
-                },
-            }
-        },
+            return new Promise(resolve => {
+                install.exit = () => {
+                    install.running = 0
+                    resolve({ state: 'failed', message: 'Failed to initialize stdio MCP: MCP client stopped' })
+                }
+                if (install.seconds < Infinity) setTimeout(() => resolve({ state: 'opened', instance: 1 }), install.seconds * 1000)
+            })
+        }
+        case 'native_mcp_close':
+            if (args.entry === local || args.instance === 1) install.exit()
+            return
+        case 'native_mcp_connect': return { state: 'returned', value: info, serverInfo: info }
+        case 'native_mcp_list_tools': return { state: 'returned', value: [{ name: 'local' }] }
+        case 'native_mcp_page_next': return { state: 'closed' }
+        default: throw new Error(command)
     }
 }
 
@@ -165,8 +154,9 @@ beforeEach(() => {
     refreshes = {}
     legacyRefusal = { calls: 0, status: 0 }
     latency = 0
-    install = { seconds: 0, starts: 0, running: 0, unread: 0, exit: () => {} }
-    mocks.startLocal.mockReset().mockImplementation(startLocal)
+    install = { seconds: 0, starts: 0, running: 0, fails: '', exit: () => {} }
+    mocks.app = false
+    vi.mocked(invoke).mockReset().mockImplementation(ownLocal)
 })
 afterEach(() => { vi.useRealTimers() })
 
@@ -422,15 +412,15 @@ it('does not refresh over and over for a server that refuses the refreshed token
 })
 
 it('adds a local server whose first start installs it', async () => {
+    mocks.app = true
     install.seconds = 240
     const { getMCPMeta } = await import('./mcp')
     expect((await timed(getMCPMeta([local]))).value).toMatchObject({ [local]: { serverInfo: { name: 'Synthetic' } } })
     expect(install).toMatchObject({ starts: 1, running: 1 })
-    // The pipe to a process that does not read holds 4 KiB on Windows, and a write beyond that blocks the app.
-    expect(install.unread).toBeLessThan(4096)
 })
 
 it('leaves a local server that is still starting alone and uses it once it answers', async () => {
+    mocks.app = true
     install.seconds = 60
     const { getTools } = await import('./mcp')
     // Vitest does not finish two first imports of a mocked module at the same time.
@@ -450,10 +440,10 @@ it('leaves a local server that is still starting alone and uses it once it answe
 })
 
 it.each<[string, (stop: AbortController, api: typeof import('./mcp')) => unknown, number]>([
-    ['it never answers', () => {}, 300],
     ['its process ends', () => install.exit(), 20],
     ['the user stops', (stop) => stop.abort(), 20],
 ])('ends the start of a local server when %s', async (_, act, seconds) => {
+    mocks.app = true
     install.seconds = Infinity
     const api = await import('./mcp')
     const stop = new AbortController()
@@ -465,6 +455,7 @@ it.each<[string, (stop: AbortController, api: typeof import('./mcp')) => unknown
 })
 
 it('ends the start of a local server whose module is turned off', async () => {
+    mocks.app = true
     mocks.configured = [local]
     install.seconds = Infinity
     const { getTools } = await import('./mcp')
@@ -476,6 +467,7 @@ it('ends the start of a local server whose module is turned off', async () => {
 })
 
 it('keeps a local server that the user adds while a message is sent', async () => {
+    mocks.app = true
     mocks.input.mockReset().mockResolvedValue(local)
     install.seconds = 20
     const { getTools, importMCPModule } = await import('./mcp')
@@ -488,7 +480,8 @@ it('keeps a local server that the user adds while a message is sent', async () =
 
 it('shows the working servers when a local one does not start', async () => {
     mocks.configured = [local, other]
-    mocks.startLocal.mockImplementation(() => ({ ...startLocal(), spawn: async () => { throw new Error('synthetic start failure') } }))
+    mocks.app = true
+    install.fails = 'synthetic start failure'
     const { inspectMCPs } = await import('./mcp')
     const { meta, tools, failure } = await inspectMCPs()
     expect(Object.keys(meta)).toEqual([other])

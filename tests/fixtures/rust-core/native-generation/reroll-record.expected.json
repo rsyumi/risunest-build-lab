@@ -3,20 +3,20 @@
   "generator": "benchmarks/generation-send/reroll-record.oracle.test.ts",
   "fixtureSha256": "0dc59b9936eb12c73a091cfb610c6fb6b11e585524ee13268c34a61e2d18eb06",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "4a61664011b67138d90d77313837ae448c2a9bf1ca6028113fc7f05de021cd19",
-    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
-    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
+    "src/ts/process/index.svelte.ts": "20f81579a9c996ce0cf18c7ddceddea7d3dd83f8198b82e2f92476870f6b0b28",
+    "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
+    "src/ts/process/request/openAI/requests.ts": "1be39fec5356ed845d6a5db2fe376eb30cf11750c18b19a2adab84de75a63437",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/globalApi.svelte.ts": "d9b774917e8250fee2fba8c5c3e93dde81b6068948da55f5a243d6146efbe54d",
+    "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
-    "src/ts/process/generationResponseApplication.ts": "fae0b0ef82726df00f02c676eef8fedb6150be802413908affa72256411f959b",
-    "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
-    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
-    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
+    "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
+    "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
+    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
+    "src/ts/storage/database.svelte.ts": "5b84609183591a6a2fe58710f95912b43695f6b5fa64f484401245ca8b30ed1b",
     "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
-    "src/ts/responseVariants.ts": "48c9b5b48a7921ed40a2ee814b665c4f31d491d573f321d8b03ad91b3f060a2b",
-    "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a"
+    "src/ts/responseVariants.ts": "1a96cb31fb5f7b7bd33cfa9c37f934621732452c72f62252de614c6062472ece",
+    "src/ts/process/generationConversationOperation.ts": "dd1261a5a4244d5faf598e2cb0d8d7e6b5fee341b64753ce866c31e9f5191c0d"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -4026,7 +4026,7 @@
             "removed": []
           }
         },
-        "returned": true,
+        "returned": false,
         "requests": [
           {
             "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Edited partial\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
@@ -4054,21 +4054,21 @@
                 "data": "Question."
               },
               {
-                "id": "{reply-1}",
+                "id": "partial",
                 "role": "char",
-                "data": "Edited partial More."
+                "data": "Edited partial"
               }
             ],
-            "tracked": true,
+            "tracked": false,
             "startIndex": 1,
             "firstOutput": {
-              "id": "{reply-1}",
+              "id": "partial",
               "offset": 0
             },
             "outputs": [
               {
-                "id": "{reply-1}",
-                "data": "Edited partial More."
+                "id": "partial",
+                "data": "Partial reply"
               }
             ],
             "recovered": [
@@ -4081,6 +4081,11 @@
                 "id": "original",
                 "role": "char",
                 "data": "Original reply."
+              },
+              {
+                "id": "partial",
+                "role": "char",
+                "data": "Edited partial"
               }
             ],
             "recoveredUntracked": [
@@ -4090,9 +4095,14 @@
                 "data": "Question."
               },
               {
-                "id": "{reply-1}",
+                "id": "original",
                 "role": "char",
-                "data": "Edited partial More."
+                "data": "Original reply."
+              },
+              {
+                "id": "partial",
+                "role": "char",
+                "data": "Edited partial"
               }
             ]
           }
@@ -4339,6 +4349,11 @@
                 "id": "original",
                 "role": "char",
                 "data": "Original reply."
+              },
+              {
+                "id": "partial",
+                "role": "char",
+                "data": "Partial reply"
               }
             ],
             "recoveredUntracked": [

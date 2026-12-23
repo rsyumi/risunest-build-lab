@@ -24,8 +24,6 @@ export function createManifest(ledger, sources) {
             || !/^src\/(?!.*(?:\.\.|\\)).+\.ts$/.test(entry.module)
             || !['function', 'method'].includes(entry.kind) || !/^[A-Za-z_$][\w$]*$/.test(entry.symbol)
             || (entry.kind === 'method' ? !entry.owner : entry.owner !== undefined)
-            || (entry.modeParameter !== undefined && (!/^[A-Za-z_$][\w$]*$/.test(entry.modeParameter)
-                || !Array.isArray(entry.allowedModes) || entry.allowedModes.some(mode => typeof mode !== 'string')))
             || typeof sources[entry.module] !== 'string') {
             throw new Error(`execution-profile:invalid-entry:${entry.id}`)
         }
@@ -59,15 +57,12 @@ export function instrumentSource(code, module, manifest) {
         visit(source)
         if (matches.length !== 1) throw new Error(`execution-profile:target-count:${entry.id}:${matches.length}`)
         const node = matches[0]
-        if (entry.modeParameter && !node.parameters.some(parameter => ts.isIdentifier(parameter.name) && parameter.name.text === entry.modeParameter)) {
-            throw new Error(`execution-profile:mode-parameter:${entry.id}`)
-        }
         let at = node.body.getStart(source) + 1
         for (const statement of node.body.statements) {
             if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break
             at = statement.end
         }
-        insertions.push({ at, text: `\n;(globalThis as any).__risunestExecutionProfile.enter(${JSON.stringify(manifest.identity)}, ${JSON.stringify(entry.id)}, ${entry.modeParameter ?? 'undefined'});\n` })
+        insertions.push({ at, text: `\n;(globalThis as any).__risunestExecutionProfile.enter(${JSON.stringify(manifest.identity)}, ${JSON.stringify(entry.id)});\n` })
     }
     for (const insertion of insertions.sort((a, b) => b.at - a.at)) {
         code = code.slice(0, insertion.at) + insertion.text + code.slice(insertion.at)

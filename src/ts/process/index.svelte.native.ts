@@ -31,7 +31,8 @@ import {
     type Message,
     type MessageGenerationInfo,
 } from '../storage/database.svelte'
-import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
+import { unsupportedReplyMessage } from './nativeRefusalMessage'
+import { getDeviceSettings } from '../storage/deviceSettings'
 import { getEffectivePresetOverride, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { nativeGenerationPresetChain, type NativeGenerationStatus } from '../storage/nativeGeneration'
@@ -355,7 +356,7 @@ export async function openSelectedHistoryWindow(options: {
     signal?: AbortSignal
 } = {}): Promise<SelectedHistoryWindow | null> {
     // Only an input the native input stage declines asks for the token window.
-    if (!options.tailStart) throw new Error(language.risuNest.nativeGeneration.unsupported)
+    if (!options.tailStart) throw new Error(unsupportedReplyMessage())
     const target = captureSelectedConversationTarget()
     if (!target) return null
     const authorityEpoch = getPersistentStorageAuthorityEpoch()
@@ -586,18 +587,8 @@ function checkPluginModel(db: Database, blockPlugins: boolean) {
     }
 }
 
-function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
-    if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
-    return 'native'
-}
-
-/** Checks whether the chat screen can use its bounded input append for this target. */
-export async function getNativeOllamaSendRoute(arg: SendChatArgs, chat: Chat): Promise<ReturnType<typeof getNativeSendRoute>> {
-    const route = getNativeSendRoute(arg)
-    if (route !== 'native') return route
-    const db = DBState.db
-    return resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id ? 'native' : 'unavailable'
-}
+/** Every send of the app is native, so the chat screen can always use its bounded input append. */
+export async function getNativeOllamaSendRoute(_arg: SendChatArgs, _chat: Chat): Promise<'native'> { return 'native' }
 
 export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: GenerationReservation): Promise<boolean> {
     if (refuseGenerationWhilePluginsWait()) return false
@@ -666,12 +657,11 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         return session.residencyFallbackActive ? 'fallback' : 'complete'
     }
     // Each caller is a send the native engine does not take yet.
-    const refuse = () => {
+    const refuse = (name?: string) => {
         lifecycle.diagnosticOutcome = 'failed'
-        if (!arg.signal?.aborted && isTargetCurrent()) alertError(language.risuNest.nativeGeneration.unsupported)
+        if (!arg.signal?.aborted && isTargetCurrent()) alertError(unsupportedReplyMessage(name))
         return false
     }
-    const nativeRoute = getNativeSendRoute(arg)
     let documentCurrent = true
     let imageController: AbortController | undefined
     const documentHidden = () => { documentCurrent = false; imageController?.abort() }
@@ -708,7 +698,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
         const current = () => {
-            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
+            if (!documentCurrent || !canFollowUp()) return false
             const db = DBState.db
             const character = db.characters[get(selectedCharID)]
             const chat = character?.chats[character.chatPage]
@@ -747,9 +737,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
     }
     diagnostics.phase('send-admitted', 'enter')
-    diagnostics.admission(nativeRoute === 'native-send-mode'
-        ? { ...admission, fallback: nativeRoute }
-        : admission)
+    diagnostics.admission(admission)
     diagnostics.phase('send-admitted', 'exit', { outcome: 'ok' })
     let releaseGeneration: (() => void) | null = null
     let enteredGeneration = false
@@ -763,7 +751,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         window.addEventListener('pagehide', documentHidden, { once: true })
         if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
         let preparedPreset: (() => boolean) | undefined
-        if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
+        if (lifecycle.generationTarget && initialConversation) {
             const runtime = getPersistentDataRuntime()
             const current = () => documentCurrent && reservation.isCurrent() && !arg.signal?.aborted
                 && !background?.signal.aborted && getPersistentDataRuntime() === runtime && isTargetCurrent()
@@ -794,7 +782,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent,
                 })
                 if (!current()) throw new PersistentMutationFencedError()
-                if ('refused' in preview) return refuse()
+                if ('refused' in preview) return refuse(preview.refused)
                 if ('prompt' in preview) previewFormated = preview.prompt
                 if ('body' in preview) previewBody = preview.body
                 lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
@@ -972,7 +960,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 if ('refused' in result) {
                     restoreStarted()
                     generationReturned = true
-                    return refuse()
+                    return refuse(result.refused)
                 }
                 generationReturned = true
                 releaseGeneration?.()

@@ -290,19 +290,14 @@ fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &Preparati
     }
     let received = Arc::new(Mutex::new(None));
     let sender = received.clone();
-    let sink: RequestListenerNoticeSink = Arc::new(move |raised| {
-        // One notice covers the trigger and what it runs by name.
-        let raised = match raised {
-            RequestListenerNotice::Trigger { message, .. } => RequestListenerNotice::Error { message },
-            raised => raised,
-        };
-        sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(raised);
+    let sink: RequestListenerNoticeSink = Arc::new(move |value| {
+        sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(value);
     });
     let redraws = Arc::new(Mutex::new(std::mem::take(redraw)));
     let asked = redraws.clone();
     let asked: RedrawSink = Arc::new(move |row| asked.lock().unwrap_or_else(PoisonError::into_inner).push(row));
     let result = lua_admission::answer_input(request, snapshot, records, listeners, budget, sink, &asked);
-    if notice.is_none() { *notice = received.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+    *notice = notice.or(*received.lock().unwrap_or_else(PoisonError::into_inner));
     *redraw = std::mem::take(&mut *redraws.lock().unwrap_or_else(PoisonError::into_inner));
     result
 }
@@ -387,11 +382,11 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     if let Some(messages) = plan.messages {
         let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
         let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
-            .filter(|start| start.saturating_add(messages.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
-        drop(records.snapshot.history.messages.splice(start..start + messages.base.len(), messages.rows.iter().cloned()));
+            .filter(|start| start.saturating_add(messages.delete_count) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
+        drop(records.snapshot.history.messages.splice(start..start + messages.delete_count, messages.rows.iter().cloned()));
         set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
         triggered.splice = Some(Splice { start: i64::try_from(messages.start).map_err(|_| invalid())?,
-            delete_count: i64::try_from(messages.base.len()).map_err(|_| invalid())?, messages: messages.rows });
+            delete_count: i64::try_from(messages.delete_count).map_err(|_| invalid())?, messages: messages.rows });
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {
