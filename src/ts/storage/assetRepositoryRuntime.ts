@@ -2,7 +2,6 @@ import type {
     BlobMetadata,
     BlobStore,
     BlobWriteMetadata,
-    NewInlayImageInput,
 } from './blobStore'
 import {
     createCompleteAssetRepositoryBlobStore,
@@ -44,7 +43,6 @@ export interface StagedRuntimeAssetWrite {
 
 export type RuntimeAssetRepositoryDispatcher = BlobStore &
     Required<Pick<BlobStore, 'putNewInlayImage'>> & {
-        prepareSelectedAsset?: CompleteAssetRepositoryBlobStore['prepareSelectedAsset']
         stagePut(
             key: string,
             ownedData: Uint8Array,
@@ -54,7 +52,7 @@ export type RuntimeAssetRepositoryDispatcher = BlobStore &
         stageNewInlayImage(
             key: string,
             ownedData: Uint8Array,
-            input: NewInlayImageInput,
+            input: { name: string, metadata?: Record<string, unknown> },
         ): Promise<StagedRuntimeAssetWrite>
         activateStagedWrite(staged: StagedRuntimeAssetWrite, expectedAlias?: AssetAlias): Promise<BlobMetadata>
         abortStagedWrite(staged: StagedRuntimeAssetWrite): Promise<void>
@@ -131,10 +129,10 @@ export function createCoordinatorOwnedAssetBlobStore(
     const stageInInvocationOrder = async <T>(
         key: string,
         prepare: () => ReturnType<RuntimeAssetRepositoryDispatcher['stagePut']>,
-        beforeActivate?: () => Promise<void> | void,
-        expectedAuthorityEpoch = runtime.getStorageAuthorityEpoch(),
+        beforeActivate?: () => Promise<void>,
     ): Promise<T> => {
         const invocation = reserveInvocation(key)
+        const expectedAuthorityEpoch = runtime.getStorageAuthorityEpoch()
         let staged: StagedRuntimeAssetWrite | undefined
         try {
             staged = await prepare()
@@ -177,12 +175,6 @@ export function createCoordinatorOwnedAssetBlobStore(
         }
     }
     const coordinated: BlobStore = {
-        putSelectedAsset: store.prepareSelectedAsset ? async (source, describe, beforeActivate) => {
-            const epoch = runtime.getStorageAuthorityEpoch()
-            const prepared = await store.prepareSelectedAsset!(source, describe)
-            // The alias key is known only after the native reader finishes hashing.
-            return stageInInvocationOrder<BlobMetadata>(prepared.key, async () => ({ prepared }), beforeActivate, epoch)
-        } : undefined,
         async captureConditionalWrite(key) {
             const identity = { kind: key.startsWith('assets/') ? 'asset' as const : 'inlay' as const, key }
             const epoch = runtime.getStorageAuthorityEpoch()
@@ -267,7 +259,6 @@ export function createRuntimeAssetRepositoryDispatcher(
     const activationStarted = new WeakSet<StagedRuntimeAssetWrite>()
     const abortStarted = new WeakSet<StagedRuntimeAssetWrite>()
     return {
-        prepareSelectedAsset: store.prepareSelectedAsset,
         async stagePut(key, ownedData, metadata, verifyContent) {
             return { prepared: await store.prepareOwnedPut(key, ownedData, metadata, verifyContent) }
         },
