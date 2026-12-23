@@ -280,11 +280,6 @@ impl Request {
 }
 
 impl Prepared {
-    #[cfg(test)]
-    pub(in crate::native_generation) fn limit_work(&mut self, max_work: usize) {
-        self.budget = Budget::new(risunest_ir::Limits { max_work, ..*self.budget.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
-    }
-
     pub(in crate::native_generation) async fn execute(mut self, cancel: &Cancellation, plugin_port: Option<Arc<HostPort>>) -> Response {
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &self.budget, user_name: &self.user_name,
             character_name: self.character_name.as_ref(), hypa_v3: false, plugin_port };

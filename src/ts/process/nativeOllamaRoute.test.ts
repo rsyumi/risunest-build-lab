@@ -4084,16 +4084,13 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' | 'replyLimit' }>([
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
         { name: 'a context limit in preparation', failure: { category: 'context-limit', stage: 'preparation', field: null }, message: 'toomuchtoken' },
         { name: 'an unsupported request', failure: { category: 'unsupported', stage: 'request', field: 'max-tokens-form' }, ran: true },
         { name: 'a request header limit', failure: { category: 'limit', stage: null, field: 'request-header-bytes' }, ran: true },
-        { name: 'a reply over a limit', failure: { category: 'limit', stage: 'body', field: 'work' }, ran: true, message: 'replyLimit' },
-        { name: 'output scripts over a limit', failure: { category: 'limit', stage: 'output', field: 'owned-bytes' }, ran: true, message: 'replyLimit' },
-        { name: 'a Lua output script over a limit', failure: { category: 'unsupported-output', stage: 'output', field: 'lua-host-limit' }, ran: true, message: 'replyLimit' },
         { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },

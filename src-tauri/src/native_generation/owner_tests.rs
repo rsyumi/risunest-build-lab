@@ -98,14 +98,6 @@ mod aux_forms;
 mod history_modes;
 #[path = "send_errors_tests.rs"]
 mod send_errors;
-#[path = "stream_length_tests.rs"]
-mod stream_length;
-#[path = "image_reply_tests.rs"]
-mod image_reply;
-#[path = "aux_limits_tests.rs"]
-mod aux_limits;
-#[path = "local_ollama_tests.rs"]
-mod local_ollama;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -6659,7 +6651,7 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
         } else {
             assert_eq!(phase(&execution), Phase::Failed);
             let reason = if expected.is_some() { failure("limit", Some("output-bytes"), Some("output")) }
-                else { failure("limit", Some("formatted-output-bytes"), Some("body")) };
+                else { failure("limit", Some("formatted-output-bytes"), None) };
             assert_eq!(harness.evidence(&ticket).failure, reason);
         }
         if let Some(text) = expected {
