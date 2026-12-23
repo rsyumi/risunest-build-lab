@@ -17,7 +17,7 @@ use super::{
     ollama_transport::TransportLimits,
     operation::StoredHistory,
     owner::{OwnerHost, OwnerLimits},
-    preparation_effects::{changed, converted, edit_rows, saved_text, stored, PreparedRecord, RecordUnit},
+    preparation_effects::{converted, edit_rows, replacement, saved_text, stored, PreparedRecord, RecordUnit},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
     redraw::trigger_row,
@@ -416,8 +416,8 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
     let (mut edits, mut splices) = (BTreeMap::new(), Vec::new());
     if let Some(result) = &segment.rows {
         if fence == run.fence {
-            splices.extend(changed(&run.rows, result).map(|(base, rows)| Splice { start: base.start as i64,
-                delete_count: base.len() as i64, messages: result[rows].to_vec() }));
+            splices.extend(replacement(&run.rows, result, 0).map(|range| Splice { start: range.start as i64,
+                delete_count: range.delete_count as i64, messages: range.rows }));
         } else {
             let lease = store.acquire_revision(revision)?.lease;
             let whole = !run.rows.iter().any(generation::is_partial);
@@ -1326,4 +1326,4 @@ async fn status(operation: &str, halt: Option<Halt>, wait: Duration) -> Interact
 
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
-pub(super) mod tests;
+mod tests;

@@ -50,7 +50,7 @@ export function recordShownDefaults(stored: object, storedChats: number, shown: 
     const openedAt = shownCharacters.get(shown.chaId)?.fields.get('creation_date')
     if (before.creation_date === undefined && openedAt !== undefined) after.creation_date = openedAt
     const firstChat = firstChats.get(shown.chaId)
-    if (storedChats === 0 && firstChat && firstChat.storedAt === undefined && shown.chats.length === 1) shown.chats[0].id = firstChat.id
+    if (storedChats === 0 && firstChat?.unused && shown.chats.length === 1) shown.chats[0].id = firstChat.id
     const fields = new Map<string, unknown>()
     for (const field of CHARACTER_FIELDS) {
         if (before[field] === undefined && after[field] !== undefined) fields.set(field, canonicalClone(after[field]))
@@ -112,6 +112,13 @@ export function withDefaultsShownBy(live: Chat, stored: Chat): Chat {
     if (stored.fmIndex === undefined && isShownDefault(['conversation', live.id ?? ''], 'fmIndex', live.fmIndex)) filled.fmIndex = live.fmIndex
     if (stored.localLore === undefined && isShownDefault(['conversation', live.id ?? ''], 'localLore', live.localLore)) filled.localLore = []
     return filled
+}
+
+/** Shows on the saved copy of a character every default its page shows, so that none of them looks like an edit. */
+export function fillShownBaseline(live: Pick<character, 'chats'>, saved: Pick<character, 'chaId' | 'chats'>): void {
+    fillShownDetail(saved)
+    const shown = new Map(live.chats.map((chat) => [chat.id, chat]))
+    saved.chats = saved.chats.map((chat) => shown.has(chat.id) ? withDefaultsShownBy(shown.get(chat.id)!, chat) : chat)
 }
 
 const createFirstChat = (id: string): Chat => ({ message: [], note: '', name: 'Chat 1', localLore: [], id })
@@ -303,14 +310,20 @@ export function storeWrittenFirstChats(units: readonly PersistentUnitMutation[])
 
 /** Notes which of the chats opening created a commit stored. From then on only the store tells whether one exists. */
 export function noteStoredFirstChats(commit: WorkingSetCommit, revision: DataRevision): void {
-    for (const [characterId, firstChat] of firstChats) {
-        const { id } = firstChat, created = JSON.stringify(['exists', 'conversation', characterId, id])
-        if (firstChat.storedAt !== undefined ||
-            !commit.unitMutations?.some(({ key, type }) => type === 'set' && key === created) &&
-            !commit.conversations?.some((range) => range.type === 'replace-range' && range.conversationId === id) &&
-            ![commit.addCharacter, commit.replaceCharacter].some((value) => value?.chaId === characterId && value.chats.some((chat) => chat.id === id))) continue
+    if (createdFirstChats.size === 0) return
+    const stored = new Set([
+        ...(commit.unitMutations ?? []).flatMap(({ key, type }) => {
+            const [kind, scope, , id] = JSON.parse(key)
+            return type === 'set' && kind === 'exists' && scope === 'conversation' ? [id] : []
+        }),
+        ...(commit.conversations ?? []).flatMap((range) => range.type === 'replace-range' ? [range.conversationId] : []),
+        ...[commit.addCharacter, commit.replaceCharacter].flatMap((value) => value?.chats.map((chat) => chat.id) ?? []),
+    ])
+    for (const firstChat of firstChats.values()) {
+        if (!createdFirstChats.has(firstChat.id) || !stored.has(firstChat.id)) continue
         firstChat.unused = false
         firstChat.storedAt = revision
-        createdFirstChats.delete(id)
     }
+    // A character opened again shows another chat than the one that is being stored.
+    for (const id of createdFirstChats) if (stored.has(id)) createdFirstChats.delete(id)
 }

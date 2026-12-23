@@ -10,7 +10,7 @@ import { captureMaterializedCharacter, captureMaterializedConversation, diffFiel
 import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { rootDraft, type RootEntries } from './entryBaselines'
-import { fillShownDetail, isUnusedFirstChat, restoreShownDefaults, withDefaultsShownBy } from './shownDefaults'
+import { fillShownBaseline, fillShownDetail, isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
 import { createRootReadPlan, isRootMemberField, planRootMember, readRootPlan, type RootReadPlan } from './storeSelectors'
 import { isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import { windowedTtsDefault } from './characterTtsConfig'
@@ -289,10 +289,7 @@ export async function applyLwwWorkingSetUnits(
     // The defaults of an opening that is not saved yet are no edits, so they give way to what was received.
     for (const [id, before] of baselineById) {
         const live = charactersById.get(id)
-        if (!live) continue
-        fillShownDetail(before)
-        const shown = new Map(live.chats.map((chat) => [chat.id, chat]))
-        before.chats = before.chats.map((chat) => shown.has(chat.id) ? withDefaultsShownBy(shown.get(chat.id)!, chat) : chat)
+        if (live) fillShownBaseline(live, before)
     }
     let keys = affectedKeys.map((key) => JSON.parse(key) as string[])
         .filter(([kind, , field, metadataField]) => allowLocalFields || (kind !== 'character' || CHARACTER_SHARED_FIELDS.has(field)) && (kind !== 'conversation' || CONVERSATION_SHARED_FIELDS.has(metadataField)))
@@ -682,8 +679,10 @@ export async function applyLwwWorkingSetUnits(
     for (const id of new Set(keys.flatMap(([kind, id, owner]) => kind === 'character' || kind === 'conversation' ? [id]
         : kind === 'order' && id === 'conversations' ? [owner] : []))) {
         const live = charactersById.get(id), before = baselineById.get(id)
-        if (live && !isWorkingSetCharacterStub(live)) restoreShownDefaults(live)
-        if (before) fillShownDetail(before)
+        if (live && !isWorkingSetCharacterStub(live)) {
+            restoreShownDefaults(live)
+            if (before) fillShownBaseline(live, before)
+        } else if (before) fillShownDetail(before)
     }
     afterProjection?.()
     return baseline
