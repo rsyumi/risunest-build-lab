@@ -7708,10 +7708,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(await h.storedReply()).toBeUndefined()
     })
 
-    it.each(['replacer', 'provider', 'none'] as const)('serves the plugins of a native emotion view on its own port after adoption (%s)', async kind => {
+    it.each(['replacer', 'provider', 'Google model', 'none'] as const)('serves the page calls of a native emotion view on its own port after adoption (%s)', async kind => {
         const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
         const name = 'synthetic-view'
-        const plugin = kind === 'none' ? undefined : await loadSendChatPlugin(kind)
+        const plugin = kind === 'replacer' || kind === 'provider' ? await loadSendChatPlugin(kind) : undefined
         const watcher = deferred<NativeHostExchange>()
         const answered = deferred<unknown>()
         const ports: unknown[] = []
@@ -7721,9 +7721,14 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             h.database.seperateModelsForAxModels = true
             h.database.seperateModels = { memory: '', emotion: 'pluginmodel:::' + name, translate: '', otherAx: '' }
         }
+        if (kind === 'Google model') {
+            // Nothing announces that this model answers with images.
+            h.database.customModels = [{ id: 'xcustom:::view', internalId: 'view', url: 'https://view.example.test', format: LLMFormat.GoogleCloud, tokenizer: 0, key: '', name: 'View', params: '', flags: [] }]
+            h.database.subModel = 'xcustom:::view'
+        }
         if (plugin) settlePlugin()
         h.options.onEmotion = async () => {
-            if (plugin) await answered.promise
+            if (kind !== 'none') await answered.promise
             return { name: 'happy' }
         }
         h.options.onHostExchange = ({ emotion, preparation, serve, answer }) => {
@@ -7734,6 +7739,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { state: 'closed' }
             }
             ports.push({ preparation, guards: h.runtime.getNativeGenerationGuards() })
+            if (kind === 'Google model') {
+                answered.resolve(undefined)
+                return { state: 'closed' }
+            }
             return { state: 'call', id: '1', call: { followUp: true, ...(kind === 'replacer'
                 ? { kind: 'replacerBeforeRequest', mode: 'emotion', messages: [{ role: 'user', content: 'classify' }] }
                 : { kind: 'provider', name, argument: {
@@ -7746,7 +7755,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             await h.pending()
             await h.finish()
             await expect(sending).resolves.toBe(true)
-            expect(ports).toEqual(plugin ? [{ preparation: false, guards: [] }] : [])
+            expect(ports).toEqual(kind === 'none' ? [] : [{ preparation: false, guards: [] }])
             if (plugin) expect(await answered.promise).toEqual({ ok: true, value: kind === 'replacer'
                 ? [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] : { kind: 'success', value: 'happy' } })
             expect(get(h.current.stores.CharEmotion)[characterId].at(-1)).toEqual(['happy', 'assets/happy.png', expect.any(Number)])

@@ -25749,8 +25749,8 @@
     {
       "path": "src/ts/process/nativeHostCapture.ts",
       "mode": "100644",
-      "bytes": 7021,
-      "sha256": "dda6d0393230043671f117cbd65b70c49db54c3e494212e3bb613d1661a621f3"
+      "bytes": 7510,
+      "sha256": "65a1fe7faf832355aa444cfae3409a21250ccf17a7200b1e2c734ebcbe8b0fe5"
     },
     {
       "path": "src/ts/process/nativeImage.test.ts",
@@ -25797,14 +25797,14 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 558375,
-      "sha256": "b1f75fcd2783689d223e896627676e231cbbe8a88c9204179326fba0f4ce3129"
+      "bytes": 558963,
+      "sha256": "0eaaefbe2d3638de01ffd5818340116fc38ae6afe96b6f60e1be3e6d715f24fa"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",
       "mode": "100644",
-      "bytes": 64779,
-      "sha256": "0634b906bf8584a8aa17e9c5c838f82ca348cccc23704202b521578dcd91a434"
+      "bytes": 65069,
+      "sha256": "9fe0c80977053661ccae8ddc37aff78ee8ce68d0ca6bedbda545ccd09475f6c7"
     },
     {
       "path": "src/ts/process/nativePluginHost.test.ts",
@@ -34065,8 +34065,8 @@
     {
       "path": "tests/native/app-run/androidChecks.mjs",
       "mode": "100644",
-      "bytes": 23178,
-      "sha256": "9dfb308a1f88a4e3802437380e7fc74719102e0f49d30d5f2cf21565712fee82"
+      "bytes": 23322,
+      "sha256": "bc72405a6bd70088692c6148886c757299efcab4b2e4fa42f423fbac590e3e9c"
     },
     {
       "path": "tests/native/app-run/app.mjs",

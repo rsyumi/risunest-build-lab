@@ -373,11 +373,13 @@ const starts = [
     }],
     ['9.15 a link starts the app', async s => {
         await s.app.close()
-        await view(s, '-d risunestlocal://app-run')
+        // The answer of a sign-in that this process did not ask for, which has no effect.
+        const link = 'risunestlocal://oauth/onedrive?error=access_denied&state=app-run'
+        await view(s, `-d '${link}'`)
         await s.app.adopt()
         await s.ready()
         const current = await s.app.invoke('plugin:deep-link|get_current')
-        assert.deepEqual(current, ['risunestlocal://app-run'])
+        assert.deepEqual(current, [link])
         const result = await exchange(s, { character: 'second', chat: 'second-c', question: 'After the link.', label: 'AFTERLINK' })
         return { current, request: result.request }
     }],

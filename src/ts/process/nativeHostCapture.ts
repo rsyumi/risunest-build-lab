@@ -1,5 +1,6 @@
 import { get } from 'svelte/store'
-import { getRegisteredModel } from '../model/modellist'
+import { getModelInfo, getRegisteredModel } from '../model/modellist'
+import { LLMFormat } from '../model/types'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
@@ -85,6 +86,14 @@ export function captureNativeEnvironment(now: number) {
         timeZone: localTimeZone(now),
         regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
     }
+}
+
+/** Whether a request can reach a Google model. Any of them can answer with an image, which the page stores. */
+export function selectsGoogleModel(db: Database = getDatabase()): boolean {
+    return [...selectedModelIds(db)].some(id => {
+        const format = id === 'reverse_proxy' ? db.customAPIFormat : getModelInfo(id, db).format
+        return format === LLMFormat.GoogleCloud || format === LLMFormat.VertexAIGemini
+    })
 }
 
 /** Every model the settings select, for each request mode. `requested` is a model a caller names itself. */
