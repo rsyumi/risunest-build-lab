@@ -1,4 +1,3 @@
-import isEqual from 'lodash/isEqual'
 import { responseEditReplacement } from './responseVariants'
 import {
     requireCurrentConversationSession,
@@ -13,9 +12,10 @@ import type {
     WindowedConversationMutationController,
 } from './storage/activeWorkingSet.svelte'
 import { isSameSelectedConversationTarget } from './storage/activeWorkingSet.svelte'
-import type { PersistentDataRuntime } from './storage/persistentDataRuntime'
-import { readCurrentRevision, type ConversationWindow } from './storage/persistentDataStore'
-import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
+import type {
+    ConversationWindow,
+} from './storage/persistentDataStore'
+import { isMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
 
 export interface CurrentChatMessageTarget {
     character: Database['characters'][number]
@@ -28,8 +28,6 @@ export interface ChatMessageUiContext {
 }
 
 export interface AnchoredChatMessageUiContext extends ChatMessageUiContext {
-    getWindowedRuntime?(): Pick<PersistentDataRuntime, 'store' | 'getActiveConversationViewportSource' |
-        'captureSelectedConversationAuthority' | 'captureWindowedConversationMutationController'>
     captureSelectedConversationTarget(): SelectedConversationTarget | null
     acquirePersistentRevision(revision: number): Promise<AnchoredPersistentRevisionLease>
     acquireCompleteConversation(
@@ -254,12 +252,6 @@ export async function queryChatMessageTargetsByIdsWithStatus(
     }
     const selection = captureMatchingPersistentSelection(context, current)
     if (!selection) return { status: 'stale', targets: [] }
-    const runtime = context.getWindowedRuntime?.()
-    const authority = runtime?.captureSelectedConversationAuthority()
-    const isCurrent = () => isPersistentQueryCurrent(context, current, selection) &&
-        (!runtime || (authority?.storeRevision === selection.storeRevision &&
-            (!authority.overlay || authority.overlay.revision === selection.storeRevision) &&
-            runtime.captureSelectedConversationAuthority()?.sessionVersion === authority.sessionVersion))
     const lease = await context.acquirePersistentRevision(selection.storeRevision)
     let results: CapturedChatMessageTarget[] = []
     let operationFailed = false
@@ -267,13 +259,9 @@ export async function queryChatMessageTargetsByIdsWithStatus(
         if (lease.revision !== selection.storeRevision) {
             throw new Error('Persistent message query acquired a mismatched revision')
         }
-        const reader = runtime && authority?.overlay?.dirty
-            ? runtime.getActiveConversationViewportSource()?.captureProjectedReader?.(lease)
-            : lease
-        if (!reader || !isCurrent()) return { status: 'stale', targets: [] }
         const found = new Map<string, CapturedChatMessageTarget>()
         for (const messageId of new Set(messageIds)) {
-            const window = await reader.readConversationWindow({
+            const window = await lease.readConversationWindow({
                 characterId: selection.characterId,
                 conversationId: selection.conversationId,
                 anchorMessageId: messageId,
@@ -281,7 +269,7 @@ export async function queryChatMessageTargetsByIdsWithStatus(
                 before: 0,
                 after: 0,
             })
-            if (!isCurrent()) {
+            if (!isPersistentQueryCurrent(context, current, selection)) {
                 found.clear()
                 break
             }
@@ -308,7 +296,7 @@ export async function queryChatMessageTargetsByIdsWithStatus(
             if (!operationFailed) throw error
         }
     }
-    return isCurrent() ? { status: 'current', targets: results } : { status: 'stale', targets: [] }
+    return isPersistentQueryCurrent(context, current, selection) ? { status: 'current', targets: results } : { status: 'stale', targets: [] }
 }
 
 export function resolveChatMessageTarget(
@@ -419,7 +407,7 @@ export async function toggleCapturedBookmark(
     const existingMessageId = initial.message.chatId
     if (existingMessageId && initial.conversation.bookmarks?.includes(existingMessageId)) {
         if (initial.kind === 'persistent') {
-            return mutateBookmarkWithCompleteLease(initial, context, 'toggle-bookmark', (current) =>
+            return mutatePersistentBookmark(initial, context, 'toggle-bookmark', (current) =>
                 setCapturedBookmark(current, context, false),
             )
         }
@@ -433,24 +421,11 @@ export async function toggleCapturedBookmark(
     const name = requestedName?.trim() ? requestedName : options.defaultName(initial.message)
     if (options.mutationBlocked?.()) return false
     if (initial.kind === 'persistent') {
-        return mutateBookmarkWithCompleteLease(initial, context, 'toggle-bookmark', (current) =>
+        return mutatePersistentBookmark(initial, context, 'toggle-bookmark', (current) =>
             setCapturedBookmark(current, context, true, messageId, name),
         )
     }
     return setCapturedBookmark(initial, context, true, messageId, name)
-}
-
-function resolveBookmarkAction(target: CapturedChatMessageTarget, context: ChatMessageUiContext) {
-    if (target.kind === 'persistent' && contextHasAnchoredReads(context) && context.getWindowedRuntime) {
-        // A save can advance the revision while the list stays open. Keep the
-        // original selection identity and prove the row again at this revision.
-        const selection = context.captureSelectedConversationTarget()
-        if (!selection) return null
-        return resolveChatMessageTarget({
-            ...target, selection: { ...target.selection, storeRevision: selection.storeRevision },
-        }, context)
-    }
-    return resolveChatMessageTarget(target, context)
 }
 
 export async function renameCapturedBookmark(
@@ -458,16 +433,19 @@ export async function renameCapturedBookmark(
     context: ChatMessageUiContext,
     requestName: (currentName: string) => Promise<string>,
 ): Promise<boolean> {
-    const initial = resolveBookmarkAction(target, context)
+    const initial = resolveChatMessageTarget(target, context)
     const messageId = initial?.message.chatId
     if (!initial || !messageId || !initial.conversation.bookmarks?.includes(messageId)) {
         return false
     }
-    const currentName = initial.conversation.bookmarkNames?.[messageId] ?? ''
-    const newName = await requestName(currentName)
+    const newName = await requestName(initial.conversation.bookmarkNames?.[messageId] ?? '')
     if (!newName?.trim()) return false
     if (initial.kind === 'persistent') {
-        return initial.message.chatId === messageId && mutatePersistentBookmark(initial, context, { currentName, newName })
+        return mutatePersistentBookmark(initial, context, 'rename-bookmark', (current) => {
+            if (!current.conversation.bookmarks?.includes(messageId)) return false
+            current.session.renameBookmark(current.locator, newName)
+            return true
+        })
     }
     const current = resolveChatMessageTarget(initial, context)
     if (!current) return false
@@ -488,62 +466,15 @@ export async function removeCapturedBookmark(
     target: CapturedChatMessageTarget,
     context: ChatMessageUiContext,
 ): Promise<boolean> {
-    if (target.kind === 'persistent') return mutatePersistentBookmark(target, context)
+    if (target.kind === 'persistent') {
+        return mutatePersistentBookmark(target, context, 'remove-bookmark', (current) =>
+            setCapturedBookmark(current, context, false),
+        )
+    }
     return setCapturedBookmark(target, context, false)
 }
 
 async function mutatePersistentBookmark(
-    captured: CapturedPersistentChatMessageTarget,
-    context: ChatMessageUiContext,
-    rename?: { currentName: string; newName: string },
-): Promise<boolean> {
-    const target = resolveBookmarkAction(captured, context)
-    if (target?.kind !== 'persistent' || !contextHasAnchoredReads(context)) return false
-    const id = target.message.chatId
-    if (!id) return false
-    if (context.getWindowedRuntime) {
-        const runtime = context.getWindowedRuntime()
-        const authority = runtime.captureSelectedConversationAuthority()
-        if (!authority || authority.storeRevision !== target.selection.storeRevision) return false
-        try {
-            const row = await queryChatMessageTargetById(context, id, 'last')
-            if (row?.kind !== 'persistent' || row.absoluteIndex !== target.absoluteIndex ||
-                !isEqual(row.message, target.message)) return false
-            if (await readCurrentRevision(runtime.store) !== target.selection.storeRevision) return false
-            const bookmarkIndex = target.conversation.bookmarks?.indexOf(id) ?? -1
-            if (bookmarkIndex < 0 || !resolveChatMessageTarget(target, context) ||
-                authority.overlay?.revision !== target.selection.storeRevision ||
-                runtime.captureSelectedConversationAuthority()?.sessionVersion !== authority.sessionVersion ||
-                (rename && (target.conversation.bookmarkNames?.[id] ?? '') !== rename.currentName)) return false
-
-            const chat = { ...cloneConversationMetadata(target.conversation), message: [] } as Chat
-            const controller = runtime.captureWindowedConversationMutationController(target.selection, chat, authority.totalMessages)
-            if (!controller) return false
-            try {
-                if (rename) {
-                    chat.bookmarkNames ??= {}
-                    chat.bookmarkNames[id] = rename.newName
-                } else {
-                    chat.bookmarks!.splice(bookmarkIndex, 1)
-                    if (chat.bookmarkNames) delete chat.bookmarkNames[id]
-                }
-                return controller.applyRange(0, 0, [], 'update-metadata')
-            } finally {
-                controller.release()
-            }
-        } catch {
-            return false
-        }
-    }
-    return mutateBookmarkWithCompleteLease(target, context, rename ? 'rename-bookmark' : 'remove-bookmark', (current) => {
-        if (!rename) return setCapturedBookmark(current, context, false)
-        if (!current.conversation.bookmarks?.includes(id)) return false
-        current.session.renameBookmark(current.locator, rename.newName)
-        return true
-    })
-}
-
-async function mutateBookmarkWithCompleteLease(
     target: CapturedPersistentChatMessageTarget,
     context: ChatMessageUiContext,
     reason: string,
@@ -615,6 +546,8 @@ function setCapturedBookmark(
     messageId?: string,
     name?: string,
 ): boolean {
+    // Persistent targets must be promoted to a session through
+    // mutatePersistentBookmark before any bookmark metadata mutation.
     if (target.kind === 'persistent') return false
     const current = resolveChatMessageTarget(target, context)
     if (!current) return false
