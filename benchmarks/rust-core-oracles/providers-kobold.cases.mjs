@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { foreignMessages } from './foreignMessages.mjs'
 
 const out = process.argv[2] ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/kobold')
 mkdirSync(out, { recursive: true })
@@ -110,6 +111,7 @@ function writeRequests() {
         model: 'xcustom:::kobold', customModels: [{ id: 'xcustom:::kobold', name: 'K', internalId: 'k', url: 'http://ignored.example.test/', key: 'sk-synthetic-custom', format: 14, flags: [], tokenizer: 0, params: 'seed=9' }],
     })
     add('reverse-proxy-format', { model: 'reverse_proxy', db: { additionalParams: [['seed', '3']] } })
+    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     write('requests', cases)
     return cases.length
 }

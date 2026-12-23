@@ -1383,7 +1383,7 @@ describe('preset chain override across a whole working-set replacement', () => {
         expect(getDatabase().botPresetsId).toBe(0)
     })
 
-    it.each([false, true])('reads the body of a binding the replacement holds as a summary, reporting no fenced read (fenced=%s)', async (fenced) => {
+    it.each([undefined, 'fenced', 'failed'] as const)('reads the body of a binding the replacement holds as a summary, reporting no fenced read (%s)', async (refusal) => {
         const initial = presetDatabase()
         const store = new IndexedDbPersistentDataStore(`binding-carry-read-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
         await store.open()
@@ -1395,14 +1395,17 @@ describe('preset chain override across a whole working-set replacement', () => {
         await applyConversationPresetBinding(getDatabase(), { id: 'chat', promptPresetId: 'preset-b' } as Chat)
         doingChat.set(true)
         const backgroundErrors: unknown[] = []
-        configurePersistentDataRuntime({ onBackgroundError: (error) => { backgroundErrors.push(error) } })
+        // Before the page has started, nothing shows the error and the log keeps it.
+        const failure = new Error('offline')
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        if (refusal !== 'failed') configurePersistentDataRuntime({ onBackgroundError: (error) => { backgroundErrors.push(error) } })
         let refused = false
-        const presets: PresetSource = { store, withPausedPersistentWrites: fenced
-            ? () => { refused = true; throw new PersistentMutationFencedError() }
+        const presets: PresetSource = { store, withPausedPersistentWrites: refusal
+            ? () => { refused = true; throw refusal === 'failed' ? failure : new PersistentMutationFencedError() }
             : (_reason, operation) => operation({ revision, mutationGeneration: 0 }) }
         try {
             createProductionStateAdapter({ presets: () => presets }).replaceDatabase(replacement, new Set(), false)
-            if (fenced) {
+            if (refusal) {
                 expect(refused).toBe(true)
                 await new Promise((resolve) => setTimeout(resolve, 0))
             } else {
@@ -1410,7 +1413,9 @@ describe('preset chain override across a whole working-set replacement', () => {
                 expect(getDatabase().mainPrompt).toBe('Prompt B')
             }
             expect(backgroundErrors).toEqual([])
+            expect(logged.mock.calls.filter((call) => call.includes(failure))).toHaveLength(refusal === 'failed' ? 1 : 0)
         } finally {
+            logged.mockRestore()
             configurePersistentDataRuntime({ onBackgroundError: undefined })
         }
     })
@@ -1660,25 +1665,22 @@ describe('received removal of the selected character or conversation', () => {
         expect(saveFailures).toEqual([])
     })
 
-    it.each(['quarantined', 'empty'])('allows local saves after startup ends a drain that is %s before admission', async drain => {
-        let asked = false
+    it('allows local saves after startup declines a quarantined drain before admission', async () => {
+        let quarantined = false
         const { runtime, store } = await receiveRuntime(false, 1, 0, undefined, store => {
-            installNativeReceive(store, async (command, args) => {
+            installNativeReceive(store, async command => {
                 if (command === 'pds_native_receive_recover') return []
                 if (command === 'pds_native_receive_prepare') {
-                    // Only against what the page has loaded can the core tell that nothing changed since.
-                    expect(args!.nativeBaseline).toEqual(nativeReceiveEvidence((await store.readRoot()).revision))
-                    asked = true
-                    if (drain === 'empty') return null
+                    quarantined = true
                     throw { code: 'validation', message: 'native-receive-drain-quarantined' }
                 }
                 throw new Error('Unexpected native command ' + command)
             })
         })
-        expect(asked).toBe(true)
-        getDatabase().username = 'Saved after the drain'
-        await runtime.flushPendingDataLocally('after-drain')
-        expect((await store.readRoot()).value.username).toBe('Saved after the drain')
+        expect(quarantined).toBe(true)
+        getDatabase().username = 'Saved after quarantined drain'
+        await runtime.flushPendingDataLocally('after-quarantine')
+        expect((await store.readRoot()).value.username).toBe('Saved after quarantined drain')
     })
 
     it.each(['commit-busy', 'library-operation-busy'])('keeps local saves available after a rejected native admission (%s)', async code => {
@@ -3255,24 +3257,6 @@ describe('received removal of the selected character or conversation', () => {
         await vi.waitFor(() => expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-1' }))
         await vi.dynamicImportSettled()
         expect(pluginRuntime.load).toHaveBeenCalledOnce()
-    })
-
-    it('leaves a conversation while its reply streams and returns to it', async () => {
-        const { runtime, saveFailures } = await receiveRuntime(true, 1)
-        const stream = (isStreaming: boolean, mode?: 'balanced') => {
-            if (mode) setStreamingConversation('b-chat-1', mode)
-            else clearStreamingConversation('b-chat-1')
-            Object.assign(getDatabase().characters[1].chats[0], { isStreaming, activeStreamingDisplayOptimizationMode: mode })
-        }
-        onTestFinished(() => clearStreamingConversation('b-chat-1'))
-        stream(true, 'balanced')
-        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
-        expect(await runtime.activateConversation('b-chat-1')).toBe(true)
-        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
-        stream(false)
-        runtime.markPersistentDataDirty(1)
-        await runtime.flushPendingDataLocally('ended-reply')
-        expect(saveFailures).toEqual([])
     })
 
     it.each([true, false])('keeps the content of a conversation another writer adds (windowed=%s)', async (windowed) => {

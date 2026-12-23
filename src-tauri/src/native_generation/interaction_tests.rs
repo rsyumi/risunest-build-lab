@@ -4,7 +4,6 @@ use crate::native_generation::ollama_transport_tests::generation::loopback;
 use crate::native_generation::operation::{Owner, Start, Target as GenerationTarget};
 use crate::native_script::input::{input_in, InputHost, InputPhase, InputPlugins, InputReply, InputRequest, Zone};
 use crate::native_script::input_host::{exchange, shared, HostEnd};
-use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
 
@@ -360,7 +359,6 @@ async fn every_press_does_what_the_typescript_press_did() {
             root["subModel"] = json!("ollama-hosted");
             root["botPresets"][0]["subModel"] = json!("ollama-hosted");
         }
-        if !prepare::cbs_stored_rows(&root.to_string()) { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let (_directory, store) = stored_database(root);
         let read = |store: &PersistentStore| (store.read_character("character", None).unwrap().unwrap().value, conversation(store));
         let (character_before, before) = read(&lock(&store));
@@ -372,8 +370,7 @@ async fn every_press_does_what_the_typescript_press_did() {
                 assert!(matches!(send_input(&mut store, text), InputReply::Committed { .. }), "{id}");
             }
         }
-        let (character, mut saved) = read(&store);
-        if before["message"][0].get("imported").is_some() { take_unread(&mut saved["message"], &before["message"]); }
+        let (character, saved) = read(&store);
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
         let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
         assert_eq!(others(&saved, &chat), others(&before, &chat), "{id}");
@@ -518,39 +515,15 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
     let mut database = oracle.database(result);
     let script = |code: &str| json!({ "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": code }] });
     database["characters"][0]["triggerscript"] = json!([
-        script("listenEdit('editInput', function(id, text) alertNormal(id, text)\nerror('edit boom') end)"),
+        script("listenEdit('editInput', function(id, text) alertNormal(id, text) error('edit boom') end)"),
         script("listenEdit('editInput', function(id, text) return text .. ' [next]' end)"),
     ]);
     let (_directory, store) = stored_database(database);
     let (page, _, capture) = page(&store, case);
     let reply = page.press(&Action::Input { text: "Hello".into() }, capture).await;
     let end = ended(&reply);
-    assert_eq!((end.text.as_deref(), end.listener_error.as_deref(), end.timed_out, end.stopped),
-        (Some("Hello [next]"), Some("[string \"...\"]:2: edit boom"), false, false));
+    assert_eq!((end.text.as_deref(), end.listener_failed, end.timed_out, end.stopped), (Some("Hello [next]"), true, false, false));
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
-}
-
-/// A model that cannot be asked fails its call, after the script has already used another service, and the script goes on.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_model_that_cannot_be_asked_fails_only_its_call() {
-    let _documents = DOCUMENTS.read().await;
-    let oracle = Oracle::read();
-    let (case, result) = oracle.find("button-model");
-    let mut database = oracle.database(result);
-    for settings in ["", "/botPresets/0"] { database.pointer_mut(settings).unwrap()["banCharacterset"] = json!(["NotAScript"]); }
-    database["characters"][0]["triggerscript"] = json!([{ "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code":
-        "onButtonClick = async(function(id)
-            setChatVar(id, 'answer', json.decode(request(id, 'https://example.com/'):await()).data)
-            local reply = LLM(id, { { role = 'user', content = 'Tea?' } })
-            setChatVar(id, 'model', tostring(reply.success) .. ':' .. reply.result)
-        end)" }] }]);
-    let (_directory, store) = stored_database(database);
-    let (mut page, action, capture) = page(&store, case);
-    page.requests = Some(Arc::new(|_| Box::pin(std::future::ready(r#"{"status":200,"data":"paid"}"#.to_owned()))));
-    let reply = page.press(&action, capture).await;
-    assert_eq!(outcome(ended(&reply)), "ran", "{reply:?}");
-    let state = conversation(&lock(&store))["scriptstate"].clone();
-    assert_eq!((&state["$answer"], &state["$model"]), (&json!("paid"), &json!("false:Error: cannot be read (banCharacterset)")), "{state}");
 }
 
 /// Stop during a dialog of a script lets it go on until its next call that can cost money, which is not made.

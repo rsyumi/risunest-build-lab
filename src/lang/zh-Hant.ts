@@ -326,6 +326,7 @@ export const languageChineseTraditional = {
         urlOpenFailed: "無法開啟網址。",
         "toomuchtoken": "錯誤：最低所需 Token 數已超過最大上下文長度",
         chatTooLong: "聊天內容過長，無法傳送訊息。請刪除較早的訊息，或在新聊天中重試。",
+        requestTooLarge: "請求過大，無法傳送。請縮短聊天或文字，或將附件總大小控制在 45MB 以內，然後再試一次。",
         "unknownModel": "錯誤：無法識別所選的模型",
         "httpError": "錯誤：請求發生錯誤：",
         unexpectedToolUse: "模型要求使用未提供的工具。",

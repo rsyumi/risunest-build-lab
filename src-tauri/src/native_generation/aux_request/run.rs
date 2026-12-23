@@ -107,8 +107,6 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
     let count = plan.targets.len();
     let mut schema = schema.or(plan.schema.as_mut());
     for (index, target) in plan.targets.iter_mut().enumerate() {
-        // Every fallback model and every attempt may cost as much as the first.
-        budget.clone().restart_interval()?;
         let mut attempts = match &mut target.attempt {
             Attempt::Compatible(provider) => {
                 provider.offer_tools(&mut session.offered);
@@ -132,7 +130,6 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
         loop {
             if updates.as_ref().is_some_and(|rx| rx.has_changed().is_err()) { return Err(StageError::Cancelled); }
             if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
-            budget.clone().restart_interval()?;
             // Even an initially empty list can change while the request is in flight.
             let retain = !plan.direct && (attempts.may_retry() || updates.is_some() || !plan.banned.is_empty());
             let wire_retry = matches!(&target.attempt, Attempt::Compatible(CompatibleProvider::Gemini(config)) if config.has_retry_request());
@@ -245,6 +242,8 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                     };
                     if retry {
                         attempts.count_attempt();
+                        // This sequential request repeats without a retry limit, retaining only the prompt and plan.
+                        budget.clone().restart_interval()?;
                         continue;
                     }
                     let blank = plan.blank_fallback && text.trim(budget)?.len_units() == 0;

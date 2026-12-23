@@ -653,7 +653,7 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
             Source::Staged { header: header.clone() }
         }
     };
-    let candidate = pds_native_receive_prepare(app.state(), source.clone(), None).unwrap().unwrap();
+    let candidate = pds_native_receive_prepare(app.state(), source.clone()).unwrap();
     let request = BeginRequest { candidate: candidate.clone(), source: source.clone(), native_baseline: None };
     commit();
     run(native_receive_begin(app.handle().clone(), request)).unwrap();

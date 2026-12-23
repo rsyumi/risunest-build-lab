@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_generation::operation::{Start, Target as GenerationTarget};
-use crate::persistent_store::{generation::test_rows::{add_unread, take_unread}, lww, WorkingSetCommit};
+use crate::persistent_store::{lww, WorkingSetCommit};
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Tape;
 
@@ -336,8 +336,7 @@ fn input_lua_recovers_the_original_text_notice_and_record_keys_after_losing_the_
     let reply = run(&mut store, &first).unwrap();
     let key = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
     assert_eq!(json!(reply), json!({ "kind": "committed", "revision": first.expected_revision + 1,
-        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated",
-        "luaInputTriggerNotice": { "kind": "error", "message": "[string \"...\"]:4: input error" } }));
+        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated", "luaInputTriggerNotice": { "kind": "error" } }));
     assert_eq!(run(&mut store, &first).unwrap(), reply);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "updated");
     assert_eq!(store.revision().unwrap(), first.expected_revision + 1);
@@ -360,7 +359,7 @@ fn input_lua_text_only_empty_result_survives_replay_and_plugin_admission() {
 
 #[test]
 fn input_lua_invalid_final_result_and_initialization_failure_end_without_an_append() {
-    for code in ["listenEdit('editInput', function(id, text) return false end)", "listenEdit('editInput', function(id, text) return #text end)", "error('initialization failed')"] {
+    for code in ["listenEdit('editInput', function(id, text) return false end)", "error('initialization failed')"] {
         let (_directory, mut store) = lua_card(code);
         let first = request(&store, "draft");
         let reply = run(&mut store, &first).unwrap();
@@ -848,8 +847,6 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         character["chats"] = json!([view["conversation"]]);
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
-        let lists = cbs_stored_rows(&root.to_string()) || cbs_stored_rows(&case.to_string());
-        if !lists { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let given: std::collections::HashSet<&str> = view["conversation"]["message"].as_array().unwrap().iter()
             .filter_map(|row| row["chatId"].as_str()).collect();
         let (_directory, mut store) = stored(root);
@@ -890,8 +887,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             (InputReply::Failed { name, message: Some(message), .. }, Some(rejected)) if name == "plugin" && message == rejected => Vec::new(),
             (reply, rejected) => panic!("{id}: {reply:?}, TypeScript rejected {rejected:?}"),
         };
-        let mut conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-        if !lists { take_unread(&mut conversation["message"], &view["conversation"]["message"]); }
+        let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
         let mut rows: Vec<Value> = conversation["message"].as_array().unwrap().iter().map(|row| {
             let mut row = row.clone();
             if let Some(chat_id) = row.get("chatId").and_then(Value::as_str) {

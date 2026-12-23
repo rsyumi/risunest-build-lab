@@ -1,5 +1,4 @@
 use super::{
-    gemini_images::ImageBody,
     host_port::{HostAnswer, HostCall},
     memory_http::{plugin_client_with_redirects, PLUGIN_USER_AGENT},
     ollama_decode::{DecodeError, Pipeline},
@@ -174,7 +173,7 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
     stream_idle: Option<Duration>) -> Result<OpenResponse, Failure> {
     if wire.url().scheme() == "data" { return data_response(wire.url()); }
     #[cfg(test)]
-    crate::platform_tls::loopback::assert_local(wire.url());
+    super::memory_http::assert_local(wire.url());
     let cancel = &context.cancel;
     let idle = stream_idle.map(|local| if local_stream_url(wire.url()) { local } else { DEFAULT_STREAM_IDLE });
     let redirects = match source {
@@ -281,20 +280,8 @@ pub(super) async fn read_body_text(opened: OpenResponse, limits: TransportLimits
         .map_err(|failure| read_failure(failure, status))
 }
 
-/// Reads a reply whose images do not count against the size of its text.
-pub(super) async fn read_image_body(opened: OpenResponse, images: &mut ImageBody, limits: TransportLimits, context: &TransportContext)
-    -> Result<Text, Failure> {
-    let (status, budget) = (opened.status, &context.budget);
-    let body = opened.into_body(limits.streamed(), context)?;
-    let read = transport::read_text_with(body, limits.max_buffered_bytes, &context.cancel, budget, |part, output| images.read(part, output, budget)).await;
-    let finished = read.and_then(|mut text| images.finish(&mut text, budget).map(|()| text));
-    finished.map_err(|failure| read_failure(failure, status))
-}
-
 pub(super) fn read_failure(failure: Failure, status: u16) -> Failure {
     match failure {
-        // The reply has begun, so what its body reached is a limit of the reply.
-        Failure::Limit("work" | "owned-bytes" | "text-units") => Failure::Limit("buffered-body-bytes"),
         Failure::Decode(DecodeError::Reader(_)) => network_failure(Stage::Body),
         Failure::Decode(DecodeError::Codec { .. } | DecodeError::NoProgress(_)) =>
             diagnostic("decode", Stage::Body, Some("content-encoding"), Some(status), Some(quoted("HTTP response body could not be decoded"))),

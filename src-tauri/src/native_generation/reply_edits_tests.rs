@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::native_generation::inputs::SendMode;
-use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
 use risunest_sync_wire::unit::UnitValue;
 
 fn recorded(id: &str) -> (Value, Value) {
@@ -52,10 +51,8 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     for (target, field) in [(&mut root, "root"), (&mut preset, "preset"), (&mut character, "character")] {
         if let Some(patch) = case[field].as_object() { target.as_object_mut().unwrap().extend(patch.clone()); }
     }
-    let mut messages = case["messages"].clone();
-    add_unread(&mut messages);
     let mut harness = output_harness(origin, &json!({"root":root,"preset":preset,"character":character,
-        "conversation":case["conversation"],"messages":messages}));
+        "conversation":case["conversation"],"messages":case["messages"]}));
     if case["continue"] == true { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
     harness
 }
@@ -71,8 +68,7 @@ async fn ready(harness: &mut Harness, server: &loopback::Server) -> ReadyOllama 
 // The stored conversation after a restart, in the form the TypeScript recording keeps.
 fn stored(harness: &Harness, case: &Value) -> Value {
     let reopened = PersistentStore::open(harness.directory.path()).unwrap();
-    let mut chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-    take_unread(&mut chat["message"], &case["messages"]);
+    let chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     let known: Vec<_> = case["messages"].as_array().unwrap().iter().map(|row| row["chatId"].clone()).collect();
     let messages: Vec<_> = chat["message"].as_array().unwrap().iter().map(|row| {
         if row.get("generationInfo").is_some() {
@@ -219,21 +215,19 @@ async fn an_output_trigger_moves_messages_around_the_stored_reply() {
     }
 }
 
-// The later effects of the trigger read what the command left. In TypeScript they still read the messages from before it.
+// TypeScript stores the same messages. Its trigger does not read what the command wrote.
 #[tokio::test]
 async fn a_command_of_an_output_trigger_moves_messages_around_the_stored_reply() {
-    for (id, read) in [
-        ("command-send", json!({"$after":"5","$seen":"Added by a command."})),
-        ("command-send-as", json!({"$seen":"Asked by a command."})),
-        ("command-comment", json!({"$seen":"Synthetic reply.<Comment>\nA remark.\n</Comment>"})),
-        ("command-cut-before", json!({"$rows":"1","$seen":"First question."})),
-        ("command-cut-reply", json!({})),
-        ("command-del", json!({"$rows":"2"})),
-        ("command-stream-send", json!({"$after":"5"})),
-    ] {
-        let (case, mut expected) = recorded(id);
-        expected["scriptstate"].as_object_mut().unwrap().extend(read.as_object().unwrap().clone());
-        replay_case(id, &case, &expected, None).await;
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    for id in ["command-send", "command-send-as", "command-comment", "command-cut-before", "command-cut-reply", "command-del", "command-stream-send"] {
+        let (case, expected) = recorded(id);
+        let server = serve(tape(&case)).await;
+        let mut harness = case_harness(&server.origin, &case);
+        let ready = ready(&mut harness, &server).await;
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(stored(&harness, &case)["messages"], expected["messages"], "{id}: {:?}", execution.diagnostic);
+        let kept = expected["messages"].as_array().unwrap().iter().any(|row| row.get("reply").is_some());
+        assert_eq!(phase(&execution), if kept { Phase::Completed } else { Phase::Stale }, "{id}: {:?}", execution.diagnostic);
     }
 }
 
