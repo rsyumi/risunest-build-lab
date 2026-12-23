@@ -320,7 +320,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
     let chatOutputSampled = false
-    const reportedLuaNotices = new Set<string>()
+    const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
     let viewPlugins: typeof preparingProviders
@@ -456,12 +456,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ['onOutput', current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
         ] as const
         for (const [phase, notice, message] of notices) {
-            // The error of a phase can follow its time limit.
-            const report = notice && `${phase}:${notice.kind}`
-            if (!report || reportedLuaNotices.has(report)) continue
-            reportedLuaNotices.add(report)
+            if (!notice || reportedLuaNotices.has(phase)) continue
+            reportedLuaNotices.add(phase)
             try {
-                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
+                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: message })
                 else if (regexTimeout) combineTimeouts = true
                 else noticeScriptTimeout(false)
             } catch (error) { console.error(error) }

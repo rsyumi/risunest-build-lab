@@ -803,7 +803,8 @@ pub(super) fn serve_timers(call: HostCall) -> Served<'static> {
 pub(super) fn answer<'a>(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, modules: &[(Text, bool)], budget: &Budget,
     request_listener_notice: Option<RequestListenerNoticeSink>, serve: &mut dyn FnMut(HostCall) -> Served<'a>)
     -> Result<(HostReply, bool), StageError> {
-    answer_on(running(), request, snapshot, records, modules, budget, request_listener_notice, true, serve)
+    let notice = request_listener_notice.filter(|_| !matches!(request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. }));
+    answer_on(running(), request, snapshot, records, modules, budget, notice, true, serve)
 }
 
 pub(crate) fn answer_input(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,

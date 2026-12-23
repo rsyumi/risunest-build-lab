@@ -17,7 +17,7 @@ import { matchDynamicAssets } from './dynamicAssets'
 import { getModuleAssets } from './modules'
 import { findCharacterById } from './scriptCharacterLookup'
 import { captureDisplayOwner } from './scriptConversationOwner'
-import { recordDisplayEmotions } from './scriptEmotion'
+import { recordScriptEmotion } from './scriptEmotion'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import type { ProcessScriptOptions } from './scripts'
 
@@ -106,9 +106,7 @@ async function runNativeDisplay(
         // Each @@inject targets this same row. Its final value is one edit.
         const injected = result.edits.at(-1)
         if (live && injected && !streaming) await editDisplayRow(selected, run, injected.data, options)
-        if (result.emotions.length > 0) {
-            recordDisplayEmotions(char.chaId, run.conversationId, [run.index, data], result.emotions.map(([name, image]) => [name, image, Date.now()]))
-        }
+        for (const [name, image] of result.emotions) recordScriptEmotion(char.chaId, [name, image, Date.now()])
         const text = result.dynamicAssets
             ? await matchDynamicAssets(char, result.text, options.captureContext?.moduleAssets ?? getModuleAssets(), new Map(), options.signal)
             : result.text

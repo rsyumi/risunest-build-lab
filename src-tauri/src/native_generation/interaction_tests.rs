@@ -4,6 +4,7 @@ use crate::native_generation::ollama_transport_tests::generation::loopback;
 use crate::native_generation::operation::{Owner, Start, Target as GenerationTarget};
 use crate::native_script::input::{input_in, InputHost, InputPhase, InputPlugins, InputReply, InputRequest, Zone};
 use crate::native_script::input_host::{exchange, shared, HostEnd};
+use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
 
@@ -359,6 +360,7 @@ async fn every_press_does_what_the_typescript_press_did() {
             root["subModel"] = json!("ollama-hosted");
             root["botPresets"][0]["subModel"] = json!("ollama-hosted");
         }
+        if !prepare::cbs_stored_rows(&root.to_string()) { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let (_directory, store) = stored_database(root);
         let read = |store: &PersistentStore| (store.read_character("character", None).unwrap().unwrap().value, conversation(store));
         let (character_before, before) = read(&lock(&store));
@@ -370,7 +372,8 @@ async fn every_press_does_what_the_typescript_press_did() {
                 assert!(matches!(send_input(&mut store, text), InputReply::Committed { .. }), "{id}");
             }
         }
-        let (character, saved) = read(&store);
+        let (character, mut saved) = read(&store);
+        if before["message"][0].get("imported").is_some() { take_unread(&mut saved["message"], &before["message"]); }
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
         let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
         assert_eq!(others(&saved, &chat), others(&before, &chat), "{id}");
@@ -515,15 +518,14 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
     let mut database = oracle.database(result);
     let script = |code: &str| json!({ "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": code }] });
     database["characters"][0]["triggerscript"] = json!([
-        script("listenEdit('editInput', function(id, text) alertNormal(id, text)\nerror('edit boom') end)"),
+        script("listenEdit('editInput', function(id, text) alertNormal(id, text) error('edit boom') end)"),
         script("listenEdit('editInput', function(id, text) return text .. ' [next]' end)"),
     ]);
     let (_directory, store) = stored_database(database);
     let (page, _, capture) = page(&store, case);
     let reply = page.press(&Action::Input { text: "Hello".into() }, capture).await;
     let end = ended(&reply);
-    assert_eq!((end.text.as_deref(), end.listener_error.as_deref(), end.timed_out, end.stopped),
-        (Some("Hello [next]"), Some("[string \"...\"]:2: edit boom"), false, false));
+    assert_eq!((end.text.as_deref(), end.listener_failed, end.timed_out, end.stopped), (Some("Hello [next]"), true, false, false));
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
 }
 

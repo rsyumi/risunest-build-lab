@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::native_generation::inputs::SendMode;
+use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
 use risunest_sync_wire::unit::UnitValue;
 
 fn recorded(id: &str) -> (Value, Value) {
@@ -51,8 +52,10 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     for (target, field) in [(&mut root, "root"), (&mut preset, "preset"), (&mut character, "character")] {
         if let Some(patch) = case[field].as_object() { target.as_object_mut().unwrap().extend(patch.clone()); }
     }
+    let mut messages = case["messages"].clone();
+    add_unread(&mut messages);
     let mut harness = output_harness(origin, &json!({"root":root,"preset":preset,"character":character,
-        "conversation":case["conversation"],"messages":case["messages"]}));
+        "conversation":case["conversation"],"messages":messages}));
     if case["continue"] == true { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
     harness
 }
@@ -68,7 +71,8 @@ async fn ready(harness: &mut Harness, server: &loopback::Server) -> ReadyOllama 
 // The stored conversation after a restart, in the form the TypeScript recording keeps.
 fn stored(harness: &Harness, case: &Value) -> Value {
     let reopened = PersistentStore::open(harness.directory.path()).unwrap();
-    let chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    let mut chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    take_unread(&mut chat["message"], &case["messages"]);
     let known: Vec<_> = case["messages"].as_array().unwrap().iter().map(|row| row["chatId"].clone()).collect();
     let messages: Vec<_> = chat["message"].as_array().unwrap().iter().map(|row| {
         if row.get("generationInfo").is_some() {
