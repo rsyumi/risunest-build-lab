@@ -400,7 +400,7 @@ async fn every_press_does_what_the_typescript_press_did() {
         if !prepare::cbs_stored_rows(&root.to_string()) { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let (_directory, store) = stored_database(root);
         let read = |store: &PersistentStore| (store.read_character("character", None).unwrap().unwrap().value, conversation(store));
-        let (character_before, before) = read(&lock(&store));
+        let (character_before, mut before) = read(&lock(&store));
         let (page, action, capture) = page(&store, case);
         let reply = page.press(&action, capture).await;
         let mut store = lock(&store);
@@ -413,6 +413,8 @@ async fn every_press_does_what_the_typescript_press_did() {
         if before["message"][0].get("imported").is_some() { take_unread(&mut saved["message"], &before["message"]); }
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
         let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
+        // The switch of the sidebar stays as it was put.
+        if case["during"] == "toggle" && before.get("GLGlobalVariables").is_some() { before["GLGlobalVariables"] = json!({ "toggle_go": "1" }); }
         assert_eq!(others(&saved, &chat), others(&before, &chat), "{id}");
         let root = store.read_root(None).unwrap().value;
         let records: serde_json::Map<String, Value> = RECORDS.iter()
