@@ -31,7 +31,7 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
+        rows.splice(edits.start..edits.start + edits.base.len(), edits.rows.iter().cloned());
     }
     rows
 }
@@ -42,6 +42,7 @@ fn without_appended_ids(plan: &crate::native_generation::preparation_effects::Pr
 {
     let known: std::collections::BTreeSet<_> = original.iter().filter_map(|row| row["chatId"].as_str()).collect();
     let (mut plan, mut drawn) = (plan.clone(), Vec::new());
+    plan.written_at.clear();
     for row in plan.messages.iter_mut().flat_map(|edits| edits.rows.iter_mut()) {
         if let Some(chat) = row["chatId"].as_str().filter(|chat| !known.contains(chat)).map(str::to_owned) {
             drawn.push(chat);
@@ -3630,125 +3631,4 @@ fn malformed_author_note_preset_lists_are_read_as_deleted() {
         assert!(!prepared.messages.iter().any(|message| message.content.contains('\u{1f600}')));
         assert!(attempt.variables.assignments.is_empty() && attempt.variables.note.is_none());
     }
-}
-
-#[test]
-fn probe_sends_match_the_recorded_sends() {
-    use risunest_ir::budget::{Budget, Limits};
-    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let read = |name: &str| -> Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/rust-core/prompt").join(name);
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-    };
-    let (cases, expected) = (read("send.cases.json"), read("send.expected.json"));
-    let recorded = expected["cases"].as_array().unwrap();
-    let base = &recorded[0]["result"]["database"]["root"];
-    let plain = |value: &str| value.chars().map(|unit| match unit { '\u{e9b8}' => '{', '\u{e9b9}' => '}', '\u{e9ba}' => '(', '\u{e9bb}' => ')',
-        '\u{e9bc}' => '<', '\u{e9bd}' => '>', '\u{e9be}' => ':', '\u{e9bf}' => ';', other => other }).collect::<String>();
-    let clean = |value: &Value| -> Value {
-        let mut value = value.clone();
-        if let Some(text) = value["content"].as_str().map(plain) { value["content"] = json!(text); }
-        if let Some(map) = value.as_object_mut() { map.retain(|_, value| !(value.is_null() || value.as_array().is_some_and(Vec::is_empty))); }
-        value
-    };
-    let (mut same, mut different) = (0, 0);
-    for (case, recorded) in cases["cases"].as_array().unwrap().iter().zip(recorded).skip(1) {
-        let id = case["id"].as_str().unwrap();
-        if !id.starts_with("probe-") { continue; }
-        let (result, view) = (&recorded["result"], &recorded["result"]["database"]);
-        let mut root = base.clone();
-        for (key, value) in view["rootChanges"]["set"].as_object().unwrap() { root[key] = value.clone(); }
-        for key in view["rootChanges"]["removed"].as_array().unwrap() { root.as_object_mut().unwrap().remove(key.as_str().unwrap()); }
-        let mut character = view["character"].clone();
-        character["chats"] = json!([view["conversation"]]);
-        root["characters"] = json!([character]);
-        root["botPresets"] = json!([view["preset"]]);
-        let (_directory, mut store, mut intent) = stored(&root);
-        intent.host = serde_json::from_value(result["nativeHost"].clone()).unwrap();
-        if case["continue"] == true { intent.mode = serde_json::from_value(json!({"kind": "continue", "usedContinueTokens": 0})).unwrap(); }
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let draws = Draws::Pinned(Entropy { now: case["now"].as_f64(), draws: case["random"].as_array().map(|values| values.iter().map(|value| value.as_f64().unwrap()).collect()) });
-        let mut problems = Vec::new();
-        if let Err(error) = admitted(&snapshot) { problems.push(format!("admission {error:?}")); }
-        let attempt = prepare_ollama_with(&snapshot, &draws);
-        let state = stored_after(&snapshot.history.conversation, &attempt.variables).0;
-        let rows: Vec<Value> = messages_after(&snapshot.history.messages, &attempt.variables).iter().map(|row| row["data"].clone()).collect();
-        let budget = Budget::new(Limits { max_owned_bytes: 1 << 28, max_json_bytes: 1 << 26, max_text_units: 1 << 24, max_values: 1 << 20, max_depth: 64, max_work: 1 << 40 },
-            std::sync::Arc::default()).unwrap();
-        match attempt.result {
-            Ok(PreparedSend::Turn(turn)) => {
-                let got: Vec<Value> = turn.buffered_messages().unwrap().iter().map(|message| {
-                    let text = risunest_ir::json::stringify(&message.to_value(&budget).unwrap(), &budget).unwrap().unwrap();
-                    clean(&serde_json::from_str(text.as_unicode().unwrap()).unwrap())
-                }).collect();
-                let want: Vec<Value> = result["request"]["prompt_chat"].as_array().into_iter().flatten().map(clean).collect();
-                if result["sent"] != true { problems.push(format!("TS did not send: {} {}", result["errors"], result["failure"])); }
-                if got.len() != want.len() { problems.push(format!("messages ts {} rust {}", want.len(), got.len())); }
-                for index in 0..got.len().max(want.len()) {
-                    let (got, want) = (got.get(index).unwrap_or(&Value::Null), want.get(index).unwrap_or(&Value::Null));
-                    if got != want { problems.push(format!("[{index}]\n    ts   {want}\n    rust {got}")); }
-                }
-                let tokens = json!({"inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens, "maxContext": turn.max_context});
-                if tokens != result["generation"] { problems.push(format!("tokens ts {} rust {tokens}", result["generation"])); }
-            }
-            Ok(PreparedSend::Stopped) => problems.push("rust stopped".into()),
-            Err(error) => if result["sent"] == true { problems.push(format!("rust {error:?}, TS sent")); } else { println!("PROBE both fail {id}: {error:?} {} {}", result["errors"], result["failure"]); },
-        }
-        let empty = |value: &Value| value.is_null() || value.as_object().is_some_and(serde_json::Map::is_empty);
-        if state != result["scriptstate"] && !(empty(&state) && empty(&result["scriptstate"])) { problems.push(format!("variables\n    ts   {}\n    rust {state}", result["scriptstate"])); }
-        let want = if result["rewritten"].is_null() { json!(snapshot.history.messages.iter().map(|row| row["data"].clone()).collect::<Vec<_>>()) } else { result["rewritten"].clone() };
-        if json!(rows) != want { problems.push(format!("stored rows\n    ts   {want}\n    rust {}", json!(rows))); }
-        if problems.is_empty() { same += 1; println!("PROBE same {id}"); } else { different += 1; println!("PROBE DIFFERENT {id}: {}", problems.join("\n  ")); }
-    }
-    println!("PROBE total same {same} different {different}");
-}
-
-#[test]
-fn probe_prepare_cost() {
-    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/ollama-text.expected.json")).unwrap();
-    let view = &expected["cases"][0]["result"]["database"];
-    let words = ["library", "tower", "garden", "river", "market", "castle", "forest", "harbor", "bridge", "temple"];
-    let run = |name: &str, rows: usize, preset: Value, fields: Value| {
-        let mut root = view["root"].clone();
-        let mut character = view["character"].clone();
-        for (key, value) in fields.as_object().unwrap() { character[key] = value.clone(); }
-        let mut conversation = view["conversation"].clone();
-        conversation["message"] = json!((0..rows).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" }, "chatId":format!("row-{index}"),
-            "data":format!("Row {index}. \"Good evening,\" she says in the {} and *closes* the door. [HP: {index}/20] <status>calm</status> ", words[index % 10]).repeat(6)})).collect::<Vec<_>>());
-        character["chats"] = json!([conversation]);
-        root["characters"] = json!([character]);
-        let mut settings = view["preset"].clone();
-        settings["maxContext"] = json!(10_000_000);
-        for (key, value) in preset.as_object().unwrap() { settings[key] = value.clone(); }
-        root["botPresets"] = json!([settings]);
-        for (key, value) in settings.as_object().unwrap() { if key != "id" && key != "name" { root[key] = value.clone(); } }
-        let (_directory, mut store, intent) = stored(&root);
-        let started = std::time::Instant::now();
-        let (snapshot, draws) = pinned(&json!({"id":"cbs-local-time", "timeZone":"America/New_York", "now":1767225600000.0}), store.generation_preparation_snapshot(&intent).unwrap());
-        let read = started.elapsed();
-        let attempt = prepare_ollama_with(&snapshot, &draws);
-        let result = attempt.result.map(|prepared| { let turn = prepared.turn(); (turn.buffered_messages().unwrap().len(), turn.input_tokens) });
-        println!("PROBE cost {name}: read {} ms, prepared {} ms, {result:?}", read.as_millis(), started.elapsed().as_millis());
-    };
-    let lore = |count: usize, link: bool| json!((0..count).map(|index| {
-        let next = if link && index % 7 == 0 { format!(" It leads to place{}.", index + 7) } else { String::new() };
-        json!({"key":format!("place{index}, {} {index}, hidden{index}", words[index % 10]), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"), "id":format!("lore-{index}"),
-            "content":format!("The place {index} keeps old books.{next} {}", "Nobody has seen it for a long time. ".repeat(20)), "mode":"normal", "alwaysActive":index == 0, "selective":false})
-    }).collect::<Vec<_>>());
-    let rules = |count: usize| json!((0..count).map(|index| match index % 4 {
-        0 => json!({"comment":"", "type":"editprocess", "in":format!("<tag{index}>([\\s\\S]*?)</tag{index}>"), "out":"", "ableFlag":false}),
-        1 => json!({"comment":"", "type":"editprocess", "in":"\\[HP: (\\d+)/(\\d+)\\]", "out":"hp $1", "ableFlag":false}),
-        2 => json!({"comment":"", "type":"editprocess", "in":format!("(?<!\\w)word{index}(?!\\w)"), "out":"{{user}}", "ableFlag":true, "flag":"gi"}),
-        _ => json!({"comment":"", "type":"editprocess", "in":format!("^#{index} (.+)$"), "out":"$1", "ableFlag":true, "flag":"gm"}),
-    }).collect::<Vec<_>>());
-    let settings = json!({"tokenBudget":100000, "scanDepth":20, "recursiveScanning":true});
-    run("rows 100", 100, json!({}), json!({}));
-    run("rows 1000", 1000, json!({}), json!({}));
-    run("rows 2000", 2000, json!({}), json!({}));
-    run("rows 1000, rules 60", 1000, json!({}), json!({"customscript":rules(60)}));
-    run("rows 2000, rules 60", 2000, json!({}), json!({"customscript":rules(60)}));
-    run("lore 500", 40, json!({}), json!({"globalLore":lore(500, false), "loreSettings":settings}));
-    run("lore 2000", 40, json!({}), json!({"globalLore":lore(2000, false), "loreSettings":settings}));
-    run("lore 500 linked", 40, json!({}), json!({"globalLore":lore(500, true), "loreSettings":settings}));
-    run("lore 2000 linked", 40, json!({}), json!({"globalLore":lore(2000, true), "loreSettings":settings}));
 }

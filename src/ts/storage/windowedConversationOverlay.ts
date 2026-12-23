@@ -280,7 +280,7 @@ function evaluate(count: number, bindings: ReadonlyMap<Target, Binding>, entries
             start = 0
         } else if (edit.append) {
             appendIds?.add(edit.after[0].message.chatId!)
-            start = view.count
+            start = (edit.anchor ? view.locate(edit.anchor) : null) ?? view.count
         } else if (edit.anchor) {
             start = view.locate(edit.anchor)
             if (start === null) continue
@@ -811,8 +811,9 @@ export class WindowedConversationOverlay {
     /**
      * Moves every row, open editor and unsaved edit to the reader's revision. `installed` runs in the
      * same turn, so nothing can pair a row index of the old revision with the rows of the new one.
+     * Unsaved rows at the end stay above `replyId`, a reply this revision adds.
      */
-    async rebase(reader: Reader, storedCount: number, installed?: () => void): Promise<boolean> {
+    async rebase(reader: Reader, storedCount: number, installed?: () => void, replyId?: string): Promise<boolean> {
         if (!this.accepting || reader.revision < this.revision || reader.revision < this.preparingRevision) return false
         if (reader.revision === this.revision) {
             if (this.storedCount !== storedCount) return false
@@ -822,6 +823,7 @@ export class WindowedConversationOverlay {
         this.preparingRevision = reader.revision
         const generation = ++this.generation
         const prepared = await this.prepare(reader, storedCount, this.entries)
+        const reply = replyId ? await this.occurrence(reader, replyId) : undefined
         let version: number
         do {
             version = this.version
@@ -831,6 +833,11 @@ export class WindowedConversationOverlay {
         } while (this.version !== version || !prepared.complete())
         // The unique row of the new revision can be the other one of a pair that shared this ID.
         for (const [target, binding] of this.bindings) if (repeated(binding)) prepared.bindings.delete(target)
+        if (reply?.kind === 'unique' && !this.freezes.size && this.entries.some((entry) => entry.append && !entry.anchor)) {
+            const anchor: Target = { key: ++this.nextKey }
+            prepared.bindings.set(anchor, { index: reply.index, id: replyId, unique: true })
+            this.entries = this.entries.map((entry) => entry.append && !entry.anchor ? { ...entry, anchor } : entry)
+        }
         const evaluated = prepared.evaluate(this.entries)
         if (this.freezes.size) {
             for (const [target, binding] of this.bindings) {

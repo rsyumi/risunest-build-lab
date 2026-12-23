@@ -336,7 +336,8 @@ fn input_lua_recovers_the_original_text_notice_and_record_keys_after_losing_the_
     let reply = run(&mut store, &first).unwrap();
     let key = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
     assert_eq!(json!(reply), json!({ "kind": "committed", "revision": first.expected_revision + 1,
-        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated", "luaInputTriggerNotice": { "kind": "error" } }));
+        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated",
+        "luaInputTriggerNotice": { "kind": "error", "message": "[string \"...\"]:4: input error" } }));
     assert_eq!(run(&mut store, &first).unwrap(), reply);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "updated");
     assert_eq!(store.revision().unwrap(), first.expected_revision + 1);
@@ -389,7 +390,7 @@ fn input_lua_revision_change_after_the_listener_is_terminal() {
 }
 
 #[test]
-fn a_moved_or_owned_target_ends_stale_without_writing() {
+fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
     let (_directory, mut store) = fixture();
     let moved = request(&store, "late");
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
@@ -409,8 +410,9 @@ fn a_moved_or_owned_target_ends_stale_without_writing() {
         binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
     assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
     let owned = request(&store, "during generation");
-    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into(), lua: Default::default() });
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+    let reply = run(&mut store, &owned).unwrap();
+    assert!(!matches!(reply, InputReply::Stale { .. }), "{reply:?}");
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision + 1, 4));
 }
 
 #[test]

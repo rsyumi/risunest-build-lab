@@ -157,6 +157,11 @@ impl PromptMachine {
         match &self.state { State::Running { shared, .. } => std::mem::take(&mut lock(shared).changes), _ => Vec::new() }
     }
 
+    /// How many of the changes in the outcome this send had made by the host request it waits for.
+    pub fn changes_made(&self) -> usize {
+        match &self.state { State::Running { shared, .. } => lock(shared).made, _ => 0 }
+    }
+
     /// Starts the preparation. `Err(StageError::Unsupported(name))`, from `start` or `resume`, leaves the send to TS:
     /// it comes only while every host request so far is one TS can make again without a visible change, a plugin
     /// tokenizer count or a conversation read, and the changes collected by then are dropped, as TS makes them again.
@@ -238,6 +243,8 @@ struct Exchange {
     request: Option<HostRequest>, reply: Option<HostReply>, budget: Option<Budget>, stored: Vec<Effect>,
     /// Copies of the changes made before a pending [`HostRequest::Llm`].
     changes: Vec<Effect>,
+    /// The number of changes made before the pending request.
+    made: usize,
 }
 type Shared = Arc<Mutex<Exchange>>;
 
@@ -301,12 +308,13 @@ impl Ctx {
             effects.append(&mut view.effects);
             view.effects = effects;
         }
-        if let HostRequest::Llm(_) = &request {
+        if matches!(&request, HostRequest::Llm(_) | HostRequest::LlmBatch(_)) {
             let budget = self.budget();
             let changes = self.effects.iter().map(|effect| effect.copy(&budget)).collect::<Result<Vec<_>, risunest_ir::Error>>()?;
             lock(&self.shared).changes = changes;
         }
         self.committed |= request.kind().commits();
+        lock(&self.shared).made = self.effects.len();
         Ok(HostCall { shared: self.shared.clone(), request: Some(request) })
     }
 
