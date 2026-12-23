@@ -1305,6 +1305,35 @@ mod tests {
         assert!(matches!(ended, Ok((HostAnswer::Lost, HostAnswer::Lost))), "a call kept waiting for its turn");
     }
 
+    // A script can have several requests open, and an image comes with the reply of one of them at any time.
+    #[tokio::test]
+    async fn an_image_waits_for_the_open_call_and_the_next_call_waits_for_the_image() {
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let text = |value| Text::from_str(value, &budget).unwrap();
+        let port = HostPort::default();
+        let open = port.call(call(&budget), &cancel, &budget);
+        let image = port.call(HostCall::StoreInlay { key: text("drawn"), data: text("AAAA") }, &cancel, &budget);
+        let next = port.call(call(&budget), &cancel, &budget);
+        tokio::pin!(open, image, next);
+        started(open.as_mut());
+        let (id, _) = take(&port, DOCUMENT).await;
+        started(image.as_mut());
+        step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true}"#))).await;
+        assert!(matches!(open.await, HostAnswer::Unchanged));
+        started(image.as_mut());
+        let (id, offered) = take(&port, DOCUMENT).await;
+        assert_eq!(offered["call"]["kind"], "storeInlay");
+        started(next.as_mut());
+        step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true}"#))).await;
+        assert!(matches!(image.await, HostAnswer::Unchanged));
+        started(next.as_mut());
+        let (id, offered) = take(&port, DOCUMENT).await;
+        assert_eq!(offered["call"]["kind"], "replacerBeforeRequest");
+        step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true}"#))).await;
+        assert!(matches!(next.await, HostAnswer::Unchanged));
+    }
+
     // The hooks that follow a stored reply belong to the page that sent it. A new document gets none of them.
     #[tokio::test]
     async fn plugin_steps_after_the_reply_stay_with_their_page() {

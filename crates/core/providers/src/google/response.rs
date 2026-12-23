@@ -327,7 +327,9 @@ mod tests {
         let Buffered::Success { text, meta } = result else { panic!("expected image reply") };
         assert!(meta.is_empty());
         assert_eq!(text.as_unicode(), Some("<Thoughts>\n\nreason\n\n</Thoughts>\n\n{{inlayeddata::one}}\n\ncaption\n\nnext\n\n{{inlayeddata::two}}"));
-        assert!(matches!(read_buffered(200, body.as_bytes(), &CONTEXT, &b), Err(BuildError::Unsupported("inline-data-response"))));
+        let Buffered::Success { text, meta } = read_buffered(200, body.as_bytes(), &CONTEXT, &b).unwrap() else { panic!("expected the text") };
+        assert_eq!((text.as_unicode(), meta.len()), (Some("<Thoughts>\n\nreason\n\n</Thoughts>\n\ncaption\n\nnext"), 2),
+            "an image that nothing stores leaves the text alone");
 
         // A call in a later item needs the original earlier parts for the model as well as the visible marker.
         let body = br#"[

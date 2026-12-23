@@ -10,6 +10,7 @@ import { pixel } from './fixture.mjs'
  * @property {number} [status] An error status, answered with `message` in the endpoint's error shape.
  * @property {string} [message]
  * @property {{ name: string, arguments: object }} [tool] A streamed chat completion that calls this tool instead of answering.
+ * @property {boolean} [picture] A buffered Google reply that starts with a picture.
  * @property {number} [cutAfter] Destroys the connection once this many parts are out.
  */
 
@@ -86,6 +87,13 @@ export async function startProvider(answer) {
             if (request.method !== 'POST') json(405, {})
             else if (body?.id === undefined) { response.writeHead(202, cors(request)); response.end() }
             else json(200, { jsonrpc: '2.0', id: body.id, ...(results[body.method] ? { result: results[body.method] } : { error: { code: -32601, message: 'Unknown method' } }) })
+            return
+        }
+        if (path.startsWith('/v1beta/models/') && path.endsWith(':generateContent')) {
+            const reply = answer(record) ?? {}
+            await delay(reply.delayMs ?? 0)
+            json(200, { candidates: [{ content: { role: 'model', parts: [...(reply.picture ? [{ inlineData: { mimeType: 'image/png', data: picture } }] : []),
+                { text: (reply.parts ?? ['Hello.']).join('') }] }, finishReason: 'STOP', index: 0 }] })
             return
         }
         const endpoint = ENDPOINTS[path]
