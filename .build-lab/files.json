@@ -15819,8 +15819,8 @@
     {
       "path": "src-tauri/src/native_services/translation_tests.rs",
       "mode": "100644",
-      "bytes": 31903,
-      "sha256": "fc814af94b3e8d9b231f43a7b69f1054de7e72b59877d66d11de84b4d030d312"
+      "bytes": 32076,
+      "sha256": "b50c98070a00cdbba72a55e632d96625ec0de11830e3c040a2a5665523ac4632"
     },
     {
       "path": "src-tauri/src/native_tokenizer.rs",
@@ -18489,8 +18489,8 @@
     {
       "path": "src/lib/ChatScreens/Chat.windowedInteractions.test.ts",
       "mode": "100644",
-      "bytes": 87085,
-      "sha256": "169e1a03bccf364b48c58aad3b2a8a99410bb14c568d8ec734699b1ca96d5ef8"
+      "bytes": 89070,
+      "sha256": "b0c73c717abdfafa23d8275d26d6fed2c45c3f1a47346e1c45f88f7f8524057a"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.inlayLifecycle.test.ts",
