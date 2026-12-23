@@ -938,29 +938,3 @@ export function rebaseConcurrentPluginStorage(
     }
     return result
 }
-
-/**
- * The order to store when `ours` lists the chats a page knows and `stored` the chats that will exist.
- * A chat only one side knows keeps its place after its neighbour there. When `ours` still has the
- * order of `base`, the list the page last read, the stored order wins for all but the chats the page added.
- */
-export function mergeConversationOrder(ours: readonly string[], stored: readonly string[], base?: readonly string[]): string[] {
-    const existing = new Set(stored)
-    const known = new Set(base)
-    const own = new Set(ours)
-    const before = base?.filter((id) => own.has(id))
-    const moved = !before || !ours.filter((id) => known.has(id)).every((id, index) => id === before[index])
-    const primary = moved ? ours : stored.filter((id) => known.has(id) || !own.has(id))
-    const order = primary.filter((id) => existing.has(id))
-    const placed = new Set(order)
-    let previous: string | undefined
-    for (const id of moved ? stored : ours) {
-        if (!existing.has(id)) continue
-        if (!placed.has(id)) {
-            order.splice(previous === undefined ? 0 : order.indexOf(previous) + 1, 0, id)
-            placed.add(id)
-        }
-        previous = id
-    }
-    return order
-}
