@@ -17,7 +17,7 @@ on:
         required: true
       runner:
         type: choice
-        options: [macos-15, macos-26]
+        options: [macos-15, macos-26, macos-15-intel]
         default: macos-15
       setup:
         description: Comma-separated list of node, rust, ios
