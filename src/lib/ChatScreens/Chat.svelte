@@ -103,7 +103,7 @@
         name?: string
         largePortrait?: boolean
         isLastMemory: boolean
-        img?: string | Promise<string>
+        img?: string
         idx?: number
         messageGenerationInfo?: MessageGenerationInfo | null
         rerollIcon?: boolean | 'dynamic'
@@ -1761,19 +1761,13 @@
                     <UserIcon />
                 {/if}
             </div>
+        {:else if largePortrait && (!options?.rounded)}
+            <div class="shadow-lg bg-textcolor2" style={img + (options?.styleFix ?? `height:${captureIconSize * 3.5 / 100 / 0.75}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`)}
+            class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
         {:else}
-            {#await img}
-                <div class="shadow-lg bg-textcolor2" style={options?.styleFix ??`height:${captureIconSize * 3.5 / 100}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`}
-                class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
-            {:then m}
-                {#if largePortrait && (!options?.rounded)}
-                    <div class="shadow-lg bg-textcolor2" style={m + (options?.styleFix ?? `height:${captureIconSize * 3.5 / 100 / 0.75}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`)}
-                    class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
-                {:else}
-                    <div class="shadow-lg bg-textcolor2" style={m + (options?.styleFix ?? `height:${captureIconSize * 3.5 / 100}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`)}
-                    class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
-                {/if}
-            {/await}
+            <!-- Not an await block, which keeps the values of the update that drew it, such as a chat loaded whole, for as long as the row lives. -->
+            <div class="shadow-lg bg-textcolor2" style={img + (options?.styleFix ?? `height:${captureIconSize * 3.5 / 100}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`)}
+            class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
         {/if}
     {/if}
 {/snippet}
