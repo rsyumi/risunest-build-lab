@@ -1,14 +1,17 @@
-import type { Chat } from '../storage/database.svelte'
+import type { Chat, Message } from '../storage/database.svelte'
+import { valuesEqual } from '../process/conversationOperationContext'
+import { snapshotResponse } from '../responseVariants'
+import type { WindowedConversationOverlay, WindowedRowTarget } from '../storage/windowedConversationOverlay'
 import { getGenerationOutputPhase, type GenerationOutputWrite } from '../process/generationOutputPhase'
 import { prepareGenerationMetadataPatch } from '../process/generationRequestPhase'
+import type { NativeGenerationPatchScope } from '../storage/nativeGeneration'
 import type { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { CompleteConversationLease, SelectedConversationTarget } from '../storage/activeWorkingSet.svelte'
 import type { DataRevision, GeneratingConversation } from '../storage/persistentDataStore'
 import type { ScopedRevisionReader } from '../storage/storeSelectors'
-import type { PreparedUnitIntent, WindowedConversationPersistenceAuthority } from '../storage/saveCoordinator'
+import type { PreparedUnitIntent, PreparedUnitPublicationLifecycle, WindowedConversationPersistenceAuthority } from '../storage/saveCoordinator'
 import { captureConversationMetadata } from '../storage/activeConversationSession'
 import { draftVariables, variableMap, writeVariables } from '../storage/selectedConversationLifecycle'
-import { storeFirstChat } from '../storage/shownDefaults'
 import {
     patchSetsMessageData,
     planLiveConversationPatch,
@@ -38,11 +41,48 @@ export interface ConversationPatchAccessDependencies {
     commitPreparedUnitIntent(
         reason: string,
         prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>,
+        lifecycle?: PreparedUnitPublicationLifecycle,
     ): Promise<DataRevision | null>
 }
 
 export interface ConversationPatchAccess {
-    patchConversation(request: ConversationPatchRequest, signal?: AbortSignal): Promise<ConversationPatchResult>
+    patchConversation(request: ConversationPatchRequest, signal?: AbortSignal, scope?: NativeGenerationPatchScope | null): Promise<ConversationPatchResult>
+}
+
+// Only fields the patch changed are published. An editor, chunk or script can update another
+// field while the expected-revision commit is in flight.
+export function publishFields<T extends object>(before: T, after: T, current: T): T {
+    const result = { ...current }
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof T>) {
+        if (valuesEqual(before[key], after[key]) || !valuesEqual(current[key], before[key])) continue
+        if (Object.hasOwn(after, key)) result[key] = after[key]
+        else delete result[key]
+    }
+    return result
+}
+
+function mergePendingMessage(before: Message, after: Message, current: Message): Message {
+    const base = before.responseVariants
+    const planned = after.responseVariants
+    const live = current.responseVariants
+    if (!base || !planned || valuesEqual(base, live)) {
+        return before.chatId && before.chatId !== current.chatId ? current : publishFields(before, after, current)
+    }
+    // Switching candidates keeps the carrier's chatId. Only the originally selected response owns the patch.
+    if (!live || live.groupId !== base.groupId) return current
+    const original = base.candidates.find(candidate => candidate.id === base.selectedId)
+    const patched = planned.candidates.find(candidate => candidate.id === base.selectedId)
+    const target = live.candidates.find(candidate => candidate.id === base.selectedId)
+    if (!original || !patched || !target || original.messages.length !== target.messages.length ||
+        patched.messages.length !== target.messages.length) return current
+    const selected = live.selectedId === base.selectedId
+    const merged = selected ? publishFields(before, after, current) : { ...current }
+    const messages = target.messages.map((row, i) => selected && i === target.messages.length - 1
+        ? snapshotResponse([merged])[0]
+        : publishFields(original.messages[i], patched.messages[i], row))
+    merged.responseVariants = { ...live, candidates: live.candidates.map(candidate =>
+        candidate === target ? { ...candidate, messages } : candidate) }
+    return merged
 }
 
 export function createConversationPatchAccess(dependencies: ConversationPatchAccessDependencies): ConversationPatchAccess {
@@ -57,21 +97,29 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
     async function commitThroughStore(
         request: ConversationPatchRequest,
         signal: AbortSignal | undefined,
-        admitted: () => boolean,
+        admitted: (revision: DataRevision) => boolean,
         duringRequest = false,
+        overlay?: WindowedConversationOverlay,
+        nativeGenerationPatch?: NativeGenerationPatchScope,
     ): Promise<ConversationPatchResult> {
         const attempt: { outcome?: ConversationPatchResult; adopt?: (revision: DataRevision) => Promise<void> } = {}
-        storeFirstChat(request.characterId)
+        const held = new Map<WindowedRowTarget, (current: Message) => Message>()
+        const release = () => {
+            for (const target of held.keys()) overlay!.release(target)
+            held.clear()
+        }
         const revision = await dependencies.commitPreparedUnitIntent(PATCH_REASON, async (reader) => {
+            release()
             // Runs after pending writes are flushed, with no other write in between until the commit lands.
-            if (!admitted()) {
+            if (!admitted(reader.revision)) {
                 attempt.outcome = busy()
                 return null
             }
             throwIfAborted(signal)
-            const planned = await planStoredConversationPatch(reader, request)
+            let original!: (index: number) => Message
+            const planned = await planStoredConversationPatch(reader, request, read => { original = read })
             throwIfAborted(signal)
-            if (!admitted()) {
+            if (!admitted(reader.revision)) {
                 attempt.outcome = busy()
                 return null
             }
@@ -79,11 +127,23 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
                 attempt.outcome = { status: 'conflict', conflict: planned.conflict, revision: reader.revision }
                 return null
             }
-            if (duringRequest) attempt.adopt = prepareGenerationMetadataPatch(request, reader.revision) ?? undefined
+            if (duringRequest && !nativeGenerationPatch) attempt.adopt = prepareGenerationMetadataPatch(request, reader.revision) ?? undefined
+            // Hold every rewritten row so the overlay can advance by position, even for duplicate IDs.
+            if (overlay) for (const run of planned.runs) run.messages.forEach((after, offset) => {
+                const index = run.start + offset
+                const before = original(index)
+                held.set(overlay.bind(index, before), current => mergePendingMessage(before, after, current))
+            })
             return prepareConversationPatchCommit(request, planned)
-        })
-        if (revision !== null) await attempt.adopt?.(revision)
-        return attempt.outcome ?? { status: 'applied', revision: revision! }
+        }, overlay || nativeGenerationPatch ? {
+            nativeGenerationPatch: nativeGenerationPatch && { ...nativeGenerationPatch, mergePendingMessage },
+            committed(revision) { overlay?.mergePendingRows(revision, held) },
+            retire: release,
+        } : undefined).finally(release)
+        // A conflict on a superseded revision can be followed by a successful retry.
+        if (revision === null) return attempt.outcome!
+        await attempt.adopt?.(revision)
+        return { status: 'applied', revision }
     }
 
     const commitToOtherConversation = async (request: ConversationPatchRequest, signal: AbortSignal | undefined) => {
@@ -94,11 +154,12 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
 
     // The session adopts the commit as persisted metadata, which keeps the generation's
     // continuation point; the generation waits for this patch before it applies its response.
-    const commitDuringRequest = (request: ConversationPatchRequest, signal: AbortSignal | undefined) => {
+    const commitDuringRequest = (request: ConversationPatchRequest, signal: AbortSignal | undefined, scope?: NativeGenerationPatchScope) => {
         const initialTarget = selectedTarget(request)
         const initialSession = dependencies.getActiveConversationSession()
         const initialAuthority = dependencies.captureSelectedConversationAuthority?.()
-        return commitThroughStore(request, signal, () => {
+        const admitted = () => {
+            scope?.assertCurrent()
             const selected = selectedTarget(request)
             if (!selected || !initialTarget || selected.navigationGeneration !== initialTarget.navigationGeneration) return false
             const session = dependencies.getActiveConversationSession()
@@ -110,7 +171,13 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
                 authority.sessionToken === initialAuthority.sessionToken &&
                 authority.characterId === request.characterId && authority.conversationId === request.conversationId &&
                 authority.sessionVersion === authority.persistedSessionVersion
-        }, true)
+        }
+        return commitThroughStore(request, signal, admitted, true, scope && initialAuthority?.overlay, scope && {
+            ...scope,
+            assertCurrent() {
+                if (!admitted()) throw new Error('Conversation changed during request patch')
+            },
+        })
     }
 
     async function commitToSelectedConversation(
@@ -159,7 +226,15 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
         }
     }
 
-    async function patchConversation(request: ConversationPatchRequest, signal?: AbortSignal): Promise<ConversationPatchResult> {
+    async function patchConversation(request: ConversationPatchRequest, signal?: AbortSignal, scope?: NativeGenerationPatchScope | null): Promise<ConversationPatchResult> {
+        // A rejected native callback must never fall through to an ordinary write.
+        if (scope === null) return busy()
+        if (scope) {
+            if (scope.characterId !== request.characterId || scope.conversationId !== request.conversationId ||
+                patchSetsMessageData(request) || !selectedTarget(request)) return busy()
+            scope.assertCurrent()
+            return commitDuringRequest(request, signal, scope)
+        }
         const output = getGenerationOutputPhase(request)
         if (output?.phase === 'processing') {
             const write = output.holdWrite()
@@ -185,6 +260,20 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
             }
         }
         const selected = selectedTarget(request)
+        const authority = selected && dependencies.captureSelectedConversationAuthority?.()
+        if (selected && authority?.characterId === request.characterId && authority.conversationId === request.conversationId) {
+            // The store flushes projected edits before planning and re-plans on revision conflicts.
+            const result = await commitThroughStore(request, signal, (revision) => {
+                const current = dependencies.captureSelectedConversationAuthority?.()
+                return !dependencies.isConversationGenerating(request) && !getGenerationOutputPhase(request) &&
+                    selectedTarget(request)?.navigationGeneration === selected.navigationGeneration &&
+                    current?.sessionToken === authority.sessionToken && current.storeRevision === revision &&
+                    current.sessionVersion === current.persistedSessionVersion
+            }, false, authority.overlay)
+            if (result.status === 'busy' && (!selectedTarget(request) || dependencies.isConversationGenerating(request) ||
+                getGenerationOutputPhase(request))) return patchConversation(request, signal)
+            return result
+        }
         return selected
             ? commitToSelectedConversation(request, signal, selected)
             : commitToOtherConversation(request, signal)

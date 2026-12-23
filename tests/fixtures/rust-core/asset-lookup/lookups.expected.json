@@ -1,0 +1,443 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/asset-lookup.oracle.test.ts",
+  "fixtureSha256": "b350dd1c392ea0adb4ff94d8b5c30e5a9648c97c8bef54762d6e312d21b5d51f",
+  "tsSourceSha256": {
+    "src/ts/parser/assetLookup.ts": "2848d50670545c9fa52848f7fac030ab9410dc066110bbe39800680d2aa8a614"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "exact-over-every-source",
+      "result": [
+        {
+          "srcPaths": [
+            "char-1.png",
+            "char-2.png",
+            "module.png",
+            "later.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "char-1.png",
+            "char-2.png",
+            "module.png",
+            "later.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "theme.mp3"
+          ],
+          "ext": "mp3"
+        },
+        {
+          "srcPaths": [
+            "smile.png"
+          ]
+        },
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "id": "extension-of-the-first",
+      "result": [
+        {
+          "srcPaths": [
+            "character.png",
+            "module.png"
+          ],
+          "ext": "png"
+        }
+      ]
+    },
+    {
+      "id": "extension-from-a-module",
+      "result": [
+        {
+          "srcPaths": [
+            "first.webp",
+            "second.webp"
+          ],
+          "ext": "webp"
+        }
+      ]
+    },
+    {
+      "id": "no-extension",
+      "result": [
+        {
+          "srcPaths": [
+            "a",
+            "c"
+          ]
+        },
+        {
+          "srcPaths": [
+            "d"
+          ],
+          "ext": ""
+        }
+      ]
+    },
+    {
+      "id": "extra-elements-and-repeated-paths",
+      "result": [
+        {
+          "srcPaths": [
+            "a.png",
+            "a.png"
+          ],
+          "ext": "png"
+        }
+      ]
+    },
+    {
+      "id": "emotions-last-wins",
+      "result": [
+        {
+          "srcPaths": [
+            "third.png"
+          ]
+        },
+        {
+          "srcPaths": [
+            "cry.png"
+          ]
+        },
+        null,
+        null
+      ]
+    },
+    {
+      "id": "emotions-stay-apart",
+      "result": [
+        {
+          "srcPaths": [
+            "asset.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "emotion.png"
+          ]
+        },
+        null,
+        null
+      ]
+    },
+    {
+      "id": "similar-names",
+      "result": [
+        {
+          "srcPaths": [
+            "happy.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "happy.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "first.png"
+          ],
+          "ext": "png"
+        },
+        null,
+        null,
+        {
+          "srcPaths": [
+            "module.png"
+          ],
+          "ext": "png"
+        }
+      ]
+    },
+    {
+      "id": "similar-within-no-edit",
+      "result": [
+        {
+          "srcPaths": [
+            "happy.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "happy.png"
+          ],
+          "ext": "png"
+        },
+        null
+      ]
+    },
+    {
+      "id": "exact-only",
+      "result": [
+        null,
+        {
+          "srcPaths": [
+            "first.png"
+          ],
+          "ext": "png"
+        },
+        null
+      ]
+    },
+    {
+      "id": "closest-behind-decoys",
+      "result": [
+        {
+          "srcPaths": [
+            "winner.png"
+          ],
+          "ext": "png"
+        }
+      ]
+    },
+    {
+      "id": "closer-one-later",
+      "result": [
+        {
+          "srcPaths": [
+            "one.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "none.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "two.png"
+          ],
+          "ext": "png"
+        },
+        null,
+        null
+      ]
+    },
+    {
+      "id": "extensions-off-the-name",
+      "result": [
+        {
+          "srcPaths": [
+            "portrait.png"
+          ],
+          "ext": "png"
+        },
+        null,
+        null,
+        {
+          "srcPaths": [
+            "odd.webp"
+          ],
+          "ext": "webp"
+        },
+        {
+          "srcPaths": [
+            "odd.webp"
+          ],
+          "ext": "webp"
+        },
+        {
+          "srcPaths": [
+            "odd.webp"
+          ],
+          "ext": "webp"
+        }
+      ]
+    },
+    {
+      "id": "name-of-separators",
+      "result": [
+        {
+          "srcPaths": [
+            "separators.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "separators.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "separators.png"
+          ],
+          "ext": "png"
+        },
+        null
+      ]
+    },
+    {
+      "id": "similar-then-exact",
+      "result": [
+        {
+          "srcPaths": [
+            "first.png",
+            "second.png",
+            "module.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "first.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "first.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "first.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "villain.png"
+          ],
+          "ext": "png"
+        }
+      ]
+    },
+    {
+      "id": "similar-of-another-extension-then-exact",
+      "result": [
+        {
+          "srcPaths": [
+            "first.webp"
+          ],
+          "ext": "webp"
+        },
+        {
+          "srcPaths": [
+            "first.webp"
+          ],
+          "ext": "webp"
+        },
+        {
+          "srcPaths": [
+            "first.webp"
+          ],
+          "ext": "webp"
+        },
+        {
+          "srcPaths": [
+            "first.webp"
+          ],
+          "ext": "webp"
+        }
+      ]
+    },
+    {
+      "id": "fractional-difference",
+      "result": [
+        {
+          "srcPaths": [
+            "length-2.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "length-4-first.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "length-4-first.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "length-2.png"
+          ],
+          "ext": "png"
+        },
+        null
+      ]
+    },
+    {
+      "id": "letters-outside-ascii",
+      "result": [
+        {
+          "srcPaths": [
+            "happy.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "happy.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "eclair.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "eclair.png"
+          ],
+          "ext": "png"
+        },
+        null,
+        {
+          "srcPaths": [
+            "emoji.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "emoji.png"
+          ],
+          "ext": "png"
+        },
+        {
+          "srcPaths": [
+            "spaced.png"
+          ],
+          "ext": "png"
+        }
+      ]
+    },
+    {
+      "id": "nothing-stored",
+      "result": [
+        null,
+        null,
+        null
+      ]
+    }
+  ]
+}
