@@ -185,6 +185,14 @@ const liveKeyspaces = new Set<PluginDeviceKeyspace>()
 
 type CachedEntry = PluginDeviceEntry & { order: number }
 
+function isCommitBusy(error: unknown): boolean {
+    if (typeof error === 'string') {
+        try { error = JSON.parse(error) }
+        catch { return false }
+    }
+    return !!error && typeof error === 'object' && 'code' in error && error.code === 'commit-busy'
+}
+
 export class PluginDeviceKeyspace {
     readonly #owner: string
     readonly #backend: PluginDeviceBackend
@@ -204,7 +212,8 @@ export class PluginDeviceKeyspace {
         this.#owner = owner
         this.#backend = backend
         liveKeyspaces.add(this)
-        this.#stopObserving = observePluginRemoteChanges(keys => {
+        this.#stopObserving = observePluginRemoteChanges((keys, unknownDevice) => {
+            if (unknownDevice) return this.fenceUnknownRemoteChanges()
             let reload = false
             for (const unit of keys) {
                 const [kind, owner, space, key] = JSON.parse(unit) as string[]
@@ -219,16 +228,21 @@ export class PluginDeviceKeyspace {
     dispose(): void { this.#stopObserving(); liveKeyspaces.delete(this) }
     belongsTo(owner: string): boolean { return this.#owner === owner }
 
+    async #currentSequence({ space, key }: PluginDeviceObservation): Promise<string | null> {
+        try { return await this.#backend.sequence?.(this.#owner, space, key) ?? null }
+        catch { return null }
+    }
+
     async #reloadIfStale(observations: readonly PluginDeviceObservation[]): Promise<void> {
         if (!this.#backend.sequence || !liveKeyspaces.has(this)) return
-        try {
-            for (const value of observations) {
-                if (await this.#backend.sequence(this.#owner, value.space, value.key) !== value.sequence) {
-                    requestPluginStorageReload()
-                    return
-                }
+        for (const value of observations) {
+            const sequence = await this.#currentSequence(value)
+            if (!liveKeyspaces.has(this)) return
+            if (sequence !== value.sequence) {
+                requestPluginStorageReload()
+                return
             }
-        } catch { requestPluginStorageReload() }
+        }
     }
 
     async #hydrate(): Promise<void> {
@@ -252,6 +266,12 @@ export class PluginDeviceKeyspace {
             if (this.#hydration === started) this.#hydration = null
             throw error
         }
+    }
+
+    fenceUnknownRemoteChanges(): boolean {
+        const observed = this.#observed.size > 0
+        this.invalidate()
+        return observed
     }
 
     invalidate(): void {
@@ -318,6 +338,13 @@ export class PluginDeviceKeyspace {
         } catch (error) {
             this.invalidate()
             if (JSON.stringify(error)?.includes('PLUGIN_STORAGE_STALE') || String(error).includes('PLUGIN_STORAGE_STALE')) throw new StalePluginStorageError()
+            // A receive can block write admission before the transaction checks its observations.
+            if (isCommitBusy(error)) {
+                for (const observation of observations) {
+                    const current = await this.#currentSequence(observation)
+                    if (current !== null && current !== observation.sequence) throw new StalePluginStorageError()
+                }
+            }
             throw error
         }
         if (generation !== this.#generation || sequence !== this.#writeSequence) {
@@ -414,6 +441,8 @@ export function getPluginDeviceKeyspace(owner: string): PluginDeviceKeyspace {
     }
     return keyspace
 }
+
+export { fenceUnknownPluginDeviceStorageRemoteChanges } from './pluginStorageProtection'
 
 /** Invalidates held wrappers too; plugin-owned copies remain outside this cache. */
 export function invalidatePluginDeviceKeyspaces(owner?: string): void {

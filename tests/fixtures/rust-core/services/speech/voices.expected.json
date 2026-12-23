@@ -1,0 +1,529 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-speech.oracle.test.ts",
+  "fixtureSha256": "d856c9b1d22568609dad3f547acce3525df2ad54df7e3cdc4ac68960d1440944",
+  "tsSourceSha256": {
+    "src/ts/process/tts.ts": "933f4f7428e670ed0f0b049dc4dce92a1178196c3517980f87f983b59688d811"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "eleven-list",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "synthetic-eleven-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": [
+            {
+              "voice_id": "v1",
+              "name": "Rachel"
+            },
+            {
+              "voice_id": "v2",
+              "name": "한"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "eleven-list-missing",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "synthetic-eleven-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": {
+            "$undefined": true
+          }
+        }
+      }
+    },
+    {
+      "id": "eleven-list-status-ignored",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "synthetic-eleven-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": []
+        }
+      }
+    },
+    {
+      "id": "eleven-list-key-empty",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "undefined"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": [
+            1,
+            null,
+            "x"
+          ]
+        }
+      }
+    },
+    {
+      "id": "eleven-list-not-json",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "synthetic-eleven-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "SyntaxError: Unexpected token '<', \"<html>\" is not valid JSON"
+        }
+      }
+    },
+    {
+      "id": "eleven-list-null",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "synthetic-eleven-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "TypeError: Cannot read properties of null (reading 'voices')"
+        }
+      }
+    },
+    {
+      "id": "eleven-list-transport",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "synthetic-eleven-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "TypeError: fetch failed"
+        }
+      }
+    },
+    {
+      "id": "eleven-list-key-above-latin1",
+      "result": {
+        "requests": [],
+        "outcome": {
+          "thrown": "TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 53412 which is greater than 255."
+        }
+      }
+    },
+    {
+      "id": "eleven-list-key-null",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "undefined"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": [
+            {
+              "voice_id": "v1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "eleven-list-key-number",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "7"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": []
+        }
+      }
+    },
+    {
+      "id": "eleven-list-string",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.elevenlabs.io/v1/voices",
+            "headers": [
+              [
+                "xi-api-key",
+                "synthetic-eleven-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": {
+            "$undefined": true
+          }
+        }
+      }
+    },
+    {
+      "id": "vox-list",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": [
+            {
+              "name": "None",
+              "list": null
+            },
+            {
+              "name": "四国めたん",
+              "list": "[{\"name\":\"ノーマル\",\"id\":\"2\"},{\"name\":\"あまあま\",\"id\":\"0\"}]"
+            },
+            {
+              "name": "Synthetic",
+              "list": "[{\"name\":\"Plain\",\"id\":\"7\"}]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "vox-list-empty",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": [
+            {
+              "name": "None",
+              "list": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "vox-list-url-empty",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": [
+            {
+              "name": "None",
+              "list": null
+            },
+            {
+              "name": "四国めたん",
+              "list": "[{\"name\":\"ノーマル\",\"id\":\"2\"},{\"name\":\"あまあま\",\"id\":\"0\"}]"
+            },
+            {
+              "name": "Synthetic",
+              "list": "[{\"name\":\"Plain\",\"id\":\"7\"}]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "vox-list-odd-styles",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "returned": [
+            {
+              "name": "None",
+              "list": null
+            },
+            {
+              "name": {
+                "$undefined": true
+              },
+              "list": "[{\"id\":\"null\"},{\"name\":null,\"id\":\"1,2\"},{\"name\":{\"a\":1},\"id\":\"1.5\"}]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "vox-list-not-array",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "TypeError: speakerList.map is not a function"
+        }
+      }
+    },
+    {
+      "id": "vox-list-null",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "TypeError: Cannot read properties of null (reading 'map')"
+        }
+      }
+    },
+    {
+      "id": "vox-list-styles-missing",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "TypeError: Cannot read properties of undefined (reading 'map')"
+        }
+      }
+    },
+    {
+      "id": "vox-list-style-null",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "TypeError: Cannot read properties of null (reading 'name')"
+        }
+      }
+    },
+    {
+      "id": "vox-list-not-json",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "SyntaxError: Unexpected token 'o', \"nope\" is not valid JSON"
+        }
+      }
+    },
+    {
+      "id": "vox-list-transport",
+      "result": {
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "http://localhost:50021/speakers",
+            "headers": [],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "thrown": "TypeError: fetch failed"
+        }
+      }
+    },
+    {
+      "id": "novelai-list",
+      "result": {
+        "requests": [],
+        "outcome": {
+          "returned": [
+            {
+              "gender": "UNISEX",
+              "voices": [
+                "Anananan"
+              ]
+            },
+            {
+              "gender": "FEMALE",
+              "voices": [
+                "Aini",
+                "Orea",
+                "Claea",
+                "Lim",
+                "Aurae",
+                "Naia"
+              ]
+            },
+            {
+              "gender": "MALE",
+              "voices": [
+                "Aulon",
+                "Elei",
+                "Ogma",
+                "Raid",
+                "Pega",
+                "Lam"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "openai-list",
+      "result": {
+        "requests": [],
+        "outcome": {
+          "returned": [
+            "alloy",
+            "echo",
+            "fable",
+            "onyx",
+            "nova",
+            "shimmer"
+          ]
+        }
+      }
+    }
+  ]
+}
