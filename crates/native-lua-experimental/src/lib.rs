@@ -164,6 +164,7 @@ pub struct Runtime {
     origin: Instant,
     timer_wait: TimerWait,
     interaction_wait: InteractionWait,
+    dates: Dates,
 }
 
 /// What a timer function does with one call's arguments.
@@ -200,14 +201,28 @@ pub enum Interaction {
     Pending(u32),
     Resolved(Vec<u16>),
     Rejected(Vec<u16>),
+    /// A promise rejected with a JS Error of this message.
+    Thrown(Vec<u16>),
+    /// What a call without its access key gets: a promise of nothing, or no result.
+    Refused,
     Limit,
     Declined,
     Cancelled,
 }
 
+/// A JS value that Wasmoon copies into Lua, an array or a plain object as a table.
+#[derive(Debug)]
+pub enum HostValue {
+    Boolean(bool),
+    Text(Vec<u16>),
+    List(Vec<HostValue>),
+    Fields(Vec<(&'static str, HostValue)>),
+}
+
 /// The first reply to a pending interaction, or the earliest timer if it became due first.
 pub enum InteractionReply {
     Text(u32, Vec<u16>),
+    Value(u32, HostValue),
     Boolean(u32, bool),
     Integer(u32, i64),
     List(u32, Vec<Vec<u16>>),
@@ -219,13 +234,12 @@ pub enum InteractionReply {
 }
 
 type InteractionWait = Rc<RefCell<Option<Rc<dyn Fn(Option<Instant>) -> InteractionReply>>>>;
+type Dates = Rc<RefCell<Option<Rc<dyn Fn(DateRead) -> Option<f64>>>>>;
 type TimerWait = Rc<RefCell<Option<Rc<dyn Fn(Instant) -> Waited>>>>;
 
 /// The invocation deadline after a host wait of `waited`: the wait does not count against it.
 fn resumed_deadline(deadline: Instant, waited: Duration) -> Instant { deadline.checked_add(waited).unwrap_or(deadline) }
 
-/// Runs host code a Lua callback calls. A panic retires the VM before it resumes into mlua, so card code that catches
-/// the resumed error (`coroutine.resume`) cannot continue, and `Runtime::panicked` reports it.
 /// What the gate of a host function this VM cannot serve does with one call's arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gated {
@@ -237,6 +251,19 @@ pub enum Gated {
     Raised(&'static str),
 }
 
+/// What `os.time` and `os.date` ask of the host's `Date`, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DateRead {
+    /// `Date.now()`.
+    Now,
+    /// How far local time is ahead of UTC at an instant.
+    Offset(f64),
+    /// The instant of a local time, which is written as the UTC time with the same fields.
+    Instant(f64),
+}
+
+/// Runs host code a Lua callback calls. A panic retires the VM before it resumes into mlua, so card code that catches
+/// the resumed error (`coroutine.resume`) cannot continue, and `Runtime::panicked` reports it.
 fn guarded<T>(lua: &Lua, panicked: &Cell<bool>, run: impl FnOnce() -> T) -> T {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(value) => value,
@@ -347,7 +374,7 @@ impl Runtime {
         lua.globals().set("hostAwait", host_await)?;
         Ok(Self { lua, limits, budget, active: None, retired: false, entry, fresh: true,
             declined: Rc::new(RefCell::new(None)), profile: None, panicked, origin: Instant::now(),
-            timer_wait: Rc::new(RefCell::new(None)), interaction_wait: Rc::new(RefCell::new(None)) })
+            timer_wait: Rc::new(RefCell::new(None)), interaction_wait: Rc::new(RefCell::new(None)), dates: Rc::new(RefCell::new(None)) })
     }
 
     /// The callback completes synchronously, including inside gsub/sort callbacks.
@@ -516,17 +543,12 @@ impl Runtime {
         let budget = self.budget.clone();
         let limits = self.limits.values;
         let slot = self.declined.clone();
-        let wasmoon = self.profile.is_some();
         let null=self.profile.as_ref().map(|profile|profile.null.clone());
         let panicked = self.panicked.clone();
         let gc_running = self.lua.gc_is_running();
         self.lua.gc_stop();
         let result = (|| {
             let function = self.lua.create_function_with_argument_limit(limits.nodes, move |lua, arguments: MultiValue| guarded(lua, &panicked, || {
-                // Wasmoon converts any argument; the Wasmoon profile declines one this host does not model.
-                if wasmoon && !arguments.iter().all(|value|value_input::scalar_like(value,null.as_ref())) {
-                    return Err(wasmoon::decline_error(lua, &slot, format!("lua-host-args:{name_owned}").as_bytes()));
-                }
                 let conversion = value_input::Input::new(lua, &budget, limits, None).with_null(null.clone());
                 let arguments = arguments.into_iter().map(|value| conversion.scalar_argument(value)).collect::<mlua::Result<_>>()?;
                 conversion.check()?;
@@ -578,7 +600,6 @@ impl Runtime {
                     if wasmoon::is_memory_error(&error){return wasmoon::decline_error(lua,&slot,b"lua-memory");}
                     if let Some(label)=value_input::quota_label(&error){return wasmoon::decline_error(lua,&slot,label.as_bytes());}
                     if value_input::is_limit(&error){return wasmoon::decline_error(lua,&slot,b"lua-host-limit");}
-                    if value_input::is_unsupported(&error){return wasmoon::decline_error(lua,&slot,format!("lua-host-args:{name}").as_bytes());}
                     error
                 })?;
                 if guarded(lua,&panicked,&fence).map_err(mlua::Error::runtime)?!=original {return Err(mlua::Error::runtime("Lua invocation ended"));}
@@ -775,7 +796,7 @@ impl Runtime {
                         ResultMode::Json => Conversion::new(&self.lua, &self.budget, self.limits.values).decode(value).map(Step::Complete),
                         ResultMode::Listener => match value {
                             Value::Nil => Ok(Step::ListenerComplete(None)),
-                            Value::String(text) => value_input::wasmoon_text(&text.as_bytes()).map(|text| Step::ListenerComplete(Some(text))),
+                            Value::String(text) => Ok(Step::ListenerComplete(Some(value_input::wasmoon_text(&text.as_bytes())))),
                             _ => Err(mlua::Error::runtime("unsupported listener result")),
                         },
                         ResultMode::Ignore => Ok(Step::IgnoredComplete),
@@ -855,9 +876,20 @@ impl Runtime {
             })?;
             wasmoon::interaction_reply(lua, &slot, limits, reply)
         }))?;
-        self.profile = Some(wasmoon::install(&self.lua, &self.declined, &self.entry, &self.panicked, modules, wait_until)?);
+        let engine_ms = self.lua.create_function(move |_, ()| Ok(origin.elapsed().as_secs_f64() * 1000.0))?;
+        let (dates, panicked) = (self.dates.clone(), self.panicked.clone());
+        let read_date = self.lua.create_function(move |lua, (read, value): (mlua::LuaString, Option<f64>)| guarded(lua, &panicked, || {
+            let value = value.unwrap_or(f64::NAN);
+            let read = match &*read.as_bytes() { b"now" => DateRead::Now, b"offset" => DateRead::Offset(value), _ => DateRead::Instant(value) };
+            let dates = dates.borrow().clone();
+            Ok(dates.and_then(|dates| dates(read)))
+        }))?;
+        self.profile = Some(wasmoon::install(&self.lua, &self.declined, &self.entry, &self.panicked, modules, wait_until, engine_ms, read_date)?);
         Ok(())
     }
+
+    /// The clock and time zone of `os.time` and `os.date`. Both decline a read that has no answer.
+    pub fn register_dates(&mut self, read: impl Fn(DateRead) -> Option<f64> + 'static) { *self.dates.borrow_mut() = Some(Rc::new(read)); }
 
     /// A host function that starts a timer, as `sleep` returns the promise of `setTimeout` resolving `true`. When an
     /// awaited promise has no job left to run, the VM runs its earliest timer, equal ones in start order: it calls
@@ -918,9 +950,8 @@ impl Runtime {
                 Ok(wasmoon::gate_argument(value))
             };
             let mut args = vec![convert(arguments.front().unwrap_or(&Value::Nil))?];
-            if !gate(&args) {
-                return if asynchronous { promise.call::<MultiValue>(()) } else { Ok(MultiValue::new()) };
-            }
+            let refused = || if asynchronous { promise.call::<MultiValue>(()) } else { Ok(MultiValue::new()) };
+            if !gate(&args) { return refused(); }
             for index in 1..positional {
                 args.push(convert(arguments.get(index).unwrap_or(&Value::Nil))?);
             }
@@ -932,11 +963,16 @@ impl Runtime {
                 _ => None,
             };
             let answer = callback(&args, items.as_deref());
-            let rejected = matches!(answer, Interaction::Rejected(_));
+            let rejected = match &answer {
+                Interaction::Rejected(_) => Some("value"),
+                Interaction::Thrown(_) => Some("error"),
+                _ => None,
+            };
             match answer {
                 Interaction::Done => Ok(MultiValue::new()),
                 Interaction::Pending(id) => pending.call::<MultiValue>(id),
-                Interaction::Resolved(units) | Interaction::Rejected(units) => {
+                Interaction::Refused => refused(),
+                Interaction::Resolved(units) | Interaction::Rejected(units) | Interaction::Thrown(units) => {
                     let bytes = js_string_bytes(&units);
                     if bytes.len() > limits.utf8_bytes { return Err(limit()); }
                     promise.call::<MultiValue>((lua.create_string(bytes)?, rejected))

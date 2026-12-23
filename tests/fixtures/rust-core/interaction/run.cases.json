@@ -1334,6 +1334,226 @@
       }
     },
     {
+      "id": "button-model",
+      "action": {
+        "kind": "button",
+        "data": "tea"
+      },
+      "replies": [
+        "First reply.",
+        null
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id, data)\n    setChatVar(id, 'topic', data)\n    local first = LLM(id, { { role = 'system', content = 'Be brief.' }, { role = 'user', content = 'About ' .. data .. '.' } })\n    setChatVar(id, 'first', tostring(first.success) .. ':' .. first.result)\n    addChat(id, 'char', first.result)\n    setChatVar(id, 'second', tostring(pcall(function() return simpleLLM(id, 'Again.'):await() end)))\n    setChatVar(id, 'after', 'yes')\nend)"
+              }
+            ]
+          }
+        ],
+        "lowLevelAccess": true
+      }
+    },
+    {
+      "id": "button-model-helper",
+      "action": {
+        "kind": "button",
+        "data": "Tea?"
+      },
+      "replies": [
+        "First reply.",
+        "Second reply."
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "local ask = async(function(id, words)\n    local reply = LLM(id, { { role = 'user', content = words } })\n    return reply\nend)\nonButtonClick = async(function(id, data)\n    setChatVar(id, 'asked', '1')\n    local reply = ask(id, data):await()\n    setChatVar(id, 'reply', reply.result)\n    addChat(id, 'char', reply.result)\nend)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onButtonClick(id, data)\n    setChatVar(id, 'plain', LLM(id, { { role = 'user', content = data } }).result)\nend"
+              }
+            ]
+          }
+        ],
+        "lowLevelAccess": true
+      }
+    },
+    {
+      "id": "button-helper-values",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "local load_state = async(function(id) return getState(id, 'rpg') or { bag = { 'rope', 'lamp' } } end)\nlocal bad = async(function() error({ code = 7 }) end)\nlocal add = async(function(a, b) return a + b end)\nonButtonClick = async(function(id)\n    local state = load_state(id):await()\n    state.bag[1] = 'torch'\n    setState(id, 'rpg', state)\n    setChatVar(id, 'bag', #state.bag .. state.bag[2])\n    setChatVar(id, 'code', tostring(bad():catch(function(reason) return reason.code end):await()))\n    setChatVar(id, 'sum', add(1, 2):next(function(sum) return add(sum, 4):await() end):await())\n    local all = Promise.all({ add(1, 1), add(2, 2) }):await()\n    setChatVar(id, 'all', all[1] .. all[2])\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-top-level-await",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "local load = async(function() return { name = 'up' } end)\nlocal ready = load():await()\nlocal later, begun = 'no', 'no'\nPromise.resolve('later'):next(function(value) later = value end)\nasync(function() begun = 'begun' end)()\nfunction onButtonClick(id) setChatVar(id, 'ready', ready.name .. ':' .. later .. ':' .. begun) end"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-loose-indexes",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onButtonClick(id)\n    setChatVar(id, 'at', '1')\n    removeChat(id, nil)\n    insertChat(id, nil, 'char', 'Never.')\n    insertChat(id, getChatVar(id, 'at'), 'char', 'Inserted.')\n    removeChat(id, '2')\n    addChat(id, 'char', 'Added.')\n    addChat(id, 'user', 'Last.')\n    cutChat(id, '0', '4')\n    cutChat(id)\n    removeChat(id)\n    setChatVar(id, 'read', type(getChat(id)) .. type(getChatData(id)) .. type(getChatData(id, {})))\nend"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-lore-options",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onButtonClick(id)\n    upsertLocalLoreBook(id, 'text', 'About.', { key = 'a, b', alwaysActive = 'true', insertOrder = '5' })\n    upsertLocalLoreBook(id, 'number', 'About.', { key = 'a', alwaysActive = 1, comment = { 1 } })\n    upsertLocalLoreBook(id, 'none', 'About.')\nend"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-select-nothing",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    local ok, reason = pcall(function() return alertSelect(id, {}):await() end)\n    setChatVar(id, 'shown', tostring(ok) .. tostring(reason))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-cut-text",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "character": {
+        "name": "가나다",
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    local first = async(function() return getName(id):sub(1, 4) end)\n    setChatVar(id, 'first', first():await())\n    -- What the cut character becomes depends on the bytes behind it.\n    setChatVar(id, 'first', 'read')\n    addChat(id, 'char', ('가나다라마바사'):rep(20):sub(1, 100))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-library",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onButtonClick(id)\n    local file = io.open('a.txt', 'r')\n    setChatVar(id, 'types', type(file) .. type(os.getenv('HOME')) .. type(os.time()) .. type(debug.traceback()))\nend"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "button-sleep",
       "action": {
         "kind": "button",
@@ -1939,6 +2159,369 @@
                 "operator": "=",
                 "var": "d",
                 "value": "never"
+              }
+            ]
+          }
+        ],
+        "lowLevelAccess": true
+      }
+    },
+    {
+      "id": "input-dialogs",
+      "action": {
+        "kind": "input",
+        "text": "Hello {{getvar::name}} [{{getvar::color}}]"
+      },
+      "answers": [
+        "Ada",
+        "1"
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "step",
+                "value": "one"
+              },
+              {
+                "type": "impersonate",
+                "role": "char",
+                "value": "Asked."
+              },
+              {
+                "type": "showAlert",
+                "alertType": "input",
+                "value": "Name?",
+                "inputVar": "name"
+              },
+              {
+                "type": "v2GetAlertSelect",
+                "display": "Pick",
+                "displayType": "value",
+                "value": "red|blue",
+                "valueType": "value",
+                "outputVar": "color",
+                "indent": 0
+              },
+              {
+                "type": "v2ShowAlert",
+                "value": "name",
+                "valueType": "var",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "step",
+                "value": "two"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "output",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "showAlert",
+                "alertType": "normal",
+                "value": "Never.",
+                "inputVar": "none"
+              }
+            ]
+          }
+        ],
+        "lowLevelAccess": true
+      }
+    },
+    {
+      "id": "input-lua",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "answers": [
+        "Ada",
+        "yes",
+        "no"
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "start"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'a', getChatVar(id, 'a') .. ':input')\n    setChatVar(id, 'name', alertInput(id, 'Name?'):await())\n    setDescription(id, 'Written by input.')\nend)\nlistenEdit('editInput', function(id, text, meta)\n    setChatVar(id, 'sure', tostring(alertConfirm(id, 'Sure?'):await()))\n    return text .. ' ' .. getChatVar(id, 'name') .. ':' .. meta.index\nend)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text)\n    setChatVar(id, 'a', getChatVar(id, 'a') .. ':second')\n    setDescription(id, getDescription(id) .. ' Again.')\n    setChatVar(id, 'again', tostring(alertConfirm(id, 'Again?'):await()))\n    return text .. ' ' .. getChatVar(id, 'sure') .. ' ' .. getDescription(id)\nend)"
+              }
+            ]
+          }
+        ]
+      },
+      "root": {
+        "modules": [
+          {
+            "name": "Synthetic module-a",
+            "description": "",
+            "id": "module-a",
+            "regex": [],
+            "lorebook": [],
+            "trigger": [
+              {
+                "comment": "",
+                "type": "start",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "triggerlua",
+                    "code": "listenEdit('editInput', function(id, text)\n    return text .. ' ' .. getChatVar(id, 'again')\nend)"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "enabledModules": [
+          "module-a"
+        ]
+      }
+    },
+    {
+      "id": "input-helper-table",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "local pair = async(function(value) return { value = value } end)\nonInput = async(function(id)\n    setChatVar(id, 'seen', pair('input'):await().value)\n    pair('forgotten'):next(function() end)\nend)\nlistenEdit('editInput', function(id, text) return text .. ' ' .. pair('table'):await().value end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-lua-error",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "answers": [
+        "Ada"
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'name', alertInput(id, 'Name?'):await())\n    error('input boom')\nend)\nlistenEdit('editInput', function(id, text) return text .. ' ' .. getChatVar(id, 'name') end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-model",
+      "action": {
+        "kind": "input",
+        "text": "About [{{getvar::reply}}]"
+      },
+      "replies": [
+        "Model reply."
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2RunLLM",
+                "value": "Classify.",
+                "valueType": "value",
+                "model": "model",
+                "outputVar": "reply",
+                "indent": 0
+              },
+              {
+                "type": "v2Tokenize",
+                "value": "Synthetic tokens to count.",
+                "valueType": "value",
+                "outputVar": "tokens",
+                "indent": 0
+              }
+            ]
+          }
+        ],
+        "lowLevelAccess": true
+      }
+    },
+    {
+      "id": "input-throws",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "answers": [
+        "Ada"
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "showAlert",
+                "alertType": "input",
+                "value": "Name?",
+                "inputVar": "name"
+              },
+              {
+                "type": "extractRegex",
+                "value": "text",
+                "regex": "(",
+                "flags": "",
+                "result": "$1",
+                "inputVar": "x"
+              }
+            ]
+          }
+        ],
+        "lowLevelAccess": true
+      }
+    },
+    {
+      "id": "input-stop",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "answers": [
+        "Ada"
+      ],
+      "during": "stop",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "1"
+              },
+              {
+                "type": "impersonate",
+                "role": "char",
+                "value": "Kept."
+              },
+              {
+                "type": "showAlert",
+                "alertType": "input",
+                "value": "Name?",
+                "inputVar": "name"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "b",
+                "value": "never"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text) setChatVar(id, 'c', 'never') return text end)"
+              }
+            ]
+          }
+        ],
+        "lowLevelAccess": true
+      }
+    },
+    {
+      "id": "input-during-append",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "answers": [
+        "Ada"
+      ],
+      "during": "append",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "modifychat",
+                "index": "1",
+                "value": "Edited answer."
+              },
+              {
+                "type": "showAlert",
+                "alertType": "input",
+                "value": "Name?",
+                "inputVar": "name"
               }
             ]
           }

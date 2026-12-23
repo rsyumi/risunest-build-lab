@@ -107,7 +107,7 @@ fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
     runtime.install_wasmoon_profile(&[]).unwrap();
     runtime.register_timer("sleep", |_| TimerCall::Start(Duration::ZERO), |_| Waited::Cancelled).unwrap();
-    for (name, id) in [("input", 1), ("confirm", 2), ("search", 3), ("failed", 4), ("invalid", 5)] {
+    for (name, id) in [("input", 1), ("confirm", 2), ("search", 3), ("failed", 4), ("invalid", 5), ("ask", 6)] {
         runtime.register_interaction(name, false, 1, false, |_| true, move |_, _| Interaction::Pending(id)).unwrap();
     }
     let replies = RefCell::new([
@@ -115,6 +115,8 @@ fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
         InteractionReply::List(3, vec![units("two"), units("one")]),
         InteractionReply::Rejected(4, units("offline")),
         InteractionReply::Error(5, units("missing URL")),
+        InteractionReply::Value(6, HostValue::Fields(vec![("success", HostValue::Boolean(false)), ("result", HostValue::List(vec![
+            HostValue::List(vec![HostValue::Text(units("char")), HostValue::Text(units("하나"))]), HostValue::List(Vec::new())]))])),
         InteractionReply::Text(1, units("답")),
     ].into_iter());
     runtime.register_interaction_wait(move |due| {
@@ -137,7 +139,10 @@ fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
             local d = failed('key'):catch(mark('F'))
             local e = invalid('key'):catch(function(reason) return reason.message end)
             local t = sleep('key'):next(mark('T'))
-            return Promise.all({a, b, c, d, e, t}):next(function(values)
+            return Promise.all({a, b, c, d, e, t, ask('key')}):next(function(values)
+                local answer = values[7]
+                assert(answer.success == false and #answer.result == 2 and #answer.result[2] == 0)
+                assert(table.concat(answer.result[1], ',') == 'char,하나')
                 return trace .. ':' .. values[1] .. ':' .. type(values[2]) .. ':' .. tostring(values[2])
                     .. ':' .. table.concat(values[3], ',') .. ':' .. values[4] .. ':' .. values[5]
             end)
@@ -148,6 +153,26 @@ fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
         runtime.start_handler(&units(name), &[], Duration::from_secs(5), Cancellation::default()).unwrap();
         assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::String(result.into())));
     }
+}
+
+// The host reads the arguments before the key, as an async function that parses its input first does.
+#[test]
+fn an_interaction_can_throw_or_refuse_after_it_read_its_arguments() {
+    let mut runtime = Runtime::new(Limits::default()).unwrap();
+    runtime.install_wasmoon_profile(&[]).unwrap();
+    runtime.register_interaction("ask", true, 2, false, |_| true, |args, _| match &args[1] {
+        GateArgument::Nil => Interaction::Thrown(units("no prompt")),
+        _ => Interaction::Refused,
+    }).unwrap();
+    runtime.start_ignoring_result(r#"
+        function run()
+            local thrown = ask('key'):catch(function(reason) return type(reason) .. ':' .. reason.message end)
+            return Promise.all({thrown, ask('key', 'x'):next(type)}):next(function(values) return table.concat(values, ',') end)
+        end
+    "#, Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::IgnoredComplete);
+    runtime.start_handler(&units("run"), &[], Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::String("userdata:no prompt,nil".into())));
 }
 
 #[test]
@@ -240,4 +265,78 @@ fn a_host_panic_retires_the_vm_even_when_card_code_catches_it() {
         assert!(!matches!(outcome, Ok(Step::Complete(_))), "{catch}: card code continued");
         assert!(runtime.start("return 1", Duration::from_secs(5), Cancellation::default()).is_err(), "{catch}");
     }
+}
+
+/// Runs `code` after `prefix` as a script with one `onStart`, whose `seen` and `answer` are the host functions of the
+/// recorder in `benchmarks/rust-core-oracles/lua-promises.oracle.test.ts`.
+fn recorded_script(prefix: &str, code: &str) -> Json {
+    let line_ends = |text: &str| text.replace("\r\n", "\n");
+    let limits = Limits { memory_bytes: 64 << 20, source_bytes: 1 << 20, instructions_per_slice: 1000,
+        values: ValueLimits { depth: 128, nodes: 1 << 20, utf8_bytes: 16 << 20 } };
+    let mut runtime = Runtime::new(limits).unwrap();
+    runtime.install_wasmoon_profile(&[("json", &line_ends(include_str!("../../../public/lua/json.lua")))]).unwrap();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    runtime.register_values_scalar("seen", move |_, args| {
+        if let Some(Scalar::String(text)) = args.first() { sink.borrow_mut().push(text.clone()); }
+        Ok(ScalarReturn::NoValues)
+    }).unwrap();
+    let waiting = Rc::new(RefCell::new(std::collections::VecDeque::new()));
+    let (asked, count) = (waiting.clone(), Cell::new(0));
+    runtime.register_interaction("answer", true, 1, false, |_| true, move |args, _| {
+        let GateArgument::String(word) = &args[0] else { return Interaction::Refused };
+        count.set(count.get() + 1);
+        asked.borrow_mut().push_back((count.get(), units(&String::from_utf8_lossy(word))));
+        Interaction::Pending(count.get())
+    }).unwrap();
+    runtime.register_interaction_wait(move |_| waiting.borrow_mut().pop_front()
+        .map_or(InteractionReply::Cancelled, |(id, word)| InteractionReply::Text(id, word))).unwrap();
+    let wrapper = line_ends(include_str!("../../../src/ts/process/luaCodeWrapper.ts"));
+    let template = wrapper.split('`').nth(1).unwrap().replace("${code}", &format!("{prefix}{code}"));
+    runtime.start_ignoring_result(&template, Duration::from_secs(20), Cancellation::default()).unwrap();
+    let mut step = finish(&mut runtime);
+    if step == Step::IgnoredComplete {
+        runtime.start_handler(&units("onStart"), &[&units("key")], Duration::from_secs(20), Cancellation::default()).unwrap();
+        step = finish(&mut runtime);
+    }
+    assert_eq!(runtime.declined(), None);
+    let named = |text: &str| text.replace("[string \"invocation\"]:", "[string \"...\"]:");
+    let seen = seen.borrow().iter().map(|line| named(line)).collect::<Vec<_>>();
+    match step {
+        Step::ScalarComplete(Scalar::Boolean(value)) => serde_json::json!({ "seen": seen, "value": value }),
+        Step::ScalarComplete(_) => serde_json::json!({ "seen": seen, "value": null }),
+        Step::Failed(text) => {
+            let text = text.split("\nstack traceback").next().unwrap();
+            let text = text.strip_prefix("runtime error: ").or_else(|| text.strip_prefix("syntax error: ")).unwrap_or(text);
+            serde_json::json!({ "seen": seen, "failed": named(text) })
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// What a value looks like after a promise, as the page and its worker recorded it. Where the two differ the worker decides,
+// which is what runs a chat's scripts, but for what only the page completes.
+#[test]
+fn values_and_promises_act_as_the_recorded_scripts_did() {
+    const PAGE: [&str; 4] = ["copy-is-taken-at-once", "create-fails", "resolver-is-kept", "helper-forgotten-while-loading"];
+    let cases: Json = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/promises.cases.json")).unwrap();
+    let recorded: Json = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/promises.expected.json")).unwrap();
+    let (cases, recorded) = (cases["cases"].as_array().unwrap(), recorded["cases"].as_array().unwrap());
+    assert_eq!(cases.len(), recorded.len());
+    let prefix = cases[0]["code"].as_str().unwrap();
+    let mut different = Vec::new();
+    for (case, recorded) in cases.iter().zip(recorded).skip(1) {
+        let id = case["id"].as_str().unwrap();
+        assert_eq!(recorded["id"], id);
+        let actual = recorded_script(prefix, case["code"].as_str().unwrap());
+        let engine = if PAGE.contains(&id) { "page" } else { "worker" };
+        let mut expected = recorded["result"].get("both").unwrap_or(&recorded["result"][engine]).clone();
+        if id == "never-settles" {
+            expected = serde_json::json!({ "seen": expected["seen"], "failed": "the script waits for a promise that nothing settles" });
+        }
+        // Only a boolean leaves the invocation as itself.
+        if expected.get("value").is_some_and(|value| !value.is_boolean()) { expected["value"] = Json::Null; }
+        if actual != expected { different.push(format!("{id}\n  native   {actual}\n  recorded {expected}")); }
+    }
+    assert!(different.is_empty(), "{} of {}:\n{}", different.len(), cases.len() - 1, different.join("\n"));
 }

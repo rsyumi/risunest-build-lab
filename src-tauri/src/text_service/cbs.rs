@@ -161,14 +161,7 @@ impl<R: Rng + Send> TextCbs<R> {
         database.platform = Platform { tauri: true, app_version: units(&host.app_version), browser_language: units(&host.browser_language) };
         database.local_time = cbs_records::local_time_zone(&host.time_zone.transitions, host.time_zone.end)
             .map(|zone| LocalTime { zone, ..LocalTime::default() });
-        if records.character_id.is_some() {
-            if let Some(card) = &mut database.character {
-                card.global_lore = cbs_records::values(input.character.get(b"globalLore", budget)?, budget)?.unwrap_or_default();
-                card.chat.local_lore = cbs_records::values(input.conversation.get(b"localLore", budget)?, budget)?.unwrap_or_default();
-            }
-        } else {
-            database.character = None;
-        }
+        if records.character_id.is_none() { database.character = None; }
         let snapshot = Snapshot { user, source: Source::Database(Box::new(database)), consistant_char: options.consistent_char,
             tokenize_accurate: options.tokenize_accurate, ..Snapshot::default() };
         let mut processor = Processor::with_clock(snapshot, draws.clone(), Arc::new(Fixed(host.current_time)));

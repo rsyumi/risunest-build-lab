@@ -67,6 +67,7 @@ async fn editprocess_owner_matches_the_typescript_ollama_oracle() {
         let mut database = expected.get("database").unwrap_or(baseline).clone();
         database["ollamaURL"] = json!(server.origin);
         let mut harness = sampled(setup_database(database), handlers);
+        harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost { screen_width: 1024, ..page_cbs() });
         let process_emotions = Arc::new(Mutex::new(Vec::<String>::new()));
         let observed = process_emotions.clone();
         harness.host = harness.host.clone().with_process_emotions(Arc::new(move |names| {
@@ -79,8 +80,8 @@ async fn editprocess_owner_matches_the_typescript_ollama_oracle() {
         let consumer = uuid::Uuid::new_v4();
         let entries = expected["entries"].as_array().unwrap();
         assert_eq!(entries.is_empty(), handlers == 0, "{id}");
-        // A thrown or non-text chain ends the native preparation, and so does the CBS the decline row's first chain adds.
-        let ends = entries.iter().position(|entry| entry.get("thrown").is_some() || !entry["result"].is_string() || id == "decline");
+        // A thrown or non-text chain ends the native preparation.
+        let ends = entries.iter().position(|entry| entry.get("thrown").is_some() || !entry["result"].is_string());
         for entry in &entries[..ends.map_or(entries.len(), |index| index + 1)] {
             let (call, text) = script_call(&port, consumer).await;
             assert_eq!(json!(text), entry["text"], "{id}");
@@ -113,12 +114,6 @@ async fn editprocess_owner_matches_the_typescript_ollama_oracle() {
             // TS fails the send with the handler's message.
             assert_eq!(&expected["error"], message, "{id}");
             (PreparationError::Plugin { cause: "thrown".into(), message: Some(message.as_str().unwrap().into()) }, PreparationError::PluginFailed("thrown".into()))
-        } else if id == "decline" {
-            // TS parses `{{screenwidth}}` and finishes this send. Native declines it after the call was served, so it
-            // fails without falling back to TS, which would call the handler again.
-            assert_eq!(expected["completed"], true, "{id}");
-            let declined = PreparationError::Invalid("cbs.screenwidth-after-host".into());
-            (declined.clone(), declined)
         } else {
             (PreparationError::Plugin { cause: "result".into(), message: None }, PreparationError::PluginFailed("result".into()))
         };

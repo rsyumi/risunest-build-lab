@@ -1,7 +1,7 @@
 //! Chat history formatting and selection.
 
 use crate::items::{closing, Template};
-use crate::machine::{js, message, unsupported, Ctx, Prompt};
+use crate::machine::{js, message, Ctx, Prompt};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
 use risunest_ir::chat_ml::take_thoughts;
 use risunest_ir::rng::{uuid_v4, OsEntropy};
@@ -189,7 +189,7 @@ fn apply_inlay(content: &mut js::S, media: &mut Vec<Multimodal>, marker: &[u16],
             content.push(b']' as u16);
         }
         InlayAnswer::Missing => {}
-        _ => return Err(unsupported("hostRequest")),
+        _ => return Err(StageError::Invalid("inlay-answer".into())),
     }
     *content = js::replace(content, marker, &[], false, budget)?;
     Ok(())
