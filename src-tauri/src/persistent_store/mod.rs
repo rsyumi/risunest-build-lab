@@ -3373,12 +3373,12 @@ impl PersistentStore {
     /// A save path's checkpoint: a truncate kept busy by a reader outside the lease
     /// registry still leaves every commit in the WAL, so it checkpoints passively.
     pub(crate) fn checkpoint_or_passive(&self, mode: CheckpointMode) -> StoreResult<()> {
-        without_waiting(&self.connection, || match self.checkpoint(mode) {
+        match self.checkpoint(mode) {
             Err(error) if mode == CheckpointMode::Truncate && checkpoint_was_busy(&error) => {
                 snapshot::checkpoint(&self.connection, CheckpointMode::Passive)
             }
             result => result,
-        })
+        }
     }
 
     #[cfg(test)]
@@ -4438,7 +4438,17 @@ impl PersistentStore {
     }
 
     fn checkpoint_after_release(&self) -> StoreResult<()> {
-        self.checkpoint_or_passive(CheckpointMode::Truncate)
+        let mode = if self.active_readers.active_count() == 0 {
+            CheckpointMode::Truncate
+        } else {
+            CheckpointMode::Passive
+        };
+        match snapshot::checkpoint(&self.connection, mode) {
+            Err(error) if mode == CheckpointMode::Truncate && checkpoint_was_busy(&error) => {
+                snapshot::checkpoint(&self.connection, CheckpointMode::Passive)
+            }
+            result => result,
+        }
     }
 
     #[cfg(test)]
@@ -4619,16 +4629,6 @@ pub(super) fn checkpoint_after_detached_release(
         }
         result => result,
     }
-}
-
-/// Runs a truncating checkpoint that gives up at once when a reader is in its way. It would wait with the
-/// writer lock held, and a reader that took its lease after the registry was read may ask for that lock next.
-fn without_waiting<T>(connection: &Connection, checkpoint: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
-    let wait: i64 = connection.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
-    connection.busy_timeout(Duration::ZERO)?;
-    let result = checkpoint();
-    connection.busy_timeout(Duration::from_millis(wait.max(0) as u64))?;
-    result
 }
 
 fn checkpoint_was_busy(error: &StoreError) -> bool {

@@ -575,23 +575,7 @@ fn minilm_answer(step: &Value) -> Value {
 }
 
 #[derive(Debug, PartialEq)]
-enum SummaryRun { Success, Failure, Stop, StopContinue, Lost, Silent, SilentLost }
-
-/// Lets every timer of the last ten minutes run out while the page is quiet. It needs the current-thread runtime.
-async fn silent_page() {
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(600)).await;
-    tokio::time::resume();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-}
-
-// The page computes a summary on its own thread, so it cannot poll until the summary is done.
-#[tokio::test]
-async fn a_send_waits_for_a_summary_that_keeps_the_page_silent_until_the_page_is_replaced() {
-    for case_id in ["supa-summary-success", "hypav2-remote-embedding"] {
-        for run in [SummaryRun::Silent, SummaryRun::SilentLost] { compare_local_summary(case_id, run).await; }
-    }
-}
+enum SummaryRun { Success, Failure, Stop, StopContinue, Lost }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_distilbart_matches_supa_send_and_preserves_owned_stops() {
@@ -677,12 +661,6 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
         assert_eq!(serde_json::to_value(&offered).unwrap()["call"], expected, "{case_id} {run:?}");
         assert_eq!(server.requests(), 0);
         let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer.to_string()})).unwrap();
-        if matches!(run, SummaryRun::Silent | SummaryRun::SilentLost) { silent_page().await; }
-        if run == SummaryRun::SilentLost {
-            harness.state().reset_renderer_session().unwrap();
-            assert_eq!(bounded(harness.settled(&ticket)).await.cancel_decision, Some(CancelReason::Authority));
-            break;
-        }
         if run == SummaryRun::Lost {
             harness.state().reset_renderer_session().unwrap();
             assert!(matches!(exchange(Some(id), Some(part), None).await.unwrap(), HostExchange::Closed));
@@ -699,7 +677,7 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
     let status = harness.settled(&ticket).await;
     let reopened = PersistentStore::open(harness._directory.path()).unwrap();
     let saved = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-    if matches!(run, SummaryRun::Success | SummaryRun::Silent) {
+    if run == SummaryRun::Success {
         assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
         assert_eq!(server.bodies(), [trace.last().unwrap()["body"].as_str().unwrap().as_bytes().to_vec()]);
         for field in ["supaMemoryData", "hypaV2Data", "lastMemory"] {
@@ -2683,40 +2661,13 @@ async fn request_hooks_use_the_claimed_ticket_and_keep_the_provider_attempt_coun
         ("replacer-before", "replacerBeforeRequest", "replacerBeforeRequest", 0),
         ("replacer-after", "replacerAfterRequest", "replacerAfterRequest", 1),
     ] {
-        for outcome in ["unchanged", "thrown", "lost", "released", "result", "stop"] {
+        for outcome in ["unchanged", "thrown", "lost", "result", "stop"] {
             assert_request_hook_outcome(stage, capture_field, kind, paid, outcome).await;
         }
         if paid != 0 {
             assert_request_hook_outcome(stage, capture_field, kind, paid, "ban-change").await;
         }
     }
-}
-
-// The page still reads the reply's status, but its exchange died and it could not say so. The core must not wait for
-// ever, while a frozen page keeps its step.
-#[tokio::test]
-async fn a_paid_reply_outlives_a_frozen_page_and_a_page_that_no_longer_serves_its_plugins() {
-    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    let harness = setup(&server.origin, json!({}), None);
-    let mut host = page_host(true);
-    host["plugins"] = json!({"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":0,"replacerAfterRequest":1,
-        "chatOutput":0,"bodyIntercepters":0});
-    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the send reserves") };
-    harness.execute(&ticket).await;
-    let consumer = uuid::Uuid::new_v4().to_string();
-    let call = commands::host_exchange(harness.handle(), ticket.clone(), consumer, true, None, None, Some(25_000)).await.unwrap();
-    assert!(matches!(call, super::host_port::HostExchange::Call { .. }), "{call:?}");
-    for _ in 0..2 {
-        silent_page().await;
-        assert_eq!(harness.status(&ticket).await.phase, Phase::Running);
-    }
-    silent_page().await;
-    let status = harness.settled(&ticket).await;
-    let failure = status.failure.unwrap();
-    assert_eq!((status.phase, failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()),
-        (Phase::Failed, "plugin", Some("lost"), Some("replacer-after")));
-    assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response.");
-    assert_eq!(server.requests(), 1);
 }
 
 fn request_trigger(content: &str) -> Value {
@@ -2905,18 +2856,7 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
             let replacement = uuid::Uuid::new_v4().to_string();
             let _ = commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
         }
-        // The page is still there but can no longer serve, so the same reply must not wait for it.
-        "released" => {
-            for answer in ["idle", "closed"] {
-                let released = commands::release_host(harness.handle(), ticket.clone()).await.unwrap();
-                assert_eq!(serde_json::to_value(&released).unwrap()["state"], answer, "{stage}");
-            }
-        }
-        "stop" => {
-            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
-            let released = commands::release_host(harness.handle(), ticket.clone()).await.unwrap();
-            assert!(matches!(released, super::host_port::HostExchange::Closed), "{stage}: a stopped reply lost nothing");
-        }
+        "stop" => { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
         "ban-change" => {
             // The pending replacer can still leave a banned reply and trigger another paid attempt.
             let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap();
@@ -2943,8 +2883,7 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
     } else {
         let mut messages = harness.messages();
         // The provider was paid, so a page that goes away with its handlers leaves the reply as it came.
-        let lost = matches!(outcome, "lost" | "released");
-        if lost && paid == 1 {
+        if (outcome, paid) == ("lost", 1) {
             let reply = messages.pop().unwrap();
             assert_eq!((&reply["role"], &reply["data"]), (&json!("char"), &json!("Synthetic response.")));
         }
@@ -2957,10 +2896,10 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
             assert_eq!(status.phase, Phase::Failed);
             let failure = status.failure.unwrap();
             assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()),
-                ("plugin", Some(if lost { "lost" } else { outcome }), Some(stage)));
+                ("plugin", Some(outcome), Some(stage)));
             assert_eq!(failure.sdk_message.as_deref(), match outcome {
                 "thrown" => Some("Synthetic failure verbatim."),
-                _ if lost => Some("Plugin sandbox terminated"),
+                "lost" => Some("Plugin sandbox terminated"),
                 _ => None,
             });
         }
@@ -3207,29 +3146,6 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
 }
 
 #[tokio::test]
-async fn a_start_trigger_script_that_does_not_load_shows_the_reason_and_records_only_its_cause() {
-    let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
-    let harness = setup_character(&server.origin, json!({}), None,
-        start_trigger(json!([{"type":"triggerlua","code":"error('Synthetic private script error api_key=synthetic-value')"}])));
-    let ticket = harness.reserve().await;
-    harness.execute(&ticket).await;
-    let status = harness.settled(&ticket).await;
-    assert_eq!((status.phase, status.dispatch), (Phase::Failed, RouteDispatch::None));
-    assert_eq!(status.preparation_error, Some(super::inputs::PreparationError::Invalid("trigger-error".into())));
-    let failure = status.failure.unwrap();
-    assert_eq!((failure.category.as_str(), failure.field.as_deref()), ("sdk", Some("trigger-error")));
-    let shown = failure.sdk_message.unwrap();
-    assert!(shown.contains("Synthetic private script error") && !shown.contains("synthetic-value"), "{shown}");
-    assert!(!recorded_generation(&harness).contains("Synthetic private script error"));
-    assert_eq!(server.requests(), 0);
-}
-
-fn recorded_generation(harness: &Harness) -> String {
-    with_store(harness.state(), |store| Ok(store.device_store()?.connection().query_row(
-        "SELECT value FROM device_settings WHERE key='native-generation-journal-v1'", [], |row| row.get(0)).unwrap())).unwrap()
-}
-
-#[tokio::test]
 async fn start_trigger_llm_throw_fails_once_and_keeps_provider_text_out_of_diagnostics() {
     let server = serve("500 Internal Server Error", r#"{"error":"Synthetic private response"}"#, false).await;
     let card = llm_trigger(json!([{"type":"runLLM","value":"Hello","inputVar":"answer"}]));
@@ -3240,9 +3156,7 @@ async fn start_trigger_llm_throw_fails_once_and_keeps_provider_text_out_of_diagn
     assert_eq!((status.phase, status.dispatch), (Phase::Failed, RouteDispatch::None));
     assert_eq!(status.preparation_error, Some(super::inputs::PreparationError::Invalid("trigger-llm".into())));
     let failure = status.failure.unwrap();
-    assert_eq!((failure.category.as_str(), failure.sdk_message.as_deref()), ("sdk", Some("Synthetic private response")));
-    let journal = recorded_generation(&harness);
-    assert!(journal.contains("trigger-llm") && !journal.contains("Synthetic private response"));
+    assert_eq!((failure.category.as_str(), failure.sdk_message.as_deref()), ("sdk", Some("Trigger model request failed")));
     assert!(harness.conversation()["scriptstate"]["$answer"].is_null());
     assert_eq!(harness.execute(&ticket).await.ticket, ticket);
     assert_eq!(server.requests(), 1);
@@ -4157,17 +4071,8 @@ async fn send_inlay_preview_serves_canvas_and_legacy_asset_without_a_ticket() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_inlay_generated_during_start_is_captioned_once_and_cancellable() {
-    caption_a_start_image(&["success", "failure", "cancel", "stop"]).await;
-}
-
-#[tokio::test]
-async fn a_send_waits_for_a_caption_that_keeps_the_page_silent_until_the_page_is_replaced() {
-    caption_a_start_image(&["silent", "silent-lost", "silent-stop"]).await;
-}
-
-async fn caption_a_start_image(modes: &[&str]) {
     use super::host_port::HostExchange;
-    for &mode in modes {
+    for mode in ["success", "failure", "cancel", "stop"] {
         let server = serve("200 OK", &reply(json!("A lake.")), false).await;
         let mut character = start_trigger(json!([
             {"type":"v2ImgGen","value":"sky","valueType":"value","negValue":"clouds","negValueType":"value","outputVar":"pic","indent":0},
@@ -4197,13 +4102,8 @@ async fn caption_a_start_image(modes: &[&str]) {
                     crate::native_media::provider_image_for_test(&app, "photo")
                 })).await.unwrap().unwrap();
                 assert!(matches!(converted, crate::native_media::provider_image::ProviderImage::Stored { .. }));
-                if mode.starts_with("silent") { silent_page().await; }
-                if mode == "silent-lost" {
-                    harness.state().reset_renderer_session().unwrap();
-                    break;
-                }
-                if matches!(mode, "cancel" | "stop" | "silent-stop") {
-                    let reason = if mode == "cancel" { CancelReason::Edit } else { CancelReason::User };
+                if matches!(mode, "cancel" | "stop") {
+                    let reason = if mode == "stop" { CancelReason::User } else { CancelReason::Edit };
                     commands::cancel(harness.handle(), ticket.clone(), reason).await.unwrap();
                     break;
                 }
@@ -4215,7 +4115,7 @@ async fn caption_a_start_image(modes: &[&str]) {
         bounded(task).await.unwrap();
         let status = harness.settled(&ticket).await;
         match mode {
-            "success" | "silent" => {
+            "success" => {
                 assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
                 assert_eq!(server.requests(), 1);
                 assert!(String::from_utf8_lossy(&server.bodies()[0]).contains("[blue sky]"));
@@ -5175,7 +5075,7 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
     assert_eq!(serde_json::to_value(&call).unwrap()["call"], expected, "{outcome}");
     if lua && outcome != "reset-before-open" {
         lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
-        assert_eq!(harness.conversation()["scriptstate"]["$name"], "pending", "a script stores its variables before it waits");
+        assert!(harness.conversation()["scriptstate"].get("$name").is_none(), "Lua variables commit at stage end");
     }
     assert_eq!(server.requests(), usize::from(output), "{outcome}");
     if streaming {
@@ -5287,16 +5187,13 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
             assert_eq!(saved["scriptstate"]["$legacy"], "Error: Image generation failed");
             assert!(saved["scriptstate"].get("$pic").is_none());
         } else {
-            if outcome == "lost" {
-                assert_eq!((status.phase, status.cancel_decision), (Phase::Failed, None));
-                let failure = status.failure.unwrap();
-                assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), failure.sdk_message.as_deref()),
-                    ("plugin", Some("lost"), Some("output"), Some("Plugin sandbox terminated")));
-            } else {
-                let reason = if outcome == "stop" { CancelReason::User } else { CancelReason::Edit };
-                assert_eq!((status.phase, status.cancel_decision), (Phase::Cancelled, Some(reason)), "{outcome}");
-                assert_eq!(proof.receipts.output, issued.receipts.output, "{outcome}");
-            }
+            let reason = match outcome {
+                "stop" => CancelReason::User,
+                "edit" => CancelReason::Edit,
+                _ => CancelReason::Authority,
+            };
+            assert_eq!((status.phase, status.cancel_decision), (Phase::Cancelled, Some(reason)), "{outcome}");
+            assert_eq!(proof.receipts.output, issued.receipts.output, "{outcome}");
             assert_eq!(rows, &checkpoint, "{outcome}");
             assert_pre_wait_variables(&saved["scriptstate"], outcome);
             assert!(saved["scriptstate"].get("$legacy").is_none(), "{outcome}");
@@ -5315,8 +5212,8 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
     assert_eq!((status.phase, status.cancel_decision, status.dispatch, server.requests()),
         (Phase::Cancelled, Some(reason), RouteDispatch::None, 0), "{outcome}");
     assert_eq!(harness.messages(), before, "{outcome}");
-    // A Stop keeps what the trigger wrote after the dialog, as TS does. Another end leaves what the script wrote before it.
-    assert_eq!(name, if outcome == "stop" { json!("Typed name") } else if lua { json!("pending") } else { Value::Null }, "{outcome}");
+    // A Stop keeps what the trigger wrote after the dialog, as TS does.
+    assert_eq!(name, if outcome == "stop" { json!("Typed name") } else { Value::Null }, "{outcome}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6565,32 +6462,6 @@ async fn the_ready_offer_dispatches_only_after_the_caller_accepts_it() {
         let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
         assert_eq!(proof.affected_unit_keys, if accepted { affected_keys() } else { effect_keys() });
         assert_effect_receipts(&proof);
-    }
-}
-
-// The page that lost its exchange can be behind the core, so the core decides whether there is a paid reply to keep.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cancel_of_an_unsent_send_leaves_a_dispatched_one_alone() {
-    for (stopped, sent) in [(false, false), (true, false), (false, true)] {
-        let case = format!("stopped={stopped} sent={sent}");
-        let server = serve("200 OK", &reply(json!("Paid reply.")), true).await;
-        let harness = setup(&server.origin, json!({}), None);
-        let ticket = harness.reserve().await;
-        let gate = commands::hold_handoff(&ticket, sent);
-        let execute = spawn_execute(&harness, &ticket);
-        bounded(gate.reached.notified()).await;
-        if sent { server.requested(1).await; }
-        if stopped { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
-        let answer = commands::cancel_unsent(harness.handle(), ticket.clone(), CancelReason::Authority).await.unwrap();
-        assert_eq!(answer.dispatch, if sent { RouteDispatch::Issued } else { RouteDispatch::None }, "{case}");
-        gate.release.notify_one();
-        server.release();
-        bounded(execute).await.unwrap().unwrap();
-        let status = harness.settled(&ticket).await;
-        let reason = if stopped { CancelReason::User } else { CancelReason::Authority };
-        let expected = if sent { (Phase::Completed, None, RouteDispatch::Issued) } else { (Phase::Cancelled, Some(reason), RouteDispatch::None) };
-        assert_eq!((status.phase, status.cancel_decision, status.dispatch), expected, "{case}");
-        assert_eq!((server.requests(), harness.messages().last().unwrap()["data"] == "Paid reply."), (usize::from(sent), sent), "{case}");
     }
 }
 

@@ -41,8 +41,7 @@ fn seen(store: &PersistentStore) -> Value {
 }
 
 /// Another writer's change of the conversation, such as an edit or a received sync.
-fn change(store: &mut PersistentStore, during: &Value) {
-    let Some(during) = during.as_str() else { return assign(store, during) };
+fn change(store: &mut PersistentStore, during: &str) {
     if during == "toggle" { return toggle(store); }
     let target = target(store);
     let view = store.script_read_view(&target).unwrap();
@@ -63,31 +62,11 @@ fn change(store: &mut PersistentStore, during: &Value) {
         other => panic!("unknown change {other}"),
     };
     let attempt = store.script_prepare(&target, &existence, Some(&fence), &BTreeMap::new(), &splices, &variables).unwrap().attempt.unwrap();
-    assert!(matches!(store.waiting_for_admission(|store| store.script_issue(&attempt)).unwrap(), Resolution::Committed(_)));
-}
-
-/// Another writer's values for fields of the chat, the character and the persona, and for chat variables.
-pub(in crate::native_generation) fn assign(store: &mut PersistentStore, fields: &Value) {
-    let key = |parts: &[&str]| risunest_sync_wire::unit::UnitKey::new(parts).unwrap();
-    let set = |parts: &[&str], value: &Value| if value.is_null() { UnitMutation::Delete { key: key(parts) } } else {
-        UnitMutation::Set { key: key(parts), value: value.clone() }
-    };
-    let mut units = Vec::new();
-    for (field, value) in fields["chat"].as_object().into_iter().flatten() { units.push(set(&["conversation", "character", "conversation", field], value)); }
-    for (field, value) in fields["character"].as_object().into_iter().flatten() { units.push(set(&["character", "character", field], value)); }
-    if fields["persona"].is_string() { units.push(set(&["persona", "persona-a", "personaPrompt"], &fields["persona"])); }
-    if let Some(variables) = fields["variables"].as_object() {
-        let mut state = conversation(store)["scriptstate"].clone();
-        for (name, value) in variables { state[format!("${name}")] = value.clone(); }
-        units.push(set(&["conversation", "character", "conversation", "scriptstate"], &state));
-    }
-    let commit = WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(units), ..Default::default() };
-    // As the page's commit does, since the send can still be finishing the one that this change follows.
-    store.waiting_for_admission(|store| store.commit(&commit)).unwrap();
+    assert!(matches!(store.script_issue(&attempt).unwrap(), Resolution::Committed(_)));
 }
 
 /// The sidebar switches the toggle `go` on, in the chat when that keeps its toggles to itself.
-pub(in crate::native_generation) fn toggle(store: &mut PersistentStore) {
+fn toggle(store: &mut PersistentStore) {
     let on = json!({ "toggle_go": "1" });
     let mut commit = WorkingSetCommit { expected_revision: store.revision().unwrap(), ..Default::default() };
     if conversation(store)["useLocallySetGlobalVariables"] == true {
@@ -96,7 +75,7 @@ pub(in crate::native_generation) fn toggle(store: &mut PersistentStore) {
     } else {
         commit.root_mutations = Some(vec![RootMutation::Set { key: "globalChatVariables".into(), value: on }]);
     }
-    store.waiting_for_admission(|store| store.commit(&commit)).unwrap();
+    store.commit(&commit).unwrap();
 }
 
 fn target(store: &PersistentStore) -> Target {
@@ -119,8 +98,8 @@ pub(in crate::native_generation) async fn press(store: &mut PersistentStore, nam
         let request = InteractionRequest { operation: operation.clone(), character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
             expected_revision: store.revision().unwrap(), library_identity: target.library_identity.clone(),
             binding_authority: target.binding_authority.clone(), step };
-        store.waiting_for_admission(|store| interaction_in(store, request, |agent| Ok(Resources { host: OwnerHost::new(agent)?, cache: None,
-            draws: Draws::Fresh, reads: Arc::new(|_| Err(StoreError::CommitBusy)) }))).unwrap()
+        interaction_in(store, request, |agent| Ok(Resources { host: OwnerHost::new(agent)?, cache: None, draws: Draws::Fresh,
+            reads: Arc::new(|_| Err(StoreError::CommitBusy)) })).unwrap()
     };
     let mut reply = ask(InteractionStep::Start { action: Action::Trigger { name: name.into(), id: None }, effective_preset_id: "preset-a".into(),
         user_agent: AGENT.into(), host: Box::new(host()) });
@@ -139,11 +118,9 @@ struct Page {
     store: Store,
     operation: String,
     answers: Arc<Mutex<VecDeque<String>>>,
-    during: Arc<Mutex<Option<Value>>>,
+    during: Arc<Mutex<Option<String>>>,
     /// `during` comes a moment after the run stored the variable `waiting`, not at its first dialog.
     later: bool,
-    /// What another writer stores right before the next commit.
-    unread: Arc<Mutex<Option<Value>>>,
     events: Arc<Mutex<Vec<Value>>>,
     left: Arc<AtomicBool>,
     replies: Arc<Mutex<Vec<InteractionReply>>>,
@@ -160,7 +137,7 @@ struct Page {
 impl Page {
     fn new(store: &Store) -> Self {
         crate::native_generation::commands::host_init(AGENT).unwrap();
-        Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(), later: false, unread: Arc::default(),
+        Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(), later: false,
             events: Arc::default(), left: Arc::default(), replies: Arc::default(), twice: false, behind: Arc::default(), sending: Arc::default(), requests: None }
     }
 
@@ -213,7 +190,6 @@ impl Page {
                 InteractionReply::Pending | InteractionReply::Committed { end: None, .. } => self.status(None, Duration::from_secs(1)).await,
                 InteractionReply::Ready { .. } if self.left.load(Ordering::Acquire) => self.status(Some(Halt::Leave), Duration::ZERO).await,
                 InteractionReply::Ready { segment, .. } => {
-                    if let Some(unread) = self.unread.lock().unwrap().take() { change(&mut lock(&self.store), &unread); }
                     let this = self.clone();
                     tokio::task::spawn_blocking(move || this.call(InteractionStep::Commit { segment }).unwrap()).await.unwrap()
                 }
@@ -226,17 +202,14 @@ impl Page {
         while conversation(&lock(&self.store))["scriptstate"]["$waiting"] != "1" { tokio::time::sleep(Duration::from_millis(5)).await; }
         tokio::time::sleep(Duration::from_millis(100)).await;
         let during = self.during.lock().unwrap().take().unwrap();
-        if during == "stop" {
-            self.status(Some(Halt::Stop), Duration::ZERO).await;
-        } else if during == "variable-twice" {
-            change(&mut lock(&self.store), &json!("variable"));
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            change(&mut lock(&self.store), &json!("variable-again"));
-        } else if during["press"].is_object() {
-            // The other writer is a script of the card.
-            ended(&beside(&self.store, action(&during["press"])).await);
-        } else {
-            change(&mut lock(&self.store), &during);
+        match during.as_str() {
+            "stop" => { self.status(Some(Halt::Stop), Duration::ZERO).await; }
+            "variable-twice" => {
+                change(&mut lock(&self.store), "variable");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                change(&mut lock(&self.store), "variable-again");
+            }
+            during => change(&mut lock(&self.store), during),
         }
     }
 
@@ -286,8 +259,7 @@ impl Page {
         }
         let mut store = lock(&self.store);
         self.events.lock().unwrap().push(json!({ "kind": "dialog", "type": shown, "msg": msg, "stored": seen(&store) }));
-        let during = self.during.lock().unwrap().take_if(|_| !self.later);
-        match during.as_ref().map(|during| during.as_str().unwrap_or_default()) {
+        match self.during.lock().unwrap().take_if(|_| !self.later).as_deref() {
             None => {}
             Some("leave") => self.left.store(true, Ordering::Release),
             Some("reload") => reset(),
@@ -304,17 +276,11 @@ impl Page {
                 let stopped = tokio::task::block_in_place(|| block_on(self.status(Some(Halt::Stop), Duration::ZERO)));
                 assert_eq!(stopped, InteractionReply::Pending);
             }
-            Some(_) => change(&mut store, during.as_ref().unwrap()),
+            Some(during) => change(&mut store, during),
         }
         let answer = self.answers.lock().unwrap().pop_front().expect("an answer for each dialog");
         json!({ "ok": true, "value": if kind == "confirm" { json!(answer == "yes") } else { json!(answer) } })
     }
-}
-
-/// A press beside the one that waits.
-fn beside(store: &Store, action: Action) -> std::pin::Pin<Box<dyn std::future::Future<Output = InteractionReply> + Send>> {
-    let page = Page::new(store);
-    Box::pin(async move { page.press(&action, host()).await })
 }
 
 fn action(value: &Value) -> Action {
@@ -407,7 +373,7 @@ fn page(store: &Store, case: &Value) -> (Page, Action, HostCapture) {
     let mut page = Page::new(store);
     page.later = case["later"] == true;
     *page.answers.lock().unwrap() = case["answers"].as_array().into_iter().flatten().map(|answer| answer.as_str().unwrap().to_owned()).collect();
-    *page.during.lock().unwrap() = Some(case["during"].clone()).filter(|during| !during.is_null());
+    *page.during.lock().unwrap() = case["during"].as_str().map(str::to_owned);
     let mut capture = host();
     capture.cbs = Some(serde_json::from_value(json!({ "screenWidth": 1, "screenHeight": 1, "appVersion": "test", "language": "en",
         "browserLanguage": "en", "triggerId": case["action"].get("id").cloned().unwrap_or(Value::Null) })).unwrap());
@@ -492,29 +458,9 @@ async fn every_press_does_what_the_typescript_press_did() {
         let actual = json!({ "redraw": redrawn(end), "outcome": outcome(end), "events": events, "rows": rows(&saved, &before), "scriptstate": saved["scriptstate"], "note": saved["note"],
             "notePreset": saved["authorNotePreset"], "localLore": saved["localLore"], "records": records });
         let mut result = result.clone();
-        // Of the lorebooks and notes that the run and another writer changed, TypeScript stores one: that of an editor of the
-        // page, which stops the run, or the run's over that of another script. The native lorebook takes the entries of both.
-        let own_lore = |result: &mut Value, comments: &[&str]| {
-            let lore = comments.iter().map(|comment| json!({ "alwaysActive": false, "comment": comment, "content": "mine", "insertorder": 100,
-                "key": "", "mode": "normal", "secondkey": "", "selective": false, "useRegex": false }));
-            result["localLore"].as_array_mut().unwrap().extend(lore);
-        };
-        match id {
-            "others-lore-own" => { result["outcome"] = json!("ran"); own_lore(&mut result, &["First", "Second"]); }
-            "others-note-own" | "others-note-same" => result["outcome"] = json!("ran"),
-            "others-lore-pressed-own" => {
-                let mut theirs = result["localLore"][1].clone();
-                theirs["comment"] = json!("Theirs");
-                theirs["content"] = json!("theirs");
-                result["localLore"].as_array_mut().unwrap().insert(1, theirs);
-            }
-            _ => {}
-        }
-        let during = case["during"].as_str();
-        if case["action"]["kind"] == "input" && (matches!(during, Some("append" | "edit-other" | "insert-before" | "remove-edited")) || case["during"].is_object()) {
-            // TypeScript drops the send of a trigger that edits the chat another writer changed. The native one goes on.
-            let sent = json!({ "role": "user", "data": end.text.as_deref().unwrap_or("Hello"), "time": 1_765_000_000_123_i64, "name": null,
-                "chatId": { "new": true } });
+        if case["action"]["kind"] == "input" && matches!(case["during"].as_str(), Some("append" | "edit-other")) {
+            // TypeScript drops a send when another writer changed the messages during its trigger. The native one goes on.
+            let sent = json!({ "role": "user", "data": "Hello", "time": 1_765_000_000_123_i64, "name": null, "chatId": { "new": true } });
             let rows = result["rows"].as_array_mut().unwrap();
             if !rows.contains(&sent) { rows.push(sent); }
         }
@@ -541,10 +487,10 @@ fn messages_that_others_changed_are_read_like_those_of_the_start() {
     let started = store.script_read_view(&target).unwrap();
     let (revision, fence) = (started.revision, started.messages.clone());
     started.close().unwrap();
-    change(&mut store, &json!("append"));
+    change(&mut store, "append");
     let stored = conversation(&store)["message"].as_array().unwrap().clone();
     for (whole, expected) in [(false, as_read(&stored, 0)), (true, stored.clone())] {
-        let fresh = stored_since(&store, &target, revision, Some(&(fence.clone(), whole)), &[]).unwrap().unwrap();
+        let fresh = stored_since(&store, &target, revision, Some(&(fence.clone(), whole))).unwrap().unwrap();
         assert_eq!(fresh.messages.unwrap().rows, expected, "whole: {whole}");
     }
 }
@@ -668,48 +614,6 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
 }
 
-/// A press reads what somebody else stored during its request, and a value stored after that read stays over its own. The
-/// lorebook takes its entries.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_press_writes_only_over_values_it_has_read() {
-    let _documents = DOCUMENTS.read().await;
-    let oracle = Oracle::read();
-    let (_, result) = oracle.find("others-lore-dialog");
-    let fields = |text: &str| json!({ "chat": { "localLore": [{ "comment": text, "content": text }], "note": text },
-        "character": { "name": text, "desc": text, "replaceGlobalNote": text }, "persona": text });
-    for (unread, expected) in [(None, "Mine"), (Some(fields("Later")), "Later")] {
-        let mut database = oracle.database(result);
-        database["characters"][0]["lowLevelAccess"] = json!(true);
-        let set = |kind: &str| json!({ "type": kind, "value": "Mine", "valueType": "value", "indent": 0 });
-        database["characters"][0]["triggerscript"] = json!([{ "comment": "press", "type": "manual", "conditions": [], "effect": [
-            { "type": "triggerlua", "code": "press = async(function(id) request(id, 'https://example.com/'):await() \
-                setChatVar(id, 'read', table.concat({ getName(id), getDescription(id), getPersonaDescription(id), getAuthorsNote(id), #getLoreBooks(id, 'Theirs') }, ' ')) \
-                setName(id, 'Mine') upsertLocalLoreBook(id, 'Mine', 'Mine', {}) end)" },
-            set("v2SetAuthorNote"), set("v2SetPersonaDesc"), set("v2SetCharacterDesc"), set("v2SetReplaceGlobalNote"),
-        ] }]);
-        let (_directory, store) = stored_database(database);
-        let mut page = Page::new(&store);
-        let (writes, theirs) = (Arc::clone(&store), fields("Theirs"));
-        page.requests = Some(Arc::new(move |_| {
-            assign(&mut lock(&writes), &theirs);
-            Box::pin(std::future::ready("{}".to_owned()))
-        }));
-        let held = if unread.is_some() { "Later" } else { "Theirs" };
-        *page.unread.lock().unwrap() = unread;
-        let reply = page.press(&Action::Trigger { name: "press".into(), id: None }, host()).await;
-        assert_eq!(outcome(ended(&reply)), "ran", "{expected}");
-        let store = lock(&store);
-        let (chat, character) = (conversation(&store), store.read_character("character", None).unwrap().unwrap().value);
-        assert_eq!(chat["scriptstate"]["$read"], "Theirs Theirs Theirs Theirs 1", "{expected}");
-        let lore: Vec<_> = chat["localLore"].as_array().unwrap().iter().map(|entry| entry["comment"].as_str().unwrap()).collect();
-        assert_eq!(lore, [held, "Mine"]);
-        let persona = store.read_root(None).unwrap().value["personas"][0]["personaPrompt"].clone();
-        assert_eq!([&chat["note"], &character["desc"], &character["replaceGlobalNote"], &persona], [expected; 4]);
-        // TypeScript refuses the name that a script sets once it is no longer the one of the script's start.
-        assert_eq!(character["name"], held);
-    }
-}
-
 /// A model that cannot be asked fails its call, after the script has already used another service, and the script goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_model_that_cannot_be_asked_fails_only_its_call() {
@@ -772,7 +676,7 @@ async fn a_script_sends_no_request_after_stop() {
         let before = conversation(&lock(&store))["message"].as_array().unwrap().len();
         let (mut page, _, capture) = page(&store, case);
         *page.answers.lock().unwrap() = VecDeque::from(["Ada".to_owned()]);
-        *page.during.lock().unwrap() = during.map(Value::from);
+        *page.during.lock().unwrap() = during.map(str::to_owned);
         let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = Arc::clone(&requests);
         page.requests = Some(Arc::new(move |_| {

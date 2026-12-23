@@ -1,7 +1,7 @@
 //! The prompt machine and the stages that serve it.
 
 use super::*;
-use super::super::{owner_response::MAX_DIAGNOSTIC_UNITS, redraw::{self, Redraws}, request_triggers::RequestView};
+use super::super::{redraw::{self, Redraws}, request_triggers::RequestView};
 
 /// The name of a request that the owner of a run never answers.
 pub(in crate::native_generation) fn unanswered_name(request: &HostRequest) -> Cow<'static, str> {
@@ -55,7 +55,7 @@ struct MachineTrace {
     inlay_failed: bool,
     /// The reason for resuming with Cancelled so the machine returns its pending effects.
     host_stop: Option<PreparationError>,
-    trigger_llm_failed: bool,
+    trigger_llm_failure: Option<&'static str>,
     memory_cut: super::rng::DependencyCut,
     /// Why the plugin call this core yielded last failed, and whether its message is shown.
     plugin_failure: Option<(&'static str, bool)>,
@@ -82,22 +82,16 @@ impl MachineTrace {
         Some(PreparationError::Plugin { cause: cause.into(), message })
     }
 
-    // An init error of trigger Lua or a throw of its model: TS throws out of `runTrigger`, and the send fails with what it stored.
-    fn trigger_error(&self, message: &[u16]) -> Option<PreparationError> {
-        let cause = if self.trigger_llm_failed { PreparationError::TRIGGER_LLM }
-            else if self.lua_init_failed { PreparationError::TRIGGER_ERROR }
-            else { return None };
-        Some(PreparationError::Trigger { cause: cause.into(), message: String::from_utf16_lossy(&message[..message.len().min(MAX_DIAGNOSTIC_UNITS)]) })
-    }
-
+    // An init error of trigger Lua: TS throws out of `runTrigger`, and the send fails with what it stored.
     fn error(&self, error: StageError) -> PreparationError {
         if let Some(error) = self.plugin_error(&error) { return error; }
         if let (StageError::Cancelled, Some(reason)) = (&error, &self.host_stop) { return reason.clone(); }
         if let StageError::Host(message) = &error {
             if self.inlay_failed { return PreparationError::Inlay(String::from_utf16_lossy(message)); }
-            if let Some(error) = self.trigger_error(message) { return error; }
+            if let Some(reason) = self.trigger_llm_failure { return PreparationError::TriggerLlm(reason.into()); }
         }
         match error {
+            StageError::Host(_) if self.lua_init_failed => PreparationError::Invalid("trigger-error".into()),
             StageError::Host(message) if self.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(&message)),
             error => match memory_failure(&error) { Some(failure) => failure, None => preparation_error(error, &self.failure) },
         }
@@ -154,11 +148,19 @@ impl MachineCore {
 
     const TRIGGER_LLM_FAILED: &'static str = "Trigger model request failed";
     pub(in crate::native_generation) fn trigger_llm_limit(&mut self) {
-        self.trace.host_stop = Some(PreparationError::Trigger { cause: PreparationError::TRIGGER_LLM.into(), message: Self::TRIGGER_LLM_FAILED.into() });
+        self.trace.host_stop = Some(PreparationError::TriggerLlm(Self::TRIGGER_LLM_FAILED.into()));
     }
-    /// A throw ends the trigger, and the send shows its text.
+    /// A throw ends the trigger. Only local diagnostics are safe to display, as a provider may echo the request.
     pub(in crate::native_generation) fn served_trigger_llm(&mut self, reply: &HostReply) {
-        self.trace.trigger_llm_failed |= matches!(reply, HostReply::Failed { .. });
+        let HostReply::Failed { message } = reply else { return; };
+        self.trace.trigger_llm_failure = Some(match message.as_unicode() {
+            Some("Failed to fetch") => "Failed to fetch",
+            Some("Invalid URL") => "Invalid URL",
+            Some("Request URL includes credentials") => "Request URL includes credentials",
+            Some("Response decoding failed") => "Response decoding failed",
+            Some(text) if text.starts_with("No seperate parameters found for model ") => "Please set parameters for this model",
+            _ => Self::TRIGGER_LLM_FAILED,
+        });
     }
     /// The conversation the pending model request reads. A summary follows the start trigger, whose message edits are
     /// stored by then, while the trigger's own request precedes them.
@@ -167,17 +169,6 @@ impl MachineCore {
         let mut writes = self.machine.take_changes();
         if in_trigger { writes.retain(super::request_triggers::stored_at_once); }
         RequestView { records: None, writes, in_trigger }
-    }
-    /// How the start trigger waits for the request this core yielded last, or none for a request of another stage.
-    pub(in crate::native_generation) fn trigger_wait(&mut self) -> Option<TriggerWait> { self.machine.take_trigger_wait() }
-    /// Tells the start trigger what [`PromptMachine::observe`] takes, before its request is resumed.
-    pub(in crate::native_generation) fn observe(&mut self, stored: bool, changed: Vec<Effect>, budget: &Budget) -> Result<(), StageError> {
-        // The counted effects are gone with the stored variables, and the remaining ones have no time.
-        if stored { self.trace.made.clear(); }
-        let read = super::super::wait_reads::beside_trigger(&changed);
-        if let Some(seed) = self.lua_seed.as_mut().filter(|_| !read.is_empty()) { seed.apply(&read, budget)?; }
-        self.machine.observe(stored, changed);
-        Ok(())
     }
     pub(in crate::native_generation) fn seed_lua(&mut self, records: &mut super::lua_admission::LuaRecords) {
         if let Some(seed) = self.lua_seed.take() { records.set_seed(seed); }
@@ -235,7 +226,9 @@ impl RawMachineCompletion {
         match &self.outcome {
             Err(StageError::Cancelled) if self.trace.host_stop.is_some() => self.trace.host_stop.clone(),
             Err(StageError::Host(message)) if self.trace.inlay_failed => Some(PreparationError::Inlay(String::from_utf16_lossy(message))),
-            Err(StageError::Host(message)) if self.trace.trigger_llm_failed || self.trace.lua_init_failed => self.trace.trigger_error(message),
+            Err(StageError::Host(_)) if self.trace.trigger_llm_failure.is_some() =>
+                Some(PreparationError::TriggerLlm(self.trace.trigger_llm_failure.unwrap().into())),
+            Err(StageError::Host(_)) if self.trace.lua_init_failed => Some(PreparationError::Invalid("trigger-error".into())),
             Err(error) => Some(match error {
                 StageError::Unsupported(name) => PreparationError::Unsupported(name.to_string()),
                 StageError::Host(message) if self.trace.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(message)),
@@ -374,7 +367,7 @@ fn the_google_count_adds_the_multimodal_terms_after_the_api_counts() {
         failure: TokenizerFailure::default(), google: Some(GoogleCount { cloud: Arc::new(cloud), pending: None, waiting: Arc::default() }) };
     let entry = |kind, side: Option<f64>| Multimodal { kind, data: MultimodalData::Inline(text("data:image/png;base64,AAAA")),
         width: side, height: side, extra: Vec::new() };
-    let mut message = PromptMessage::new(risunest_ir::chat::Role::User, text("Synthetic pictured question."));
+    let mut message = PromptMessage::new(Role::User, text("Synthetic pictured question."));
     message.multimodals = Some(vec![entry(MultimodalKind::Image, Some(2048.0)), entry(MultimodalKind::Audio, None)]);
     // The square image clamps to 768: 3 + 2 * 2 * 2 + 85. The audio entry has no dimensions: 3 + 0 + 85.
     let expected = 3 + 7 + (3 + 8 + 85) + (3 + 85);
