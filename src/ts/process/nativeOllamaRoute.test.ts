@@ -9096,6 +9096,35 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             finally { boundary.invoke.mockImplementation(invoke) }
         }
 
+        it('shows what a waiting start trigger stored, and stores the button press that it waits for', async () => {
+            const h = await fixture({ messageCount: 3 })
+            const provider = h.stubProvider()
+            const seen: unknown[] = []
+            h.options.onPreparation = async progress => {
+                const { revision, value } = (await h.current.raw.readConversation(characterId, conversationId))!
+                const commit = await h.current.raw.commit({ expectedRevision: revision,
+                    unitMutations: [{ type: 'set', key: variablesKey, value: { ...value.scriptstate, $waiting: 'yes' } }] })
+                progress.onmessage({ stored: commit.revision })
+                await vi.waitFor(() => expect(h.current.selected().chats[0].scriptstate?.$waiting).toBe('yes'))
+                await pressButton(h, append)
+                seen.push((await stored(h)).scriptstate)
+            }
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            try {
+                await h.pending()
+                await h.finish()
+                await expect(sending).resolves.toBe(true)
+                expect(seen).toEqual([{ $waiting: 'yes', $pressed: 'yes' }])
+                expect((await storedData(h)).slice(-2)).toEqual([added, 'Synthetic native reply'])
+                expect(await shownData(h)).toEqual(await storedData(h))
+                expect(h.cancelReasons).toEqual([])
+                expect(provider).not.toHaveBeenCalled()
+            } finally {
+                if (h.status().phase === 'running') await h.finish(false, false)
+                await sending.catch(() => {})
+            }
+        })
+
         it.each(['patch', 'slash command'] as const)('stores the change of a %s at once, and the reply follows it', async writer => {
             const h = await fixture({ messageCount: 3 })
             const provider = h.stubProvider()
