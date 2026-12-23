@@ -14,7 +14,6 @@ import { doingChat } from 'src/ts/process/index.svelte'
 import { updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import { noteGenerationMessage, noteGenerationStarted, subscribeGenerationEnd, type GenerationEndRecord } from 'src/ts/process/generationEnd'
 import { ActiveConversationSession, ConversationSessionInactiveError } from 'src/ts/storage/activeConversationSession'
-import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator'
 import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
 
@@ -36,8 +35,7 @@ vi.mock('src/ts/stores.svelte', () => {
         ScriptDisplayRebuildPointer: writable(0), ScriptDisplayRefreshPointer: writable(0), ReloadChatPointer: writable({}) }
 })
 vi.mock('src/ts/process/index.svelte', async () => ({ doingChat: (await import('src/ts/process/generationState')).doingChat, chatProcessStage: writable(0), sendChat: mocks.generate, getSelectedBoundedGenerationFallbackReason: () => mocks.bounded ? null : 'test-complete-conversation',
-    getNativeOllamaSendRoute: () => mocks.native ? 'native' : 'unavailable', getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow,
-    opensResponseTail: () => mocks.historyLimit || mocks.native, notifyGenerationCompletion: mocks.notify }))
+    getNativeOllamaSendRoute: () => mocks.native ? 'native' : 'unavailable', getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow, notifyGenerationCompletion: mocks.notify }))
 vi.mock('src/ts/util', () => ({ sleep: async () => {}, getPersonaPrompt: () => '' }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertConfirm: mocks.confirm }))
 vi.mock('src/ts/translator/translator', () => ({ translate: mocks.translate, isExpTranslator: () => false }))
@@ -96,18 +94,6 @@ function type(value: string) {
 }
 function send() {
     document.querySelector('textarea.input-text')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-}
-async function chooseContinue() {
-    DBState.db.characters[0].chats[0].message = [
-        { role: 'user', data: 'Question', chatId: 'question' },
-        { role: 'char', data: 'Previous', chatId: 'previous' },
-    ]
-    await domSettled()
-    const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
-    menu.click()
-    await domSettled()
-    const continueAction = [...document.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)!.parentElement!
-    continueAction.click()
 }
 beforeEach(async () => {
     vi.clearAllMocks()
@@ -635,9 +621,8 @@ it('appends the says-nothing message over the window for an empty send', async (
     expect(store.at(-1)).toEqual(expect.objectContaining({ role: 'user', data: '*says nothing*' }))
 })
 
-it.each(['the loading limit is on', 'the app core sends'])('rerolls over a tail window when %s', async (when) => {
-    mocks.historyLimit = when === 'the loading limit is on'
-    mocks.native = !mocks.historyLimit
+it('rerolls over a tail window when the loading limit is on', async () => {
+    mocks.historyLimit = true
     const store: any[] = stored(40)
     mocks.openWindow.mockImplementation(async ({ tailStart }) => windowOver(store, tailStart(store.length)))
     mocks.generate.mockImplementation(async () => {
@@ -655,30 +640,6 @@ it.each(['the loading limit is on', 'the app core sends'])('rerolls over a tail 
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(mocks.error).not.toHaveBeenCalled()
     expect(mocks.notify).toHaveBeenCalledWith('new')
-
-    // The buttons beside the reply change the shown candidate in place.
-    mocks.openWindow.mockClear()
-    await mocks.chatsProps.unReroll()
-    expect(store).toHaveLength(40)
-    expect(store.at(-1).data).toBe('m39')
-    await mocks.chatsProps.onNextReroll()
-    expect(store).toHaveLength(40)
-    expect(store.at(-1).data).toBe('new')
-    expect(store.slice(0, 39)).toEqual(before)
-    for (const [options] of mocks.openWindow.mock.calls) expect(options.tailStart(store.length)).toBeGreaterThan(30)
-    expect(mocks.confirm).not.toHaveBeenCalled()
-    expect(mocks.acquireComplete).not.toHaveBeenCalled()
-    expect(mocks.error).not.toHaveBeenCalled()
-})
-
-it('continues where the app core sends without loading the conversation', async () => {
-    mocks.native = mocks.nativeInputAvailable = true
-    mocks.nativeInput.mockResolvedValue({ kind: 'stored' })
-    await chooseContinue()
-    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
-    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ continue: true, historyLimit: true }), expect.anything())
-    expect(mocks.acquireComplete).not.toHaveBeenCalled()
-    expect(mocks.error).not.toHaveBeenCalled()
 })
 
 it('tells the user when no history window opens for the input step', async () => {
@@ -730,19 +691,6 @@ it('creates the next response candidate when a chat variable commits while the u
     await mocks.chatsProps.onNextReroll()
     expect(mocks.confirm).toHaveBeenCalledWith(language.confirmNewResponseCandidate)
     expect(mocks.generate).toHaveBeenCalledOnce()
-})
-
-it('puts the former reply back and tells the user when the send of a reroll is refused', async () => {
-    mocks.native = true
-    const store: any[] = stored(40)
-    mocks.openWindow.mockImplementation(async ({ tailStart }) => windowOver(store, tailStart(store.length)))
-    const refused = new PersistentMutationFencedError()
-    mocks.generate.mockRejectedValue(refused)
-    type('').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
-    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalled())
-    expect(mocks.error.mock.calls).toEqual([[refused]])
-    expect(store).toHaveLength(40)
-    expect(store.at(-1).data).toBe('m39')
 })
 
 it('tells the user when the tail cannot be reopened after a reroll generated a reply', async () => {
@@ -847,7 +795,16 @@ it.each(['send', 'continue', 'reroll'] as const)('stops a pending %s after the c
         DBState.db.characters[0].chats[0].message = [{ role: 'char', data: 'Previous', chatId: 'previous' }]
         type('').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
     } else if (action === 'continue') {
-        await chooseContinue()
+        DBState.db.characters[0].chats[0].message = [
+            { role: 'user', data: 'Question', chatId: 'question' },
+            { role: 'char', data: 'Previous', chatId: 'previous' },
+        ]
+        await domSettled()
+        const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
+        menu.click()
+        await domSettled()
+        const continueAction = [...document.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)!.parentElement!
+        continueAction.click()
     } else {
         type('Pending response')
         send()

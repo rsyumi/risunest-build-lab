@@ -1,4 +1,4 @@
-use super::inputs::{PreparationError, PreparationSnapshot};
+use super::{inputs::{PreparationError, PreparationSnapshot}, root_defaults};
 use crate::persistent_store::generation::{move_partial_row, GenerationScriptVariables};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, MessageEdit};
@@ -93,6 +93,11 @@ impl RecordUnit {
             field => CHARACTER_RECORD_FIELDS.iter().find(|name| **name == field).map(|name| Self::Character(name)),
         }
     }
+
+    /// The stored `value` as a script reads it: a lorebook with the texts that its entries lack.
+    pub(crate) fn loaded(&self, value: Option<Value>) -> Option<Value> {
+        if matches!(self, Self::LocalLore | Self::Character("globalLore")) { value.map(root_defaults::record_lorebook) } else { value }
+    }
 }
 
 /// A record write as TS's next save stores it (`None` removes the field) and the value the stage read (`None` when
@@ -102,6 +107,13 @@ pub(crate) struct PreparedRecord {
     pub unit: RecordUnit,
     pub value: Option<Value>,
     pub original: Option<Value>,
+}
+
+impl PreparedRecord {
+    /// Whether the stored `current` is what the script's write started from.
+    pub(crate) fn holds_original(&self, current: Option<&Value>) -> bool {
+        current == self.original.as_ref() || self.unit.loaded(current.cloned()) == self.unit.loaded(self.original.clone())
+    }
 }
 
 /// The ID of the persona the root selects, which a `v2SetPersonaDesc` write changes.
@@ -350,6 +362,16 @@ pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[E
     converted(snapshot, effects)
 }
 
+/// The value of `unit` in the records the stage read. The persona is the selected one.
+pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUnit) -> Option<&'a Value> {
+    match unit {
+        RecordUnit::Character(field) => snapshot.history.character.get(*field),
+        RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
+            .and_then(|persona| persona.get("personaPrompt")),
+        RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
+    }
+}
+
 pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
@@ -367,13 +389,8 @@ pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIt
             record.value = value;
             return Ok(());
         }
-        let original = match &unit {
-            RecordUnit::Character(field) => snapshot.history.character.get(*field),
-            RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
-                .and_then(|persona| persona.get("personaPrompt")),
-            RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
-        };
-        plan.records.push(PreparedRecord { unit, value, original: original.cloned() });
+        let original = read_record(snapshot, &unit).cloned();
+        plan.records.push(PreparedRecord { unit, value, original });
         Ok(())
     };
     let convert = |plan: &mut PreparedVariablePlan, edited: &mut Option<Edited>| -> Result<(), PreparationError> {

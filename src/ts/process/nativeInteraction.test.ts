@@ -327,12 +327,14 @@ describe('runChatInteraction', () => {
         expect(live().scriptstate).toEqual({ $a: '1' })
     })
 
-    it('shows a script that ran too long and ends a stopped one silently', async () => {
-        native([[{ end: { timedOut: true } }], [{ end: { stopped: true } }]])
+    it('shows a script and a regex that ran too long and ends a stopped one silently', async () => {
+        native([[{ end: { timedOut: true } }], [{ end: { regexTimedOut: true } }], [{ end: { stopped: true } }]])
         await runChatInteraction(press, () => 0, operations())
         expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.scriptTimeout })
+        await runChatInteraction(press, () => 0, operations())
+        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
         await expect(runChatInteraction(press, () => 1, operations())).resolves.toBeUndefined()
-        expect(get(ReloadChatPointer)).toEqual({ 0: 1 })
+        expect(get(ReloadChatPointer)).toEqual({ 0: 2 })
     })
 
     it('asks for a refresh and ends the run when it is unknown whether a part was stored', async () => {

@@ -7,14 +7,15 @@
 use crate::replacement::{tokenize, Token, UnitMatch};
 use crate::safe_ir::{self, SafeRegex};
 use crate::script::Units16;
-use regex_compat_experimental::js::{CompileFailure, JsRegex, MatchAbort, MatchBudget, MatchLimits};
-use risunest_ir::budget::{Budget, Error};
+use regex_compat_experimental::js::{self, CompileFailure, JsRegex, MatchAbort, MatchBudget};
+use risunest_ir::budget::Budget;
 use risunest_ir::profile::EngineClass;
 use risunest_ir::stage::{Pattern, PatternEngine, PatternMatch, StageError};
 use risunest_ir::Text;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 pub type Groups = Vec<Option<Range<usize>>>;
 
@@ -23,12 +24,29 @@ pub const REGRESS: &str = "regress";
 
 pub fn regress_engine() -> EngineClass { EngineClass::NativeRuntime(Cow::Borrowed(REGRESS)) }
 
-/// Per-search limits of the general engine. JavaScript has none; a search past them fails its rule, which the runner
-/// skips.
-pub const DEFAULT_MATCH_LIMITS: MatchLimits = MatchLimits { work_units: 50_000_000, allocation_bytes: 64 << 20, lookaround_depth: 256 };
+/// Limits of the general engine. JavaScript has none; a rule past them fails, which the runner skips.
+#[derive(Debug, Clone, Copy)]
+pub struct MatchLimits {
+    /// The time of one operation: a test, or every search of a replacement.
+    pub time: Duration,
+    /// The steps of one search.
+    pub work_units: u64,
+    /// The bytes that a search may hold at once.
+    pub allocation_bytes: usize,
+    pub lookaround_depth: usize,
+}
 
-/// Search steps between charges to the run's [`Budget`], which also polls its cancellation.
-const PULSE_WORK: u64 = 4096;
+/// The time is the page's `DEFAULT_REGEX_WORKER_TIMEOUT_MS`. A loop over a group holds 100 to 400 bytes for each
+/// character it can still give back, so that an ordinary rule runs over texts of several hundred thousand characters.
+pub const DEFAULT_MATCH_LIMITS: MatchLimits =
+    MatchLimits { time: Duration::from_secs(10), work_units: u64::MAX, allocation_bytes: 256 << 20, lookaround_depth: 256 };
+
+/// Search steps between looks at the clock and charges to the run's [`Budget`], which also polls its cancellation.
+const PULSE_STEPS: u64 = 4096;
+
+/// Search steps to one unit of the run's work. The limits above bound a search, so an ordinary one leaves the work of
+/// the run to its other stages.
+const STEPS_PER_WORK: u64 = 64;
 
 /// Size limits on a pattern before and after it compiles. Compilation takes no budget, so these bound its time,
 /// stack and memory instead. JavaScript runs a pattern past them, so a pattern past them is declined. The defaults
@@ -167,30 +185,40 @@ impl CompiledPattern {
     /// `RegExpBuiltinExec` with `lastIndex` = `last_index`. JavaScript ignores it unless the pattern is global or sticky,
     /// so a caller that steps through the input with another pattern would never end: that is an error here.
     pub fn exec(&self, input: &[u16], last_index: usize, limits: MatchLimits, budget: &Budget) -> Result<Option<Groups>, StageError> {
+        self.search(input, last_index, limits, Instant::now(), budget)
+    }
+
+    /// [`Self::exec`] as part of the operation that began at `started`.
+    fn search(&self, input: &[u16], last_index: usize, limits: MatchLimits, started: Instant, budget: &Budget)
+        -> Result<Option<Groups>, StageError> {
         if last_index > 0 && !self.global && !self.sticky { return Err(StageError::Invalid(Cow::Borrowed("regex-last-index"))); }
         if last_index > input.len() { return Ok(None); }
         budget.check()?;
+        let late = || started.elapsed() >= limits.time;
+        if late() { return Err(abort(MatchAbort::DeadlineExceeded)); }
         // The search charges the run's budget as it goes, so cancellation and the run's work limit stop it within
-        // one pulse rather than at the per-search limit.
+        // one pulse rather than at its own limit.
         let charged = Cell::new(0u64);
-        let failure: Cell<Option<Error>> = Cell::new(None);
-        let pulse = |work: u64| {
-            let result = if work - charged.get() >= PULSE_WORK {
-                let delta = work - charged.replace(work);
-                budget.work(usize::try_from(delta).unwrap_or(usize::MAX))
+        let failure: Cell<Option<StageError>> = Cell::new(None);
+        let work = |steps: u64| budget.work(usize::try_from(steps / STEPS_PER_WORK).unwrap_or(usize::MAX));
+        let pulse = |steps: u64| {
+            let result = if steps - charged.get() >= PULSE_STEPS {
+                let charge = work(steps - charged.replace(steps));
+                if charge.is_ok() && late() { failure.set(Some(abort(MatchAbort::DeadlineExceeded))); return false; }
+                charge
             } else { budget.check() };
-            result.map_err(|error| failure.set(Some(error))).is_ok()
+            result.map_err(|error| failure.set(Some(error.into()))).is_ok()
         };
-        let mut control = MatchBudget::new(limits, None, None).with_pulse(&pulse);
+        let search = js::MatchLimits { work_units: limits.work_units, allocation_bytes: limits.allocation_bytes, lookaround_depth: limits.lookaround_depth };
+        let mut control = MatchBudget::new(search, None, None).with_pulse(&pulse);
         // A sticky search tries `lastIndex` only.
         let found = if self.sticky { self.regex.find_at(input, last_index, &mut control) } else { self.regex.find_from(input, last_index, &mut control) };
         let found = match (found, failure.take()) {
             (Ok(found), _) => found,
-            (Err(MatchAbort::Cancelled), Some(error)) => return Err(error.into()),
+            (Err(MatchAbort::Cancelled), Some(error)) => return Err(error),
             (Err(error), _) => return Err(abort(error)),
         };
-        let rest = control.usage().work_units - charged.get();
-        budget.work(usize::try_from(rest).unwrap_or(usize::MAX).max(1))?;
+        work((control.usage().work_units - charged.get()).max(STEPS_PER_WORK))?;
         Ok(found.filter(|groups| !self.sticky || groups[0].as_ref().is_some_and(|whole| whole.start == last_index)))
     }
 
@@ -198,8 +226,8 @@ impl CompiledPattern {
     /// match from index 0, stepping over empty matches by code point under `u`.
     pub fn each_match(&self, input: &[u16], limits: MatchLimits, budget: &Budget,
         mut visit: impl FnMut(&Groups) -> Result<(), StageError>) -> Result<(), StageError> {
-        let mut last_index = 0;
-        while let Some(groups) = self.exec(input, last_index, limits, budget)? {
+        let (started, mut last_index) = (Instant::now(), 0);
+        while let Some(groups) = self.search(input, last_index, limits, started, budget)? {
             visit(&groups)?;
             if !self.global { break; }
             let whole = groups[0].clone().expect("whole match");
@@ -268,15 +296,15 @@ pub struct JsPattern {
     compiled: CompiledPattern,
     names: Vec<(Text, usize)>,
     limits: MatchLimits,
+    /// When the last search from index 0 began.
+    started: Cell<Instant>,
 }
 
 impl Pattern for JsPattern {
-    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
-        budget.work(input.len_units())?;
-        let _charge = budget.reserve_owned(input.len_units().saturating_mul(2))?;
-        let units: Vec<u16> = input.units().collect();
-        self.compiled.admit(&units)?;
-        Ok(self.compiled.exec(&units, last_index, self.limits, budget)?.map(|groups| PatternMatch { groups }))
+    fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
+        self.compiled.admit(input)?;
+        if last_index == 0 { self.started.set(Instant::now()); }
+        Ok(self.compiled.search(input, last_index, self.limits, self.started.get(), budget)?.map(|groups| PatternMatch { groups }))
     }
 
     fn group_names(&self) -> &[(Text, usize)] { &self.names }
@@ -294,7 +322,7 @@ impl PatternEngine for JsPatternEngine {
         };
         let names = compiled.names.iter()
             .map(|(name, group)| Ok((Text::from_units(name, budget)?, *group))).collect::<Result<_, StageError>>()?;
-        Ok(Box::new(JsPattern { compiled, names, limits: self.limits }))
+        Ok(Box::new(JsPattern { compiled, names, limits: self.limits, started: Cell::new(Instant::now()) }))
     }
 }
 
@@ -407,6 +435,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_operation_ends_at_its_time_limit() {
+        let budget = budget();
+        let deadline = StageError::Limit(Cow::Borrowed("regex-deadline"));
+        let limits = MatchLimits { time: Duration::from_millis(20), ..DEFAULT_MATCH_LIMITS };
+        let runaway = CompiledPattern::compile(&units("(?:a+)+$"), "g").unwrap();
+        assert_eq!(runaway.test(&units(&format!("{}!", "a".repeat(64))), limits, &budget).unwrap_err(), deadline);
+        // The searches of one replacement share the time.
+        let single = CompiledPattern::compile(&units("a"), "g").unwrap();
+        let mut found = 0;
+        let ended = single.each_match(&units("aa"), limits, &budget, |_| { found += 1; std::thread::sleep(limits.time); Ok(()) });
+        assert_eq!((ended.unwrap_err(), found), (deadline.clone(), 1));
+        let mut engine = JsPatternEngine::new(limits);
+        let pattern = engine.compile(&Text::from_str("a", &budget).unwrap(), &Text::from_str("g", &budget).unwrap(), &budget).unwrap();
+        assert!(pattern.exec_units(&units("aa"), 0, &budget).unwrap().is_some());
+        std::thread::sleep(limits.time);
+        assert_eq!(pattern.exec_units(&units("aa"), 1, &budget).unwrap_err(), deadline);
+        assert!(pattern.exec_units(&units("aa"), 0, &budget).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_long_search_leaves_the_work_of_the_run_to_the_other_stages() {
+        let budget = Budget::new(Limits { max_owned_bytes: 1 << 26, max_json_bytes: 1 << 24, max_text_units: 1 << 22, max_values: 1 << 20,
+            max_depth: 64, max_work: 60_000 }, Arc::new(AtomicBool::new(false))).unwrap();
+        let text = format!("<b>{}</b>", "ab\n".repeat(20_000));
+        let rule = CompiledPattern::compile(&units("<b>(.|\\n)*?</b>"), "g").unwrap();
+        assert!(rule.test(&units(&text), DEFAULT_MATCH_LIMITS, &budget).unwrap());
+    }
+
+    #[test]
     fn sticky_search_tries_last_index_only() {
         let budget = budget();
         let limits = MatchLimits { work_units: 1_000_000, ..DEFAULT_MATCH_LIMITS };
@@ -500,7 +557,7 @@ pub(crate) mod tests {
     fn utf16_boundary_cost() {
         let budget = Budget::new(Limits { max_owned_bytes: 1 << 31, max_json_bytes: 1 << 24, max_text_units: 1 << 24, max_values: 1 << 20,
             max_depth: 64, max_work: 1 << 50 }, Arc::new(AtomicBool::new(false))).unwrap();
-        let limits = MatchLimits { work_units: 1 << 40, allocation_bytes: 1 << 34, lookaround_depth: 256 };
+        let limits = MatchLimits { allocation_bytes: 1 << 34, ..DEFAULT_MATCH_LIMITS };
         let compile = |pattern: &str, flags: &str| CompiledPattern::compile(&units(pattern), flags).unwrap();
         let (literal, class, word) = (compile("zqx", "g"), compile("\\[([^\\]]*)\\]", "g"), compile("fox", "g"));
         let template = units("cat");
@@ -523,7 +580,7 @@ pub(crate) mod tests {
                 best(runs, || Text::from_units(&data, &budget).unwrap()),
                 best(runs, || String::from_utf16(&data).unwrap()),
                 best(runs, || literal.test(&data, limits, &budget).unwrap()),
-                best(runs, || literal.regex.find_from(&data, 0, &mut MatchBudget::new(limits, None, None)).unwrap()),
+                best(runs, || literal.regex.find_from(&data, 0, &mut MatchBudget::new(js::MatchLimits { work_units: 1 << 40, allocation_bytes: 1 << 34, lookaround_depth: 256 }, None, None)).unwrap()),
                 best(runs, || class.test(&data, limits, &budget).unwrap()),
                 best(runs, || word.replace(&data, &template, limits, &budget).unwrap()),
                 best(runs, || literal_safe.is_match(view)),

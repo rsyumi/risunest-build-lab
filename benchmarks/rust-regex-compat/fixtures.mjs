@@ -125,8 +125,9 @@ export function unicodeCases() {
 // Additive first-match observations; the replacement and Unicode corpora stay separate.
 export function controlledCases() {
     const output = []
-    const patterns = ['(?<x>a)|(?<x>b)(c)?', '(?<=([ab]+)([bc]+))$', '(?=(a+))a+', '(a{64})\\1', '(?<=\\1(a{64}))$', 'a+', 'a*?', 'a{64}', '(?!a+$)', '(?<!a+)$', '(.)', '(\\uD800)\\1']
-    const inputs = ['b', 'abc', 'a'.repeat(128), '😀\ud800a\udc00', '\ud800\ud800']
+    const patterns = ['(?<x>a)|(?<x>b)(c)?', '(?<=([ab]+)([bc]+))$', '(?=(a+))a+', '(a{64})\\1', '(?<=\\1(a{64}))$', 'a+', 'a*?', 'a{64}', '(?!a+$)', '(?<!a+)$', '(.)', '(\\uD800)\\1',
+        'a{0,2}b', 'a{1,2}?b', 'a+b|ac', 'a(?:a|b)+c', '(?:a|b)*?(?:c|ba$)']
+    const inputs = ['b', 'abc', 'aaab', 'aaac', 'aaba', 'a'.repeat(128), '😀\ud800a\udc00', '\ud800\ud800']
     for (const pattern of patterns) for (const flags of ['g', 'gu', 'gui']) for (const input of inputs) {
         output.push({ id: `controlled-${output.length}`, rules: [rule(pattern, flags)], input: units(input), start: 0 })
     }
@@ -143,10 +144,10 @@ export function controlledBounds() {
     const groups = '()'.repeat(32)
     return [
         { id: 'dispatch-backtracking', rules: [rule('(?:a|aa)+$')], input: [...input, 33], limits: { work_units: 128 }, abort: 'WorkLimit' },
-        { id: 'candidate-scan', rules: [rule('z')], input: units('a'.repeat(16)), limits: { work_units: 40 }, abort: 'WorkLimit' },
+        { id: 'candidate-scan', rules: [rule('z')], input: units('a'.repeat(16)), limits: { work_units: 12 }, abort: 'WorkLimit' },
         { id: 'greedy-scan', rules: [rule('a+')], input, limits: { work_units: 32 }, abort: 'WorkLimit' },
         { id: 'minimum-scan', rules: [rule('a{64}')], input, limits: { work_units: 32 }, abort: 'WorkLimit' },
-        { id: 'lazy-maximum-scan', rules: [rule('a*?')], input, limits: { work_units: 32 }, abort: 'WorkLimit' },
+        { id: 'lazy-maximum-scan', rules: [rule('a*?$')], input, limits: { work_units: 32 }, abort: 'WorkLimit' },
         ...['g', 'gui'].flatMap(flags => [
             { id: `forward-backref-${flags}`, rules: [rule('(a{128})\\1', flags)], input, limits: { work_units: 200 }, abort: 'WorkLimit' },
             { id: `backward-backref-${flags}`, rules: [rule('(?<=\\1(a{128}))$', flags)], input, start: 256, limits: { work_units: 200 }, abort: 'WorkLimit' },

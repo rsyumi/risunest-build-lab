@@ -21,7 +21,7 @@
     import { shouldSendMessage } from 'src/ts/ui/messageSendKey';
     import { type Chat as ChatRecord, type Database, type character, type Message } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
-    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, getNativeOllamaSendRoute, openSelectedHistoryWindow, opensResponseTail } from "../../ts/process/index.svelte";
+    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, getNativeOllamaSendRoute, openSelectedHistoryWindow } from "../../ts/process/index.svelte";
     import { beginGenerationEndRun, type GenerationEndRun, type GenerationEndStatus } from "../../ts/process/generationEnd";
     import { generationCancellation, reserveGeneration, type GenerationReservation } from '../../ts/process/generationState';
     import { getPersonaPrompt, parseKeyValue, sleep } from "../../ts/util";
@@ -770,14 +770,12 @@
         const page = watchRerollPage(generation)
         const endTarget = persistentRuntime.captureSelectedConversationTarget()
         const endRun = endTarget ? beginGenerationEndRun(endTarget, { reroll: true }) : null
-        let sendError: unknown
         const generate = (nativeReroll?: NativeRerollAttempt) => captureGeneration(endRun, () =>
             page.departure.aborted || page.aborted ? Promise.resolve(false) : sendChat({ signal, nativeIntent: 'ordinary', historyLimit: true, nativeReroll }, generation))()
-            .catch((error) => { sendError = error; throw error })
         let completed = false
         let windowed = false
         try {
-            if (opensResponseTail()) {
+            if (historyLimitApplies()) {
                 windowed = true
                 completed = await rerollWindowed(page, generate, expectedLastMessage)
                 return
@@ -815,8 +813,7 @@
                 }
             })
         } catch (error) {
-            // A lost history window has already been reported.
-            if (!page.hidden && (!windowed || error === sendError || !(error instanceof PersistentMutationFencedError))) alertError(error)
+            if (!page.hidden && (!windowed || !(error instanceof PersistentMutationFencedError))) alertError(error)
         } finally {
             page.release()
             rerollBusy = false
@@ -879,7 +876,7 @@
 
     async function nextReroll() {
         if ($doingChat || rerollBusy || sending) return
-        if (opensResponseTail()) {
+        if (historyLimitApplies()) {
             const move = await moveCandidateWindowed(1)
             if (!move || move.moved || move.lastMessage === null) return
             if (await alertConfirm(language.confirmNewResponseCandidate)) await rerollCandidate(move.lastMessage)
@@ -907,7 +904,7 @@
 
     async function unReroll() {
         if ($doingChat || rerollBusy || sending) return
-        if (opensResponseTail()) {
+        if (historyLimitApplies()) {
             await moveCandidateWindowed(-1)
             return
         }
@@ -1051,8 +1048,7 @@
 
     // The send after the input is stored, under a generation the caller reserved.
     async function sendChatMainReserved(continued: boolean, generation: ChatGeneration, historyLimit = true) {
-        // A send that leaves the app core loads what it needs itself.
-        if ((historyLimit && historyLimitApplies()) || nativeInputAvailable() || getSelectedBoundedGenerationFallbackReason() === null) {
+        if ((historyLimit && historyLimitApplies()) || getSelectedBoundedGenerationFallbackReason() === null) {
             return await sendChatMainRaw(continued, generation, historyLimit)
         }
         return await runSelectedConversationOperation(

@@ -43,11 +43,13 @@ import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIde
 import { alertStore } from '../../src/ts/alertQueue'
 import { ReloadChatPointer, ScriptDisplayRebuildPointer, selectedCharID } from '../../src/ts/stores.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
+import { preparePersistentRootForWorkingSet } from '../../src/ts/storage/databasePreparation'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { isConversationStop } from '../../src/ts/process/conversationStop'
 import { createSelectedConversationOperations } from '../../src/ts/selectedConversationOperations'
+import { setToggleValue } from '../../src/ts/sidebarToggles'
 import { processMultiCommand } from '../../src/ts/process/command'
 import { runTrigger } from '../../src/ts/process/triggers'
 import { runLuaInteractionTrigger } from '../../src/ts/process/scriptings'
@@ -66,12 +68,18 @@ type Action =
     | { kind: 'command'; name: string }
     /** An ordinary text sent from the composer. */
     | { kind: 'input'; text: string }
-type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'variable-twice' | 'leave' | 'stop'
+/** Fields of the chat, the character and the selected persona, and chat variables. */
+type Fields = { chat?: RecordValue; character?: RecordValue; persona?: string; variables?: Record<string, string> }
+type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'variable-twice' | 'toggle' | 'leave' | 'stop' | Fields
+    /** The user starts another script or trigger of the card, which is the other writer. */
+    | { press: Action }
 type Case = {
     id: string
     action: Action
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: Message[]
     answers?: string[]; replies?: (string | null)[]; during?: During; later?: true
+    /** The lorebooks are stored as the case gives them, as an import can leave them. */
+    stored?: true
 }
 
 // The case file comes from interaction.cases.mjs.
@@ -86,7 +94,8 @@ function databaseFor(entry: Case): Database {
     return structuredClone({ ...base.root, ...entry.root, botPresets: [{ ...base.preset, ...entry.preset }], characters: [character] }) as unknown as Database
 }
 
-function prepared(database: Database) {
+function prepared(entry: Case) {
+    const database = databaseFor(entry)
     const result = normalizeDatabaseDefaults(database)
     characterFormatUpdate(result.characters[0])
     // characterFormatUpdate stamps these from the clock.
@@ -94,6 +103,12 @@ function prepared(database: Database) {
     result.characters[0].lastInteraction = 1767225600000
     deriveEffectivePresetMirrors(result)
     deriveEffectivePersonaMirrors(result)
+    if (entry.stored) {
+        const given = databaseFor(entry)
+        result.characters[0].globalLore = given.characters[0].globalLore
+        result.characters[0].chats[0].localLore = given.characters[0].chats[0].localLore
+        result.modules = given.modules
+    }
     return result
 }
 
@@ -179,10 +194,22 @@ async function press(runtime: Runtime, action: Action, signal: AbortSignal) {
 }
 
 // Another writer's change while the first waiting dialog is open, or while a script waits.
-function change(runtime: Runtime, during: During, stop: AbortController) {
+function change(runtime: Runtime, during: Exclude<During, { press: Action }>, stop: AbortController) {
     if (during === 'stop') return stop.abort()
     if (during === 'leave') return runtime.invalidateActiveConversationSession()
+    if (during === 'toggle') return void setToggleValue('toggle_go', '1')
     const session = runtime.getActiveConversationSession()!
+    if (typeof during === 'object') {
+        // As the editors of the page assign them.
+        const database = getDatabase()
+        const { authorNotePreset, ...chat } = during.chat ?? {}
+        Object.assign(getCurrentChat(), json(chat))
+        if (authorNotePreset === null) delete getCurrentChat().authorNotePreset
+        Object.assign(database.characters[0], json(during.character ?? {}))
+        if (during.persona !== undefined) database.personaPrompt = database.personas[0].personaPrompt = during.persona
+        if (during.variables) session.updateChatVariables(new Map(Object.entries(during.variables)))
+        return
+    }
     const rows = session.materializeCompatibilityArray()
     const edit = (index: number) => session.edit(session.locate(index), { ...json(rows[index]), data: 'Changed meanwhile.' })
     if (during === 'append') session.append({ role: 'user', data: 'Added meanwhile.', chatId: 'message-other' } as Message)
@@ -244,17 +271,21 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
     serveLuaAssets()
     const results: { database: { root?: RecordValue }; [field: string]: unknown }[] = []
     for (const entry of set.cases) {
-        await activate(prepared(databaseFor(entry)), `interaction-${entry.id}`)
+        await activate(prepared(entry), `interaction-${entry.id}`)
         const view = await nativeView()
         const { store, runtime } = await activate(await getPersistentDataStore().materializeDatabase(), `interaction-${entry.id}-reload`)
+        // The app loads the modules in their current form.
+        if (entry.stored) getDatabase().modules = (await preparePersistentRootForWorkingSet((await store.readRoot()).value)).modules
         const given = new Set<unknown>(view.conversation.message.map((row: Message) => row.chatId))
         const events: Event[] = []
         const answers = [...entry.answers ?? []]
         const replies = [...entry.replies ?? []]
         let during = entry.during
         const stop = new AbortController()
+        let pressed: Promise<unknown> | undefined
         const disturb = () => {
-            if (during) change(runtime, during, stop)
+            if (typeof during === 'object' && 'press' in during) pressed = press(runtime, during.press, stop.signal)
+            else if (during) change(runtime, during, stop)
             if (during === 'variable-twice') {
                 setTimeout(() => runtime.getActiveConversationSession()!.updateChatVariables(new Map([['shared', 'again']])), 300)
             }
@@ -286,6 +317,7 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
         let outcome: unknown
         try {
             outcome = await press(runtime, entry.action, stop.signal)
+            await pressed
         } catch (error) {
             outcome = isConversationStop(error) ? 'stopped' : { error: error instanceof Error ? error.message : String(error) }
         } finally {

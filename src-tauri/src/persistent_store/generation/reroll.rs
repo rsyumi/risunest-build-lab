@@ -1,5 +1,5 @@
 use super::*;
-use crate::persistent_store::{lww, reroll::{following_ids, project_reroll_tail, records_paid_row}};
+use crate::persistent_store::{lww, reroll::{following_ids, project_reroll_tail}};
 use sha2::{Digest, Sha256};
 
 struct Segment {
@@ -65,7 +65,7 @@ impl PersistentStore {
         let Some(paid) = segment.rows.last() else { return Ok(None) };
         let Some(text) = paid["data"].as_str().filter(|text| !text.is_empty()) else { return Ok(None) };
         let id = output_message_id(record);
-        if paid["chatId"] != id || !records_paid_row(recovery, id, paid)
+        if paid["chatId"] != id || recovery["outputs"].get(id) != Some(paid)
             || record.output_hash.as_ref() != Some(&risunest_sync_wire::hash(text.as_bytes())) {
             return Ok(None);
         }

@@ -476,8 +476,12 @@ impl LuaRecords {
 
     pub(super) fn failed_records(self) -> Vec<Effect> { self.failed_records.unwrap_or_default() }
 
-    /// The next job reads a changed snapshot.
-    pub(super) fn forget(&mut self) { self.cached = None; }
+    /// The next job reads the snapshot again, which others changed by `stored`. The view of each job holds a changed persona.
+    pub(super) fn observe(&mut self, stored: &[&Effect], budget: &Budget) -> Result<(), StageError> {
+        self.cached = None;
+        let read: Vec<_> = stored.iter().copied().filter(|effect| !matches!(effect, Effect::PersonaPrompt { .. })).collect();
+        match &mut self.seed { Some(seed) => seed.apply(&read, budget), None => Ok(()) }
+    }
 
     pub(crate) fn set_seed(&mut self, seed: super::cbs::LuaSeed) {
         debug_assert!(self.cached.is_none());
@@ -790,7 +794,7 @@ impl<'a> Services<'a> {
             HostCall::Page(page) => page,
             HostCall::Sleep { .. } => return serve_timers(call),
             HostCall::OutputWait(..) => return Served::Failed(StageError::Invalid("lua-output-wait".into())),
-            HostCall::Reread { .. } => return Served::Now(HostAnswer::Stored(Vec::new())),
+            HostCall::Reread { .. } => return Served::Now(HostAnswer::Stored { effects: Vec::new(), cloned: false }),
             HostCall::Redraw(row) => {
                 if let Some(redraw) = self.redraw { redraw(row); }
                 return Served::Now(HostAnswer::Elapsed);
@@ -852,7 +856,7 @@ pub(super) fn serve_timers(call: HostCall) -> Served<'static> {
         HostCall::Page(_) | HostCall::Similarity { .. } | HostCall::Tokens(_) | HostCall::Request(_) | HostCall::Model(_) | HostCall::OutputWait(..) =>
             Served::Failed(StageError::Cancelled),
         HostCall::Redraw(_) => Served::Now(HostAnswer::Elapsed),
-        HostCall::Reread { .. } => Served::Now(HostAnswer::Stored(Vec::new())),
+        HostCall::Reread { .. } => Served::Now(HostAnswer::Stored { effects: Vec::new(), cloned: false }),
         HostCall::Sleep { due } if due <= Instant::now() => Served::Now(HostAnswer::Elapsed),
         HostCall::Sleep { due } => Served::At(due, HostAnswer::Elapsed),
     }

@@ -3,21 +3,19 @@
   "generator": "benchmarks/generation-send/reroll-record.oracle.test.ts",
   "fixtureSha256": "0dc59b9936eb12c73a091cfb610c6fb6b11e585524ee13268c34a61e2d18eb06",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "7043699e565a87b33359e8080e8e805113ea82216031967fd0d6b76f7a679dac",
+    "src/ts/process/index.svelte.ts": "711db8614f678ed702e56f910fc3ee4b48f69767a690a8362d50f0adbbab9514",
     "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
     "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/globalApi.svelte.ts": "d8151e71dd42e638903704d455a5ad19de94853c82db11f624b8f09793d53e04",
+    "src/ts/globalApi.svelte.ts": "d9b774917e8250fee2fba8c5c3e93dde81b6068948da55f5a243d6146efbe54d",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
     "src/ts/process/generationResponseApplication.ts": "5996e082f936b5abc281f8b12ee874e77f7f4a10976467a958b87f073165911a",
     "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
     "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
     "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
-    "src/ts/responseVariants.ts": "e5c90e55884c60101859774cbf2c3375b41c6e22e81af1aec2fe4e0d70c3779a",
-    "src/ts/durableReroll.ts": "7be5a13ede8d90d79e0e88ec25f58e3d117fe4f9e302ead61a3bfac96428a3a7",
-    "src/ts/process/interruptedReroll.ts": "03ba3452504b25f0161297bd1216668c43f86bf15789bb7835b11460f83eee91",
+    "src/ts/responseVariants.ts": "27192c2bcaf2d857b3ab1e0c90521fc54ebd2fcba550b09fe7b99bd77724e6f6",
     "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a"
   },
   "node": "v24.12.0",
@@ -1025,93 +1023,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "role": "char",
-              "data": "Original reply.",
-              "chatId": "original",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": "The boat drifted"
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            },
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"assistant\",\"content\":\"The boat drifted\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " across the river."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted",
-                "candidates": null
-              }
-            ],
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted across the river.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -1341,55 +1253,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "role": "char",
-              "data": "Original reply.",
-              "chatId": "original",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply. More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -1675,83 +1539,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "role": "char",
-              "data": "Original reply.",
-              "chatId": "original",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": "The boat drifted"
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            },
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.The boat drifted\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " across the river."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.The boat drifted",
-                "candidates": null
-              }
-            ],
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.The boat drifted across the river.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -1973,6 +1761,11 @@
                 "data": "Original reply."
               },
               {
+                "id": "original",
+                "role": "char",
+                "data": "Original reply."
+              },
+              {
                 "id": "{reply-1}",
                 "role": "char",
                 "data": "More."
@@ -1990,66 +1783,18 @@
                 "data": "Original reply."
               },
               {
+                "id": "original",
+                "role": "char",
+                "data": "Original reply."
+              },
+              {
                 "id": "{reply-1}",
                 "role": "char",
                 "data": "More."
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -2289,55 +2034,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply. More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -2574,60 +2271,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -2933,93 +2577,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": "The boat drifted"
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            },
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"assistant\",\"content\":\"The boat drifted\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " across the river."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted",
-                "candidates": null
-              }
-            ],
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted across the river.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -3262,66 +2820,13 @@
                 "data": "Question."
               },
               {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
-              },
-              {
                 "id": "{reply-1}",
                 "role": "char",
                 "data": "Partial reply More."
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply. More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -3558,60 +3063,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -3854,66 +3306,13 @@
                 "data": "Question."
               },
               {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
-              },
-              {
                 "id": "{reply-1}",
                 "role": "char",
                 "data": "Partial reply More."
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply. More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -4170,11 +3569,6 @@
                 "data": "Question."
               },
               {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
-              },
-              {
                 "id": "{reply-1}",
                 "role": "char",
                 "data": "Partial replyThe boat drifted"
@@ -4225,94 +3619,13 @@
                 "data": "Question."
               },
               {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
-              },
-              {
                 "id": "{reply-2}",
                 "role": "char",
                 "data": "Partial replyThe boat drifted across the river."
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": "The boat drifted"
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            },
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.The boat drifted\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " across the river."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.The boat drifted",
-                "candidates": null
-              }
-            ],
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.The boat drifted across the river.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -4529,55 +3842,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply. More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -4820,101 +4085,13 @@
                 "data": "Question."
               },
               {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
-              },
-              {
                 "id": "{reply-1}",
                 "role": "char",
                 "data": "Edited partial More."
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Edited partial",
-              "responseVariants": {
-                "candidates": [
-                  {
-                    "id": "{settled-1}",
-                    "messages": [
-                      {
-                        "chatId": "original",
-                        "data": "Original reply.",
-                        "role": "char",
-                        "saying": "character"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "{settled-2}",
-                    "messages": [
-                      {
-                        "chatId": "partial",
-                        "data": "Edited partial",
-                        "role": "char",
-                        "saying": "character"
-                      }
-                    ]
-                  }
-                ],
-                "groupId": "original",
-                "selectedId": "{settled-2}"
-              },
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Edited partial\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Edited partial More.",
-                "candidates": [
-                  [
-                    "Original reply."
-                  ],
-                  [
-                    "Edited partial"
-                  ]
-                ]
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -5177,60 +4354,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " More."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "More.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -5585,135 +4709,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Edited partial",
-              "responseVariants": {
-                "candidates": [
-                  {
-                    "id": "{settled-1}",
-                    "messages": [
-                      {
-                        "chatId": "original",
-                        "data": "Original reply.",
-                        "role": "char",
-                        "saying": "character"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "{settled-2}",
-                    "messages": [
-                      {
-                        "chatId": "partial",
-                        "data": "Edited partial",
-                        "role": "char",
-                        "saying": "character"
-                      }
-                    ]
-                  }
-                ],
-                "groupId": "original",
-                "selectedId": "{settled-2}"
-              },
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Edited partial\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": "The boat drifted"
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            },
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Edited partial\"},{\"role\":\"assistant\",\"content\":\"The boat drifted\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " across the river."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Edited partial",
-                "candidates": [
-                  [
-                    "Original reply."
-                  ],
-                  [
-                    "Edited partial"
-                  ]
-                ]
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted",
-                "candidates": null
-              }
-            ],
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Edited partial",
-                "candidates": [
-                  [
-                    "Original reply."
-                  ],
-                  [
-                    "Edited partial"
-                  ]
-                ]
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted across the river.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -5958,7 +4954,7 @@
               {
                 "id": "original",
                 "role": "char",
-                "data": "The boat drifted"
+                "data": "Original reply."
               }
             ],
             "recoveredUntracked": [
@@ -5966,11 +4962,6 @@
                 "id": "question",
                 "role": "user",
                 "data": "Question."
-              },
-              {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
               },
               {
                 "id": "{reply-1}",
@@ -6021,7 +5012,7 @@
               {
                 "id": "original",
                 "role": "char",
-                "data": "The boat drifted across the river."
+                "data": "Original reply."
               }
             ],
             "recoveredUntracked": [
@@ -6031,104 +5022,13 @@
                 "data": "Question."
               },
               {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
-              },
-              {
                 "id": "{reply-2}",
                 "role": "char",
                 "data": "The boat drifted across the river."
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": "The boat drifted"
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            },
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"assistant\",\"content\":\"The boat drifted\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " across the river."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted",
-                "candidates": null
-              }
-            ],
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted across the river.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -6434,93 +5334,7 @@
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": "The boat drifted"
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            },
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"assistant\",\"content\":\"The boat drifted\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " across the river."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted",
-                "candidates": null
-              }
-            ],
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted across the river.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     },
     {
@@ -6763,7 +5577,7 @@
                 "data": "Question."
               },
               {
-                "id": "original",
+                "id": "{reply-1}",
                 "role": "char",
                 "data": "The boat drifted"
               }
@@ -6773,11 +5587,6 @@
                 "id": "question",
                 "role": "user",
                 "data": "Question."
-              },
-              {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
               },
               {
                 "id": "{reply-1}",
@@ -6826,7 +5635,7 @@
                 "data": "Question."
               },
               {
-                "id": "original",
+                "id": "{reply-2}",
                 "role": "char",
                 "data": "The boat drifted across the river."
               }
@@ -6838,104 +5647,13 @@
                 "data": "Question."
               },
               {
-                "id": "original",
-                "role": "char",
-                "data": "Original reply."
-              },
-              {
                 "id": "{reply-2}",
                 "role": "char",
                 "data": "The boat drifted across the river."
               }
             ]
           }
-        ],
-        "left": {
-          "settled": [
-            {
-              "role": "user",
-              "data": "Question.",
-              "chatId": "question"
-            },
-            {
-              "chatId": "original",
-              "data": "Original reply.",
-              "role": "char",
-              "saying": "character"
-            }
-          ],
-          "returned": true,
-          "requests": [
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": "The boat drifted"
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            },
-            {
-              "body": "{\"model\":\"synthetic-default\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Question.\"},{\"role\":\"assistant\",\"content\":\"Original reply.\"},{\"role\":\"assistant\",\"content\":\"The boat drifted\"},{\"role\":\"system\",\"content\":\"[Continue the last response]\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
-              "reply": {
-                "model": "synthetic-upstream",
-                "choices": [
-                  {
-                    "index": 0,
-                    "message": {
-                      "role": "assistant",
-                      "content": " across the river."
-                    },
-                    "finish_reason": "stop"
-                  }
-                ]
-              }
-            }
-          ],
-          "rounds": [
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted",
-                "candidates": null
-              }
-            ],
-            [
-              {
-                "role": "user",
-                "data": "Question.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "Original reply.",
-                "candidates": null
-              },
-              {
-                "role": "char",
-                "data": "The boat drifted across the river.",
-                "candidates": null
-              }
-            ]
-          ]
-        }
+        ]
       }
     }
   ]
