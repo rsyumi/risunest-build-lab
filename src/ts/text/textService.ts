@@ -274,6 +274,7 @@ export async function activateLore(target = selectedTextTarget()): Promise<LoreA
         if (!('actives' in second)) throw new TextServiceError('failed', 'lore-count')
         return second
     }, true)
+    if (lore.skipped) (await import('../process/scriptTimeoutNotice')).noticeRegexTimeout()
     const writes = readWrites(lore.writes)
     if (writes.length) {
         const { setSelectedChatVariable } = await import('../process/selectedChatVariables')
@@ -331,7 +332,7 @@ type WireLore = Omit<ActivatedLore, 'pos' | 'prompt' | 'source' | 'inject' | 'de
     inject: Omit<ActivatedLore['inject'], 'location' | 'param'> & { location: WireText, param: WireText } | null
 }
 type LoreReply = { revision: number, count: WireText[], draws: number[] } | {
-    revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites
+    revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites, skipped: boolean
 }
 
 export const command = <T>(name: string, request: Record<string, unknown>) => call<T>(name, { request })

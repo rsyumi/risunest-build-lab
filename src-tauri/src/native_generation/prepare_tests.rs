@@ -1,6 +1,6 @@
 use crate::native_generation::{cbs::{Draws, Entropy, HostCapture}, inputs::{OllamaIntent, PreparationError, PreparationSnapshot},
     operation::Target, prepare::{prepare_ollama, prepare_ollama_with, PreparedOllamaTurn, PreparedSend}};
-use crate::persistent_store::{generation::test_rows::as_read, PersistentStore, WorkingSetCommit, RootMutation, ConversationMutation};
+use crate::persistent_store::{PersistentStore, WorkingSetCommit, RootMutation, ConversationMutation};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -33,13 +33,6 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
         assert_eq!(edits.base_count, rows.len());
         rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
     }
-    rows
-}
-
-// `rows` of the fixture conversation as the send stores them, with the fields it did not read.
-fn completed(store: &PersistentStore, mut rows: Vec<Value>) -> Vec<Value> {
-    let (db, read) = store.read_view(None).unwrap();
-    super::partial_rows::complete_rows(db, &read.generation, "character", "conversation", &mut rows).unwrap();
     rows
 }
 
@@ -87,23 +80,15 @@ pub(super) fn dialog_start_card() -> Value {
         {"type":"v2ShowAlert","valueType":"value","value":"Synthetic alert.","indent":0}]}]})
 }
 
-/// The selected preset of a page that holds `root`, which has the sub-model of that preset.
-pub(crate) fn with_sub_model(root: &Value, mut preset: Value) -> Value {
-    if let (Some(model), None) = (root.get("subModel"), preset.get("subModel")) { preset["subModel"] = model.clone(); }
-    preset
-}
-
 pub(crate) fn database(case: &Value) -> Value {
-    let mut fixture = cases();
-    // The app has loaded this root, so it has no older form.
-    fixture["root"]["formatversion"] = json!(5);
+    let fixture = cases();
     let mut root = merge(&fixture["root"], &case["root"]);
     let mut character = merge(&fixture["character"], &case["character"]);
     let mut conversation = merge(&fixture["conversation"], &case["conversation"]);
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
     character["chats"] = json!([conversation]);
     root["characters"] = json!([character]);
-    root["botPresets"] = json!([with_sub_model(&case["root"], merge(&fixture["preset"], &case["preset"]))]);
+    root["botPresets"] = json!([merge(&fixture["preset"], &case["preset"])]);
     root
 }
 
@@ -206,11 +191,10 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(snapshot.history.revision, intent.target.expected_revision);
-    // The settings that the stored root lacks have their defaults.
-    for (key, value) in root.as_object().unwrap() { assert_eq!(&snapshot.root[key], value, "{key}"); }
+    assert_eq!(snapshot.root, root);
     assert_eq!(snapshot.preset, preset);
     assert_eq!(snapshot.history.character, character);
-    assert_eq!(snapshot.history.messages, as_read(conversation["message"].as_array().unwrap(), 0));
+    assert_eq!(snapshot.history.messages, conversation["message"].as_array().unwrap().clone());
     let prepared = prepare_ollama(&snapshot).unwrap();
     assert_eq!(prepared.messages.first().unwrap().content, "Synthetic main.");
     assert_eq!(prepared.messages.last().unwrap().content, "Synthetic author note.");
@@ -219,7 +203,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let mut host = lore_host();
     host.plugins = Some(Default::default());
     intent.host = Some(host);
-    let mut without_plugins = snapshot.root.clone();
+    let mut without_plugins = root.clone();
     without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
     assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
@@ -2014,8 +1998,6 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         character["chats"] = json!([view["conversation"]]);
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
-        // The page held this root, so its load is behind it.
-        root["formatversion"] = json!(5);
         let (_directory, mut store, intent) = stored(&root);
         let (snapshot, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
         if view["character"]["prebuiltAssetCommand"] == true {
@@ -2038,7 +2020,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
 // in the token total and in the final recheck, which empties removable entries or fails the send.
 #[test]
 fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
-    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
+    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
     let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
@@ -2049,7 +2031,7 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
     let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
         .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
     let prepared = |message: &PromptMessage| {
-        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
+        let role = message.role.name();
         let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
             let kind = match entry.kind {
                 MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",
@@ -2219,8 +2201,7 @@ fn start_trigger_rows_run_natively() {
             assert_eq!(stored_after(&owned.history.conversation, &attempt.variables), (scriptstate, note), "{id}");
             // A trigger error drops the message edits of the start trigger, which TS's failed send never stores.
             if trigger_error { assert!(attempt.variables.messages.is_none(), "{id}"); } else {
-                let stored = completed(&store, messages_after(&owned.history.messages, &attempt.variables));
-                assert_stored_rows(&stored, &rows, &owned.history.messages, id);
+                assert_stored_rows(&messages_after(&owned.history.messages, &attempt.variables), &rows, &owned.history.messages, id);
             }
         }
         if case["triggerEditsMessages"] == true { assert!(attempt.variables.messages.is_some(), "{}", case["id"]); }
@@ -2883,7 +2864,7 @@ fn presend_history_keeps_disabled_and_reset_rows_and_their_variables() {
     expected[0]["data"] = json!("Synthetic character");
     expected[1]["data"] = json!("Synthetic user reset.");
     expected[3]["data"] = json!("Selected 3.");
-    assert_eq!(completed(&store, messages_after(&snapshot.history.messages, &attempt.variables)), expected);
+    assert_eq!(messages_after(&snapshot.history.messages, &attempt.variables), expected);
     assert_eq!(stored_after(&snapshot.history.conversation, &attempt.variables).0, json!({"$same":same,"$n":"3","preserve":"value"}));
 }
 

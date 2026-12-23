@@ -108,7 +108,7 @@ pub(super) async fn start_request<'a>(messages: Vec<PromptMessage>, config: &Plu
     let argument = if config.registered {
         config.projected.argument(messages, budget).map_err(|error| build_failure(error, config, budget))?
     } else { Value::Null };
-    let mut reply = port.provider_in_turn(name, argument, read_stream, &context.cancel, budget).await.map_err(failure)?;
+    let mut reply = port.provider(name, argument, read_stream, &context.cancel, budget).map_err(failure)?;
     match receive(&mut reply, budget, false).await? {
         Unit::Success(text) => Ok(Reply::Buffered(text)),
         Unit::Open { chunked: false } if read_stream => Err(failure(HostAnswer::Invalid)),

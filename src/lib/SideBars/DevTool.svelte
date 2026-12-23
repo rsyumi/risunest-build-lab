@@ -161,6 +161,11 @@
             <div class="p-2 text-center">{token.persistant} {language.tokens}</div>
             <span>{language.editorText.dynamic}</span>
             <div class="p-2 text-center">{token.dynamic} {language.tokens}</div>
+        {:catch}
+            <span>{language.editorText.persistent}</span>
+            <div class="p-2 text-center">? {language.tokens}</div>
+            <span>{language.editorText.dynamic}</span>
+            <div class="p-2 text-center">? {language.tokens}</div>
         {/await}
         {#await getChatToken(DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage])}
             <span>{language.editorText.current}</span>
@@ -168,6 +173,9 @@
         {:then token}
             <span>{language.editorText.current}</span>
             <div class="p-2 text-center">{token} {language.tokens}</div>
+        {:catch}
+            <span>{language.editorText.current}</span>
+            <div class="p-2 text-center">? {language.tokens}</div>
         {/await}
         {#if DBState.db.promptTemplate}
             {#await tokenizePreset(DBState.db.promptTemplate)}
@@ -176,6 +184,9 @@
             {:then token}
                 <span>{language.promptTemplate}</span>
                 <div class="p-2 text-center">{token} {language.tokens}</div>
+            {:catch}
+                <span>{language.promptTemplate}</span>
+                <div class="p-2 text-center">? {language.tokens}</div>
             {/await}
         {/if}
     </div>

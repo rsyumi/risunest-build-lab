@@ -164,15 +164,6 @@ impl<P: TextProcessor> Summary<P> {
         Ok(messages)
     }
 
-    fn sub_request(&mut self, input: &Text, budget: &Budget) -> Result<SubRequest, StageError> {
-        let messages = self.messages(input, budget)?;
-        let mut options = Value::Object(OwnedVec::new(budget)?);
-        options.define(text("bias", budget)?, Value::Object(OwnedVec::new(budget)?), budget)?;
-        options.define(text("useStreaming", budget)?, Value::Bool(false), budget)?;
-        options.define(text("noMultiGen", budget)?, Value::Bool(true), budget)?;
-        Ok(SubRequest { mode: text("memory", budget)?, messages, options, collect_plugin_stream: false })
-    }
-
     fn completions(&self, model: &str, authorization: &str, input: &Text, budget: &Budget) -> Result<HttpRequestSpec, StageError> {
         let prompt = concat(&[input, &text("\n\n", budget)?, &self.prompt, &text("\n\nOutput:", budget)?], budget)?;
         let mut body = Value::Object(OwnedVec::new(budget)?);
@@ -267,7 +258,14 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
                 if let Some(system) = messages.iter().position(|message| message.role == Role::System) { messages[..=system].rotate_right(1); }
                 (HostRequest::LocalChat { model, messages }, Pending::LocalChat)
             }
-            Route::SubModel => (HostRequest::Llm(self.sub_request(&input, budget)?), Pending::Llm),
+            Route::SubModel => {
+                let messages = self.messages(&input, budget)?;
+                let mut options = Value::Object(OwnedVec::new(budget)?);
+                options.define(text("bias", budget)?, Value::Object(OwnedVec::new(budget)?), budget)?;
+                options.define(text("useStreaming", budget)?, Value::Bool(false), budget)?;
+                options.define(text("noMultiGen", budget)?, Value::Bool(true), budget)?;
+                (HostRequest::Llm(SubRequest { mode: text("memory", budget)?, messages, options, collect_plugin_stream: false }), Pending::Llm)
+            }
             Route::Completions { model, authorization: Ok(authorization) } =>
                 (HostRequest::Http(self.completions(model, authorization, &input, budget)?), Pending::Http),
             Route::Completions { authorization: Err(error), .. } => {
@@ -297,31 +295,6 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
         };
         Ok(Step::Done(output))
     }
-
-    fn runs_together(&self) -> bool { matches!(self.route, Route::SubModel) }
-
-    fn summarize_all(&mut self, inputs: Vec<Text>, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
-        if self.pending.is_some() { return Err(invalid("summary-pending")); }
-        let mut requests = Vec::new();
-        for input in &inputs { requests.push(self.sub_request(input, budget)?); }
-        budget.check()?;
-        self.pending = Some(Pending::Llm);
-        Ok(Step::NeedsHost(HostRequest::LlmBatch(requests)))
-    }
-
-    fn following(&mut self) -> Result<Step<SummaryOutput>, StageError> {
-        if self.pending.is_some() { return Err(invalid("summary-pending")); }
-        self.pending = Some(Pending::Llm);
-        Ok(Step::NeedsHost(HostRequest::LlmNext))
-    }
-}
-
-/// Whether HypaV3's `summarize` throws for this reply of the auxiliary model. After such a reply its queue starts no
-/// further summary.
-pub fn hypa_v3_reply_fails(reply: &HostReply, budget: &Budget) -> Result<bool, StageError> {
-    let HostReply::Llm(Ok(ProviderOutput { texts, shape: OutputShape::Text, .. })) = reply else { return Ok(true) };
-    let [result] = texts.as_slice() else { return Ok(true) };
-    Ok(!matches!(sub_model_summary(result, budget)?, SummaryOutput::Success(_)))
 }
 
 /// A request that threw, was cancelled or that the host does not serve.

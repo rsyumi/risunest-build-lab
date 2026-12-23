@@ -75,12 +75,17 @@ pub(crate) async fn native_generation_stream(webview: tauri::Webview, ticket: Ti
 pub(crate) async fn native_generation_host_exchange(webview: tauri::Webview, ticket: Ticket, consumer: String, serve: bool,
     holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, preparation: Option<bool>,
     release_preparation: Option<bool>, ban_characterset: Option<Vec<String>>, release_ban_updates: Option<bool>,
-    emotion: Option<bool>) -> Result<HostExchange, StoreError> {
+    emotion: Option<bool>, release_plugins: Option<bool>) -> Result<HostExchange, StoreError> {
     let app = webview.app_handle().clone();
     let preparation = preparation.unwrap_or(false);
     let release = release_preparation.unwrap_or(false);
     if preparation && webview.label() != "main" { return Err(invalid("preparation-host-access-denied")); }
-    let exchange = if emotion.unwrap_or(false) {
+    let exchange = if release_plugins.unwrap_or(false) {
+        if webview.label() != "main" || preparation || release || emotion == Some(true) || serve || holding.is_some() || answer.is_some() {
+            return Err(invalid("plugin-host-release"));
+        }
+        Box::pin(release_host(app, ticket)).await
+    } else if emotion.unwrap_or(false) {
         if webview.label() != "main" || release || preparation || ban_characterset.is_some() || release_ban_updates == Some(true) {
             return Err(invalid("emotion-host-access-denied"));
         }

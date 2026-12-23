@@ -1,7 +1,7 @@
 use super::{query, record_fields::RecordOwner, snapshot, ConversationMutation, ConversationWindowQuery, PersistentStore, RevisionReadLease,
     StoreError, StoreResult, WorkingSetCommit};
 use rusqlite::{Connection, OptionalExtension};
-use crate::native_generation::preparation_effects::{PreparedRecord, RecordUnit};
+use crate::native_generation::preparation_effects::PreparedRecord;
 use crate::native_script::lua_variables::{RawVariables, VariableFinish};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -111,24 +111,6 @@ impl ReadView {
         Ok(result.value.messages)
     }
 
-    /// Every message as `generation_read_rows` reads it, or none when they hold more than `max_bytes`.
-    pub(crate) fn read_all(&self, target: &Target, whole: bool, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
-        let count = usize::try_from(self.messages.count).map_err(|_| error("history-gap"))?;
-        match super::generation::read_rows(&self.lease.connection, &self.lease.target.generation, &target.character_id,
-            &target.conversation_id, 0..count, whole, max_bytes) {
-            Err(failure) if failure == super::generation::invalid("history-limit") => Ok(None),
-            rows => rows.map(Some),
-        }
-    }
-
-    /// Gives `rows` the stored fields back that were not read.
-    fn complete(&self, target: &Target, rows: &[Value]) -> StoreResult<Vec<Value>> {
-        let mut rows = rows.to_vec();
-        super::generation::complete_rows(&self.lease.connection, &self.lease.target.generation, &target.character_id,
-            &target.conversation_id, &mut rows)?;
-        Ok(rows)
-    }
-
     pub(crate) fn record_field(&self, target: &Target, record: &str, field: &str) -> StoreResult<Option<Value>> {
         self.with_record_field(target, record, field, |value| value.cloned())
     }
@@ -144,21 +126,6 @@ impl ReadView {
             _ => return Err(error("invalid-record")),
         };
         Ok(project(value.as_ref()))
-    }
-
-    /// What every write of `unit` changes, so that a reader can tell whether it has to read it again.
-    pub(crate) fn unit_fence(&self, target: &Target, unit: &RecordUnit) -> StoreResult<Option<UnitFence>> {
-        let key = super::generation::record_unit_key(unit, &target.character_id, &target.conversation_id)?.components();
-        fence(&self.lease.connection, &key.iter().map(String::as_str).collect::<Vec<_>>())
-    }
-
-    pub(crate) fn unit(&self, target: &Target, unit: &RecordUnit) -> StoreResult<Option<Value>> {
-        match unit {
-            RecordUnit::Character(field) => self.record_field(target, "character", field),
-            RecordUnit::LocalLore => self.record_field(target, "conversation", "localLore"),
-            RecordUnit::Persona(id) => self.with_record_field(target, "root", "personas", |personas| personas.and_then(Value::as_array)
-                .and_then(|personas| personas.iter().find(|persona| persona["id"] == id.as_str())?.get("personaPrompt").cloned())),
-        }
     }
 
     // The view opened on this character, so it exists here. An archived one keeps only a marker.
@@ -315,11 +282,10 @@ impl PersistentStore {
         let mut ranges = Vec::new();
         for (&index, value) in edits {
             if index < 0 || index >= view.messages.count { return Err(error("stale-messages")); }
-            let messages = view.complete(target, std::slice::from_ref(value))?;
-            if view.read(target, index, 1)? == messages { continue; }
+            if view.read(target, index, 1)?.first() == Some(value) { continue; }
             ranges.push(ConversationMutation::ReplaceRange {
                 character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-                start: index, delete_count: 1, messages, conversation: None, configured_index: None, patch: None,
+                start: index, delete_count: 1, messages: vec![value.clone()], conversation: None, configured_index: None, patch: None,
             });
         }
         // The edits address stored rows; the splices follow them.
@@ -330,7 +296,7 @@ impl PersistentStore {
             count = count - splice.delete_count + splice.messages.len() as i64;
             ranges.push(ConversationMutation::ReplaceRange {
                 character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-                start: splice.start, delete_count: splice.delete_count, messages: view.complete(target, &splice.messages)?, conversation: None, configured_index: None, patch: None,
+                start: splice.start, delete_count: splice.delete_count, messages: splice.messages.clone(), conversation: None, configured_index: None, patch: None,
             });
         }
         let messages_changed = !ranges.is_empty();

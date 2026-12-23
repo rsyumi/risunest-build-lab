@@ -44,7 +44,7 @@ impl EffectiveSettings {
             let Some(stored) = stored else { break };
             if !root_fields.truthy(flag, budget)? { continue; }
             if let Some(value) = stored.value().get(key.as_bytes(), budget)? {
-                let value = copy(value, budget)?;
+                let value = canonical(value, budget)?;
                 if let Some(entry) = values.iter_mut().find(|(name, _)| *name == key) { entry.1 = value; }
             }
         }
@@ -54,7 +54,7 @@ impl EffectiveSettings {
         let selected = persona::selected(root, budget)?;
         for (key, field) in persona::MIRRORS {
             let value = match selected {
-                Some(persona) => Persona::get(&persona, field, budget)?.map_or(Ok(Value::Undefined), |value| copy(value, budget))?,
+                Some(persona) => Persona::get(&persona, field, budget)?.map_or(Ok(Value::Undefined), |value| canonical(value, budget))?,
                 None if defaulted && key == "personaPrompt" => Value::Text(Text::from_str("", budget)?),
                 None => loaded_root(key)?,
             };
@@ -110,9 +110,36 @@ fn literal(json: &str, budget: &Budget) -> Result<Value, StageError> { Ok(parse_
 // them fallbacks of its own, and for the persona mirrors.
 const ROOT_DEFAULTS: &str = r#"{"NAIadventure":false,"NAIappendName":true,"customProxyRequestModel":"","reverseProxyOobaArgs":{"mode":"instruct"},"top_p":1,"promptSettings":{"assistantPrefill":"","postEndInnerFormat":"","sendChatAsSystem":false,"sendName":false,"utilOverride":false,"customChainOfThought":false,"maxThoughtTagDepth":-1},"repetition_penalty":1,"min_p":0,"top_a":0,"openrouterProvider":{"order":[],"only":[],"ignore":[]},"useInstructPrompt":false,"customPromptTemplateToggle":"","templateDefaultVariables":"","strictJsonSchema":true,"namedMessageRole":"user","seperateParametersEnabled":false,"seperateParameters":{"memory":{},"emotion":{},"translate":{},"otherAx":{},"overrides":{}},"customAPIFormat":0,"systemContentReplacement":"system: {{slot}}","systemRoleReplacement":"user","customFlags":[],"enableCustomFlags":false,"thinkingType":"budget","deepseekThinkingType":"off","adaptiveThinkingEffort":"high","deepseekReasoningEffort":"high","modelTools":[],"fallbackModels":{"memory":[],"emotion":[],"translate":[],"otherAx":[],"model":[]},"verbosity":1,"presetRegex":[],"reasoningEffort":0,"username":"User","userIcon":"","personaPrompt":"","userNote":""}"#;
 
-// The root mirror `key` as the startup load leaves it: read as stored, then `normalizeDatabaseDefaults`
+// `JSON.parse(canonicalJson(value))`, which is how the startup load reads the root (`preparePersistentRootForWorkingSet`):
+// object keys sorted by UTF-16 code units at every depth, without `undefined` members.
+fn canonical(value: &Value, budget: &Budget) -> Result<Value, StageError> {
+    budget.work(1)?;
+    match value {
+        Value::Array(items) => {
+            let mut output = OwnedVec::new(budget)?;
+            for item in items.as_slice() { output.push(canonical(item, budget)?)?; }
+            Ok(Value::Array(output))
+        }
+        Value::Object(entries) => {
+            let mut members = OwnedVec::new(budget)?;
+            for (key, entry) in entries.as_slice() {
+                if !matches!(entry, Value::Undefined) { members.push((key, entry))?; }
+            }
+            budget.work(members.as_slice().len())?;
+            members.as_mut_slice().sort_by(|(left, _), (right, _)| left.units().cmp(right.units()));
+            let mut output = Value::Object(OwnedVec::new(budget)?);
+            for (key, entry) in members.as_slice() { output.define(key.copy(budget)?, canonical(entry, budget)?, budget)?; }
+            Ok(output)
+        }
+        _ => copy(value, budget),
+    }
+}
+
+// The root mirror `key` as the startup load leaves it: read through canonical JSON, then `normalizeDatabaseDefaults`
 // gives a nullish field its default, replaces a few fields by type or rebuilds them, and leaves the rest.
 fn loaded(key: &str, given: Option<&Value>, defaults: &[Value; 2], budget: &Budget) -> Result<Value, StageError> {
+    let given = given.map(|value| canonical(value, budget)).transpose()?;
+    let given = given.as_ref();
     let or_default = |given: Option<&Value>| -> Result<Value, StageError> {
         if nullish(given) {
             for defaults in defaults {
@@ -405,14 +432,14 @@ mod tests {
     #[test]
     fn effective_settings_match_the_ts_oracle() {
         let (cases, mismatches) = replay(false);
-        assert_eq!(cases, 40);
+        assert_eq!(cases, 39);
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
     #[test]
     fn a_found_preset_and_persona_replace_the_stored_root_mirrors() {
         let (cases, mismatches) = replay(true);
-        assert_eq!(cases, 40);
+        assert_eq!(cases, 39);
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 }

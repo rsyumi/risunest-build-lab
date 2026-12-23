@@ -2,7 +2,7 @@
 //! needs it, the records are read once for all rows of a display, and a message is loaded when a script asks for it.
 
 use super::{records::{RecordTarget, StoredFields}, DisplayReadError, DisplayRecords, DisplayTarget};
-use crate::asset_lists::{AssetList, AssetLists, AssetOwner, KnownLists};
+use crate::asset_lists::{AssetList, AssetLists, AssetOwner};
 use crate::native_script::lua_thread::ConversationSnapshot;
 use crate::persistent_store::{ConversationWindowQuery, PersistentStore, StoreError, StoredJson};
 use risunest_cbs_experimental::cbs::processor::{HistoryAccess, HistoryRows, HistorySearch};
@@ -51,6 +51,11 @@ const LUA_ROOT: [&str; 6] = ["personas", "selectedPersona", "authorNotePresets",
 #[derive(Default)]
 struct Chunks { held: VecDeque<(usize, Arc<Vec<StoredJson>>, usize)>, bytes: usize }
 
+/// The long asset lists that were looked up at a revision, and before it. A later revision goes on with the indexes of
+/// each list it did not change.
+#[derive(Default)]
+struct ReadLists { current: HashMap<AssetOwner, Arc<AssetList>>, former: HashMap<AssetOwner, Arc<AssetList>> }
+
 /// The records of one conversation at one revision, as text, which every row of it parses on its own budget.
 struct StoredRecords {
     /// The opening of the store they were read from.
@@ -63,8 +68,7 @@ struct StoredRecords {
     conversation: String,
     total: usize,
     lua: OnceLock<Arc<ConversationSnapshot>>,
-    /// The long asset lists that were looked up.
-    lists: Mutex<HashMap<AssetOwner, Arc<AssetList>>>,
+    lists: Mutex<ReadLists>,
 }
 
 impl StoredRecords {
@@ -78,6 +82,14 @@ impl StoredRecords {
             preset: fields.preset.as_ref().map(text).transpose()?, character: text(&fields.character)?,
             conversation: text(&fields.conversation)?, total: fields.total, lua: OnceLock::new(), lists: Mutex::default(),
         })
+    }
+
+    /// The lists that records of `target` at another revision may still have.
+    fn known_lists(&self, target: &RecordTarget) -> HashMap<AssetOwner, Arc<AssetList>> {
+        let lists = lock(&self.lists);
+        lists.former.iter().chain(&lists.current)
+            .filter(|(owner, _)| matches!(owner, AssetOwner::Module(_)) || self.target.character_id == target.character_id)
+            .map(|(owner, list)| (*owner, list.clone())).collect()
     }
 
     fn are_of(&self, target: &RecordTarget, revision: i64) -> bool { self.revision == revision && self.target == *target }
@@ -104,7 +116,6 @@ pub(crate) struct StoredConversation {
     lease: String,
     owner: LeaseOwner,
     records: Arc<StoredRecords>,
-    known: Arc<KnownLists>,
     chunks: Mutex<Chunks>,
     /// Why the store last refused a read. The engines only carry that they were stopped.
     failure: Mutex<Option<StoreError>>,
@@ -154,7 +165,10 @@ impl Conversations {
         if let Some(open) = current.filter(|open| open.records.are_of(target, revision) && !open.is_released()
             && lent.is_none_or(|lease| open.lease == lease)) { return Ok(open); }
         let at = lent.map_or(ReadAt::Display(revision), |lease| ReadAt::Lent(revision, lease));
-        let open = Arc::new(StoredConversation::read(store, target, at, records)?);
+        let former = records.as_ref().map(|records| records.known_lists(target)).unwrap_or_default();
+        let open = StoredConversation::read(store, target, at, records)?;
+        if let Ok(mut lists) = open.records.lists.lock() { if lists.former.is_empty() { lists.former = former; } }
+        let open = Arc::new(open);
         let mut known = lock(&self.0);
         if known.page == page {
             if lent.is_some() { known.lent = Arc::downgrade(&open); } else {
@@ -205,9 +219,7 @@ impl StoredConversation {
                     return Err(error);
                 }
             };
-            let known = store.asset_lists().clone();
-            known.open(target.character_id.as_deref());
-            Ok(Self { store: access.clone(), lease, owner, records, known, chunks: Mutex::default(), failure: Mutex::default() })
+            Ok(Self { store: access.clone(), lease, owner, records, chunks: Mutex::default(), failure: Mutex::default() })
         })
     }
 
@@ -217,8 +229,6 @@ impl StoredConversation {
     }
 
     pub(crate) fn revision(&self) -> i64 { self.records.revision }
-
-    pub(crate) fn known_lists(&self) -> &KnownLists { &self.known }
 
     /// Whether the store ended the lease, after which nothing more can be read at the revision.
     fn is_released(&self) -> bool { *lock(&self.failure) == Some(StoreError::SnapshotReleased) }
@@ -292,13 +302,15 @@ impl StoredConversation {
     /// The list a reference in the records stands for. The rows share it.
     pub(crate) fn assets(&self, owner: AssetOwner) -> Result<Arc<AssetList>, StageError> {
         let mut lists = lock(&self.records.lists);
-        if let Some(list) = lists.get(&owner) { return Ok(list.clone()); }
+        if let Some(list) = lists.current.get(&owner) { return Ok(list.clone()); }
         let character_id = self.records.target.character_id.as_deref();
-        let list = self.known.list(character_id, owner, self.records.revision, || {
-            self.with_lease(|store, lease| store.read_asset_list(character_id, owner, Some(lease))?.ok_or(DisplayReadError::Missing("asset-list")))
-                .map_err(store_failure)
-        })?;
-        lists.insert(owner, list.clone());
+        let json = self.with_lease(|store, lease| store.read_asset_list(character_id, owner, Some(lease))?.ok_or(DisplayReadError::Missing("asset-list")))
+            .map_err(store_failure)?;
+        let list = match lists.former.values().find(|list| list.json() == json) {
+            Some(list) => list.clone(),
+            None => Arc::new(AssetList::new(json)?),
+        };
+        lists.current.insert(owner, list.clone());
         Ok(list)
     }
 

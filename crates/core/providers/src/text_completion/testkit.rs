@@ -105,6 +105,14 @@ pub(crate) fn reply(reply: &Jv, b: &Budget) -> OwnedReply {
     }
 }
 
+/// Whether TS threw while it rendered the chat template, which the native engine does before the request is built.
+pub(crate) fn threw_in_template(id: &str, result: &Jv) -> bool {
+    if !result.need("prompts").list().is_empty() { return false; }
+    assert_eq!(result.need("outcome").need("type").string(), "thrown", "{id}: no rendered template");
+    assert!(result.need("requests").list().is_empty(), "{id}");
+    true
+}
+
 /// Checks a TS `thrown` record against the message the native path produced.
 pub(crate) fn assert_thrown(id: &str, record: &Jv, text: &Text) {
     assert_eq!(record.need("type").string(), "thrown", "{id}");

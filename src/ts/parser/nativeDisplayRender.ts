@@ -178,8 +178,6 @@ type ScriptResult<T> = {
     /** What the app core has no display support for and left out. */
     skipped?: string[]
     timedOut?: boolean
-    /** A regex script went past a limit and was left out. */
-    regexTimedOut?: boolean
 }
 
 export type NativeDisplayRunner = Pick<NativeDisplayContext, 'characterId' | 'conversationId' | 'index' | 'message' | 'history'> & ((input: {
@@ -221,7 +219,6 @@ export async function answerScriptSteps(
                 dynamicAssets: step.dynamicAssets,
                 skipped: step.skipped,
                 timedOut: step.timedOut,
-                regexTimedOut: step.regexTimedOut,
             }
         }
         let reply: Record<string, unknown>

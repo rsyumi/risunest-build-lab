@@ -109,6 +109,7 @@
         <div role="dialog" aria-label={language.chatList} class="absolute inset-0 z-40" use:backNavigationLayer={{ close: () => { openChatList = false } }}>
             <SelectedConversationEditor
                 allowWindowed
+                opensChats
                 close={() => {
                     openChatList = false;
                 }}
