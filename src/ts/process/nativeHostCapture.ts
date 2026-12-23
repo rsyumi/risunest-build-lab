@@ -1,6 +1,5 @@
 import { get } from 'svelte/store'
-import { getModelInfo, getRegisteredModel } from '../model/modellist'
-import { LLMFormat } from '../model/types'
+import { getModelInfo, getRegisteredModel, LLMFlags } from '../model/modellist'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
@@ -88,12 +87,10 @@ export function captureNativeEnvironment(now: number) {
     }
 }
 
-/** Whether a request can reach a Google model. Any of them can answer with an image, which the page stores. */
-export function selectsGoogleModel(db: Database = getDatabase()): boolean {
-    return [...selectedModelIds(db)].some(id => {
-        const format = id === 'reverse_proxy' ? db.customAPIFormat : getModelInfo(id, db).format
-        return format === LLMFormat.GoogleCloud || format === LLMFormat.VertexAIGemini
-    })
+/** Whether a request can reach a model that answers with images, which the page stores for a request of its own. */
+export function selectsImageModel(requested?: string, db: Database = getDatabase()): boolean {
+    const ids = requested ? [requested] : [...selectedModelIds(db)]
+    return ids.some(id => getModelInfo(id).flags?.includes(LLMFlags.hasImageOutput))
 }
 
 /** Every model the settings select, for each request mode. `requested` is a model a caller names itself. */

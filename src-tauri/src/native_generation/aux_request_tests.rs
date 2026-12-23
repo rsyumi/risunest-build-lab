@@ -332,6 +332,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         let mut options = case["options"].clone();
         if case["acceptStream"] == true { options["acceptStream"] = json!(true); }
         if case["risuAccess"] == true { options["risuAccess"] = json!(true); }
+        if case["images"].is_array() { options["storesImages"] = json!(true); }
         if matches!(id, "suggestion" | "image-prompt") { options["hasCurrentChar"] = json!(true); }
         if case["direct"] == true {
             options["direct"] = json!(true);
@@ -345,7 +346,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         if let (true, Some(plugins)) = (request.options.direct, &mut request.host.plugins) {
             plugins.request_provider = plugins.aux_providers.pop();
         }
-        let registration = super::Registration::start(id, request.needs_host() || case["images"].is_array()).unwrap();
+        let registration = super::Registration::start(id, request.needs_host()).unwrap();
         let prepared = request.capture(&mut store, AGENT).unwrap();
         let mut prepared = match prepared {
             Ok(prepared) => prepared,

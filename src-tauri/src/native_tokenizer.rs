@@ -40,7 +40,7 @@ pub enum NativeTokenizerId {
     Glm5,
 }
 
-// What encodes a family: tiktoken-rs, or the model built from the family's artifact.
+// What encodes a family: a built-in encoding, or the model built from the family's artifact.
 enum Engine {
     Tiktoken(Encoding),
     Model(TokenizerId),
@@ -296,7 +296,7 @@ impl NativeTokenizerError {
     }
 }
 
-// The error for the batch item the encoder refuses. A decline names text tiktoken-rs cannot finish, such as a
+// The error for the batch item the encoder refuses. A decline names text the encoder cannot finish, such as a
 // whitespace run past the encoder's bound (`tokenizer-regex-limit`).
 fn refused(index: usize, refusal: Refusal) -> NativeTokenizerError {
     match refusal {
