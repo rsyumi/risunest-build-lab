@@ -16,6 +16,12 @@ export interface NativeLiveReply extends NativeGenerationLiveReplyStatus {
     readonly sequence: NativeGenerationDecimal
 }
 
+/** Where a streamed reply stands among the stored rows: after the one that was last when its text began. */
+export interface NativeLiveReplyPlace {
+    readonly after: string | undefined
+    readonly index: number
+}
+
 interface ReplyReader {
     readonly key: string
     readonly read: NativeGenerationPort['stream']
@@ -26,6 +32,7 @@ interface ReplyReader {
     have?: NativeGenerationDecimal
     closed: boolean
     display?: { sequence: NativeGenerationDecimal; appliedAt: number; acknowledged: boolean }
+    place?: NativeLiveReplyPlace
     readBackoff: boolean
 }
 
@@ -41,6 +48,13 @@ const visible = () => typeof document !== 'undefined' && !isPageHidden()
 
 export function getNativeLiveReply(characterId?: string, conversationId?: string): NativeLiveReply | undefined {
     if (characterId && conversationId) return replies.get(targetKey(characterId, conversationId))
+}
+
+/** The place the first shown text of the reply took, also after its conversation was left and opened again. */
+export function placeNativeLiveReply({ characterId, conversationId, ticket }: NativeLiveReply, tail: NativeLiveReplyPlace): NativeLiveReplyPlace {
+    const reader = readers.get(targetKey(characterId, conversationId))
+    if (reader?.reply.ticket.epoch !== ticket.epoch || reader.reply.ticket.sequence !== ticket.sequence) return tail
+    return reader.place ??= tail
 }
 
 function visibilityChanged(): void {

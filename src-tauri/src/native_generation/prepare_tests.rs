@@ -1,6 +1,6 @@
 use crate::native_generation::{cbs::{Draws, Entropy, HostCapture}, inputs::{OllamaIntent, PreparationError, PreparationSnapshot},
     operation::Target, prepare::{prepare_ollama, prepare_ollama_with, PreparedOllamaTurn, PreparedSend}};
-use crate::persistent_store::{PersistentStore, WorkingSetCommit, RootMutation, ConversationMutation};
+use crate::persistent_store::{generation::test_rows::as_read, PersistentStore, WorkingSetCommit, RootMutation, ConversationMutation};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -31,8 +31,15 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
+        rows.splice(edits.start..edits.start + edits.base.len(), edits.rows.iter().cloned());
     }
+    rows
+}
+
+// `rows` of the fixture conversation as the send stores them, with the fields it did not read.
+fn completed(store: &PersistentStore, mut rows: Vec<Value>) -> Vec<Value> {
+    let (db, read) = store.read_view(None).unwrap();
+    super::partial_rows::complete_rows(db, &read.generation, "character", "conversation", &mut rows).unwrap();
     rows
 }
 
@@ -42,6 +49,7 @@ fn without_appended_ids(plan: &crate::native_generation::preparation_effects::Pr
 {
     let known: std::collections::BTreeSet<_> = original.iter().filter_map(|row| row["chatId"].as_str()).collect();
     let (mut plan, mut drawn) = (plan.clone(), Vec::new());
+    plan.written_at.clear();
     for row in plan.messages.iter_mut().flat_map(|edits| edits.rows.iter_mut()) {
         if let Some(chat) = row["chatId"].as_str().filter(|chat| !known.contains(chat)).map(str::to_owned) {
             drawn.push(chat);
@@ -203,7 +211,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     for (key, value) in root.as_object().unwrap() { assert_eq!(&snapshot.root[key], value, "{key}"); }
     assert_eq!(snapshot.preset, preset);
     assert_eq!(snapshot.history.character, character);
-    assert_eq!(snapshot.history.messages, conversation["message"].as_array().unwrap().clone());
+    assert_eq!(snapshot.history.messages, as_read(conversation["message"].as_array().unwrap(), 0));
     let prepared = prepare_ollama(&snapshot).unwrap();
     assert_eq!(prepared.messages.first().unwrap().content, "Synthetic main.");
     assert_eq!(prepared.messages.last().unwrap().content, "Synthetic author note.");
@@ -2212,7 +2220,8 @@ fn start_trigger_rows_run_natively() {
             assert_eq!(stored_after(&owned.history.conversation, &attempt.variables), (scriptstate, note), "{id}");
             // A trigger error drops the message edits of the start trigger, which TS's failed send never stores.
             if trigger_error { assert!(attempt.variables.messages.is_none(), "{id}"); } else {
-                assert_stored_rows(&messages_after(&owned.history.messages, &attempt.variables), &rows, &owned.history.messages, id);
+                let stored = completed(&store, messages_after(&owned.history.messages, &attempt.variables));
+                assert_stored_rows(&stored, &rows, &owned.history.messages, id);
             }
         }
         if case["triggerEditsMessages"] == true { assert!(attempt.variables.messages.is_some(), "{}", case["id"]); }
@@ -2875,7 +2884,7 @@ fn presend_history_keeps_disabled_and_reset_rows_and_their_variables() {
     expected[0]["data"] = json!("Synthetic character");
     expected[1]["data"] = json!("Synthetic user reset.");
     expected[3]["data"] = json!("Selected 3.");
-    assert_eq!(messages_after(&snapshot.history.messages, &attempt.variables), expected);
+    assert_eq!(completed(&store, messages_after(&snapshot.history.messages, &attempt.variables)), expected);
     assert_eq!(stored_after(&snapshot.history.conversation, &attempt.variables).0, json!({"$same":same,"$n":"3","preserve":"value"}));
 }
 

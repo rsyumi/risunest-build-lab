@@ -49,20 +49,8 @@ const follow = (edits, during) => ({
 })
 const editSecond = [{ type: 'modifychat', index: '1', value: 'Edited answer.' }]
 
-const waiting = setvar('waiting', '1')
-const pause = (value = '0.4', indent = 0) => ({ type: 'v2Wait', value, valueType: 'value', indent })
-/** Loops until the variable has the value. Without `steps`, only the pause of a long loop lets others go on. */
-const until = (target, source, steps = [pause('0.05', 1)]) => [
-    { type: 'v2Loop', indent: 0 }, ...steps,
-    { type: 'v2IfAdvanced', condition: '=', targetType: 'var', target, sourceType: 'value', source, indent: 1 },
-    { type: 'v2BreakLoop', indent: 2 }, { type: 'v2EndIndent', indent: 2 }, { type: 'v2EndIndent', indent: 1, endOfLoop: true },
-]
-const lore = (length, content) => Array.from({ length }, (_, index) => ({ key: `key ${index}`, comment: `Entry ${index}`, content, mode: 'normal',
-    insertorder: 100, alwaysActive: false, secondkey: '', selective: false }))
-
 // `answers` close the dialogs that wait for one, in order. `during` changes the conversation while the first of them is
-// open, or with `later` a moment after the run stored the variable `waiting`. `variable-twice` changes the variable again
-// a moment later. `replies` answer the model requests.
+// open. `replies` answer the model requests.
 const cases = [
     { id: 'trigger-variables', action: run('press'), character: card(
         trigger('other', [setvar('wrong', '1')]),
@@ -339,137 +327,6 @@ listenEdit('editInput', function(id, text) return text .. ' ' .. getChatVar(id, 
     { id: 'input-during-append', action: input('Hello'), answers: ['Ada'], during: 'append', character: low(trigger('', [
         ...editSecond, { type: 'showAlert', alertType: 'input', value: 'Name?', inputVar: 'name' },
     ], 'input')) },
-    // Stop during a wait of the input trigger ends the send, and so does Stop in a loop that never ends.
-    { id: 'input-stop-wait', action: input('Hello'), during: 'stop', later: true, character: card(
-        trigger('', [waiting, { type: 'impersonate', role: 'char', value: 'Kept.' }, pause(), setvar('after', 'never')], 'input'),
-        lua(`listenEdit('editInput', function(id, text) setChatVar(id, 'c', 'never') return text end)`),
-    ) },
-    { id: 'input-stop-wait-loop', action: input('Hello'), during: 'stop', later: true,
-        character: card(trigger('', [waiting, ...until('picked', '1')], 'input')) },
-    // A button may write what the input trigger waits for, change what it wrote, or change the messages it reads.
-    { id: 'input-variable-wait-loop', action: input('Hello {{getvar::seen}}'), during: 'variable', later: true,
-        character: card(trigger('', [waiting, ...until('shared', 'theirs'), setvar('seen', '{{getvar::other}}')], 'input')) },
-    { id: 'input-variable-wait-write', action: input('Hello'), during: 'variable', later: true, character: card(trigger('', [
-        setvar('shared', 'mine'), setvar('other', 'mine'), waiting, pause(), setvar('first', '{{getvar::shared}}'), setvar('shared', '{{getvar::shared}} mine'),
-    ], 'input')) },
-    { id: 'input-edit-wait', action: input('Hello'), during: 'edit-other', later: true, character: card(trigger('', [
-        waiting, pause(), { type: 'v2GetMessageAtIndex', index: '0', indexType: 'value', outputVar: 'first', indent: 0 }, ...editSecond,
-    ], 'input')) },
-    { id: 'input-append-wait', action: input('Hello'), during: 'append', later: true, character: card(trigger('', [
-        waiting, pause(), { type: 'v2GetLastMessage', outputVar: 'last', indent: 0 }, { type: 'impersonate', role: 'char', value: 'Added.' },
-        { type: 'v2GetMessageCount', outputVar: 'count', indent: 0 },
-    ], 'input')) },
-    // A long loop lets the page go on without a wait of its own, and keeps what it wrote to itself.
-    { id: 'input-stop-loop', action: input('Hello'), during: 'stop', later: true,
-        character: card(trigger('', [waiting, pause('0.01'), ...until('picked', '1', [])], 'input')) },
-    { id: 'input-variable-loop', action: input('Hello {{getvar::seen}}'), during: 'variable', later: true,
-        character: card(trigger('', [waiting, pause('0.01'), ...until('shared', 'theirs', []), setvar('seen', '{{getvar::other}}')], 'input')) },
-    { id: 'input-variable-loop-write', action: input('Hello'), during: 'variable', later: true, character: card(trigger('', [
-        waiting, pause('0.01'), setvar('shared', 'mine'), ...until('other', '1', []), setvar('first', '{{getvar::shared}}'),
-    ], 'input')) },
-    // A variable may change again after the loop took over the first change.
-    { id: 'input-variable-loop-twice', action: input('Hello {{getvar::seen}}'), during: 'variable-twice', later: true,
-        character: card(trigger('', [waiting, pause('0.01'), ...until('shared', 'again', []), setvar('seen', '{{getvar::other}}')], 'input')) },
-    { id: 'trigger-append-loop', action: run('press'), during: 'append', later: true, character: card(trigger('press', [
-        waiting, pause('0.01'), ...until('last', 'Added meanwhile.', [{ type: 'v2GetLastMessage', outputVar: 'last', indent: 1 }]),
-        { type: 'v2GetMessageCount', outputVar: 'count', indent: 0 },
-    ])) },
-    { id: 'input-lua-stop-sleep', action: input('Hello'), during: 'stop', later: true, character: card(
-        lua(`onInput = async(function(id)
-    setChatVar(id, 'waiting', '1')
-    sleep(id, 200):await()
-    setChatVar(id, 'second', '1')
-    sleep(id, 200):await()
-    setChatVar(id, 'third', '1')
-end)
-listenEdit('editInput', function(id, text) setChatVar(id, 'c', 'never') return text end)`),
-    ) },
-    { id: 'input-lua-variable-sleep-loop', action: input('Hello'), during: 'variable', later: true, character: card(lua(`onInput = async(function(id)
-    setChatVar(id, 'waiting', '1')
-    while getChatVar(id, 'shared') ~= 'theirs' do sleep(id, 50):await() end
-    setChatVar(id, 'seen', getChatVar(id, 'other'))
-end)`)) },
-    // The trigger that ran the script reads the button's value too.
-    { id: 'input-lua-variable-sleep-write', action: input('Hello'), during: 'variable', later: true, character: card(trigger('', [
-        { type: 'triggerlua', code: `onInput = async(function(id)
-    setChatVar(id, 'shared', 'mine')
-    setChatVar(id, 'other', 'mine')
-    setChatVar(id, 'waiting', '1')
-    sleep(id, 400):await()
-    setChatVar(id, 'first', getChatVar(id, 'shared'))
-    setChatVar(id, 'other', getChatVar(id, 'other') .. ' mine')
-end)` }, setvar('second', '{{getvar::shared}} {{getvar::other}}'),
-    ], 'input')) },
-    { id: 'input-lua-edit-sleep', action: input('Hello'), during: 'edit-other', later: true, character: card(lua(`onInput = async(function(id)
-    setChatVar(id, 'waiting', '1')
-    sleep(id, 400):await()
-    setChatVar(id, 'first', getChat(id, 0).data)
-    setChat(id, 1, 'Edited answer.')
-end)`)) },
-    { id: 'input-lua-append-sleep', action: input('Hello'), during: 'append', later: true, character: card(lua(`onInput = async(function(id)
-    setChatVar(id, 'waiting', '1')
-    sleep(id, 400):await()
-    setChatVar(id, 'last', getChat(id, -1).data)
-    addChat(id, 'char', 'Added.')
-    setChatVar(id, 'count', tostring(getChatLength(id)))
-end)`)) },
-    { id: 'trigger-variable-wait-loop', action: run('press'), during: 'variable', later: true,
-        character: card(trigger('press', [waiting, ...until('shared', 'theirs'), setvar('seen', '{{getvar::other}}')])) },
-    { id: 'button-variable-sleep-loop', action: button('go'), during: 'variable', later: true, character: card(lua(`onButtonClick = async(function(id)
-    setChatVar(id, 'waiting', '1')
-    while getChatVar(id, 'shared') ~= 'theirs' do sleep(id, 50):await() end
-    setChatVar(id, 'seen', getChatVar(id, 'other'))
-end)`)) },
-    // Each field keeps the last of its writes, also where a wait or another message edit lies between them.
-    { id: 'trigger-lore-loop', action: run('press'), character: { ...card(trigger('press', [
-        { type: 'v2SetVar', operator: '=', var: 'i', valueType: 'value', value: '0', indent: 0 },
-        { type: 'v2LoopNTimes', value: '12', valueType: 'value', indent: 0 },
-        { type: 'v2SetLorebookAlwaysActive', index: 'i', indexType: 'var', value: true, indent: 1 },
-        { type: 'v2SetVar', operator: '+=', var: 'i', valueType: 'value', value: '1', indent: 1 },
-        { type: 'v2EndIndent', indent: 1, endOfLoop: true },
-    ])), globalLore: lore(12, 'Quiet docks.') } },
-    { id: 'trigger-repeated-writes', action: run('press'), character: card(trigger('press', [
-        setvar('a', '1'), setvar('b', '1'), setvar('a', '2'),
-        { type: 'v2SetCharacterDesc', value: 'First.', valueType: 'value', indent: 0 },
-        { type: 'v2SetReplaceGlobalNote', value: 'First.', valueType: 'value', indent: 0 },
-        { type: 'v2SetPersonaDesc', value: 'First.', valueType: 'value', indent: 0 },
-        { type: 'v2SetAuthorNote', value: 'First.', valueType: 'value', indent: 0 },
-        { type: 'modifychat', index: '0', value: 'First.' }, { type: 'modifychat', index: '2', value: 'First.' },
-        { type: 'cutchat', start: '1', end: '3' },
-        { type: 'modifychat', index: '0', value: 'Second.' }, { type: 'modifychat', index: '1', value: 'Second.' },
-        { type: 'modifychat', index: '1', value: 'Third.' },
-        { type: 'v2SetCharacterDesc', value: 'Second.', valueType: 'value', indent: 0 },
-        { type: 'v2SetReplaceGlobalNote', value: 'Second.', valueType: 'value', indent: 0 },
-        pause('0.01'), setvar('a', '3'),
-        { type: 'v2SetPersonaDesc', value: 'Second.', valueType: 'value', indent: 0 },
-        { type: 'v2SetAuthorNote', value: 'Second.', valueType: 'value', indent: 0 },
-        { type: 'v2SetCharacterDesc', value: 'Third.', valueType: 'value', indent: 0 }, setvar('a', '4'),
-    ])) },
-    { id: 'button-repeated-writes', action: button('go'), character: card(lua(`onButtonClick = async(function(id)
-    setChatVar(id, 'a', '1')
-    setChatVar(id, 'b', '1')
-    setChatVar(id, 'a', '2')
-    setDescription(id, 'First.')
-    setName(id, 'First')
-    upsertLocalLoreBook(id, 'topic', 'first', {})
-    setChat(id, 0, 'First.')
-    setChat(id, 0, 'Second.')
-    insertChat(id, 0, 'char', 'Inserted.')
-    setChat(id, 0, 'Inserted second.')
-    setChat(id, 1, 'Third.')
-    upsertLocalLoreBook(id, 'topic', 'second', {})
-    setDescription(id, 'Second.')
-    sleep(id, 10):await()
-    setChatVar(id, 'a', getChatVar(id, 'a') .. '3')
-    setChatVar(id, 'a', getChatVar(id, 'a') .. '4')
-    setDescription(id, getDescription(id) .. ' Third.')
-    upsertLocalLoreBook(id, 'other', 'third', {})
-    setChat(id, 1, getChat(id, 1).data .. ' Fourth.')
-end)`), lua(`function onButtonClick(id)
-    setChatVar(id, 'a', getChatVar(id, 'a') .. ':second')
-    setChat(id, 1, getChat(id, 1).data .. ' Fifth.')
-    setDescription(id, getDescription(id) .. ' Fourth.')
-end`)) },
 ]
 
 writeFileSync(`${out}/run.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')

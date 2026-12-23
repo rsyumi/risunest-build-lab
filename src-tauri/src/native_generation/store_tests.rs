@@ -1,4 +1,5 @@
 use super::*;
+use super::test_rows::{add_unread, as_read};
 use crate::persistent_store::{device_store, lww, RootMutation};
 use crate::native_generation::service::{self, PreparedGeneration};
 use std::{panic::{catch_unwind, AssertUnwindSafe}, path::Path, process::Command, sync::{mpsc, Barrier}, thread};
@@ -181,7 +182,7 @@ fn protected_target_retains_pending_id_and_output_proof_across_phase_and_runtime
 // an Effect attempt without its receipt, or a HistoryIds attempt whose conversation is gone.
 #[test]
 fn a_stuck_record_of_a_dead_session_does_not_block_a_send_to_another_conversation() {
-    for stuck_on in ["effect", "gone-history-ids"] {
+    for stuck_on in ["effect", "gone-history-ids", "quarantined-intent"] {
         let mut database = super::preparation_tests::database(&json!({"messages": super::preparation_tests::cases()["effectMessages"].clone()}));
         let mut elsewhere = database["characters"][0]["chats"][0].clone();
         elsewhere["id"] = json!("other-conversation");
@@ -194,14 +195,18 @@ fn a_stuck_record_of_a_dead_session_does_not_block_a_send_to_another_conversatio
         } else {
             interrupt_ids_after_intent(&mut store, &owner);
         }
-        // The intent row removed outside the product, then its session ended.
+        // The intent row removed outside the product, or its replay given up, then its session ended.
         let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
-        store.device_store().unwrap().connection().execute("DELETE FROM lww_intents WHERE request_id=?1", [&attempt.request_id]).unwrap();
+        store.device_store().unwrap().connection().execute(if stuck_on == "quarantined-intent" {
+            "INSERT INTO lww_intent_failures(request_id,failures,error,quarantined) VALUES(?1,3,'synthetic',1)"
+        } else { "DELETE FROM lww_intents WHERE request_id=?1" }, [&attempt.request_id]).unwrap();
         let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
         journal.records.get_mut(&owner.ticket.sequence.0).unwrap().session = Some(uuid::Uuid::new_v4().to_string());
         write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
         if stuck_on == "effect" {
             assert_error(store.generation_recover(&owner.ticket), "receipt-missing");
+        } else if stuck_on == "quarantined-intent" {
+            assert_eq!(store.generation_recover(&owner.ticket), Err(StoreError::CommitBusy));
         } else {
             store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
                 conversations: Some(vec![ConversationMutation::Delete { character_id: "character".into(), conversation_id: "conversation".into() }]),
@@ -217,6 +222,53 @@ fn a_stuck_record_of_a_dead_session_does_not_block_a_send_to_another_conversatio
         assert!(matches!(store.generation_begin_preparing(&sender, &uuid::Uuid::new_v4().to_string()), Ok(Start::Started { .. })), "{stuck_on}");
         assert_eq!(store.generation_record(&owner.ticket).unwrap(), stuck, "{stuck_on}");
         assert!(protected(&store, NativeGenerationTarget::Conversation { character_id: "character", conversation_id: "conversation" }).unwrap());
+    }
+}
+
+// A record that no pass can settle ends as an interrupted send, in its own process and in the next one. The library keeps its
+// rows, a reply that was only saved is stored, and neither its conversation nor another one waits for it.
+#[test]
+fn a_record_that_cannot_settle_ends_with_what_is_stored_and_frees_every_send() {
+    for (cause, restarted) in [("output", false), ("output", true), ("patch", false), ("patch", true), ("receipt", true), ("saved-text", true)] {
+        let case = format!("{cause}, restarted {restarted}");
+        let streams = matches!(cause, "patch" | "saved-text");
+        let (_directory, mut store, intents) = owned_fixture_with(2, &json!({"root":{"useStreaming":streams}}));
+        let (owner, lifecycle) = issued(&mut store, &intents[0]);
+        let before = stored_rows(&store);
+        if streams { assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial_output("Saved text"), None).unwrap()); }
+        match cause {
+            "patch" => {
+                let patch = metadata_patch(&store, Vec::new(), Some(json!({"$seen":true})));
+                with_lagging_journal(&mut store, &owner, |store| store.generation_request_patch(&owner, patch).unwrap());
+            }
+            "saved-text" => { store.device_store().unwrap().connection().execute("UPDATE device_settings SET value='{' WHERE key=?1",
+                [stream_partial_key(&owner.ticket)]).unwrap(); }
+            _ => { checkpoint_with_lagging_journal(&mut store, &owner); }
+        }
+        let revision = store.revision().unwrap();
+        let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
+        let record = journal.records.get_mut(&owner.ticket.sequence.0).unwrap();
+        // The journal then refuses the receipt that the attempt waits for.
+        if matches!(cause, "output" | "patch") { record.target.expected_revision = revision; }
+        if cause == "receipt" {
+            let request = &record.attempt.as_ref().unwrap().request_id;
+            store.connection.execute("UPDATE lww_requests SET digest=?2 WHERE request_id=?1", params![request, "0".repeat(64)]).unwrap();
+        }
+        if restarted { record.session = Some(uuid::Uuid::new_v4().to_string()); }
+        write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
+        assert!(protected(&store, NativeGenerationTarget::Character { character_id: "character" }).unwrap(), "{case}");
+        // The next process settles it before it begins a send to another conversation.
+        if restarted { ready_owned(&mut store, &intents[1]); }
+        let ended = service::resolve_owner(&mut store, &owner.ticket).unwrap();
+        assert_eq!((&ended.phase, ended.pending_commit), (&Phase::Interrupted, false), "{case}");
+        if cause == "output" { assert_eq!(ended.committed_revision, Some(revision), "{case}"); }
+        let rows = stored_rows(&store);
+        assert_eq!(rows[..before.len()], before[..], "{case}");
+        let reply: Vec<_> = rows[before.len()..].iter().map(|row| row["data"].as_str().unwrap()).collect();
+        assert_eq!(reply, match cause { "output" | "receipt" => vec!["committed"], "patch" => vec!["Saved text"], _ => vec![] }, "{case}");
+        assert!(!protected(&store, NativeGenerationTarget::Conversation { character_id: "character", conversation_id: "conversation" }).unwrap(), "{case}");
+        ready_owned(&mut store, &intents[0]);
+        if !restarted { ready_owned(&mut store, &intents[1]); }
     }
 }
 
@@ -630,7 +682,7 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
         row.attempt = issued.then(|| Attempt {
             request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
             intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false,
-            records_written: Vec::new(), reply_place: None,
+            records_written: Vec::new(), reply_place: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None,
         });
         validate_protection_journal(&journal).unwrap();
         let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
@@ -641,14 +693,19 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
 }
 
 #[test]
-fn windowed_reservation_becomes_stale_after_a_prefix_insert() {
-    let (_directory, mut store, intent, _) = long_window_fixture();
+fn windowed_reservation_follows_a_prefix_insert() {
+    let (_directory, mut store, intent, expected) = long_window_fixture();
     let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
     let mut writer = store.open_native_job_store().unwrap();
     edit_effect_history(&mut writer, 0, 0, vec![json!({"role":"user","data":"concurrent prefix insert"})]);
     let owner = Owner { ticket: ticket.clone(), session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
-    assert!(matches!(store.generation_begin_preparing(&owner, &uuid::Uuid::new_v4().to_string()).unwrap(),
-        Start::Existing(Status { phase: Phase::Stale, .. })));
+    assert!(matches!(store.generation_begin_preparing(&owner, &uuid::Uuid::new_v4().to_string()).unwrap(), Start::Started { .. }));
+    assert_eq!(store.generation_ensure_history_ids(&owner).unwrap().phase, Phase::Running);
+    let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    let rows = stored_rows(&store);
+    assert_eq!((snapshot.history.offset(), snapshot.history.total()), (expected.start, rows.len()));
+    assert_eq!(rows[0]["data"], "concurrent prefix insert");
+    assert_eq!(snapshot.history.messages, as_read(&rows, expected.start));
 }
 
 #[test]
@@ -744,7 +801,14 @@ fn hypa_v3_window_reopens_with_real_memos_and_fences_the_summary_and_selection_s
         }
         let revision = store.revision().unwrap();
         let status = store.generation_ensure_history_ids(&owner).unwrap();
-        if matches!(change, "summary" | "settings") {
+        if change == "summary" {
+            // The summaries chose the window, so the send reads the whole conversation.
+            assert_eq!(status.phase, Phase::Running);
+            let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+            assert_eq!((snapshot.history.offset(), snapshot.history.total(), snapshot.hypa_v3_window.is_none()), (0, 6, true));
+            continue;
+        }
+        if change == "settings" {
             assert_eq!(status.phase, Phase::Stale, "{change}");
             assert_eq!(store.revision().unwrap(), revision, "{change}");
             assert_eq!(raw_window_prefix(&store, &intent.target, 3), prefix);
@@ -767,22 +831,18 @@ fn hypa_v3_window_reopens_with_real_memos_and_fences_the_summary_and_selection_s
             selected_preset_id: snapshot.selected_preset_id,
             ..Default::default()
         };
-        let superseded = change == "summary-after-prepare";
-        if superseded { change_summary(&mut store); }
+        if change == "summary-after-prepare" { change_summary(&mut store); }
         let revision = store.revision().unwrap();
         let status = store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Ready, &plan).unwrap();
-        assert_eq!(status.phase, if superseded { Phase::Stale } else { Phase::Running });
-        assert_eq!(store.revision().unwrap(), revision + i64::from(!superseded));
+        assert_eq!((status.phase, store.revision().unwrap()), (Phase::Running, revision + 1));
         let saved = effects_conversation(&store);
-        assert_eq!(saved.get("hypaV3Data"), Some(if superseded { &summary } else { &updated_summary }));
+        assert_eq!(saved.get("hypaV3Data"), Some(&updated_summary));
         assert_eq!(saved["lastMemory"], "old marker");
         assert_eq!(raw_window_prefix(&store, &intent.target, 3), prefix);
-        if !superseded {
-            assert!(store.generation_promote_preparing(&owner, &lifecycle).unwrap().preparation_ready);
-            let response = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
-            assert_eq!(response.history.conversation["hypaV3Data"], updated_summary);
-            assert_eq!(response.history.offset(), 3);
-        }
+        assert!(store.generation_promote_preparing(&owner, &lifecycle).unwrap().preparation_ready);
+        let response = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+        assert_eq!(response.history.conversation["hypaV3Data"], updated_summary);
+        assert_eq!(response.history.offset(), 3);
     }
 }
 
@@ -915,6 +975,13 @@ fn hypa_v3_summary_rechecks_covered_history_and_selection_before_effects() {
         writer.commit(&commit).unwrap();
         let revision = store.revision().unwrap();
         let status = store.generation_ensure_history_ids(&owner).unwrap();
+        if matches!(change, "summary" | "prefix") {
+            assert_eq!(status.phase, Phase::Running, "{change}");
+            let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+            assert_eq!((snapshot.history.offset(), snapshot.hypa_v3_window.is_none()), (0, true), "{change}");
+            assert_eq!(snapshot.history.messages, stored_rows(&store), "{change}");
+            continue;
+        }
         assert_eq!(status.phase, Phase::Stale, "{change}");
         assert_eq!(store.revision().unwrap(), revision, "{change}");
     }
@@ -1046,6 +1113,77 @@ fn a_history_past_the_byte_limit_keeps_every_row_its_memory_needs() {
         }
         assert_eq!(effects_conversation(&store)["message"], case["messages"], "{memory}");
     }
+}
+
+// A stored prompt, the other candidates of a reply and what an import added are no part of what a send reads.
+#[test]
+fn stored_prompts_and_rerolls_count_for_no_history_limit() {
+    for memory in ["none", "supa", "hypaV2", "hanurai", "hypaV3"] {
+        let mut case = hypa_v3_summary_case();
+        case["character"]["supaMemory"] = json!(memory != "none");
+        for (setting, on) in [("hypaV3", "hypaV3"), ("hypav2", "hypaV2"), ("hanuraiEnable", "hanurai")] { case["root"][setting] = json!(memory == on); }
+        case["conversation"]["hypaV3Data"]["summaries"] = json!([{"text":"First summary.","chatMemos":["first"],"isImportant":false}]);
+        let bound = stored_bytes(case["messages"].as_array().unwrap());
+        add_unread(&mut case["messages"]);
+        let (_directory, mut store, mut intent) = hypa_v3_summary_store(&case);
+        intent.host = None;
+        let rows = case["messages"].as_array().unwrap();
+        assert!(stored_bytes(rows) > 2 * bound);
+        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, bound).unwrap_or_else(|error| panic!("{memory}: {error:?}"));
+        assert_eq!((snapshot.history.window, &snapshot.history.messages), (None, &as_read(rows, 0)), "{memory}");
+        if memory != "none" {
+            assert!(matches!(store.generation_reservation_snapshot(&intent, bound - 1), Err(GenerationError::Store(error))
+                if error == invalid("history-limit")), "{memory}");
+        }
+        assert_eq!(effects_conversation(&store)["message"], case["messages"], "{memory}");
+    }
+}
+
+// `{{history}}` and the like list the messages with every stored field.
+#[test]
+fn a_text_that_lists_stored_messages_reads_them_whole() {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    for (name, patch, whole) in [
+        ("character", json!({"character":{"desc":"{{ History }}"}}), true),
+        ("preset", json!({"preset":{"mainPrompt":"{{char_messages}}"}}), true),
+        ("message", json!({"messages":[["user", "Quoted {{userhistory}}"], ["user", "Question"]]}), true),
+        ("one field", json!({"character":{"desc":"{{history::role}}"}}), false),
+        ("none", json!({}), false),
+    ] {
+        let mut case = patch;
+        let last = case["messages"].take();
+        let mut messages: Vec<_> = (0..4).map(|index| json!({"role":"user","data":format!("Message {index}."),"chatId":format!("row-{index}")})).collect();
+        for (index, row) in last.as_array().into_iter().flatten().enumerate() {
+            messages.push(json!({"role":row[0],"data":row[1],"chatId":format!("last-{index}")}));
+        }
+        case["messages"] = json!(messages);
+        add_unread(&mut case["messages"]);
+        let rows = case["messages"].as_array().unwrap();
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
+        for window in [None, Some(HistoryWindowRequest { multiplier: 1.0 })] {
+            intent.history_window = window;
+            let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
+            let offset = snapshot.history.offset();
+            assert!(snapshot.history.messages.len() > 1);
+            let expected = if whole { rows[offset..].to_vec() } else { as_read(rows, offset) };
+            assert_eq!(snapshot.history.messages, expected, "{name} {window:?}");
+        }
+    }
+}
+
+// A message read in part is never written as it is.
+#[test]
+fn a_message_read_in_part_cannot_replace_the_stored_one() {
+    let mut case = hypa_v3_summary_case();
+    add_unread(&mut case["messages"]);
+    let (_directory, mut store, _) = hypa_v3_summary_store(&case);
+    let mut rows = as_read(case["messages"].as_array().unwrap(), 0);
+    let revision = store.revision().unwrap();
+    let result = store.commit(&WorkingSetCommit { expected_revision: revision,
+        conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
+            start: 0, delete_count: 1, messages: vec![rows.swap_remove(0)], conversation: None, configured_index: None, patch: None }]), ..Default::default() });
+    assert!(matches!(&result, Err(error) if *error == invalid("partial-message")), "{result:?}");
+    assert_eq!((store.revision().unwrap(), &effects_conversation(&store)["message"]), (revision, &case["messages"]));
 }
 
 // Three old messages of 6 MiB pass the size up to which every send holds the whole conversation, two do not.
@@ -2143,7 +2281,7 @@ fn pending_history_id_proof_settles_stale_after_binding_or_library_replacement_w
 }
 
 #[test]
-fn foreign_history_aba_and_deletion_fence_id_effects_without_overwriting() {
+fn history_ids_join_a_foreign_edit_and_never_a_deleted_chat() {
     for action in ["edit", "aba", "delete"] {
         let (_directory, mut store, intent) = effects_fixture(json!({}));
         let owner = effects_owner(&mut store, &intent);
@@ -2153,7 +2291,7 @@ fn foreign_history_aba_and_deletion_fence_id_effects_without_overwriting() {
                 conversations: Some(vec![ConversationMutation::Delete { character_id: "character".into(), conversation_id: "conversation".into() }]), ..Default::default() }).unwrap();
         } else {
             let mut changed = original.clone(); changed["data"] = json!("foreign edit");
-            for row in std::iter::once(changed).chain((action == "aba").then_some(original)) {
+            for row in std::iter::once(changed).chain((action == "aba").then(|| original.clone())) {
                 store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
                     conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
                         start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None, patch: None }]), ..Default::default() }).unwrap();
@@ -2161,9 +2299,21 @@ fn foreign_history_aba_and_deletion_fence_id_effects_without_overwriting() {
         }
         let before = store.read_conversation("character", "conversation", None).unwrap().map(|value| value.value);
         let revision = store.revision().unwrap();
-        assert_eq!(store.generation_ensure_history_ids(&owner).unwrap().phase, Phase::Stale);
-        assert_eq!(store.revision().unwrap(), revision);
-        assert_eq!(store.read_conversation("character", "conversation", None).unwrap().map(|value| value.value), before);
+        let status = store.generation_ensure_history_ids(&owner).unwrap();
+        if action == "delete" {
+            assert_eq!((status.phase, store.revision().unwrap()), (Phase::Stale, revision));
+            assert!(before.is_none() && store.read_conversation("character", "conversation", None).unwrap().is_none());
+            continue;
+        }
+        assert_eq!(status.phase, Phase::Running, "{action}");
+        let rows = stored_rows(&store);
+        assert_eq!(rows[0]["data"], if action == "edit" { json!("foreign edit") } else { original["data"].clone() });
+        assert!(rows[6]["chatId"].as_str().is_some_and(|id| !id.is_empty()), "{action}: a message the request reads has its ID");
+        let mut unnamed = rows;
+        for (row, before) in unnamed.iter_mut().zip(before.unwrap()["message"].as_array().unwrap()) {
+            match before.get("chatId") { Some(id) => row["chatId"] = id.clone(), None => { row.as_object_mut().unwrap().remove("chatId"); } }
+            assert_eq!(row, before);
+        }
     }
 }
 
@@ -2190,7 +2340,7 @@ fn owned_preparation_reads_current_configuration_and_preserves_other_conversatio
     assert_eq!(snapshot.root["futureRoot"], json!({"newer":true}));
     assert_eq!(snapshot.preset["mainPrompt"], "Current main.");
     assert_eq!(snapshot.history.revision, store.revision().unwrap());
-    assert_eq!(snapshot.history.messages, normalized["message"].as_array().unwrap().clone());
+    assert_eq!(snapshot.history.messages, as_read(normalized["message"].as_array().unwrap(), 0));
     let prepared = crate::native_generation::prepare::prepare_ollama(&snapshot).unwrap();
     assert_eq!(prepared.messages[0].content, "Current main.");
     store.generation_mark_prepared(&owner).unwrap();
@@ -2224,7 +2374,7 @@ fn native_snapshot_and_checkpoints_preserve_history_metadata_and_newer_variables
     let (owner, history) = start(&mut store);
     assert_eq!(history.revision, store.revision().unwrap());
     assert_eq!(history.character["chaId"], "char-b");
-    assert_eq!(history.messages, before["message"].as_array().unwrap().clone());
+    assert_eq!(history.messages, as_read(before["message"].as_array().unwrap(), 0));
     assert_eq!(history.conversation["futureMetadata"], before["futureMetadata"]);
     let first = store.generation_checkpoint(&owner, &checkpoint(1, "first")).unwrap();
     let variables = json!({"same": "newer", "other": 17});
@@ -2262,17 +2412,19 @@ fn repeat_checkpoint_is_idempotent_and_changed_retry_is_rejected() {
 }
 
 #[test]
-fn paused_callback_cannot_overwrite_edit_or_aba_edit() {
+fn a_late_reply_follows_an_edited_or_restored_message() {
     for restore in [false, true] {
         let (_directory, mut store) = fixture();
         let original = conversation(&store)["message"][0]["data"].as_str().unwrap().to_owned();
         let (owner, _) = start(&mut store);
         edit_message(&mut store, "concurrent");
         if restore { edit_message(&mut store, &original); }
-        let before = conversation(&store);
+        let before = conversation(&store)["message"].as_array().unwrap().clone();
         let result = store.generation_checkpoint(&owner, &checkpoint(1, "late callback")).unwrap();
-        assert_eq!(result.phase, Phase::Stale);
-        assert_eq!(conversation(&store), before);
+        assert_eq!((result.phase, result.checkpoint.0), (Phase::Running, 1));
+        let after = conversation(&store)["message"].as_array().unwrap().clone();
+        assert_eq!((&after[..before.len()], after.len()), (&before[..], before.len() + 1));
+        assert_eq!((&after[before.len()]["chatId"], &after[before.len()]["data"]), (&json!(result.message_id), &json!("late callback")));
     }
 }
 
@@ -2289,14 +2441,14 @@ fn history_bytes_include_the_exact_limit_and_one_over_reads_the_newest_rows() {
     let bytes = stored_bytes(messages);
     let target = &intent.target;
     let readers = store.revision_leases.len();
-    let result = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, bytes - 1);
+    let result = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, false, bytes - 1);
     assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "limit:history"), "{result:?}");
     assert_eq!(store.revision_leases.len(), readers);
     assert_error(store.generation_snapshot_limited(&intent.target, true, bytes - 1), "history-limit");
     let (snapshot, ..) = store.generation_reservation_snapshot(&intent, bytes - 1).unwrap();
     assert_eq!((snapshot.history.offset(), &snapshot.history.messages[..]), (1, &messages[1..]));
     for max_bytes in [bytes, bytes + 1] {
-        let rows = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, max_bytes).unwrap();
+        let rows = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, false, max_bytes).unwrap();
         assert_eq!(&rows, messages);
         assert_eq!(store.revision_leases.len(), readers);
         let (history, _) = store.generation_snapshot_limited(&intent.target, true, max_bytes).unwrap();
@@ -2318,9 +2470,9 @@ fn history_bytes_include_the_exact_limit_and_one_over_reads_the_newest_rows() {
     assert_eq!(snapshot.messages.last().unwrap()["data"], "A new reply.");
     assert_error(store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), bytes - 1), "history-limit");
     assert_error(store.generation_snapshot_limited(&intent.target, true, bytes), "history-limit");
-    assert!(matches!(store.generation_aux_messages(&target.character_id, &target.conversation_id, target.expected_revision),
+    assert!(matches!(store.generation_aux_messages(&target.character_id, &target.conversation_id, target.expected_revision, false),
         Err(GenerationError::Store(StoreError::RevisionConflict { .. }))));
-    let rows = store.generation_aux_messages(&target.character_id, &target.conversation_id, store.revision().unwrap()).unwrap();
+    let rows = store.generation_aux_messages(&target.character_id, &target.conversation_id, store.revision().unwrap(), false).unwrap();
     assert_eq!(rows, snapshot.messages);
     assert_eq!(store.revision_leases.len(), readers);
 }
@@ -2603,7 +2755,7 @@ fn same_runtime_recovery_settles_a_lost_acknowledgment_before_reporting_running(
 }
 
 #[test]
-fn a_committed_receipt_settles_a_lagging_journal_without_adopting_a_later_writer() {
+fn a_committed_receipt_settles_a_lagging_journal_after_a_later_writer() {
     let (directory, mut store) = fixture();
     let (owner, _) = start(&mut store);
     let committed = checkpoint_with_lagging_journal(&mut store, &owner);
@@ -2612,7 +2764,8 @@ fn a_committed_receipt_settles_a_lagging_journal_without_adopting_a_later_writer
     let mut reopened = PersistentStore::open(directory.path()).unwrap();
     let recovered = reopened.generation_recover(&owner.ticket).unwrap();
     assert_eq!(recovered.committed_revision, committed.committed_revision);
-    assert_eq!(recovered.phase, Phase::Stale);
+    assert_eq!((recovered.phase, recovered.checkpoint.0, recovered.pending_commit), (Phase::Running, 1, false));
+    assert_eq!(reopened.generation_finish(&owner, false).unwrap().phase, Phase::Completed);
     assert_eq!(conversation(&reopened)["message"][0]["data"], "later writer");
     assert_eq!(conversation(&reopened)["message"][3]["data"], "committed");
 }
@@ -2870,7 +3023,7 @@ fn untracked_send_commits(recovery: Value) {
 #[test]
 fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_revision_race() {
     use crate::native_generation::inputs::HistoryWindowRequest;
-    let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 2,
+    let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 3,
         "anchorId": "anchor", "original": [{"role":"char","data":"Original.","chatId":"original","future":{"z":1,"a":false}}],
         "responseCount": 1, "outputs": {}, "followingIds": ["independent"] });
     let messages = json!([
@@ -2938,7 +3091,7 @@ fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_rev
             assert!(!evidence.affected_unit_keys.iter().any(|key| key == recovery_key));
         } else {
             let mut expected = recovery.clone();
-            expected["firstOutput"] = json!({"id":status.message_id,"offset":1});
+            expected["firstOutput"] = json!({"id":status.message_id,"offset":0});
             expected["outputs"][&status.message_id] = rows[3].clone();
             assert_eq!(rows.len(), 4);
             assert_eq!(rows[3]["generationInfo"]["generationId"], status.message_id);
@@ -3123,6 +3276,339 @@ fn reroll_waiting_for_continue_only_finishes_after_a_live_no_child_decision() {
             assert_eq!(store.generation_finish_reroll(&owner.ticket, RerollAction::Recover, "replacement").unwrap(), RerollDisposition::Released);
             assert_eq!(effects_conversation(&store), before);
         }
+    }
+}
+
+fn waiting_reroll(messages: Value, start: i64, anchor: Option<&str>) -> (tempfile::TempDir, PersistentStore, Owner, OllamaIntent) {
+    let mut recovery = json!({"phase":"generating","attemptId":"synthetic-reroll","startIndex":start,
+        "original":[{"role":"char","data":"Original.","chatId":"original"}],"responseCount":1,"outputs":{}});
+    if let Some(anchor) = anchor { recovery["anchorId"] = json!(anchor); }
+    let (directory, mut store, mut intents) = owned_fixture_with(1, &json!({
+        "root":{"useStreaming":false,"autoContinueMinTokens":100}, "messages":messages, "conversation":{"rerollRecovery":recovery}
+    }));
+    let intent = intents.remove(0);
+    let owner = issued_reroll(&mut store, &intent);
+    (directory, store, owner, intent)
+}
+
+fn elsewhere(id: &str) -> Value { json!({"role":"user","chatId":id,"data":"Written elsewhere."}) }
+
+/// The candidate a finished reroll added after the original.
+fn rerolled(store: &mut PersistentStore, owner: &Owner) -> (Vec<Value>, Value) {
+    let proof = store.generation_finish_reroll(&owner.ticket, RerollAction::Commit, "page").unwrap();
+    assert!(matches!(proof, RerollDisposition::Projected(_)), "{proof:?}");
+    let saved = effects_conversation(store);
+    assert!(saved.get("rerollRecovery").is_none());
+    let rows = saved["message"].as_array().unwrap().clone();
+    let candidates = rows.last().unwrap()["responseVariants"]["candidates"].clone();
+    assert_eq!((candidates.as_array().unwrap().len(), &candidates[0]["messages"][0]["data"]), (2, &json!("Original.")));
+    (rows, candidates[1]["messages"].clone())
+}
+
+#[test]
+fn a_reroll_replaces_from_the_present_place_of_its_anchor() {
+    for (named, change) in [true, false].into_iter().flat_map(|named| ["none", "insert", "remove", "append", "delete"].map(|change| (named, change)))
+        .chain([(true, "settled")]) {
+        let case = format!("{change}, {named}");
+        let mut messages = json!([{"role":"user","chatId":"first","data":"First."},
+            {"role":"char","chatId":"second","data":"Second."}, {"role":"user","data":"Question."}]);
+        if named { messages[2]["chatId"] = json!("anchor"); }
+        let (_directory, mut store, owner, _) = waiting_reroll(messages, 3, named.then_some("anchor"));
+        match change {
+            "insert" => edit_effect_history(&mut store, 1, 0, vec![elsewhere("one"), elsewhere("two")]),
+            "remove" => edit_effect_history(&mut store, 0, 1, Vec::new()),
+            // The other writer wins the race for the commit of the reply.
+            "append" => {
+                let mut other = store.open_native_job_store().unwrap();
+                BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move ||
+                    edit_effect_history(&mut other, 3, 0, vec![elsewhere("later")]))));
+            }
+            "delete" => edit_effect_history(&mut store, 0, 3, Vec::new()),
+            _ => {}
+        }
+        let before = effects_conversation(&store);
+        let output = checkpoint(1, "Another.");
+        let status = store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+        if matches!(change, "append" | "delete") {
+            assert_eq!((status.phase, status.checkpoint.0), (Phase::Stale, 0), "{case}");
+            let mut expected = before;
+            if change == "append" { expected["message"].as_array_mut().unwrap().push(elsewhere("later")); }
+            assert_eq!(effects_conversation(&store), expected, "{case}");
+            continue;
+        }
+        assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed, "{case}");
+        let mut before = before["message"].as_array().unwrap().clone();
+        if change == "settled" {
+            edit_effect_history(&mut store, 0, 1, Vec::new());
+            before.remove(0);
+        }
+        let (rows, candidate) = rerolled(&mut store, &owner);
+        assert_eq!((rows.len(), &rows[..before.len()]), (before.len() + 1, &before[..]), "{case}");
+        assert_eq!((candidate.as_array().unwrap().len(), &candidate[0]["data"]), (1, &json!("Another.")), "{case}");
+    }
+}
+
+#[test]
+fn a_streamed_reply_keeps_the_place_it_had_when_its_response_began() {
+    for rerolls in [false, true] { for change in ["append", "both", "insert", "delete", "anchor"] { for ends in ["reply", "batch", "restart"] {
+        let case = format!("{change}, {ends}, {rerolls}");
+        let mut conversation = json!({});
+        if rerolls { conversation["rerollRecovery"] = json!({"phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"anchorId":"anchor",
+            "original":[{"role":"char","data":"Original.","chatId":"original"}],"responseCount":1,"outputs":{}}); }
+        let (directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}, "conversation":conversation,
+            "messages":[{"role":"user","chatId":"first","data":"First."}, {"role":"user","chatId":"anchor","data":"Question."}]}));
+        let (owner, lifecycle) = if rerolls {
+            let owner = issued_reroll(&mut store, &intents[0]);
+            let lifecycle = execution(&store, &owner.ticket).lifecycle_id;
+            (owner, lifecycle)
+        } else { issued(&mut store, &intents[0]) };
+        // Only a message that is there when the response begins comes before the reply.
+        if !rerolls { edit_effect_history(&mut store, 2, 0, vec![elsewhere("awaited")]); }
+        let before = stored_rows(&store);
+        if ends == "batch" {
+            // Its empty row is there before anything reads the messages.
+            assert!(store.generation_begin_batch_stream(&owner, &lifecycle, &partial_output("").info).unwrap(), "{case}");
+        } else {
+            let (read, _) = store.generation_live_response_snapshot(&owner, None).unwrap().unwrap();
+            assert_eq!(read.history.messages, before, "{case}");
+        }
+        let mut later = Vec::new();
+        let mut earlier = before.clone();
+        let end = before.len() as i64;
+        if matches!(change, "append" | "both") {
+            edit_effect_history(&mut store, end, 0, vec![elsewhere("one"), elsewhere("two")]);
+            later = vec![elsewhere("one"), elsewhere("two")];
+        }
+        match change {
+            "insert" | "both" => { edit_effect_history(&mut store, 0, 0, vec![elsewhere("early")]); earlier.insert(0, elsewhere("early")); }
+            "delete" => { edit_effect_history(&mut store, 0, 1, Vec::new()); earlier.remove(0); }
+            "anchor" => { edit_effect_history(&mut store, 1, 1, Vec::new()); earlier.remove(1); }
+            _ => {}
+        }
+        // What the next partial text and the output scripts read.
+        let read = store.generation_live_response_snapshot(&owner, None).unwrap();
+        if rerolls && change == "anchor" {
+            assert!(read.is_none(), "{case}");
+            assert_eq!((store.generation_status(&owner.ticket).unwrap().phase, stored_rows(&store)), (Phase::Stale, earlier), "{case}");
+            continue;
+        }
+        assert_eq!(read.unwrap().0.history.messages, earlier, "{case}");
+        let output = checkpoint(1, "Reply.");
+        assert!(store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("Reply."), None).unwrap(), "{case}");
+        if ends == "restart" {
+            let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
+            journal.records.get_mut(&owner.ticket.sequence.0).unwrap().session = Some(uuid::Uuid::new_v4().to_string());
+            write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
+            drop(store);
+            store = PersistentStore::open(directory.path()).unwrap();
+            assert_eq!(store.generation_recover(&owner.ticket).unwrap().phase, Phase::Interrupted, "{case}");
+        } else {
+            store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+            assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed, "{case}");
+            if rerolls {
+                let proof = store.generation_finish_reroll(&owner.ticket, RerollAction::Commit, "page").unwrap();
+                assert!(matches!(proof, RerollDisposition::Projected(_)), "{case}: {proof:?}");
+            }
+        }
+        let rows = stored_rows(&store);
+        let reply = &rows[earlier.len()];
+        assert_eq!((&rows[..earlier.len()], &reply["data"], &rows[earlier.len() + 1..]), (&earlier[..], &json!("Reply."), &later[..]), "{case}");
+        if rerolls && ends != "restart" {
+            let candidates = reply["responseVariants"]["candidates"].as_array().unwrap();
+            assert_eq!((candidates.len(), candidates[1]["messages"].as_array().unwrap().len()), (2, 1), "{case}");
+        }
+    } } }
+}
+
+#[test]
+fn a_reroll_starts_after_nothing_but_the_messages_of_its_own_trigger() {
+    use crate::native_generation::preparation_effects::PreparedMessages;
+    for change in ["none", "insert", "between", "removed"] {
+        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":false},
+            "conversation":{"rerollRecovery":{"phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"anchorId":"anchor",
+                "original":[{"role":"char","data":"Original.","chatId":"original"}],"responseCount":1,"outputs":{}}},
+            "messages":[{"role":"user","chatId":"first","data":"First."}, {"role":"user","chatId":"anchor","data":"Question."}]}));
+        let ticket = service::reserve_ollama(&mut store, &intents[0]).unwrap();
+        store.generation_bind_reroll(&ticket, "page").unwrap();
+        let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else { panic!("preparation not started") };
+        store.generation_ensure_history_ids(&owner).unwrap();
+        let lifecycle = uuid::Uuid::new_v4().to_string();
+        store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
+        let base = stored_rows(&store);
+        let own = |id: &str| json!({"role":"user","chatId":id,"data":"Added by the trigger."});
+        let mut rows = base.clone();
+        rows.extend([own("own-1"), own("own-2")]);
+        let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count: 2, start: 0, base, rows, origins: vec![Some(0), Some(1), None, None], before: None }),
+            selected_preset_id: Some("preset-a".into()), ..Default::default() };
+        store.generation_send_variables(&owner, &lifecycle, &plan).unwrap();
+        store.generation_send_memory(&owner, &lifecycle, None).unwrap();
+        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }), "{change}");
+        match change {
+            "insert" => edit_effect_history(&mut store, 1, 0, vec![elsewhere("early")]),
+            "between" => edit_effect_history(&mut store, 2, 0, vec![elsewhere("foreign")]),
+            "removed" => edit_effect_history(&mut store, 2, 1, Vec::new()),
+            _ => {}
+        }
+        let before = stored_rows(&store);
+        let output = checkpoint(1, "Another.");
+        let status = store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+        if matches!(change, "between" | "removed") {
+            assert_eq!((status.phase, status.checkpoint.0, stored_rows(&store)), (Phase::Stale, 0, before), "{change}");
+            continue;
+        }
+        assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed, "{change}");
+        assert!(matches!(store.generation_finish_reroll(&owner.ticket, RerollAction::Commit, "page").unwrap(), RerollDisposition::Projected(_)), "{change}");
+        let rows = stored_rows(&store);
+        assert_eq!(rows.iter().map(|row| row["data"].as_str().unwrap()).collect::<Vec<_>>()[rows.len() - 3..],
+            ["Added by the trigger.", "Added by the trigger.", "Another."], "{change}");
+        assert_eq!(rows[rows.len() - 4]["chatId"], "anchor", "{change}");
+    }
+}
+
+#[test]
+fn an_automatic_continue_of_a_reroll_outlasts_harmless_changes() {
+    for during in ["before", "request"] { for change in ["variable", "insert", "edit", "append"] {
+        // A message after the reply is what the next Continue takes.
+        if (during, change) == ("before", "append") { continue; }
+        let case = format!("{change} {during}");
+        let (_directory, mut store, owner, mut intent) = waiting_reroll(json!([{"role":"user","chatId":"first","data":"First."},
+            {"role":"user","chatId":"anchor","data":"Question."}]), 2, Some("anchor"));
+        store.generation_output_commit(&owner, &checkpoint(1, "Another."), &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+        store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1, output_hash: text_hash("Another."),
+            follow_up: Some(FollowUp::Continue { used_continue_tokens: 2, unfinished: false }), resend_chat: false }).unwrap();
+        let apply = |store: &mut PersistentStore| match change {
+            "variable" => variable_map(store, json!({"$mood":"elsewhere"})),
+            "insert" => edit_effect_history(store, 0, 0, vec![elsewhere("one")]),
+            "edit" => edit_effect_history(store, 0, 1, vec![elsewhere("first")]),
+            _ => edit_effect_history(store, 3, 0, vec![elsewhere("later")]),
+        };
+        if during == "before" { apply(&mut store); }
+        intent.target.expected_revision = store.revision().unwrap();
+        intent.mode = SendMode::Continue { used_continue_tokens: 2 };
+        let (ticket, ..) = store.generation_reserve_ollama(&intent, Some(&owner.ticket)).unwrap();
+        store.generation_bind_reroll(&ticket, "page").unwrap();
+        let (owner, lifecycle) = ready_owned_ticket(&mut store, &ticket);
+        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }), "{case}");
+        if during == "request" { apply(&mut store); }
+        let mut rows = stored_rows(&store);
+        let output = checkpoint(1, "Another. More.");
+        let read = store.generation_live_response_snapshot(&owner, None).unwrap();
+        if change == "append" {
+            assert!(read.is_none(), "{case}");
+            assert_eq!((store.generation_status(&ticket).unwrap().phase, stored_rows(&store)), (Phase::Stale, rows), "{case}");
+            continue;
+        }
+        store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+        assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed, "{case}");
+        let (saved, candidate) = rerolled(&mut store, &owner);
+        rows.pop().unwrap();
+        assert_eq!((saved.len(), &saved[..rows.len()]), (rows.len() + 1, &rows[..]), "{case}");
+        assert_eq!((candidate.as_array().unwrap().len(), &candidate[0]["data"]), (1, &json!("Another. More.")), "{case}");
+    } }
+}
+
+#[test]
+fn a_reply_never_replaces_an_edit_of_the_text_it_goes_on_from() {
+    use crate::native_generation::preparation_effects::PreparedMessages;
+    for case in ["waiting", "received", "translated", "listener", "deleted"] {
+        let database = super::preparation_tests::database(&json!({"root":{"useStreaming":true}, "messages":[
+            {"role":"user","chatId":"first","data":"First."}, {"role":"char","chatId":"continued","data":"Start."}]}));
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+        intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+        let (owner, _) = issued(&mut store, &intent);
+        let mut row = stored_rows(&store)[1].clone();
+        if matches!(case, "waiting" | "received") { row["data"] = json!("Edited."); }
+        if case == "translated" { row["__translation"] = json!({"text":"Translated."}); }
+        let edit = |store: &mut PersistentStore| match case {
+            "listener" => edit_effect_history(store, 0, 0, vec![elsewhere("one")]),
+            "deleted" => edit_effect_history(store, 0, 2, Vec::new()),
+            _ => edit_effect_history(store, 1, 1, vec![row.clone()]),
+        };
+        if case == "waiting" { edit(&mut store); }
+        let (read, _) = store.generation_live_response_snapshot(&owner, None).unwrap().unwrap();
+        let base = read.history.messages.last().unwrap()["data"].as_str().unwrap().to_owned();
+        if case != "waiting" { edit(&mut store); }
+        if case == "listener" {
+            // The response's own script changes the text it goes on from.
+            let history = stored_rows(&store);
+            let mut rows = history.clone();
+            rows[2]["data"] = json!("Rewritten.");
+            let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count: 3, start: 0, base: history, rows, origins: (0..3).map(Some).collect(), before: None }),
+                ..Default::default() };
+            assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &[], &[]).unwrap(), ListenerCommit::Applied(None)));
+        }
+        let before = stored_rows(&store);
+        let text = format!("{} More.", if case == "listener" { "Rewritten." } else { &base });
+        let status = store.generation_output_commit(&owner, &checkpoint(1, &text), &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+        let rows = stored_rows(&store);
+        if matches!(case, "received" | "deleted") {
+            assert_eq!((status.phase, status.checkpoint.0, rows), (Phase::Stale, 0, before), "{case}");
+            continue;
+        }
+        assert_eq!((status.phase, status.checkpoint.0, rows.len()), (Phase::Running, 1, before.len()), "{case}");
+        let (reply, earlier) = rows.split_last().unwrap();
+        assert_eq!((earlier, &reply["data"]), (&before[..before.len() - 1], &json!(text)), "{case}");
+        assert_eq!(text.starts_with("Edited."), case == "waiting");
+        assert_eq!(reply.get("__translation"), before.last().unwrap().get("__translation"), "{case}");
+    }
+    // A plain send needs no message to follow.
+    let (_directory, mut store, intent) = effects_fixture(json!({}));
+    let (owner, _) = issued(&mut store, &intent);
+    let count = stored_rows(&store).len() as i64;
+    edit_effect_history(&mut store, 0, count, Vec::new());
+    store.generation_output_commit(&owner, &checkpoint(1, "Reply."), &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+    let rows = stored_rows(&store);
+    assert_eq!((rows.len(), &rows[0]["data"]), (1, &json!("Reply.")));
+}
+
+#[test]
+fn a_script_commit_joins_a_running_send_and_waits_only_for_its_open_commit() {
+    use crate::persistent_store::script_access::{Resolution, ScriptVariable, Splice, Target as ScriptTarget};
+    let (_directory, mut store, intents) = owned_fixture(1);
+    let (owner, _) = issued(&mut store, &intents[0]);
+    let press = |store: &mut PersistentStore, id: &str| {
+        let target = ScriptTarget { character_id: "character".into(), conversation_id: "conversation".into(),
+            library_identity: store.library_identity().unwrap(), binding_authority: store.lww_binding_authority().unwrap() };
+        let view = store.script_read_view(&target).unwrap();
+        let (existence, fence) = (view.existence.clone(), view.messages.clone());
+        view.close().unwrap();
+        let added = [Splice { start: fence.count, delete_count: 0, messages: vec![elsewhere(id)] }];
+        let attempt = store.script_prepare(&target, &existence, Some(&fence), &BTreeMap::new(), &added,
+            &[("pressed".into(), ScriptVariable::Value(json!(id)))]).unwrap().attempt.unwrap();
+        store.script_issue_unprotected(&attempt, &target, || Ok(()))
+    };
+    let count = stored_rows(&store).len();
+    assert!(matches!(press(&mut store, "awaited").unwrap(), Resolution::Committed(_)));
+    let output = checkpoint(1, "Reply.");
+    with_lagging_journal(&mut store, &owner, |store|
+        store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap());
+    assert!(store.generation_status(&owner.ticket).unwrap().pending_commit);
+    let revision = store.revision().unwrap();
+    assert!(matches!(press(&mut store, "refused"), Err(StoreError::Validation { message }) if message == "native-script:protected-target"));
+    assert_eq!(store.revision().unwrap(), revision);
+    assert_eq!(store.generation_recover(&owner.ticket).unwrap().phase, Phase::Running);
+    assert!(matches!(press(&mut store, "answered").unwrap(), Resolution::Committed(_)));
+    assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
+    let saved = effects_conversation(&store);
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!((rows.len(), &rows[count], &rows[count + 1]["data"], &rows[count + 2]),
+        (count + 3, &elsewhere("awaited"), &json!("Reply."), &elsewhere("answered")));
+    assert_eq!(saved["scriptstate"]["$pressed"], "answered");
+}
+
+#[test]
+fn a_variable_keeps_the_value_written_last() {
+    for (own, foreign) in [("early", "late"), ("late", "early")] {
+        let (_directory, mut store, intent) = effects_fixture(json!({"conversation":{"scriptstate":{"$mood":"old","$tone":"old","$other":"old"}}}));
+        let (owner, _) = issued(&mut store, &intent);
+        variable_map(&mut store, json!({"$mood":"elsewhere","$tone":"elsewhere","$other":"elsewhere"}));
+        let names = ["mood", "tone"];
+        let plan = PreparedVariablePlan { original: names.map(|name| (format!("${name}"), Some(json!("old")))).into(),
+            assignments: names.map(|name| (name.to_owned(), json!("sent"))).into(),
+            written_at: names.map(|name| (name.to_owned(), if own == "early" { 0 } else { u64::MAX })).into(), ..Default::default() };
+        store.generation_output_commit(&owner, &checkpoint(1, "Reply."), &plan, &partial_output("").info).unwrap();
+        let kept = if foreign == "late" { "elsewhere" } else { "sent" };
+        assert_eq!(effects_conversation(&store)["scriptstate"], json!({"$mood":kept,"$tone":kept,"$other":"elsewhere"}), "{own}");
     }
 }
 
@@ -3312,6 +3798,7 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
     use crate::native_generation::preparation_effects::PreparedMessages;
     let (directory, mut store, owner, mut info) = multigen_checkpoint_fixture();
     let mut rows = stored_rows(&store);
+    let history = rows.clone();
     let before = receipt_count(&store);
     let first = commit_first_choice(&mut store, &owner, &info);
     assert_error(store.generation_claim_igp(&owner, &first), "output-evidence-unavailable");
@@ -3324,7 +3811,7 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
 
     rows[0]["data"] = json!("Edited by the output trigger.");
     let plan = PreparedVariablePlan {
-        messages: Some(PreparedMessages { base_count: 1, start: 0, delete_count: 1, rows: rows.clone() }),
+        messages: Some(PreparedMessages { base_count: 1, start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0)], before: None }),
         original: [("$mood".into(), Some(json!("old")))].into(),
         assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
     };
@@ -3452,9 +3939,10 @@ fn multigen_checkpoint_survives_interruption_and_protects_later_edits() {
         if change == "restart" {
             use crate::native_generation::preparation_effects::PreparedMessages;
             let mut rows = stored_rows(&store);
+            let history = rows.clone();
             rows[0]["data"] = json!("Edited history");
             let plan = PreparedVariablePlan {
-                messages: Some(PreparedMessages { base_count: 1, start: 0, delete_count: 1, rows: rows.clone() }),
+                messages: Some(PreparedMessages { base_count: 1, start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0)], before: None }),
                 original: [("$mood".into(), Some(json!("old")))].into(),
                 assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
             };
@@ -3506,8 +3994,10 @@ fn multigen_checkpoint_survives_interruption_and_protects_later_edits() {
         let before = receipt_count(&store);
         let result = store.generation_output_commit_with_variants(&owner, &checkpoint(2, "A!"), &PreparedVariablePlan::default(),
             &info, CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: Vec::new() }).unwrap();
-        if change == "same-fallback" {
-            assert_eq!(result.checkpoint.0, 2);
+        // An edit of the stored reply stays. The copy that recovery compares follows the stored row.
+        if change != "row" {
+            if change == "reroll" { saved["rerollRecovery"]["outputs"][&id]["data"] = json!("A!"); }
+            assert_eq!(result.checkpoint.0, 2, "{change}");
             assert_eq!(store.generation_settle_owned(&owner, failure()).unwrap().phase, Phase::Failed);
             assert_eq!(receipt_count(&store), before + 1);
         } else {
@@ -3985,7 +4475,7 @@ fn prepared_inlay(root: &Path, key: &str) -> PreparedInlay {
 
 #[test]
 fn generated_inlay_publication_checks_dispatch_cancellation_and_target() {
-    for race in ["dispatch", "stop", "during-admission", "edit", "binding"] {
+    for race in ["dispatch", "stop", "during-admission", "edit", "delete", "binding"] {
         let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":false}}));
         let (owner, lifecycle) = issued(&mut store, &intents[0]);
         let dispatch = execution(&store, &owner.ticket).dispatch_id.unwrap();
@@ -4005,11 +4495,21 @@ fn generated_inlay_publication_checks_dispatch_cancellation_and_target() {
                 message["data"] = json!("Edited before the image arrived.");
                 edit_effect_history(&mut store, 0, 1, vec![message]);
             }
+            "delete" => {
+                store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![
+                    ConversationMutation::Delete { character_id: "character".into(), conversation_id: "conversation".into() }]), ..Default::default() }).unwrap();
+            }
             "binding" => switch_binding(&mut store),
             _ => unreachable!(),
         }
         let revision = store.revision().unwrap();
         let result = store.generation_publish_inlay(&owner, &lifecycle, &dispatch, &cancelled, prepared);
+        if race == "edit" {
+            // The reply still has its place, so it keeps its image.
+            assert_eq!(result.unwrap(), revision + 1);
+            assert!(store.read_asset_alias("inlay", &key, None).unwrap().is_some());
+            continue;
+        }
         assert!(result.is_err(), "an obsolete dispatch must not publish a generated image ({race})");
         if race == "during-admission" { assert!(cancelled.load(Ordering::Acquire)); }
         assert_eq!((store.revision().unwrap(), pending_intents(&store)), (revision, 0), "{race}");
@@ -4130,7 +4630,7 @@ fn dispatch_claim_is_one_compare_and_replace_per_lifecycle() {
 }
 
 #[test]
-fn retry_claim_refuses_a_moved_fence_or_output_offer() {
+fn retry_claim_follows_an_edit_and_refuses_an_output_offer() {
     for state in ["edited", "offered", "committed", "cancelled"] {
         let (_directory, mut store, intents) = owned_fixture(1);
         let (owner, lifecycle) = issued(&mut store, &intents[0]);
@@ -4155,13 +4655,17 @@ fn retry_claim_refuses_a_moved_fence_or_output_offer() {
         let before = journal_body(&store);
         let result = store.generation_claim_retry(&owner, &lifecycle, &first);
         match state {
-            "edited" => assert!(matches!(result.unwrap(), DispatchClaim::Refused(Status { phase: Phase::Stale, .. }))),
+            "edited" => assert!(matches!(result.unwrap(), DispatchClaim::Issued { .. })),
             "cancelled" => assert!(matches!(result.unwrap(), DispatchClaim::Refused(Status { phase: Phase::Running, .. }))),
             _ => assert_error(result, "retry-output-offered"),
         }
         let execution = execution(&store, &owner.ticket);
+        if state == "edited" {
+            assert_eq!((execution.dispatch_id.as_deref() == Some(first.as_str()), execution.dispatch_attempts), (false, 2));
+            continue;
+        }
         assert_eq!((execution.dispatch_id.as_deref(), execution.dispatch_attempts), (Some(first.as_str()), 1));
-        if state != "edited" { assert_eq!(journal_body(&store), before, "{state}"); }
+        assert_eq!(journal_body(&store), before, "{state}");
     }
 }
 
@@ -4451,7 +4955,7 @@ fn continued_script_patch_keeps_the_tail_reserved_and_replays_only_for_its_holde
 }
 
 #[test]
-fn request_patch_rejects_protected_writes_and_does_not_rebase_over_a_foreign_edit() {
+fn request_patch_rejects_protected_writes_and_an_older_revision_and_joins_a_foreign_edit() {
     let (_directory, mut store, intents) = owned_fixture(2);
     let (owner, _) = issued(&mut store, &intents[0]);
     let original = effects_conversation(&store);
@@ -4494,9 +4998,9 @@ fn request_patch_rejects_protected_writes_and_does_not_rebase_over_a_foreign_edi
     row["data"] = edited["data"].clone();
     let fresh = metadata_patch(&store, vec![(0, row)], None);
     let revision = store.revision().unwrap();
-    assert_error(store.generation_request_patch(&owner, fresh), "stale-target");
-    assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Stale);
-    assert_eq!(store.revision().unwrap(), revision);
+    assert_eq!(store.generation_request_patch(&owner, fresh).unwrap(), revision + 1);
+    assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Running);
+    edited["__translation"] = json!("Translated");
     assert_eq!(stored_rows(&store)[0], edited);
     assert_eq!(effects_conversation(&store)["scriptstate"], json!({"$foreign":"keep"}));
 }
@@ -4668,18 +5172,14 @@ fn tool_calls_survive_stop_while_the_streamed_tool_finishes() {
         if edit {
             let key = send_effect_unit_keys(&store.generation_target(&ticket).unwrap()).unwrap().tool_calls;
             store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
-                unit_mutations: Some(vec![UnitMutation::Set { key, value: json!({"edited":true,"roll":records[1].1}) }]), ..Default::default() }).unwrap();
+                unit_mutations: Some(vec![UnitMutation::Set { key, value: json!({"edited":true}) }]), ..Default::default() }).unwrap();
         }
         let revision = store.revision().unwrap();
         let decision = TerminalDecision::Cancelled { reason: CancelReason::User };
         let status = store.generation_settle_stream_owned_with_tools(&owner, decision.clone(), closing.output.as_ref(), &records).unwrap();
         assert_eq!(stored_rows(&store), rows);
-        if edit {
-            assert_eq!((status.phase, store.revision().unwrap()), (Phase::Stale, revision));
-            assert_eq!(effects_conversation(&store)["toolCalls"], json!({"edited":true,"roll":records[1].1}));
-            continue;
-        }
-        assert_eq!(effects_conversation(&store)["toolCalls"], json!({"prior":{"response":[]}, "roll":records[1].1}), "late Stop record");
+        let expected = if edit { json!({"edited":true, "roll":records[1].1}) } else { json!({"prior":{"response":[]}, "roll":records[1].1}) };
+        assert_eq!(effects_conversation(&store)["toolCalls"], expected, "late Stop record");
         assert_eq!(store.generation_settle_stream_owned_with_tools(&owner, decision, closing.output.as_ref(), &records).unwrap(), status);
         assert_eq!((status.phase, store.revision().unwrap()), (Phase::Cancelled, revision + 1));
         let current = projection_lease(&mut store);
@@ -4714,23 +5214,26 @@ fn tool_calls_survive_lost_dispatch_with_or_without_a_preview() {
 }
 
 #[test]
-fn tool_calls_preserve_intervening_edits_with_or_without_output() {
+fn tool_calls_join_an_intervening_edit_with_or_without_output() {
     let info = tool_output_info();
     for output in [false, true] {
         let (_directory, mut store, intent) = effects_fixture(json!({"root":{"useStreaming":false}}));
         let (owner, _) = issued(&mut store, &intent);
         let key = send_effect_unit_keys(&intent.target).unwrap().tool_calls;
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![
-            UnitMutation::Set { key, value: json!({"roll":{"edited":true}}) },
+            UnitMutation::Set { key, value: json!({"other":{"edited":true}}) },
         ]), ..Default::default() }).unwrap();
-        let before = (store.revision().unwrap(), effects_conversation(&store));
+        let revision = store.revision().unwrap();
         let status = if output {
             store.generation_checkpoint_with(&owner, &checkpoint(1, "reply"), Some(&info))
         } else {
             store.generation_settle_owned_with_tools(&owner, failure(), &info.tool_calls)
         }.unwrap();
-        assert_eq!(status.phase, Phase::Stale, "edited tool unit");
-        assert_eq!((store.revision().unwrap(), effects_conversation(&store)), before);
+        assert_eq!((status.phase, store.revision().unwrap()), (if output { Phase::Running } else { Phase::Failed }, revision + 1));
+        let calls = &effects_conversation(&store)["toolCalls"];
+        assert_eq!(calls["other"], json!({"edited":true}));
+        // The second call has the same ID as the first.
+        assert_eq!(calls["roll"], info.tool_calls[1].1);
     }
 }
 
@@ -4816,6 +5319,7 @@ fn staged_continue_replaces_the_tail_once_with_output_history_edits() {
     intent.mode = SendMode::Continue { used_continue_tokens: 0 };
     let (owner, _) = issued(&mut store, &intent);
     let mut rows = stored_rows(&store);
+    let history = rows.clone();
     let info = partial_output("").info;
     let staged = store.generation_output_commit_with_variants(&owner, &checkpoint(1, "Original. More."),
         &PreparedVariablePlan::default(), &info, CheckpointRows::FirstChoice {
@@ -4830,7 +5334,7 @@ fn staged_continue_replaces_the_tail_once_with_output_history_edits() {
     rows[0]["data"] = json!("Edited question.");
     rows[1]["data"] = json!("Original. Edited.");
     let plan = PreparedVariablePlan {
-        messages: Some(PreparedMessages { base_count: 2, start: 0, delete_count: 2, rows: rows.clone() }), ..Default::default()
+        messages: Some(PreparedMessages { base_count: 2, start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0), Some(1)], before: None }), ..Default::default()
     };
     store.generation_output_commit_with_variants(&owner, &checkpoint(2, "Original. Edited."), &plan, &info,
         CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: Vec::new() }).unwrap();
@@ -5082,7 +5586,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
         expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted."), tool_calls: false },
-        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None });
+        edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
@@ -5332,12 +5836,13 @@ fn streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_be
     if let Some(root) = restart_root(TEST) {
         let mut store = PersistentStore::open(&root).unwrap();
         let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
-        assert_eq!(journal.records.len(), 4);
+        assert_eq!(journal.records.len(), 5);
         for (sequence, record) in journal.records {
             let ticket = Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() };
             let conversation = &record.target.conversation_id;
             let (phase, checkpoint, text) = match conversation.as_str() {
-                "conversation" => (Phase::Stale, 0, "Edited"),
+                // The message changed after the response read it.
+                "conversation" | "conversation-4" => (Phase::Stale, 0, "Edited"),
                 "conversation-1" => (Phase::Interrupted, 1, "Start partial"),
                 "conversation-2" => (Phase::Cancelled, 1, "Start stopped"),
                 "conversation-3" => (Phase::Interrupted, 0, "Start"),
@@ -5352,7 +5857,7 @@ fn streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_be
         }
         return;
     }
-    let (directory, mut store, intents) = owned_fixture_with(4, &json!({"root":{"useStreaming":true},"messages":rows}));
+    let (directory, mut store, intents) = owned_fixture_with(5, &json!({"root":{"useStreaming":true},"messages":rows}));
     for (index, mut intent) in intents.into_iter().enumerate() {
         intent.mode = SendMode::Continue { used_continue_tokens: 0 };
         let (owner, lifecycle) = issued(&mut store, &intent);
@@ -5362,12 +5867,16 @@ fn streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_be
             assert!(store.generation_stream_partial(&owner.ticket).unwrap().is_none());
             continue;
         }
+        store.generation_live_response_snapshot(&owner, None).unwrap().unwrap();
         assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial, None).unwrap());
-        if index == 0 {
+        if matches!(index, 0 | 4) {
             let mut edited = rows[0].clone();
             edited["data"] = json!("Edited");
-            edit_effect_history(&mut store, 0, 1, vec![edited]);
-            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("Start late"), None).unwrap());
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(),
+                    conversation_id: intent.target.conversation_id.clone(), start: 0, delete_count: 1, messages: vec![edited],
+                    conversation: None, configured_index: None, patch: None }]), ..Default::default() }).unwrap();
+            if index == 4 { assert!(store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("Start late"), None).unwrap()); }
         } else if index == 2 {
             let closing = StreamClosing { output: Some(partial_output("Start stopped")), tool_calls: Vec::new(), variables: None };
             store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing))).unwrap();
@@ -5378,8 +5887,8 @@ fn streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_be
 }
 
 #[test]
-fn stream_partial_recovers_only_the_fenced_foreign_output() {
-    const TEST: &str = "stream_partial_recovers_only_the_fenced_foreign_output";
+fn a_restart_recovers_the_newest_saved_stream_output() {
+    const TEST: &str = "a_restart_recovers_the_newest_saved_stream_output";
     const LATEST: &str = "Latest processed reply ✨\n안녕하세요\n<tool_call>roll\u{f100}dice</tool_call>";
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum GraphCase { Remember, Forget, Edited, Sibling, Delete, Replay }
@@ -5388,7 +5897,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
         (Phase::Interrupted, Some(LATEST), None),
         (Phase::Interrupted, Some(""), None),
         (Phase::Interrupted, None, None),
-        (Phase::Stale, None, None),
+        (Phase::Interrupted, Some("after edit"), None),
         (Phase::Interrupted, Some("already committed"), None),
         // The Stop kept no text of its own, so the last saved one stays.
         (Phase::Cancelled, Some("earlier preview"), None),
@@ -5456,6 +5965,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
                 }
             }
             let rows = rows["message"].as_array().unwrap();
+            if text == Some("after edit") { assert_eq!(rows[0]["data"], "edited before restart"); }
             assert_eq!(rows.len() as i64, record.fence.count + i64::from(record.checkpoint == 0 && text.is_some()));
             if let Some(text) = text {
                 let row = rows.last().unwrap();
@@ -5473,13 +5983,13 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             }
             recovered.push((ticket, status));
         }
-        assert_eq!(store.revision().unwrap(), revision + 9);
+        assert_eq!(store.revision().unwrap(), revision + 10);
         drop(store);
         let mut reopened = PersistentStore::open(&root).unwrap();
         for (ticket, status) in recovered {
             assert_eq!(reopened.generation_recover(&ticket).unwrap(), status);
         }
-        assert_eq!(reopened.revision().unwrap(), revision + 9);
+        assert_eq!(reopened.revision().unwrap(), revision + 10);
         return;
     }
 
@@ -5572,7 +6082,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
                     character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
                     start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None, patch: None,
                 }]), ..Default::default() }).unwrap();
-            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after edit"), None).unwrap());
+            assert!(store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after edit"), None).unwrap());
         } else if index == 4 {
             store.generation_checkpoint(&owner, &checkpoint(1, "already committed")).unwrap();
             assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after output"), None).unwrap());
@@ -6619,7 +7129,9 @@ fn send_effect_evidence_requires_complete_original_receipts_and_preserves_target
     for memory in [None, Some("Synthetic marker.")] {
         let (_directory, mut store, intent) = effects_fixture(json!({}));
         let (owner, lifecycle, _) = marked_ready(&mut store, &intent);
-        assert_eq!(store.generation_effects_evidence(&owner.ticket).unwrap(), None);
+        let interaction = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+        assert_eq!(interaction.affected_unit_keys, send_effect_unit_keys(&intent.target).unwrap().for_effect(SendEffect::Interaction)
+            .iter().map(|key| key.as_str().to_owned()).collect::<Vec<_>>());
         let marker = memory.map(|text| json!(text));
         store.generation_send_memory(&owner, &lifecycle, marker.as_ref().map(Some)).unwrap();
         let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
@@ -6751,6 +7263,12 @@ fn variables_from_snapshot(snapshot: &PreparationSnapshot, names: &[&str]) -> Pr
     }).collect();
     let (plan, result) = crate::native_generation::preparation_effects::preparation_variables(snapshot, &effects);
     result.unwrap();
+    written_first(plan)
+}
+
+// The script wrote its variables before anything the test stores after it read the plan.
+fn written_first(mut plan: PreparedVariablePlan) -> PreparedVariablePlan {
+    plan.written_at = plan.assignments.iter().map(|(name, _)| (name.clone(), 0)).collect();
     plan
 }
 
@@ -7457,7 +7975,7 @@ fn preparing_prefix_settles_before_ready_and_modern_memory_keeps_sets_or_deletes
         let after = effects_conversation(&store);
         assert_eq!(after["scriptstate"]["$__internal_ka_a"], "true");
         assert_eq!(after["note"], "New note.");
-        assert_eq!(after["message"], json!(snapshot.history.messages[2..]));
+        assert_eq!(after["message"].as_array().unwrap(), &unchanged["message"].as_array().unwrap()[2..]);
         assert_eq!(after["supaMemoryData"], "new summary");
         assert_eq!(after.get("lastMemory").cloned(), match memory { "keep" => Some(json!("old marker")), "set" => Some(json!("new marker")), _ => None });
         assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
@@ -7874,10 +8392,19 @@ fn preparing_conflicts_retry_only_the_live_plan_and_stale_target_or_original_val
             assert_eq!(after["scriptstate"]["$__internal_ka_a"], if change == "variable" { "foreign" } else { "true" });
             assert_eq!(after["note"], if change == "note" { "Changed note." } else { "Prepared note." });
             assert_eq!((&after["lastMemory"], &after["supaMemoryData"]), (&json!("prepared marker"), &json!("prepared summary")));
-        } else {
+        } else if change == "authority" {
             assert_eq!(status.phase, Phase::Stale, "{change}");
             assert_eq!(effects_conversation(&store), before, "{change}");
             assert_eq!(store.revision().unwrap(), revision, "{change}");
+        } else {
+            let after = effects_conversation(&store);
+            assert_eq!((status.phase, store.revision().unwrap()), (Phase::Running, revision + 1), "{change}");
+            assert_eq!((&after["scriptstate"]["$__internal_ka_a"], &after["note"]), (&json!("true"), &json!("Prepared note.")), "{change}");
+            // The newer marker, summary or container stays.
+            assert_eq!((&after["lastMemory"], &after["supaMemoryData"]),
+                (&json!(if change == "memory" { "other marker" } else { "prepared marker" }),
+                 &json!(if change == "summary" { "other summary" } else { "prepared summary" })), "{change}");
+            for kept in ["hypaV2Data", "hypaV3Data", "message"] { assert_eq!(after.get(kept), before.get(kept), "{change}"); }
         }
     }
 }
@@ -7983,7 +8510,7 @@ fn preparing_empty_prefix_keeps_last_memory_and_hard_stop_before_normalization_a
         assert_eq!((journal_body(&store).unwrap(), store.revision().unwrap(), receipt_count(&store), effects_conversation(&store)), unchanged);
         assert!(store.generation_execution(&owner.ticket).unwrap().is_none());
     }
-    for cut in ["ready", "hypa-empty", "hypa-unchanged", "before-interaction", "after-interaction", "history-guard", "lost", "stale"] {
+    for cut in ["ready", "hypa-empty", "hypa-unchanged", "before-interaction", "after-interaction", "history-guard", "lost", "edited", "deleted"] {
         let mut conversation = json!({"lastMemory":"old marker"});
         let empty_hypa = json!({"summaries": []});
         if cut == "hypa-unchanged" { conversation["hypaV3Data"] = empty_hypa.clone(); }
@@ -8050,16 +8577,20 @@ fn preparing_empty_prefix_keeps_last_memory_and_hard_stop_before_normalization_a
         assert_eq!(journal_body(&store).unwrap(), hard);
         assert_eq!((store.revision().unwrap(), receipt_count(&store), effects_conversation(&store), statics(&store)), guarded);
         let preparation = store.generation_record(&owner.ticket).unwrap().preparation.unwrap();
-        if cut == "stale" {
+        if cut == "edited" {
             let mut row = stored_rows(&store)[0].clone(); row["data"] = json!("Changed target.");
             edit_effect_history(&mut store, 0, 1, vec![row]);
+        } else if cut == "deleted" {
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![ConversationMutation::Delete {
+                character_id: "character".into(), conversation_id: "conversation".into() }]), ..Default::default() }).unwrap();
         }
-        let before = effects_conversation(&store);
+        let conversation = |store: &PersistentStore| store.read_conversation("character", "conversation", None).unwrap().map(|value| value.value);
+        let before = conversation(&store);
         let (revision, receipts, interactions) = (store.revision().unwrap(), receipt_count(&store), statics(&store));
         let settled = if cut == "lost" { store.generation_settle_preparing_lost(&owner, &lifecycle).unwrap() }
             else if cut == "history-guard" { store.generation_ensure_history_ids(&owner).unwrap() }
             else { store.generation_settle_preparing_hard(&owner, &lifecycle).unwrap() };
-        let phase = match cut { "lost" => Phase::Interrupted, "stale" => Phase::Stale, _ => Phase::Cancelled };
+        let phase = match cut { "lost" => Phase::Interrupted, "deleted" => Phase::Stale, _ => Phase::Cancelled };
         assert_eq!((settled.phase.clone(), settled.preparation_ready, settled.stopped), (phase, false, false), "{cut}");
         assert_eq!(store.generation_settle_preparing_hard(&owner, &lifecycle).unwrap(), settled);
         assert_eq!(store.generation_ensure_history_ids(&owner).unwrap().phase, settled.phase);
@@ -8069,7 +8600,7 @@ fn preparing_empty_prefix_keeps_last_memory_and_hard_stop_before_normalization_a
         assert_eq!(retained.effects, preparation.effects);
         assert!(record.preparing.as_ref().unwrap().completion.is_none());
         assert!(record.attempt.is_none() && record.execution.is_none());
-        assert_eq!(effects_conversation(&store), before);
+        assert_eq!(conversation(&store), before);
         assert_eq!((store.revision().unwrap(), receipt_count(&store), statics(&store)), (revision, receipts, interactions));
         let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
         if cut == "after-interaction" {
@@ -8187,6 +8718,29 @@ fn variable_failure_receipt_corruption_never_erases_attempt_or_releases_protecti
     assert_eq!(store.revision().unwrap(), revision);
 }
 
+// A preparation that chose its end keeps it when the receipt of its variables is damaged.
+#[test]
+fn a_failed_preparation_that_cannot_settle_keeps_its_end_after_a_restart() {
+    let (_directory, mut store, intents) = owned_fixture(1);
+    let (owner, lifecycle, plan) = preparing_plan(&mut store, &intents[0]);
+    lose_variable_ack(&store, &owner.ticket);
+    assert!(store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Failed(&PreparationError::ContextLimit), &plan).is_err());
+    store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_variable_ack").unwrap();
+    let stored = |store: &PersistentStore| store.read_conversation("character", &intents[0].target.conversation_id, None).unwrap().unwrap().value;
+    let before = stored(&store);
+    assert_eq!(before["scriptstate"]["$__internal_ka_a"], "true");
+    let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
+    let record = journal.records.get_mut(&owner.ticket.sequence.0).unwrap();
+    store.connection.execute("UPDATE lww_requests SET digest=?2 WHERE request_id=?1",
+        params![record.attempt.as_ref().unwrap().request_id, "0".repeat(64)]).unwrap();
+    record.session = Some(uuid::Uuid::new_v4().to_string());
+    write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
+    let ended = store.generation_recover(&owner.ticket).unwrap();
+    assert_eq!((ended.phase, ended.pending_commit), (Phase::Failed, false));
+    assert_eq!(stored(&store), before);
+    ready_owned(&mut store, &intents[0]);
+}
+
 #[test]
 fn variable_attempt_validation_rejects_impossible_combinations_and_prune_keeps_the_attempt() {
     let (_directory, mut store, intent) = effects_fixture(json!({}));
@@ -8251,7 +8805,7 @@ fn trigger_plan(store: &mut PersistentStore, intent: &OllamaIntent, effects: &dy
     let budget = plan_budget();
     let (plan, result) = crate::native_generation::preparation_effects::preparation_variables(&snapshot, &effects(&budget));
     result.unwrap();
-    (owner, plan)
+    (owner, written_first(plan))
 }
 
 fn text_value(value: &str, budget: &risunest_ir::Budget) -> risunest_ir::Value {
@@ -8383,8 +8937,8 @@ fn the_author_note_commits_with_the_variables_in_one_revision() {
 
 // Session metadata and the trigger's writes persist when a later preparation stage fails.
 #[test]
-fn a_failed_preparation_keeps_session_metadata_and_rejects_a_foreign_memory_write() {
-    for fields in ["all", "note", "memory"] { for stale in [false, true] {
+fn a_failed_preparation_keeps_session_metadata_and_a_newer_memory_marker() {
+    for fields in ["all", "note", "memory"] { for newer in [false, true] {
         for (original, next) in [(None, Some(json!("prepared marker"))), (Some(json!("old marker")), None),
             (Some(Value::Null), Some(json!("prepared marker"))), (Some(json!("old marker")), Some(Value::Null)), (None, None)] {
             let patch = original.as_ref().map_or_else(|| json!({}), |value| json!({"conversation":{"lastMemory":value}}));
@@ -8401,29 +8955,27 @@ fn a_failed_preparation_keeps_session_metadata_and_rejects_a_foreign_memory_writ
                 }
                 effects
             });
-            if stale {
+            if newer {
                 store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![UnitMutation::Set {
                     key: UnitKey::new(&["conversation", "character", "conversation", "lastMemory"]).unwrap(), value: json!("foreign marker"),
                 }]), ..Default::default() }).unwrap();
             }
             let (revision, receipts, before) = (store.revision().unwrap(), receipt_count(&store), effects_conversation(&store));
             let status = store.generation_fail_preparation_with_variables(&owner, PreparationError::ContextLimit, &plan).unwrap();
-            assert_eq!(status.phase, if stale { Phase::Stale } else { Phase::Failed });
+            assert_eq!(status.phase, Phase::Failed);
             assert!(!status.pending_commit);
-            let written = !stale && (fields != "memory" || original != next);
+            let marked = !newer && (fields != "memory" || original != next);
+            let written = fields != "memory" || marked;
             assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + i64::from(written), receipts + i64::from(written)));
             let conversation = effects_conversation(&store);
-            if stale { assert_eq!(conversation, before); }
-            else {
-                assert_eq!(status.preparation_error, Some(PreparationError::ContextLimit));
-                if fields != "memory" { assert_eq!(conversation["note"], "Trigger note."); }
-                else { assert_eq!(conversation.get("note"), before.get("note")); }
-                assert_eq!(conversation["scriptstate"].get("$mood").is_some(), fields == "all");
-                assert_eq!(conversation.get("lastMemory"), next.as_ref());
-                let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
-                assert_eq!(evidence.affected_unit_keys.iter().any(|key| key == NOTE_KEY), written);
-                assert_eq!(evidence.affected_unit_keys.iter().any(|key| key == r#"["conversation","character","conversation","lastMemory"]"#), written);
-            }
+            assert_eq!(status.preparation_error, Some(PreparationError::ContextLimit));
+            if fields != "memory" { assert_eq!(conversation["note"], "Trigger note."); }
+            else { assert_eq!(conversation.get("note"), before.get("note")); }
+            assert_eq!(conversation["scriptstate"].get("$mood").is_some(), fields == "all");
+            assert_eq!(conversation.get("lastMemory"), if newer { before.get("lastMemory") } else { next.as_ref() });
+            let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+            assert_eq!(evidence.affected_unit_keys.iter().any(|key| key == NOTE_KEY), written);
+            if !newer { assert_eq!(evidence.affected_unit_keys.iter().any(|key| key == r#"["conversation","character","conversation","lastMemory"]"#), marked); }
             let record = store.generation_record(&owner.ticket).unwrap();
             assert!(record.attempt.is_none() && record.execution.is_none());
         }
@@ -8447,6 +8999,22 @@ fn edited_rows(rows: &[Value], appended: &str) -> Vec<Value> {
     rows[0]["data"] = json!("Edited by the trigger.");
     rows.push(json!({"role":"char","data":"Appended by the trigger.","chatId":appended}));
     rows
+}
+
+/// The same edits and one of a message that has an ID.
+fn placed_message_edits(budget: &risunest_ir::Budget, appended: &str) -> Vec<risunest_ir::stage::Effect> {
+    use risunest_ir::stage::{Effect, MessageEdit};
+    let mut effects = message_edits(budget, appended);
+    effects.push(Effect::Message(MessageEdit::SetData { index: 2.0, data: text_value("Found by its ID.", budget) }));
+    effects
+}
+
+/// Once another writer changed the messages, an edit of one without an ID has no place.
+fn placed_rows(rows: &[Value], appended: &str, joined: bool) -> Vec<Value> {
+    let mut edited = edited_rows(rows, appended);
+    if joined { edited[0] = rows[2].clone(); }
+    edited[2]["data"] = json!("Found by its ID.");
+    edited
 }
 
 fn stored_rows(store: &PersistentStore) -> Vec<Value> { effects_conversation(store)["message"].as_array().unwrap().clone() }
@@ -8656,7 +9224,7 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
                 index: (before.len() - 1) as f64, data: Ir::Text(text("Visible reply.")),
             })));
         }
-        let plan = buffered_response_variables(&snapshot, effects, Some(before.len() - usize::from(continuing))).unwrap();
+        let plan = written_first(buffered_response_variables(&snapshot, effects, Some(before.len() - usize::from(continuing))).unwrap());
         let mut concurrent = store.open_native_job_store().unwrap();
         BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
             let variables = json!({"$mood": if conflict { "foreign" } else { "old" }, "$unrelated": "concurrent"});
@@ -8687,25 +9255,152 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
     }
 }
 
-// A history edit after the preparation read the rows, even one that restores the same content, fences the edits: the
-// send ends Stale and writes neither the rows nor the variables.
+// A history edit after the preparation read the rows stays, and the trigger's edits and variables join it.
 #[test]
-fn a_history_edit_since_the_preparation_makes_the_message_edits_stale() {
-    for foreign in ["edit", "aba"] {
+fn message_edits_join_a_history_edit_since_the_preparation() {
+    for foreign in ["edit", "aba", "append", "reorder"] {
         let (_directory, mut store, intent) = effects_fixture(json!({}));
         let appended = uuid::Uuid::new_v4().to_string();
-        let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| message_edits(budget, &appended));
+        let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| placed_message_edits(budget, &appended));
         let lifecycle = uuid::Uuid::new_v4().to_string();
         store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
         let read = stored_rows(&store);
-        let mut row = read[7].clone();
-        row["data"] = json!("Edited elsewhere.");
-        edit_effect_history(&mut store, 7, 1, vec![row]);
-        if foreign == "aba" { edit_effect_history(&mut store, 7, 1, vec![read[7].clone()]); }
-        let (revision, receipts, before) = (store.revision().unwrap(), receipt_count(&store), effects_conversation(&store));
-        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Stale, "{foreign}");
-        assert_eq!((store.revision().unwrap(), receipt_count(&store), effects_conversation(&store)), (revision, receipts, before), "{foreign}");
-        assert_eq!(store.generation_record(&owner.ticket).unwrap().preparation.and_then(|preparation| preparation.edited_count), None);
+        let mut expected = placed_rows(&read, &appended, true);
+        if foreign == "append" {
+            let row = json!({"role":"user","data":"Added elsewhere.","chatId":uuid::Uuid::new_v4().to_string()});
+            edit_effect_history(&mut store, read.len() as i64, 0, vec![row.clone()]);
+            expected.push(row);
+        } else if foreign == "reorder" {
+            edit_effect_history(&mut store, 6, 2, vec![read[7].clone(), read[6].clone()]);
+            // The added message stays behind the one it was added to.
+            expected[4..].rotate_left(1);
+        } else {
+            let mut row = read[7].clone();
+            row["data"] = json!("Edited elsewhere.");
+            edit_effect_history(&mut store, 7, 1, vec![row.clone()]);
+            if foreign == "aba" { edit_effect_history(&mut store, 7, 1, vec![read[7].clone()]); } else { expected[5] = row; }
+        }
+        let (revision, receipts) = (store.revision().unwrap(), receipt_count(&store));
+        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running, "{foreign}");
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1), "{foreign}");
+        assert_eq!((stored_rows(&store), &effects_conversation(&store)["scriptstate"]["$mood"]), (expected.clone(), &json!("bright")), "{foreign}");
+        // The reply goes after the last message, whoever added it.
+        store.generation_send_memory(&owner, &lifecycle, None).unwrap();
+        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }), "{foreign}");
+        assert_eq!(store.generation_checkpoint(&owner, &checkpoint(1, "Reply.")).unwrap().checkpoint.0, 1, "{foreign}");
+        let rows = stored_rows(&store);
+        assert_eq!((&rows[..expected.len()], rows.len(), &rows[expected.len()]["data"]), (&expected[..], expected.len() + 1, &json!("Reply.")), "{foreign}");
+    }
+}
+
+// A message without an ID gets one while the prompt is built. Beside another writer it cannot be found again.
+#[test]
+fn a_message_given_its_id_is_stored_once_beside_another_writer() {
+    use risunest_ir::stage::{Effect, MessageEdit};
+    let row = |role: &str, data: &str, id: &str| json!({"role":role,"data":data,"chatId":id});
+    for case in ["id", "append", "text", "cut", "insert", "list", "list-text"] { for beside in [false, true] {
+        let mut read = json!([row("user", "Zero.", "row-0"), row("char", "One.", ""), row("user", "Two.", "row-2"), row("user", "Three.", "row-3")]);
+        add_unread(&mut read);
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":read})));
+        let added = row("char", "Added.", "added");
+        let mut expected = read.as_array().unwrap().clone();
+        expected[1]["chatId"] = json!("given");
+        match case {
+            "id" => {}
+            "cut" => { expected.remove(0); expected.push(added.clone()); }
+            "insert" => expected.insert(0, added.clone()),
+            _ => expected.push(added.clone()),
+        }
+        if case.ends_with("text") { expected[1]["data"] = json!("Changed."); }
+        if case == "list-text" { expected.pop(); }
+        // A replaced list holds no more than the script gave it.
+        if case.starts_with("list") {
+            for row in &mut expected { row.as_object_mut().unwrap().retain(|field, _| matches!(field.as_str(), "role" | "data" | "chatId")); }
+        }
+        let list = expected.clone();
+        let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| {
+            let text = |value: &str| risunest_ir::Text::from_str(value, budget).unwrap();
+            if case.starts_with("list") {
+                let messages = crate::native_generation::prepare::record_value(&json!(list), budget).unwrap();
+                return vec![Effect::Message(MessageEdit::Replace { messages })];
+            }
+            let (role, data, chat_id) = (risunest_ir::chat::MessageRole::Char, text_value("Added.", budget), text("added"));
+            let mut effects = vec![Effect::Message(MessageEdit::SetId { index: 1.0, chat_id: text("given") })];
+            effects.extend(match case {
+                "id" => None,
+                "insert" => Some(MessageEdit::Insert { index: 0.0, role, data, chat_id }),
+                _ => Some(MessageEdit::Append { role, data, chat_id }),
+            }.map(Effect::Message));
+            if case == "cut" { effects.push(Effect::Message(MessageEdit::Cut { start: 1.0, end: None })); }
+            if case == "text" { effects.push(Effect::Message(MessageEdit::SetData { index: 1.0, data: text_value("Changed.", budget) })); }
+            effects
+        });
+        let lifecycle = uuid::Uuid::new_v4().to_string();
+        store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
+        if beside {
+            edit_effect_history(&mut store, 2, 1, vec![row("user", "Edited elsewhere.", "row-2")]);
+            let given = expected.iter().position(|row| row["chatId"] == "given").unwrap();
+            expected[given] = read[1].clone();
+            expected[given + 1] = row("user", "Edited elsewhere.", "row-2");
+        }
+        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running, "{case} {beside}");
+        assert_eq!(stored_rows(&store), expected, "{case} {beside}");
+    } }
+}
+
+#[test]
+fn an_edit_of_one_of_two_messages_with_the_same_id_never_reaches_the_other() {
+    use risunest_ir::stage::{Effect, MessageEdit};
+    let row = |data: &str, id: &str| json!({"role":"user","data":data,"chatId":id});
+    let read = [row("Zero.", "row-0"), row("One.", "same"), row("Two.", "same"), row("Three.", "row-3")];
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":read})));
+    let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| [1.0, 3.0].into_iter()
+        .map(|index| Effect::Message(MessageEdit::SetData { index, data: text_value("Changed.", budget) })).collect());
+    let lifecycle = uuid::Uuid::new_v4().to_string();
+    store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
+    edit_effect_history(&mut store, 1, 1, Vec::new());
+    assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running);
+    assert_eq!(stored_rows(&store), [read[0].clone(), read[2].clone(), row("Changed.", "row-3")]);
+}
+
+// What the send did not read of a message stays on it, wherever another writer put the message.
+#[test]
+fn message_edits_keep_what_the_send_did_not_read_beside_another_writer() {
+    use risunest_ir::stage::{Effect, MessageEdit};
+    for foreign in ["none", "insert", "swap", "reroll", "remove"] {
+        let mut messages: Value = (0..8).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" },
+            "data":format!("Message {index}."),"chatId":format!("row-{index}")})).collect();
+        add_unread(&mut messages);
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":messages})));
+        let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| vec![
+            Effect::Message(MessageEdit::SetData { index: 1.0, data: text_value("First edit.", budget) }),
+            Effect::Message(MessageEdit::Remove { index: 2.0 }),
+            Effect::Message(MessageEdit::SetData { index: 3.0, data: text_value("Second edit.", budget) }),
+            Effect::Message(MessageEdit::Insert { index: 1.0, role: risunest_ir::chat::MessageRole::Char, data: text_value("Inserted.", budget),
+                chat_id: risunest_ir::Text::from_str("inserted", budget).unwrap() }),
+        ]);
+        let lifecycle = uuid::Uuid::new_v4().to_string();
+        store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
+        let mut rows = messages.as_array().unwrap().clone();
+        match foreign {
+            "insert" => {
+                let row = json!({"role":"user","data":"Added elsewhere.","chatId":"elsewhere","promptInfo":{"promptName":"Elsewhere"}});
+                edit_effect_history(&mut store, 0, 0, vec![row.clone()]);
+                rows.insert(0, row);
+            }
+            "swap" => { rows.swap(4, 5); edit_effect_history(&mut store, 4, 2, rows[4..6].to_vec()); }
+            "reroll" => { rows[4]["responseVariants"] = json!({"selectedId":"elsewhere"}); edit_effect_history(&mut store, 4, 1, vec![rows[4].clone()]); }
+            "remove" => { rows.remove(4); edit_effect_history(&mut store, 4, 1, vec![]); }
+            _ => {}
+        }
+        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running, "{foreign}");
+        let at = |rows: &[Value], id: &str| rows.iter().position(|row| row["chatId"] == id);
+        rows.remove(at(&rows, "row-2").unwrap());
+        let edited = at(&rows, "row-1").unwrap();
+        rows[edited]["data"] = json!("First edit.");
+        rows.insert(edited, json!({"role":"char","data":"Inserted.","chatId":"inserted"}));
+        if let Some(edited) = at(&rows, "row-4") { rows[edited]["data"] = json!("Second edit."); }
+        assert_eq!(stored_rows(&store), rows, "{foreign}");
     }
 }
 
@@ -8939,31 +9634,27 @@ fn a_stopped_send_interrupted_after_its_write_recovers_cancelled_after_process_r
     run_in_restarted_process(TEST, directory.path());
 }
 
-// A history edit, even one that restores the same content, or a write to a variable the trigger wrote, since the
-// preparation read them, fences the stopped send: it ends Stale and writes nothing.
+// A history edit, or a write to a variable the trigger wrote, since the preparation read them, stays beside what a
+// stopped send stores.
 #[test]
-fn a_history_edit_since_the_preparation_makes_a_stopped_send_stale() {
+fn a_stopped_send_joins_a_history_edit_since_the_preparation() {
     for foreign in ["edit", "aba", "variable"] {
         let (_directory, mut store, intent) = stopping_fixture();
         let appended = uuid::Uuid::new_v4().to_string();
-        let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| message_edits(budget, &appended));
+        let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| placed_message_edits(budget, &appended));
         let read = stored_rows(&store);
+        let mut expected = placed_rows(&read, &appended, foreign != "variable");
         if foreign == "variable" { variable_map(&mut store, json!({"$mood":"elsewhere"})); } else {
             let mut row = read[7].clone();
             row["data"] = json!("Edited elsewhere.");
-            edit_effect_history(&mut store, 7, 1, vec![row]);
-            if foreign == "aba" { edit_effect_history(&mut store, 7, 1, vec![read[7].clone()]); }
+            edit_effect_history(&mut store, 7, 1, vec![row.clone()]);
+            if foreign == "aba" { edit_effect_history(&mut store, 7, 1, vec![read[7].clone()]); } else { expected[5] = row; }
         }
-        let (revision, receipts, before) = (store.revision().unwrap(), receipt_count(&store), effects_conversation(&store));
+        let (revision, receipts) = (store.revision().unwrap(), receipt_count(&store));
         let phase = store.generation_stop_preparation_with_variables(&owner, &plan).unwrap().phase;
-        if foreign == "variable" {
-            assert_eq!((phase, store.revision().unwrap(), receipt_count(&store)), (Phase::Cancelled, revision + 1, receipts + 1));
-            assert_eq!(effects_conversation(&store)["scriptstate"]["$mood"], "elsewhere");
-            assert_eq!(stored_rows(&store), edited_rows(&read, &appended));
-            continue;
-        }
-        assert_eq!(phase, Phase::Stale, "{foreign}");
-        assert_eq!((store.revision().unwrap(), receipt_count(&store), effects_conversation(&store)), (revision, receipts, before), "{foreign}");
+        assert_eq!((phase, store.revision().unwrap(), receipt_count(&store)), (Phase::Cancelled, revision + 1, receipts + 1), "{foreign}");
+        assert_eq!(effects_conversation(&store)["scriptstate"]["$mood"], if foreign == "variable" { "elsewhere" } else { "bright" }, "{foreign}");
+        assert_eq!(stored_rows(&store), expected, "{foreign}");
     }
 }
 
