@@ -59,33 +59,10 @@ fn searched(depth: &Value, total: usize) -> usize {
 }
 
 /// Whether `text` names a CBS function that returns messages by index or as a list.
-pub(crate) fn cbs_rows(text: &str) -> bool { cbs_names(text).any(|(name, _)| CBS_ROWS.contains(&name.as_str())) }
-
-/// Whether `text` names a CBS function that lists the messages with every stored field.
-pub(crate) fn cbs_stored_rows(text: &str) -> bool {
-    cbs_names(text).any(|(name, argument)| match name.as_str() {
-        "history" | "messages" => !argument,
-        "userhistory" | "usermessages" | "charhistory" | "charmessages" => true,
-        _ => false,
-    })
-}
-
-/// Whether a text of `records` does.
-pub(crate) fn names_stored_rows<'a>(records: impl IntoIterator<Item = &'a Value>) -> bool {
-    records.into_iter().any(|value| match value {
-        Value::String(text) => cbs_stored_rows(text),
-        Value::Array(values) => names_stored_rows(values),
-        Value::Object(fields) => names_stored_rows(fields.values()),
-        _ => false,
-    })
-}
-
-// Each name after `{{`, and whether an argument follows it.
-fn cbs_names(text: &str) -> impl Iterator<Item = (String, bool)> + '_ {
-    text.match_indices("{{").map(|(at, _)| {
-        let call = text[at..].trim_start_matches('{');
-        let end = call.find([':', '{', '}']).unwrap_or(call.len());
-        let name = call[..end].chars().filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-')).map(|c| c.to_ascii_lowercase()).take(16).collect();
-        (name, call[end..].starts_with(':'))
+pub(crate) fn cbs_rows(text: &str) -> bool {
+    text.match_indices("{{").any(|(at, _)| {
+        let name: String = text[at..].trim_start_matches('{').chars().take_while(|c| !matches!(c, ':' | '{' | '}'))
+            .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-')).map(|c| c.to_ascii_lowercase()).take(16).collect();
+        CBS_ROWS.contains(&name.as_str())
     })
 }

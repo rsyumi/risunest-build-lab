@@ -2609,8 +2609,9 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "complete" => (Phase::Completed, "Edited First reply.", None),
             "stop" => (Phase::Cancelled, "First", None),
             "dialog-stop" => (Phase::Cancelled, "First reply.", None),
-            // The page function arrived with the changed card, so the handler ends at its call and keeps what it set before.
-            "host" => (Phase::Failed, "First reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
+            // The page function arrived with the changed card and this send has no page, so the call raises in the handler,
+            // which keeps what it set before.
+            "host" => (Phase::Completed, "First reply.", None),
             "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
             _ => unreachable!(),
         };
@@ -2646,8 +2647,12 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         }
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
-        let expected_notices: &[RequestListenerNotice] = if case == "complete" { &[RequestListenerNotice::Error] } else { &[] };
-        assert_eq!(notices.lock().unwrap().as_slice(), expected_notices, "{case}");
+        let expected_notices = match case {
+            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }],
+            "host" => vec![RequestListenerNotice::Error { message: "alertNormal is not available here".into() }],
+            _ => Vec::new(),
+        };
+        assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
         assert_eq!(server.requests().len(), 1, "{case}");
     }
 }
@@ -6440,7 +6445,8 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
             assert_eq!(harness.conversation()["scriptstate"], json!({
                 "$mood":"bright", "preserve":"value", "$luaBeforeError":"Error seed."
             }));
-            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
+                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into() }]);
         }
         if case["id"] == "output-lua-module-trigger-only" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
@@ -6541,10 +6547,10 @@ async fn a_buffered_output_trigger_reads_the_name_and_description_its_lua_wrote(
 }
 
 #[tokio::test]
-async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
+async fn buffered_output_lua_keeps_record_writes_when_it_runs_out_of_memory() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    // A string flag in place of a boolean fails the host call after the description was acknowledged.
-    let writes = "setDescription(id, 'Kept description.') upsertLocalLoreBook(id, 'entry', 'text', {alwaysActive='true'})";
+    let writes = "setDescription(id, 'Kept description.') upsertLocalLoreBook(id, 'entry', 'text', {alwaysActive='true'}) \
+        local held = {} while true do held[#held + 1] = string.rep('x', 1000000) .. #held end";
     for (site, code) in [
         ("listener", format!("listenEdit('editOutput', function(id, value) {writes} return value end)")),
         ("trigger", format!("function onOutput(id) {writes} end")),
@@ -6555,14 +6561,12 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
         let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
-        assert_eq!(phase(&execution), Phase::Failed, "{site}: {:?}", execution.diagnostic);
-        let category = if site == "trigger" { "invalid" } else { "unsupported-output" };
-        assert_eq!(harness.evidence(&ticket).failure,
-            failure(category, Some("lua-host-args:upsertLocalLoreBook"), Some("output")), "{site}");
+        assert_eq!(phase(&execution), Phase::Completed, "{site}: {:?}", execution.diagnostic);
         assert_output_row_at(&harness, &ticket, &execution, "Synthetic reply.", if site == "trigger" { 2 } else { 1 });
         let records = output_records(&harness.store);
-        assert_eq!(records["desc"], "Kept description.", "{site} record before host failure");
-        assert_eq!(records["localLore"], json!([]), "{site}");
+        assert_eq!(records["desc"], "Kept description.", "{site}");
+        assert_eq!(records["localLore"].as_array().map(|entries| entries.iter().map(|entry| (&entry["comment"], &entry["alwaysActive"]))
+            .collect::<Vec<_>>()), Some(vec![(&json!("entry"), &json!("true"))]), "{site}");
         assert_eq!(server.requests().len(), 1, "{site}");
     }
 }
@@ -6805,14 +6809,10 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
         assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
         if post_parser_lua {
-            use crate::native_script::lua_thread::RequestListenerNotice;
             let notices = trigger_notices.lock().unwrap();
-            let expected: &[RequestListenerNotice] = match observed["postParserLua"]["notice"]["kind"].as_str() {
-                Some("error") => &[RequestListenerNotice::Error],
-                None => &[],
-                other => panic!("unexpected oracle notice {other:?}"),
-            };
-            assert_eq!(notices.as_slice(), expected, "{}", case.id);
+            let expected = &observed["postParserLua"]["notice"];
+            assert_eq!(json!(notices.first()), *expected, "{}", case.id);
+            assert!(notices.len() <= 1, "{}: {notices:?}", case.id);
         }
         if case.id == "output-trigger-parsed-reply" {
             let after = harness.conversation();
@@ -7164,7 +7164,8 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     let scripts = [
         ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
         ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
-        (search, "MiniLM", Some("embedding-host")),
+        // The local model went with the page, which raises inside the handler.
+        (search, "MiniLM", None),
         // The custom model has no URL, which raises inside the handler.
         (search, "custom", None),
     ].into_iter().map(|(code, model, refusal)| {
@@ -7219,7 +7220,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         assert_eq!(evidence.dispatch, DispatchState::Issued);
         if let Some(name) = refusal {
             assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
-            let category = if matches!(name, "igp.chatML" | "embedding-host" | "viewScreen") { "invalid" } else { "unsupported-output" };
+            let category = if matches!(name, "igp.chatML" | "viewScreen") { "invalid" } else { "unsupported-output" };
             assert_eq!(evidence.failure, failure(category, Some(name), Some("output")));
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             assert_eq!(&harness.messages()[..before.len()], &before);
@@ -7411,7 +7412,8 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["data"], "Paid first. Card. Module.");
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
-            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
+                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into() }]);
         } else if code == built {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             let row = &rows[harness.message_count];

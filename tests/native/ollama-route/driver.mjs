@@ -531,9 +531,10 @@ export function qualifyResponseOracle(oracle, name) {
             const parsed = events.find(event => event.stage === 'current-chat:return')?.value.at(-1)?.data
             assert.equal(parsed, 'Parsed post-output reply.')
             const earlierIndex = messages.length - 2
-            assert.deepEqual(postParserLua, { parsed, absoluteIndex: messages.length, earlierIndex, notice: { kind: 'error' } })
-            assert.equal(messages[earlierIndex].chatId, editedChatId)
             const notices = events.filter(event => event.stage === 'lua:notice')
+            assert.deepEqual(postParserLua, { parsed, absoluteIndex: messages.length, earlierIndex,
+                notice: { kind: 'error', message: notices[0]?.value.msg.slice('Lua (output)\n'.length) } })
+            assert.equal(messages[earlierIndex].chatId, editedChatId)
             assert.ok(notices.length === 1 && notices[0].value.type === 'error' && notices[0].value.msg.startsWith('Lua (output)\n')
                 && notices[0].value.msg.includes(error), 'Actual TypeScript reports the post-parser handler error once')
             const luaText = 'Lua changed ' + parsed
@@ -4562,7 +4563,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (response?.postParserLua) {
         assert.deepEqual(status.luaOutputTriggerNotice, response.postParserLua.notice)
         assert.equal(status.luaOutputNotice, undefined, 'The post-parser notice uses its own status field')
-        await driver.error(languageEnglish.risuNest.luaOutputTriggerError, { exact: true })
+        await driver.error(`${languageEnglish.risuNest.luaOutputTriggerError}\n${response.postParserLua.notice.message}`, { exact: true })
         assert.equal((await driver.errorDialogs()).length, 1, 'The renderer presents one post-parser notice')
         await driver.evaluate(`(() => {
             const title = [...document.querySelectorAll('.z-modal h2')].find(element =>
