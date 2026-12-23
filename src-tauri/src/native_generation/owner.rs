@@ -27,7 +27,7 @@ use super::{
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
-    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
+    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision, WaitedMessages},
     PersistentStore, StoreError, StoreResult,
 };
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
@@ -261,7 +261,7 @@ pub(super) fn segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, work: imp
     tokio::task::spawn_blocking(move || run_segment(&*access, work))
 }
 
-fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
+pub(super) fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     let mut work = Some(work);
     let mut output = None;
     access.segment(&mut |store| if let Some(work) = work.take() { output = Some(work(store)); })?;
@@ -413,6 +413,10 @@ pub(super) fn preparation_control(scope: &str, ticket: &Ticket) -> Option<(Weak<
 
 pub(super) fn registered(scope: &str, ticket: &Ticket) -> bool {
     registry().entries.iter().any(|entry| entry.scope == scope && &entry.owner.ticket == ticket)
+}
+
+pub(super) fn is_live(scope: &str, ticket: &Ticket) -> bool {
+    registry().entries.iter().any(|entry| entry.scope == scope && &entry.owner.ticket == ticket && entry.live.strong_count() != 0)
 }
 
 pub(super) fn request_patch_owner(scope: &str, ticket: &Ticket, lifecycle_id: &str) -> StoreResult<Owner> {

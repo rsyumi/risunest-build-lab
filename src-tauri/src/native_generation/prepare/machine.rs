@@ -41,6 +41,7 @@ pub(super) fn evaluation_with_budget(snapshot: &PreparationSnapshot, budget: &Bu
 pub(super) struct Machine {
     pub(super) outcome: Result<PromptOutcome, PreparationError>,
     pub(super) effects: Vec<Effect>,
+    pub(super) made: Vec<(usize, u64)>,
     pub(super) text: Option<SharedText>,
     pub(super) bias_counter: Option<GenerationCounter>,
     pub(super) schema: Option<RequestSchema>,
@@ -63,6 +64,8 @@ struct MachineTrace {
     /// The run's CBS processor, which the request's own CBS reads after the machine finishes.
     text: Option<SharedText>,
     schema: Option<RequestSchema>,
+    /// How many effects the machine had made at a host request, and when it asked.
+    made: Vec<(usize, u64)>,
     /// The display refreshes of trigger effects the owner has not passed on.
     redraws: Arc<Mutex<Redraws>>,
 }
@@ -167,6 +170,17 @@ impl MachineCore {
         if in_trigger { writes.retain(super::request_triggers::stored_at_once); }
         RequestView { records: None, writes, in_trigger }
     }
+    /// How the start trigger waits for the request this core yielded last, or none for a request of another stage.
+    pub(in crate::native_generation) fn trigger_wait(&mut self) -> Option<TriggerWait> { self.machine.take_trigger_wait() }
+    /// Tells the start trigger what [`PromptMachine::observe`] takes, before its request is resumed.
+    pub(in crate::native_generation) fn observe(&mut self, stored: bool, changed: Vec<Effect>, budget: &Budget) -> Result<(), StageError> {
+        // The counted effects are gone with the stored variables, and the remaining ones have no time.
+        if stored { self.trace.made.clear(); }
+        let read = super::super::wait_reads::beside_variables(&changed);
+        if let Some(seed) = self.lua_seed.as_mut().filter(|_| !read.is_empty()) { seed.apply(&read, budget)?; }
+        self.machine.observe(stored, changed);
+        Ok(())
+    }
     pub(in crate::native_generation) fn seed_lua(&mut self, records: &mut super::lua_admission::LuaRecords) {
         if let Some(seed) = self.lua_seed.take() { records.set_seed(seed); }
     }
@@ -195,7 +209,11 @@ impl MachineCore {
     }
     fn accept(mut self, step: Result<Step<PromptOutcome>, StageError>) -> CoreYield {
         match step {
-            Ok(Step::NeedsHost(request)) => CoreYield::NeedsHost { core: self, request },
+            Ok(Step::NeedsHost(request)) => {
+                let made = self.machine.changes_made();
+                if made > self.trace.made.last().map_or(0, |(count, _)| *count) { self.trace.made.push((made, crate::native_generation::preparation_effects::now_ms())); }
+                CoreYield::NeedsHost { core: self, request }
+            }
             Ok(Step::Done(mut outcome)) => {
                 let effects = take_outcome_effects(&mut outcome);
                 CoreYield::Done(RawMachineCompletion { outcome: Ok(outcome), effects, trace: self.trace })
@@ -239,7 +257,7 @@ impl RawMachineCompletion {
     fn report(self) -> Machine {
         let Self { outcome, effects, mut trace } = self;
         let text = trace.text.take();
-        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, text, bias_counter: trace.bias_counter,
+        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, made: trace.made, text, bias_counter: trace.bias_counter,
             schema: trace.schema }
     }
     pub(in crate::native_generation) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget) -> PreparationAttempt {

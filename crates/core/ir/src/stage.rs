@@ -749,6 +749,14 @@ pub trait TriggerRunner {
     /// declines return none. Done carries only the remaining suffix and leaves this empty; callers never feed a
     /// delivered effect back into this runner. Draining remains available after budget exhaustion/cancellation.
     fn take_effects(&mut self) -> Vec<Effect> { Vec::new() }
+    /// What another writer stored while the run waited for its host: a chat variable, the global variables or the whole
+    /// message list. The run reads it from then on and hands none of it over. The default suits only a runner that
+    /// reads no conversation state.
+    fn observe(&mut self, _effect: &Effect, _budget: &Budget) -> Result<(), StageError> { Ok(()) }
+    /// The run waits only to let others go on, as TypeScript does in a long loop. What it wrote stays its own.
+    fn pauses_loop(&self) -> bool { false }
+    /// The run holds message edits its owner has not taken.
+    fn edits_messages(&self) -> bool { false }
 }
 
 #[cfg(test)]

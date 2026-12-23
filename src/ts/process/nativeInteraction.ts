@@ -140,8 +140,8 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const requireCurrent = () => { if (!isCurrent()) throw new ConversationSessionInactiveError() }
     const status = (halt: 'stop' | 'leave' | null, waitMs = 0) => ask(STATUS, { operation, halt, waitMs })
     const store = async (step: () => object): Promise<NativeInteractionReply> => {
-        // A native send holds the conversation until its reply is stored.
-        if (await runtime.waitForNativeGenerationTarget(selection) === 'fenced') throw new ConversationSessionInactiveError()
+        // Beside a native send the step is stored on what the send stored last.
+        if (await runtime.adoptNativeTargetCommits(selection) === 'fenced') throw new ConversationSessionInactiveError()
         requireCurrent()
         let expectedRevision: number | null = null
         let result

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/reply-edits.oracle.test.ts",
-  "fixtureSha256": "e9e7adff5f5ded8f08a8076c1f1caac4913a5327ded21a529aa13c58c2c3652e",
+  "fixtureSha256": "488c7b7b976807f1ef0e89883357562c72287acb6ea6c4a0f5086841ed01b950",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "4a61664011b67138d90d77313837ae448c2a9bf1ca6028113fc7f05de021cd19",
     "src/ts/process/generationResponseApplication.ts": "fae0b0ef82726df00f02c676eef8fedb6150be802413908affa72256411f959b",
@@ -3223,8 +3223,8 @@
             "role": "user"
           },
           {
-            "role": "developer",
-            "content": "Synthetic global note.\n\nSynthetic author note."
+            "content": "Synthetic global note.\n\nSynthetic author note.",
+            "role": "developer"
           }
         ],
         "messages": [
@@ -3830,6 +3830,1507 @@
         "note": "Synthetic author note.",
         "scriptstate": {
           "preserve": "value"
+        }
+      }
+    },
+    {
+      "id": "pressed-append",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$pressed": "yes",
+          "$rows": "5",
+          "$seen": "Synthetic reply."
+        }
+      }
+    },
+    {
+      "id": "pressed-continue-append",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "Unfinished"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Unfinished answer."
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value"
+        }
+      }
+    },
+    {
+      "id": "pressed-edit-cut",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "chatId": "message-a",
+            "data": "Edited by a button.",
+            "role": "user",
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            },
+            "time": 100
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$rows": "2"
+        }
+      }
+    },
+    {
+      "id": "start-wait-variable",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$shared": "theirs",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$seen": "yes",
+          "$after": "theirs"
+        }
+      }
+    },
+    {
+      "id": "start-wait-message",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Added by a button."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$last": "Added by a button.",
+          "$seen": "Added by a button.",
+          "$rows": "4"
+        }
+      }
+    },
+    {
+      "id": "start-wait-loop-pause",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$seen": "yes"
+        }
+      }
+    },
+    {
+      "id": "start-wait-answer",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$asked": "question",
+          "$waiting": "yes",
+          "$picked": "question",
+          "$seen": "question"
+        }
+      }
+    },
+    {
+      "id": "start-wait-message-edit",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Added by a button."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "chatId": "message-b",
+            "data": "Edited after the wait.",
+            "role": "char",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$last": "Added by a button.",
+          "$rows": "3"
+        }
+      }
+    },
+    {
+      "id": "start-wait-message-pause",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Added by a button."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$last": "Added by a button.",
+          "$seen": "Added by a button."
+        }
+      }
+    },
+    {
+      "id": "start-wait-script",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$seen": "theirs"
+        }
+      }
+    },
+    {
+      "id": "start-wait-script-message",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Added by a button."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "chatId": "message-a",
+            "data": "Edited after the wait.",
+            "role": "user",
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            },
+            "time": 100
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$seen": "Added by a button."
+        }
+      }
+    },
+    {
+      "id": "start-wait-toggle",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$on": "1",
+          "$seen": "1"
+        }
+      }
+    },
+    {
+      "id": "output-wait-variable",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$shared": "theirs",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$seen": "yes",
+          "$after": "theirs"
+        }
+      }
+    },
+    {
+      "id": "output-wait-message",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$last": "Added by a button.",
+          "$seen": "Added by a button.",
+          "$rows": "5"
+        }
+      }
+    },
+    {
+      "id": "output-wait-loop-pause",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$seen": "yes"
+        }
+      }
+    },
+    {
+      "id": "output-wait-answer",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$asked": "question",
+          "$waiting": "yes",
+          "$picked": "question",
+          "$seen": "question"
+        }
+      }
+    },
+    {
+      "id": "output-wait-message-edit",
+      "result": {
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "chatId": "message-b",
+            "data": "Edited after the wait.",
+            "role": "char",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$last": "Added by a button.",
+          "$rows": "4"
+        }
+      }
+    },
+    {
+      "id": "output-wait-message-pause",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$last": "Added by a button.",
+          "$seen": "Added by a button."
+        }
+      }
+    },
+    {
+      "id": "output-wait-script",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$seen": "theirs"
+        }
+      }
+    },
+    {
+      "id": "output-wait-script-message",
+      "result": {
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "chatId": "message-a",
+            "data": "Edited after the wait.",
+            "role": "user",
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            },
+            "time": 100
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$seen": "Added by a button."
+        }
+      }
+    },
+    {
+      "id": "output-wait-toggle",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$on": "1",
+          "$seen": "1"
+        }
+      }
+    },
+    {
+      "id": "output-wait-reply-edit",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Edited by a button."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$last": "Edited by a button.",
+          "$seen": "Edited by a button."
+        }
+      }
+    },
+    {
+      "id": "output-wait-own-edit",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "chatId": "message-a",
+            "data": "Edited before the wait.",
+            "role": "user",
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            },
+            "time": 100
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$seen": "yes"
+        }
+      }
+    },
+    {
+      "id": "output-wait-stream",
+      "result": {
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "reply": true,
+            "role": "char",
+            "data": "Synthetic reply."
+          },
+          {
+            "chatId": "new",
+            "data": "Added by a button.",
+            "role": "user"
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value",
+          "$waiting": "yes",
+          "$picked": "yes",
+          "$shared": "theirs",
+          "$last": "Added by a button.",
+          "$seen": "yes"
         }
       }
     }

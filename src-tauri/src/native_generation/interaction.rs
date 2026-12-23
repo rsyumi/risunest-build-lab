@@ -17,7 +17,7 @@ use super::{
     ollama_transport::TransportLimits,
     operation::StoredHistory,
     owner::{OwnerHost, OwnerLimits},
-    preparation_effects::{converted, edit_rows, replacement, saved_text, stored, PreparedRecord, RecordUnit},
+    preparation_effects::{changed, converted, edit_rows, saved_text, stored, PreparedRecord, RecordUnit},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
     redraw::trigger_row,
@@ -25,6 +25,7 @@ use super::{
     rng::{Dependency, DependencyCut, RunEntropy},
     trigger_similarity::Search,
     triggers,
+    wait_reads::{global_variables, globals, ir, variable, Globals},
 };
 use crate::native_script::input::failure_name;
 use crate::native_script::input_host::{self, Finish};
@@ -39,7 +40,7 @@ use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall,
     ScriptMode, StageError, Step, SubRequest, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
 use risunest_ir::writes::Writes;
-use risunest_ir::{json::parse_json, Budget, OwnedVec, Text, Value as Ir};
+use risunest_ir::{Budget, OwnedVec, Text, Value as Ir};
 use risunest_records::root::is_text;
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, LuaSource, SimilaritySearch, TriggerRun};
@@ -357,6 +358,9 @@ impl Taken<'_> {
 
 enum Refusal { Retry(String), Gone }
 
+/// Whether the store refused a commit for a reason that passes.
+pub(super) fn passes(error: &StoreError) -> bool { matches!(refusal(error), Some(Refusal::Retry(_))) }
+
 /// Why a segment was not stored, or none for a failed store, whose result can be unknown.
 fn refusal(error: &StoreError) -> Option<Refusal> {
     match error {
@@ -426,8 +430,8 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
     let base = run.base();
     if let Some(result) = &segment.rows {
         if fence == base.fence {
-            splices.extend(replacement(&base.rows, result, 0).map(|range| Splice { start: range.start as i64,
-                delete_count: range.delete_count as i64, messages: range.rows }));
+            splices.extend(changed(&base.rows, result).map(|(old, new)| Splice { start: old.start as i64,
+                delete_count: old.len() as i64, messages: result[new].to_vec() }));
         } else {
             let lease = store.acquire_revision(revision)?.lease;
             let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), base.whole(), &lease);
@@ -539,15 +543,10 @@ fn read_rows(store: &PersistentStore, target: &Target, total: usize, whole: bool
 /// Lets a run read the store while the page writes to it. An error means that the store is closed for now.
 pub(crate) type StoreReads = Arc<dyn Fn(&mut dyn FnMut(&PersistentStore)) -> StoreResult<()> + Send + Sync>;
 
-/// The root's `globalChatVariables` and the conversation's `GLGlobalVariables`.
-type Globals = [Value; 2];
-
 /// The conversation after other writers changed the library.
 struct Fresh { revision: i64, variables: Map<String, Value>, globals: Globals, messages: Option<Base> }
 
 fn variables(conversation: &Value) -> Map<String, Value> { conversation["scriptstate"].as_object().cloned().unwrap_or_default() }
-
-fn globals(shared: Option<Value>, own: Option<Value>) -> Globals { [shared, own].map(|values| values.unwrap_or_else(|| Map::new().into())) }
 
 /// What the store holds past the revision `seen`, with the messages when they are not those of `known`.
 fn stored_since(store: &PersistentStore, target: &Target, seen: i64, known: Option<&(MessageFence, bool)>) -> StoreResult<Option<Fresh>> {
@@ -562,10 +561,6 @@ fn stored_since(store: &PersistentStore, target: &Target, seen: i64, known: Opti
     let fresh = Fresh { revision: view.revision, variables: variables(&view.metadata), globals, messages };
     view.close()?;
     Ok(Some(fresh))
-}
-
-fn ir(value: &Value, budget: &Budget) -> Result<Ir, StageError> {
-    Ok(parse_json(&serde_json::to_string(value).map_err(|_| invalid("records"))?, budget)?)
 }
 
 // ---- The run's thread ----
@@ -1166,9 +1161,7 @@ impl Ledger {
         let gone = self.variables.keys().filter(|key| !variables.contains_key(*key)).map(|key| (key, None));
         let written = variables.iter().filter(|(key, value)| self.variables.get(*key) != Some(value)).map(|(key, value)| (key, Some(value)));
         for (key, value) in gone.chain(written) {
-            let Some(name) = key.strip_prefix('$') else { continue };
-            let value = match value { Some(value) => ir(value, budget)?, None => Ir::Undefined };
-            let effect = Effect::ChatVariable { name: Text::from_str(name, budget)?, value };
+            let (Some(name), Some(effect)) = (key.strip_prefix('$'), variable(key, value, budget)?) else { continue };
             // The run reads its own value until it stores that over this one.
             let written = early_key(&effect);
             if !written.as_ref().is_some_and(|key| self.stored.contains(key)) && self.writes.iter().any(|own| early_key(own) == written) { continue; }
@@ -1180,7 +1173,7 @@ impl Ledger {
         }
         (self.revision, self.variables) = (revision, variables);
         if self.globals != globals {
-            effects.push(Effect::GlobalVariables { shared: ir(&globals[0], budget)?, own: ir(&globals[1], budget)? });
+            effects.push(global_variables(&globals, budget)?);
             self.globals = globals;
         }
         if let Some(base) = messages {
@@ -1480,4 +1473,4 @@ async fn status(operation: &str, halt: Option<Halt>, wait: Duration) -> Interact
 
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -463,6 +463,8 @@ pub(crate) struct LuaRecords {
     stream: bool,
     /// The user started the calls, so what they wrote is handed over before each wait.
     press: bool,
+    /// The scripts of the start trigger do so too.
+    start_waits: bool,
     failed_records: Option<Vec<Effect>>,
     seed: Option<super::cbs::LuaSeed>,
 }
@@ -471,6 +473,8 @@ impl LuaRecords {
     pub(crate) fn preparation() -> Self { Self { record_writes: true, ..Self::default() } }
 
     pub(super) fn press() -> Self { Self { press: true, ..Self::preparation() } }
+
+    pub(super) fn with_start_waits(self) -> Self { Self { start_waits: true, ..self } }
 
     pub(super) fn buffered_output() -> Self { Self { failed_records: Some(Vec::new()), ..Self::preparation() } }
 
@@ -919,12 +923,14 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
     let listener_waits = records.record_writes && !records.stream && matches!(&request, HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. });
     let output_waits = listener_waits || records.press || match &request {
         HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } => true,
-        // Called by an output trigger.
-        HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. } => records.failed_records.is_some(),
+        HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Start), .. } => records.start_waits,
+        // Called by an output trigger or a start trigger.
+        HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. } => records.failed_records.is_some() || records.start_waits,
         _ => false,
     };
+    // A listener reads only its own text. A trigger reads on in the conversation as it is after each wait.
     let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
-        record_writes: records.record_writes, interactions, reread: records.press, calls: Some(calls) };
+        record_writes: records.record_writes, interactions, reread: output_waits && !listener_waits, calls: Some(calls) };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure("lua-host:thread".into()), false)) };
     // Drain deliveries before taking the result. The closed job channel drops any unawaited

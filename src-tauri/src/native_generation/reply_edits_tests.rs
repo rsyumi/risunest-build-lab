@@ -3,7 +3,9 @@
 use super::*;
 use crate::native_generation::inputs::SendMode;
 use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
+use futures::FutureExt;
 use risunest_sync_wire::unit::UnitValue;
+use std::panic::AssertUnwindSafe;
 
 fn recorded(id: &str) -> (Value, Value) {
     let read = |text: &str| {
@@ -45,8 +47,14 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     if let Some(code) = case["lua"].as_str() {
         triggers.push(json!({"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}));
     }
+    if case["start"].is_array() {
+        triggers.push(json!({"comment":"","type":"start","conditions":[],"effect":case["start"]}));
+    }
     if case["effects"].is_array() {
         triggers.push(json!({"comment":"","type":"output","conditions":[],"effect":case["effects"]}));
+    }
+    if case["pressed"].is_array() {
+        triggers.push(json!({"comment":"Synthetic button","type":"manual","conditions":[],"effect":case["pressed"]}));
     }
     if !triggers.is_empty() { character["triggerscript"] = json!(triggers); }
     for (target, field) in [(&mut root, "root"), (&mut preset, "preset"), (&mut character, "character")] {
@@ -54,7 +62,7 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     }
     let mut messages = case["messages"].clone();
     add_unread(&mut messages);
-    let mut harness = output_harness(origin, &json!({"root":root,"preset":preset,"character":character,
+    let mut harness = output_harness(origin, &json!({"second":case["second"],"root":root,"preset":preset,"character":character,
         "conversation":case["conversation"],"messages":messages}));
     if case["continue"] == true { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
     harness
@@ -106,6 +114,17 @@ fn resends(harness: &Harness, ticket: &Ticket) -> bool {
     matches!(terminal, Some(generation::TerminalDecision::Normal { resend_chat: true, .. }))
 }
 
+// Presses the button of a case, or switches its toggle, once a trigger of the send stored that it waits.
+async fn change_during_wait(id: &str, case: &Value, store: &mut PersistentStore, ended: impl Fn() -> bool) {
+    use crate::native_generation::interaction::{tests, InteractionReply};
+    while !ended() && store.read_conversation("character", "conversation", None).unwrap().unwrap().value["scriptstate"]["$waiting"] != "yes" {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    if case["during"] == "toggle" { return tests::toggle(store); }
+    let reply = tests::press(store, "Synthetic button").await;
+    assert!(matches!(&reply, InteractionReply::Committed { end: Some(end), .. } if end.ran && end.failed.is_none()), "{id}: {reply:?}");
+}
+
 // Runs a recorded send with the sends that follow it, and compares what it stored and asked with the recording.
 async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
     let (case, expected) = recorded(id);
@@ -114,17 +133,43 @@ async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
 
 async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<usize>) -> (Harness, Ticket, OwnerExecution) {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let server = serve(tape(case)).await;
+    let mut replies = tape(case);
+    let during = case["during"].is_string();
+    // The trigger that waits is one of the start or one of the reply.
+    let (mut starting, mut replying) = (during && id.starts_with("start-"), during && id.starts_with("output-"));
+    let mut pressed = (!during && case["pressed"].is_array()).then(|| Arc::new(Notify::new()));
+    if let Some(release) = &pressed {
+        let first = replies.remove(0);
+        replies.insert(0, gated(release, first));
+    }
+    let server = serve(replies).await;
     let mut harness = case_harness(&server.origin, case);
     harness.intent.history_window = window.map(|_| crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
-    let mut next = ready(&mut harness, &server).await;
+    let mut next = if std::mem::take(&mut starting) {
+        let ticket = harness.reserve();
+        let task = harness.preparing(&ticket);
+        change_during_wait(id, case, &mut harness.store, || task.is_finished()).await;
+        match prepared(task).await.unwrap() {
+            ReadyPreparation::Ready(ready) => ready,
+            other => panic!("{id}: {other:?}"),
+        }
+    } else { ready(&mut harness, &server).await };
     let journal: Value = serde_json::from_str(&harness.store.device_store().unwrap().connection().query_row(
         "SELECT value FROM device_settings WHERE key='native-generation-journal-v1'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
     let record = &journal["journal"]["records"][next.ticket().sequence.0.to_string()];
     assert_eq!(record["preparation"]["window"]["start"].as_u64(), window.map(|start| start as u64), "{id}");
     let (ticket, execution) = loop {
         let ticket = next.ticket().clone();
-        let execution = finish(harness.execute(next)).await;
+        let task = harness.execute(next);
+        if let Some(release) = pressed.take() {
+            use crate::native_generation::interaction::{tests::press, InteractionReply};
+            server.seen().await;
+            let reply = press(&mut harness.store, "Synthetic button").await;
+            assert!(matches!(&reply, InteractionReply::Committed { end: Some(end), .. } if end.ran && end.failed.is_none()), "{id}: {reply:?}");
+            release.notify_one();
+        }
+        if std::mem::take(&mut replying) { change_during_wait(id, case, &mut harness.store, || task.is_finished()).await; }
+        let execution = finish(task).await;
         let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
         if let Some(crate::native_generation::operation::FollowUp::Continue { used_continue_tokens, .. }) = follow_up {
             harness.intent.mode = SendMode::Continue { used_continue_tokens };
@@ -152,6 +197,35 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     };
     assert_eq!(phase(&execution), outcome, "{id}: {:?}", execution.diagnostic);
     (harness, ticket, execution)
+}
+
+#[tokio::test]
+async fn a_button_pressed_while_the_answer_is_awaited_writes_beside_the_send() {
+    for id in ["pressed-append", "pressed-continue-append", "pressed-edit-cut"] { replay(id).await; }
+}
+
+// Every send that does not end as recorded.
+async fn failing(ids: &[&'static str]) -> Vec<&'static str> {
+    let mut failed = Vec::new();
+    for &id in ids {
+        if AssertUnwindSafe(replay(id)).catch_unwind().await.is_err() { failed.push(id); }
+    }
+    failed
+}
+
+#[tokio::test]
+async fn a_waiting_start_trigger_goes_on_with_what_others_stored() {
+    let failed = failing(&["start-wait-variable", "start-wait-message", "start-wait-loop-pause", "start-wait-answer", "start-wait-message-edit",
+        "start-wait-message-pause", "start-wait-script", "start-wait-script-message", "start-wait-toggle"]).await;
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[tokio::test]
+async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
+    let failed = failing(&["output-wait-variable", "output-wait-message", "output-wait-loop-pause", "output-wait-answer", "output-wait-message-edit",
+        "output-wait-message-pause", "output-wait-script", "output-wait-script-message", "output-wait-toggle", "output-wait-reply-edit",
+        "output-wait-own-edit", "output-wait-stream"]).await;
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[tokio::test]
@@ -293,6 +367,130 @@ async fn an_output_listener_can_remove_the_reply_it_follows() {
         restart_owner(&harness.store, &ticket);
         assert_eq!(harness.store.generation_recover(&ticket).unwrap().phase, Phase::Stale, "{id}");
         assert_eq!(harness.conversation(), saved, "{id}");
+    }
+}
+
+// The next send to each of the two conversations.
+async fn send_again(harness: &mut Harness, label: &str) {
+    harness.faults(Vec::new());
+    harness.intent.mode = SendMode::default();
+    for conversation in ["conversation", "other"] {
+        harness.intent.target.conversation_id = conversation.into();
+        harness.intent.target.expected_revision = harness.store.revision().unwrap();
+        let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap_or_else(|error| panic!("{label}, {conversation}: {error:?}"));
+        let prepared = harness.prepare(&ticket).await;
+        assert!(matches!(prepared, Ok(ReadyPreparation::Ready(_))), "{label}, {conversation}: {prepared:?}");
+    }
+}
+
+// The rows of a send without another writer, once that writer changed the text of the first message.
+fn edited(rows: &Value) -> Value {
+    let mut rows = rows.clone();
+    for row in rows.as_array_mut().unwrap() { if row["chatId"] == "message-a" { row["data"] = json!("Edited elsewhere."); } }
+    rows
+}
+
+fn edited_elsewhere() -> Vec<Option<Fault>> {
+    vec![Some(Fault::Before(Box::new(|store| {
+        let chat = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+        // The script can have cut it already.
+        if chat["message"][0]["chatId"] == "message-a" { edit_first_message(store, "Edited elsewhere."); }
+    })))]
+}
+
+const REMOVED: [&str; 7] = ["cut-reply", "cut-everything", "continue-cut-reply", "stream-cut-reply", "lua-remove-reply",
+    "lua-full-chat-drops-reply", "listen-choices-second-removes-reply"];
+
+// Another writer's edit at any point of the send leaves its end as it is without that writer, and no later send waits for it.
+#[tokio::test]
+async fn a_reply_that_is_gone_ends_the_send_the_same_beside_another_writer() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let mut cases: Vec<_> = REMOVED.iter().map(|id| (*id, recorded(id).0)).collect();
+    let mut silent = recorded("append-user").0;
+    silent["replies"] = json!([{"multiline":[]}]);
+    cases.push(("no-answer", silent));
+    for (id, mut case) in cases {
+        case["second"] = json!(true);
+        let sent = Moved { case, replied: Value::Null, moved: Value::Null };
+        let (alone, ticket, execution) = sent.run(|_, _| Vec::new()).await;
+        let (rows, output) = (sent.rows(&alone), alone.evidence(&ticket).output);
+        let end = (phase(&execution), format!("{:?}", execution.diagnostic));
+        assert_eq!(end.0 == Phase::Stale, id != "no-answer", "{id}: {end:?}");
+        for segment in 0.. {
+            let label = format!("{id}, edited before segment {segment}");
+            let (mut harness, ticket, execution) = sent.run(|_, _|
+                at(segment, edited_elsewhere())).await;
+            if harness.access.faults.lock().unwrap().front().is_some() { assert!(segment > 2, "{label}"); break; }
+            assert_eq!((phase(&execution), format!("{:?}", execution.diagnostic)), end, "{label}");
+            // The edit can also come after the last write of the send.
+            let expected = edited(&rows);
+            assert_eq!(sent.rows(&harness), expected, "{label}");
+            let evidence = harness.evidence(&ticket);
+            assert_eq!((std::mem::discriminant(&evidence.output), evidence.status.pending_commit), (std::mem::discriminant(&output), false), "{label}");
+            assert!(harness.store.generation_active().unwrap().is_empty(), "{label}");
+            send_again(&mut harness, &label).await;
+            assert_eq!(sent.rows(&harness), expected, "{label}");
+        }
+    }
+}
+
+// A button's message comes before the reply that the output trigger then cuts.
+#[tokio::test]
+async fn a_cut_reply_after_a_pressed_button_ends_the_send() {
+    for (label, change) in [
+        ("trigger", json!({"effects":[{"type":"v2CutChat","start":"0","startType":"value","end":"4","endType":"value","indent":0}]})),
+        ("script", json!({"effects":null,"lua":"onOutput = async(function(id)\nremoveChat(id, -1)\nend)"})),
+        ("streamed", json!({"effects":[{"type":"v2CutChat","start":"0","startType":"value","end":"4","endType":"value","indent":0}],
+            "replies":[{"stream":["Synthetic ","reply."]}]})),
+    ] {
+        let (mut case, mut expected) = recorded("pressed-append");
+        case.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        case["second"] = json!(true);
+        expected["messages"].as_array_mut().unwrap().pop();
+        expected["returned"] = json!(false);
+        for name in ["$rows", "$seen"] { expected["scriptstate"].as_object_mut().unwrap().remove(name); }
+        let (mut harness, _, _) = replay_case(label, &case, &expected, None).await;
+        assert!(harness.store.generation_active().unwrap().is_empty(), "{label}");
+        send_again(&mut harness, label).await;
+    }
+}
+
+// The process ends after a commit of the send, and before it reads the receipt.
+#[tokio::test]
+async fn a_send_beside_another_writer_settles_after_a_restart_when_its_reply_is_gone() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    for id in ["cut-reply", "continue-cut-reply", "lua-remove-reply", "stream-cut-reply"] {
+        let (mut case, expected) = recorded(id);
+        case["second"] = json!(true);
+        let sent = Moved { moved: edited(&expected["messages"]), replied: Value::Null, case };
+        let mut removed = 0;
+        for lost in 2..12 {
+            let label = format!("{id}, segment {lost} lost");
+            let server = serve(tape(&sent.case)).await;
+            let mut harness = case_harness(&server.origin, &sent.case);
+            let ready = ready(&mut harness, &server).await;
+            let ticket = ready.ticket().clone();
+            let mut faults = at(1, edited_elsewhere());
+            faults.extend(at(lost - 2, vec![Some(Fault::LoseReply)]));
+            faults.extend(ends());
+            harness.faults(faults);
+            let _ = finish(harness.execute(ready)).await;
+            // A segment without a commit loses nothing.
+            if harness.access.store.is_poisoned() { continue; }
+            if harness.access.faults.lock().unwrap().len() > ends().len() { break; }
+            restart_owner(&harness.store, &ticket);
+            let recovered = harness.store.generation_recover(&ticket).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+            assert!(recovered.phase.terminal() && !recovered.pending_commit, "{label}: {recovered:?}");
+            assert_eq!(harness.store.generation_recover(&ticket).unwrap(), recovered, "{label}");
+            let rows = sent.rows(&harness);
+            if recovered.checkpoint.0 != 0 && rows == sent.moved {
+                assert_eq!(recovered.phase, Phase::Stale, "{label}");
+                removed += 1;
+            }
+            assert_eq!(rows[0]["data"], "Edited elsewhere.", "{label}");
+            send_again(&mut harness, &label).await;
+        }
+        assert!(removed > 0, "{id}");
     }
 }
 
@@ -442,18 +640,17 @@ async fn a_reply_outlives_a_process_that_ends_before_the_edits_after_it() {
 }
 
 #[tokio::test]
-async fn a_change_before_the_edits_of_an_output_trigger_never_moves_them() {
+async fn the_edits_of_an_output_trigger_follow_a_change_before_them() {
     let sent = Moved::new("append-then-cut");
     let (_, edits) = sent.writes().await;
-    let edited = |mut rows: Value| { rows[0]["data"] = json!("Edited in the race."); rows };
     for race in [true, false] {
         let (harness, ticket, execution) = sent.run(|harness, _| {
             let mut other = harness.store.open_native_job_store().unwrap();
             at(edits, vec![Some(if race { Fault::Race(Box::new(move || edit_first_message(&mut other, "Edited in the race."))) }
                 else { Fault::Before(Box::new(|store| edit_first_message(store, "Edited in the race."))) })])
         }).await;
-        assert_eq!(phase(&execution), Phase::Stale, "{:?}", execution.diagnostic);
-        assert_eq!(sent.rows(&harness), edited(sent.replied.clone()));
+        // The trigger cuts the message that changed.
+        assert_eq!((phase(&execution), sent.rows(&harness)), (Phase::Completed, sent.moved.clone()), "{:?}", execution.diagnostic);
         assert!(matches!(harness.evidence(&ticket).output, OutputState::Committed(_)));
     }
     // A write outside the conversation leaves the positions valid.
@@ -472,6 +669,34 @@ async fn a_change_before_the_edits_of_an_output_trigger_never_moves_them() {
     }).await;
     assert_eq!((phase(&execution), sent.rows(&harness)), (Phase::Cancelled, sent.replied.clone()), "{:?}", execution.diagnostic);
     assert!(matches!(harness.evidence(&ticket).output, OutputState::Committed(_)));
+}
+
+// `setFullChat` gives a message without an ID one. Beside another writer it cannot be found again.
+#[tokio::test]
+async fn a_replaced_list_stores_a_message_without_an_id_once_beside_another_writer() {
+    let (mut case, _) = recorded("lua-full-chat-edit");
+    case["messages"][1] = json!({"role":"char","data":"First answer.","chatId":"","disabled":true});
+    case["lua"] = json!("onOutput = async(function(id)\nlocal chat = getFullChat(id) chat[1].data = 'Edited.' table.insert(chat, 2, { role = 'user', data = 'New row.' }) setFullChat(id, chat)\nend)");
+    let mut replied = case["messages"].as_array().unwrap().clone();
+    replied.push(json!({"reply":true,"role":"char","data":"Synthetic reply."}));
+    let mut moved = replied.clone();
+    moved[0]["data"] = json!("Edited.");
+    moved[1] = json!({"role":"char","data":"First answer.","chatId":"new"});
+    moved.insert(1, json!({"role":"user","data":"New row.","chatId":"new"}));
+    let sent = Moved { case, replied: json!(replied), moved: json!(moved) };
+    let (_, edits) = sent.writes().await;
+    let mut other = sent.case["messages"][2].clone();
+    other["data"] = json!("Edited elsewhere.");
+    moved[2] = sent.case["messages"][1].clone();
+    moved[3] = other;
+    let (harness, _, execution) = sent.run(|_, _| at(edits, vec![Some(Fault::Before(Box::new(|store| {
+        let mut other = store.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"][2].clone();
+        other["data"] = json!("Edited elsewhere.");
+        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![ConversationMutation::ReplaceRange {
+            character_id: "character".into(), conversation_id: "conversation".into(), start: 2, delete_count: 1, messages: vec![other],
+            conversation: None, configured_index: None, patch: None }]), ..Default::default() }).unwrap();
+    })))])).await;
+    assert_eq!((phase(&execution), sent.rows(&harness)), (Phase::Completed, json!(moved)), "{:?}", execution.diagnostic);
 }
 
 #[tokio::test]

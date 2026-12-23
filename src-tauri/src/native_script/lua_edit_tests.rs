@@ -845,8 +845,7 @@ fn a_number_where_a_text_belongs_is_stored_as_its_text() {
     let budget = budget();
     let code = "function onStart(id)
         upsertLocalLoreBook(id, 7, 8, { key = { 'a', 2 }, secondKey = 3 })
-        upsertLocalLoreBook(id, 9, 'first', {})
-        upsertLocalLoreBook(id, 9, 'again', { key = 1 })
+        upsertLocalLoreBook(id, 7, 'again', { key = 1 })
         addChat(id, 'user', 25)
         setChat(id, 0, 2.5)
         return tostring(pcall(setFullChat, id, { { role = 'user' } }))
@@ -855,11 +854,13 @@ fn a_number_where_a_text_belongs_is_stored_as_its_text() {
         Context { owner: "char-b", triggers: &[], records: Records::Preparation(&one_row(), None), cancellation: &Cancellation::default(), budget: &budget });
     let Ok(HostReply::Lua(LuaReply { value, effects, .. })) = reply else { panic!("{reply:?}") };
     assert_eq!(text_of(&value), Some("false"));
-    let [Effect::ChatField { value: lore, .. }, Effect::Message(MessageEdit::Append { data: added, .. }),
+    let [Effect::ChatField { value: first, .. }, Effect::ChatField { value: last, .. }, Effect::Message(MessageEdit::Append { data: added, .. }),
         Effect::Message(MessageEdit::SetData { data: set, .. })] = effects.as_slice() else { panic!("{effects:?}") };
-    let lore = serde_json::from_str::<Json>(json::stringify(lore, &budget).unwrap().unwrap().as_unicode().unwrap()).unwrap();
-    let entries = lore.as_array().unwrap().iter().map(|entry| ["comment", "content", "key", "secondkey"].map(|name| entry[name].clone())).collect::<Vec<_>>();
-    assert_eq!(entries, [[json!("7"), json!("8"), json!("a,2"), json!("3")], [json!("9"), json!("again"), json!("1"), json!("")]]);
+    let stored = |value: &Value| serde_json::from_str::<Json>(json::stringify(value, &budget).unwrap().unwrap().as_unicode().unwrap()).unwrap();
+    let entry = |value: &Value| { let list = stored(value); (list.as_array().unwrap().len(), list[0]["comment"].clone(), list[0]["content"].clone(),
+        list[0]["key"].clone(), list[0]["secondkey"].clone()) };
+    assert_eq!(entry(first), (1, json!("7"), json!("8"), json!("a,2"), json!("3")));
+    assert_eq!(entry(last), (1, json!("7"), json!("again"), json!("1"), json!("")));
     assert_eq!((text_of(added), text_of(set)), (Some("25"), Some("2.5")));
 }
 

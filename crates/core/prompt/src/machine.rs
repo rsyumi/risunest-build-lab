@@ -13,7 +13,7 @@ use crate::{accounting, examples, history, items, notes, placement::Placement};
 use risunest_ir::chat::{Multimodal, MultimodalData, PromptMessage, Role};
 use risunest_ir::stage::{
     ConversationRead, Effect, HostReply, HostRequest, LoreOutput, LoreSelector, LuaMode, LuaReply, LuaTrigger, LuaView, MemoryInput, MemoryOutput,
-    MemoryStage, ScriptRequest, ScriptRunner, SimilaritySearch, StageError, Step, TextContext, TextProcessor, TokenCounter, TokenInput, TriggerMode,
+    MemoryStage, MessageEdit, ScriptRequest, ScriptRunner, SimilaritySearch, StageError, Step, TextContext, TextProcessor, TokenCounter, TokenInput, TriggerMode,
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -111,6 +111,17 @@ pub enum PromptOutcome {
     Failed { reason: PromptFailure, effects: Vec<Effect> },
 }
 
+/// How a start trigger waits for its owner.
+#[derive(Debug)]
+pub struct TriggerWait {
+    /// The trigger waits only to let others go on, and nothing is stored.
+    pub pauses_loop: bool,
+    /// The send has message edits of its own, whose places another message list would not have.
+    pub edits_messages: bool,
+    /// Copies of the variables the send wrote since its owner last stored them. None while a loop pauses.
+    pub variables: Vec<Effect>,
+}
+
 type Run = Pin<Box<dyn Future<Output = Result<PromptOutcome, StageError>> + Send>>;
 
 enum State {
@@ -155,6 +166,24 @@ impl PromptMachine {
     /// The changes this send has made before the [`HostRequest::Llm`] it waits for. A later call returns none.
     pub fn take_changes(&mut self) -> Vec<Effect> {
         match &self.state { State::Running { shared, .. } => std::mem::take(&mut lock(shared).changes), _ => Vec::new() }
+    }
+
+    /// What the start trigger leaves to its owner around the host request it waits for, or none for a request of another
+    /// stage. A later call returns none.
+    pub fn take_trigger_wait(&mut self) -> Option<TriggerWait> {
+        match &self.state { State::Running { shared, .. } => lock(shared).trigger.take(), _ => None }
+    }
+
+    /// Tells the start trigger, before its request is resumed, what happened to the conversation meanwhile. With `stored`
+    /// the owner stored every variable the send wrote, which are then no changes of the outcome any more. `changed` are the
+    /// chat variables, the global variables and the whole message list as the owner read them again.
+    pub fn observe(&mut self, stored: bool, changed: Vec<Effect>) {
+        if let State::Running { shared, .. } = &self.state { lock(shared).meanwhile = Some((stored, changed)); }
+    }
+
+    /// How many of the changes in the outcome this send had made by the host request it waits for.
+    pub fn changes_made(&self) -> usize {
+        match &self.state { State::Running { shared, .. } => lock(shared).made, _ => 0 }
     }
 
     /// Starts the preparation. `Err(StageError::Unsupported(name))`, from `start` or `resume`, leaves the send to TS:
@@ -238,6 +267,10 @@ struct Exchange {
     request: Option<HostRequest>, reply: Option<HostReply>, budget: Option<Budget>, stored: Vec<Effect>,
     /// Copies of the changes made before a pending [`HostRequest::Llm`].
     changes: Vec<Effect>,
+    /// The number of changes made before the pending request.
+    made: usize,
+    trigger: Option<TriggerWait>,
+    meanwhile: Option<(bool, Vec<Effect>)>,
 }
 type Shared = Arc<Mutex<Exchange>>;
 
@@ -284,6 +317,8 @@ pub(crate) struct Ctx {
     committed: bool,
     /// The start trigger has begun; until then every change also reaches the trigger stage.
     trigger_started: bool,
+    /// The message list as others left it while the start trigger waited.
+    messages: Option<Value>,
 }
 
 impl Ctx {
@@ -307,6 +342,9 @@ impl Ctx {
             lock(&self.shared).changes = changes;
         }
         self.committed |= request.kind().commits();
+        let mut shared = lock(&self.shared);
+        (shared.made, shared.trigger) = (self.effects.len(), None);
+        drop(shared);
         Ok(HostCall { shared: self.shared.clone(), request: Some(request) })
     }
 
@@ -416,13 +454,41 @@ impl Ctx {
                 Step::NeedsHost(request) => {
                     let effects = self.stages.triggers.take_effects();
                     self.absorb(effects, false)?;
-                    let reply = self.host(request)?.await;
+                    let wait = self.trigger_wait()?;
+                    let call = self.host(request)?;
+                    lock(&self.shared).trigger = Some(wait);
+                    let reply = call.await;
+                    self.observe()?;
                     let budget = self.budget();
                     let next = self.stages.triggers.resume(reply, &budget);
                     step = self.trigger_step(next)?;
                 }
             }
         }
+    }
+
+    fn trigger_wait(&self) -> Result<TriggerWait, StageError> {
+        let budget = self.budget();
+        let pauses_loop = self.stages.triggers.pauses_loop();
+        let edits_messages = self.stages.triggers.edits_messages() || self.effects.iter().any(changes_messages);
+        let variables = self.effects.iter().filter(|effect| !pauses_loop && matches!(effect, Effect::ChatVariable { .. }));
+        let variables = variables.map(|effect| effect.copy(&budget)).collect::<Result<_, _>>()?;
+        Ok(TriggerWait { pauses_loop, edits_messages, variables })
+    }
+
+    fn observe(&mut self) -> Result<(), StageError> {
+        let Some((stored, changed)) = lock(&self.shared).meanwhile.take() else { return Ok(()) };
+        let budget = self.budget();
+        if stored { self.effects.retain(|effect| !matches!(effect, Effect::ChatVariable { .. })); }
+        for effect in changed {
+            // The trigger reads its own value until that is stored over this one.
+            let own = |own: &Effect| matches!((own, &effect), (Effect::ChatVariable { name: own, .. }, Effect::ChatVariable { name, .. }) if own.equals(name));
+            if self.effects.iter().any(own) { continue; }
+            self.stages.text.apply(&effect, &budget)?;
+            self.stages.triggers.observe(&effect, &budget)?;
+            if let Effect::Message(MessageEdit::Replace { messages }) = effect { self.messages = Some(messages); }
+        }
+        Ok(())
     }
 
     fn trigger_step(&mut self, step: Result<Step<TriggerOutput>, StageError>) -> Result<Step<TriggerOutput>, StageError> {
@@ -566,7 +632,7 @@ impl Model {
 }
 
 async fn prepare(input: PromptInput, stages: PromptStages, shared: Shared, policy: PromptPolicy, modules: Option<SelectedModules>) -> Result<PromptOutcome, StageError> {
-    let mut ctx = Ctx { shared, stages, effects: Vec::new(), committed: false, trigger_started: false };
+    let mut ctx = Ctx { shared, stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None };
     match run(&mut ctx, &input, modules.as_ref()).await {
         // TS sends from the start and makes every change again, so the collected ones are dropped.
         Err(StageError::Unsupported(name)) if !ctx.committed && policy == PromptPolicy::FallbackAllowed => Err(StageError::Unsupported(name)),
@@ -589,17 +655,23 @@ fn stored(ctx: &mut Ctx) -> Vec<Effect> {
     std::mem::take(&mut ctx.effects)
 }
 
-/// The stored `message` array with every message change the stages before the history made, in order, as
-/// `{ message }`; `None` when they made none.
+fn changes_messages(effect: &Effect) -> bool {
+    matches!(effect, Effect::Message(_)) || matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"message"))
+}
+
+/// The `message` array others left while the start trigger waited, or else the stored one, with every message change the
+/// stages before the history made, in order, as `{ message }`; `None` when nobody changed it.
 fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, history_start: usize, budget: &Budget) -> Result<Option<Value>, StageError> {
-    let changes = |effect: &&Effect| matches!(effect, Effect::Message(_))
-        || matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"message"));
-    let messages = conversation.get("message", budget)?.unwrap_or(&Value::Undefined);
+    let changes = |effect: &&Effect| changes_messages(effect);
+    let messages = match &ctx.messages {
+        Some(messages) => messages,
+        None => conversation.get("message", budget)?.unwrap_or(&Value::Undefined),
+    };
     let applied = |effect: &&Effect| match effect {
         Effect::Message(edit) => risunest_records::edits::message_edit_applies(messages, history_start, edit),
         _ => changes(effect),
     };
-    if !ctx.effects.iter().any(|effect| applied(&effect)) { return Ok(None); }
+    if ctx.messages.is_none() && !ctx.effects.iter().any(|effect| applied(&effect)) { return Ok(None); }
     let mut adopted = Value::Object(OwnedVec::new(budget)?);
     adopted.define(Text::from_str("message", budget)?, copy(messages, budget)?, budget)?;
     for effect in ctx.effects.iter().filter(changes) {
@@ -1918,7 +1990,7 @@ pub(crate) mod tests {
     pub(crate) fn text_context() -> (Ctx, Budget) {
         let (replay, budget) = base_replay(|_, _, _| {});
         let shared = Arc::new(Mutex::new(Exchange { budget: Some(budget.clone()), ..Exchange::default() }));
-        (Ctx { shared, stages: replay.stages, effects: Vec::new(), committed: false, trigger_started: false }, budget)
+        (Ctx { shared, stages: replay.stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None }, budget)
     }
 
     fn set(object: &mut Value, key: &str, json: &str, budget: &Budget) {
@@ -2566,7 +2638,7 @@ pub(crate) mod tests {
     fn depth_placement_uses_current_chat_length_and_js_splice_bounds() {
         let (replay, budget) = base_replay(|_, _, _| {});
         let shared = Arc::new(Mutex::new(Exchange { budget: Some(budget.clone()), ..Exchange::default() }));
-        let mut ctx = Ctx { shared, stages: replay.stages, effects: Vec::new(), committed: false, trigger_started: false };
+        let mut ctx = Ctx { shared, stages: replay.stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None };
         let fragment = |position, depth, role, content| risunest_ir::stage::LoreFragment {
             position: Text::from_str(position, &budget).unwrap(), prompt: Text::from_str(content, &budget).unwrap(),
             role, depth, order: 0.0, priority: 0.0, tokens: 0, source: Text::from_str("synthetic", &budget).unwrap(), inject: None,
