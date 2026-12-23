@@ -2628,6 +2628,8 @@ pub(super) fn insert_messages(
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for (offset, message) in messages.iter().enumerate() {
+        // Writing it would drop the fields a send left unread.
+        if super::generation::is_partial(message) { return Err(super::generation::invalid("partial-message")); }
         let canonical = binaries.canonical(message)?;
         let message_id = message.get("chatId").and_then(Value::as_str);
         statement.execute(params![

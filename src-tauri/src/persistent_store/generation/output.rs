@@ -2,6 +2,12 @@
 
 use super::{reply_edits::EditedRows, *};
 
+fn last_message_id(db: &Connection, target: &Target) -> StoreResult<Option<String>> {
+    Ok(db.query_row("SELECT message_id FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3
+        ORDER BY message_index DESC LIMIT 1", params![target.library_identity, target.character_id, target.conversation_id],
+        |row| row.get::<_, Option<String>>(0)).optional()?.flatten().filter(|id| !id.is_empty()))
+}
+
 impl PersistentStore {
     pub(super) fn generation_output_row(&self, target: &Target, index: i64, lease: &str) -> StoreResult<Value> {
         if index < 0 { return Err(invalid("continue-empty-conversation")); }
@@ -29,6 +35,16 @@ impl PersistentStore {
 }
 
 impl PersistentStore {
+    /// The view of a record that follows its target. `None` when the reply has no place there.
+    pub(super) fn generation_fenced_output_view(&mut self, ticket: &Ticket, previous: &mut Record, read_row: bool, fields: &GuardedFields)
+        -> StoreResult<Option<(StoredHistory, Option<Value>, Option<Value>)>> {
+        self.generation_read_followed(ticket, previous, |store, record| {
+            let (snapshot, fence, row, root) = store.generation_output_view(record, read_row, fields)?;
+            if fence == record.fence && !reroll_matches(record, &snapshot.conversation) { return Err(invalid("stale-target")); }
+            Ok(((snapshot, row, root), fence))
+        })
+    }
+
     pub(crate) fn generation_checkpoint(&mut self, owner: &Owner, checkpoint: &Checkpoint) -> StoreResult<Status> {
         self.generation_checkpoint_with(owner, checkpoint, None)
     }
@@ -71,37 +87,47 @@ impl PersistentStore {
         let ticket = &owner.ticket;
         let gate = segment_gate(ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
-        let library = &self.connection;
-        let tx = self.device_store.as_mut().map_err(|error| error.clone())?.transaction()?;
-        let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
-        if ticket.epoch != journal.epoch { return Ok(false); }
-        let Some(record) = journal.records.get(&ticket.sequence.0) else { return Ok(false) };
-        let execution = if partial.choices.is_some() && awaits_choices(record) { record.execution.as_ref() }
-            else if complete { rowless_dispatch(record) } else { stream_partial_execution(record) };
-        if require_owner(record, owner).is_err()
-            || created_at.is_some() && continues(record)
-            || !execution.is_some_and(|execution| execution.lifecycle_id == lifecycle_id)
-            || super::lww::authority(&tx)? != record.target.binding_authority
-            || super::active_generation(library)? != record.target.library_identity
-            || capture_fence(library, &record.target, record.fence.count)? != record.fence {
-            return Ok(false);
+        for follow in [true, false] {
+            let library = &self.connection;
+            let tx = self.device_store.as_mut().map_err(|error| error.clone())?.transaction()?;
+            let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
+            if ticket.epoch != journal.epoch { return Ok(false); }
+            let Some(record) = journal.records.get(&ticket.sequence.0) else { return Ok(false) };
+            let execution = if partial.choices.is_some() && awaits_choices(record) { record.execution.as_ref() }
+                else if complete { rowless_dispatch(record) } else { stream_partial_execution(record) };
+            if require_owner(record, owner).is_err()
+                || created_at.is_some() && continues(record)
+                || !execution.is_some_and(|execution| execution.lifecycle_id == lifecycle_id)
+                || super::lww::authority(&tx)? != record.target.binding_authority
+                || super::active_generation(library)? != record.target.library_identity {
+                return Ok(false);
+            }
+            // Read before the fence, which then says that it is still the last one.
+            let last = match created_at { Some(_) => last_message_id(library, &record.target)?, None => None };
+            if capture_fence(library, &record.target, record.fence.count)? != record.fence {
+                let previous = record.clone();
+                drop(tx);
+                if !follow || self.generation_follow(ticket, &previous)?.is_none() { return Ok(false); }
+                continue;
+            }
+            if variables.is_some_and(|plan| retired_graph(&tx, ticket, record, plan)) { partial.graph = None; }
+            let key = stream_partial_key(ticket);
+            if !complete && read_stream_partial(&tx, &key)?.is_some_and(|stored| stored.sequence >= partial.sequence
+                || stored.text == partial.text && stored.info.tool_calls == partial.info.tool_calls
+                    && stored.prepared_inlays == partial.prepared_inlays && stored.graph == partial.graph) {
+                return Ok(false);
+            }
+            // Checkpoint the timestamp and empty output atomically so recovery observes the same row as the display.
+            if let Some(time) = created_at {
+                let mut next = record.streams_after(last.as_deref()).unwrap_or_else(|| record.clone());
+                next.message_time = time;
+                store_record(&tx, &mut journal, ticket.sequence.0, &next)?;
+            }
+            write_stream_partial(&tx, &key, &partial)?;
+            tx.commit()?;
+            return Ok(true);
         }
-        if variables.is_some_and(|plan| retired_graph(&tx, ticket, record, plan)) { partial.graph = None; }
-        let key = stream_partial_key(ticket);
-        if !complete && read_stream_partial(&tx, &key)?.is_some_and(|stored| stored.sequence >= partial.sequence
-            || stored.text == partial.text && stored.info.tool_calls == partial.info.tool_calls
-                && stored.prepared_inlays == partial.prepared_inlays && stored.graph == partial.graph) {
-            return Ok(false);
-        }
-        // Checkpoint the timestamp and empty output atomically so recovery observes the same row as the display.
-        if let Some(time) = created_at {
-            let mut next = record.clone();
-            next.message_time = time;
-            store_record(&tx, &mut journal, ticket.sequence.0, &next)?;
-        }
-        write_stream_partial(&tx, &key, &partial)?;
-        tx.commit()?;
-        Ok(true)
+        Ok(false)
     }
 
     #[cfg(test)]
@@ -162,11 +188,10 @@ impl PersistentStore {
             || previous.checkpoint != u64::from(choice.is_some()) || previous.staged_choices != choice.is_some() {
             return Err(invalid("checkpoint-sequence"));
         }
-        let before_count = history_count_before_output(&previous);
         if plan.note.is_some() || plan.last_memory.is_some() || plan.supa_memory_data.is_some()
             || plan.hypa_v2_data.is_some() || plan.hypa_v3_data.is_some()
-            || plan.messages.as_ref().is_some_and(|edits| edits.rows.len() != edits.delete_count
-                || edits.start.checked_add(edits.delete_count).is_none_or(|end| end > edits.base_count)
+            || plan.messages.as_ref().is_some_and(|edits| edits.rows.len() != edits.base.len()
+                || edits.start.checked_add(edits.base.len()).is_none_or(|end| end > edits.base_count)
                 || preparation.window.is_some_and(|window| edits.start < window.start)) {
             return Err(invalid("output-edits"));
         }
@@ -183,16 +208,17 @@ impl PersistentStore {
         }
 
         let editing_tail = continues(&previous) && plan.messages.as_ref().is_some_and(|edits|
-            !edits.rows.is_empty() && edits.start + edits.delete_count == edits.base_count);
+            !edits.rows.is_empty() && edits.start + edits.base.len() == edits.base_count);
         let keys = send_effect_unit_keys(&previous.target)?;
         let fields = response_fields(&previous, plan)?.with_tool_calls(records);
         let resolved = self.generation_commit_rowless(owner, previous, editing_tail, &fields, false, |store, record, mut snapshot, tail, root| {
             let mut written = BTreeSet::new();
-            let (mut units, mut messages) = match response_mutation(&store.connection, &snapshot, root, plan, &keys, &record.target, before_count)? {
+            let before_count = history_count_before_output(record);
+            let (mut units, mut messages) = match variable_mutation(&store.connection, &snapshot, root, plan, &keys, record, before_count)? {
                 EffectPlan::Stale => return Ok(None),
                 EffectPlan::Settled => (Vec::new(), None),
                 EffectPlan::Mutations(units) => (units, None),
-                EffectPlan::Edits { units, messages, count } if count == before_count => {
+                EffectPlan::Edits { units, messages: MessageEdits { range: Some(messages), count, .. } } if count == before_count => {
                     written.insert(ListenerUnit::Messages);
                     (units, Some(messages))
                 }
@@ -204,23 +230,23 @@ impl PersistentStore {
             }
             if editing_tail {
                 let Some(tail) = tail else { return Ok(None) };
-                let Some(ConversationMutation::ReplaceRange { messages, .. }) = &mut messages else { return Err(invalid("output-edits")) };
-                let next = messages.last_mut().ok_or_else(|| invalid("output-edits"))?;
+                let Some(ConversationMutation::ReplaceRange { start, messages, .. }) = &mut messages else { return Err(invalid("output-edits")) };
+                let next = usize::try_from(output_index(record) - *start).ok().and_then(|at| messages.get_mut(at)).ok_or_else(|| invalid("output-edits"))?;
                 let id = tail["chatId"].as_str();
-                if tail["chatId"] != next["chatId"] || record.preparation.as_ref().and_then(|value| value.continued_message_id.as_deref())
-                    .is_some_and(|expected| id != Some(expected)) {
+                if tail["chatId"] != next["chatId"] || !record.keeps_text(&tail)
+                    || record.preparation.as_ref().and_then(|value| value.continued_message_id.as_deref())
+                        .is_some_and(|expected| id != Some(expected)) {
                     return Ok(None);
                 }
                 if record.preparation.as_ref().is_some_and(|value| value.reroll_attempt.is_some()) {
                     let index = output_index(record);
-                    if !send_mode::tracked_reroll_predecessor(&snapshot.conversation["rerollRecovery"], &tail, index) { return Ok(None); }
-                    units.push(reroll_mutation(&mut snapshot.conversation, &keys, next, index, id)?);
+                    if !send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], &tail) { return Ok(None); }
+                    units.push(reroll_mutation(&store.connection, record, &mut snapshot.conversation, &keys, next, index, Some(&tail))?);
                     written.insert(ListenerUnit::Reroll);
                 }
             }
             if (!written.is_empty() || !units.is_empty()) && record.needs_tool_calls(records) {
-                let Some(mutation) = store.generation_tool_calls_mutation(record, &snapshot, records)? else { return Ok(None) };
-                units.push(mutation);
+                units.push(tool_calls_mutation(&keys, &snapshot, records));
                 written.insert(ListenerUnit::ToolCalls);
             }
             store.validate_generation_inlays(inlays, messages.as_slice())?;
@@ -329,17 +355,13 @@ impl PersistentStore {
         let mut retries = 0;
         let keys = send_effect_unit_keys(&previous.target)?;
         loop {
-            let index = output_index(&previous);
             let continuing = continues(&previous);
             let replacing = continuing || previous.checkpoint > 0;
-            let (mut snapshot, fence, existing, root) = match self.generation_output_view(&previous, replacing, &fields) {
-                Ok(snapshot) => snapshot,
-                Err(StoreError::Validation { .. }) => return self.checkpoint_stale(owner, &previous, closing),
-                Err(error) => return Err(error),
-            };
-            if fence != previous.fence || !reroll_matches(&previous, &snapshot.conversation) {
-                return self.checkpoint_stale(owner, &previous, closing);
-            }
+            let Some((mut snapshot, existing, root)) = self.generation_fenced_output_view(&owner.ticket, &mut previous, replacing, &fields)?
+                else { return self.checkpoint_stale(owner, &previous, closing) };
+            // An edit of the text the reply is built on, or of the stored reply, stays and leaves the reply no place.
+            if existing.as_ref().is_some_and(|row| !previous.keeps_text(row)) { return self.checkpoint_stale(owner, &previous, closing); }
+            let index = output_index(&previous);
             // Retry from the displayed text so a Gallery edit can remove or restore a marker between attempts.
             let (mut text, mut variants) = (Cow::Borrowed(checkpoint.text.as_str()), Cow::Borrowed(variants));
             if let CheckpointWrite::Partial { prepared_inlays, .. } = write {
@@ -367,13 +389,12 @@ impl PersistentStore {
                 self.generation_replace_record(&owner.ticket, &previous, &next)?;
                 return Ok(status(&owner.ticket, &next));
             }
-            let replacing_reroll = (continuing && previous.checkpoint == 0 || replacing_choice || igp_append)
-                && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
-            let predecessor = if replacing_reroll {
-                let Some(row) = existing.as_ref().filter(|row| send_mode::tracked_reroll_predecessor(&snapshot.conversation["rerollRecovery"], row, index))
-                else { return self.checkpoint_stale(owner, &previous, closing); };
-                row["chatId"].as_str().map(str::to_owned)
-            } else { None };
+            let rerolling = previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
+            if rerolling && (continuing && previous.checkpoint == 0 || replacing_choice || igp_append)
+                && !existing.as_ref().is_some_and(|row| send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], row)) {
+                return self.checkpoint_stale(owner, &previous, closing);
+            }
+            let written = existing.as_ref().filter(|_| rerolling).cloned();
             let mut message = if let Some(row) = existing {
                 let expected = if previous.checkpoint > 0 { Some(output_message_id(&previous)) }
                     else { previous.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref()) };
@@ -439,14 +460,22 @@ impl PersistentStore {
                 start, delete_count, messages, conversation: None, configured_index: None, patch: None,
             };
             let mut units = None;
+            // Edits another writer's messages can follow, or that already hold the row of the reply.
+            let mut placed: Option<(i64, Vec<Value>)> = None;
             if let Some(effects) = effects {
-                match response_mutation(&self.connection, &snapshot, root.as_ref(), effects, &keys, &previous.target, before_count)? {
+                match variable_mutation(&self.connection, &snapshot, root.as_ref(), effects, &keys, &previous, before_count)? {
                     EffectPlan::Settled => {}
-                    EffectPlan::Stale => return self.generation_stale(&owner.ticket, &previous),
+                    EffectPlan::Stale => return self.checkpoint_stale(owner, &previous, closing),
                     EffectPlan::Mutations(mutations) => units = Some(mutations),
-                    EffectPlan::Edits { units: mutations, messages: ConversationMutation::ReplaceRange {
+                    EffectPlan::Edits { units: mutations, messages: MessageEdits { range: Some(ConversationMutation::ReplaceRange {
+                        start: first, messages, ..
+                    }), count, joined: Some(_), .. } } if (previous.checkpoint == 0 || replacing_choice) && count == before_count => {
+                        placed = Some((first, messages));
+                        units = (!mutations.is_empty()).then_some(mutations);
+                    }
+                    EffectPlan::Edits { units: mutations, messages: MessageEdits { range: Some(ConversationMutation::ReplaceRange {
                         start: first, delete_count: replaced, messages, ..
-                    }, count } if (previous.checkpoint == 0 || replacing_choice) && count == before_count
+                    }), count, joined: None, .. } } if (previous.checkpoint == 0 || replacing_choice) && count == before_count
                         && (first + replaced == before_count || refresh && first + replaced < before_count) => {
                         if previous.preparation.as_ref().and_then(|value| value.window)
                             .is_some_and(|window| usize::try_from(first).map_or(true, |first| first < window.start)) {
@@ -473,16 +502,13 @@ impl PersistentStore {
             // Only the mutations left after checking originals need adoption. Reroll and tool calls are added below.
             let records_written = units.iter().flatten().map(UnitMutation::key)
                 .filter(|key| ![&keys.variables, &keys.note, &keys.note_preset].contains(key)).map(|key| key.as_str().to_owned()).collect();
-            if !empty_choices && !reply_removed
-                && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some()) {
-                units.get_or_insert_with(Vec::new).push(reroll_mutation(&mut snapshot.conversation, &keys, &mut message, index, predecessor.as_deref())?);
+            if !empty_choices && !reply_removed && rerolling {
+                units.get_or_insert_with(Vec::new).push(reroll_mutation(&self.connection, &previous, &mut snapshot.conversation, &keys,
+                    &mut message, index, written.as_ref())?);
             }
             let tools = info.filter(|info| previous.needs_tool_calls(&info.tool_calls));
             if let Some(info) = tools {
-                let Some(mutation) = self.generation_tool_calls_mutation(&previous, &snapshot, &info.tool_calls)? else {
-                    return self.checkpoint_stale(owner, &previous, closing);
-                };
-                units.get_or_insert_with(Vec::new).push(mutation);
+                units.get_or_insert_with(Vec::new).push(tool_calls_mutation(&keys, &snapshot, &info.tool_calls));
             }
             let reply_place = if let Some(EditedRows { start: first, delete_count: replaced, rows: mut edited, reply_at, place, .. }) = edits {
                 match reply_at.map(|at| &mut edited[at]) {
@@ -494,7 +520,17 @@ impl PersistentStore {
                 if replaced > 0 || !edited.is_empty() { ranges.push(range(first, replaced, edited)); }
                 Some(place)
             } else {
-                if empty_choices {
+                if let Some((first, mut edited)) = placed {
+                    let end = first + edited.len() as i64;
+                    if empty_choices {
+                        if let Some(row) = edited.last_mut().filter(|_| end == previous.fence.count) {
+                            update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?);
+                        }
+                    } else if replacing && (first..end).contains(&index) {
+                        edited[(index - first) as usize] = message;
+                    } else { rows.push(message); }
+                    ranges.push(range(first, end - first, edited));
+                } else if empty_choices {
                     if let Some(row) = rows.last_mut() {
                         update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?);
                     }
@@ -517,7 +553,7 @@ impl PersistentStore {
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 kind: AttemptKind::Output { sequence: checkpoint.sequence, output_hash: output_hash.clone(), tool_calls: tools.is_some() },
                 expected_revision: snapshot.revision,
-                edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written, reply_place };
+                edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written, reply_place };
             let mut issued = previous.clone();
             issued.staged_choices = staged_choices;
             issued.tool_variables |= (closing || tools.is_some()) && effects.is_some_and(|plan| !plan.assignments.is_empty());
@@ -535,19 +571,11 @@ impl PersistentStore {
                 .and_then(|run| run.output_receipt.as_ref()).is_some_and(|receipt| receipt.request_id == attempt.request_id)) {
                 return Ok(status(&owner.ticket, &resolved));
             }
-            // A commit that landed after the snapshot decides by the fence: a changed target ends Stale,
-            // and an unchanged one takes a new frozen request at the current revision.
-            if matches!(result, Err(StoreError::RevisionConflict { .. })) && resolved.phase == Phase::Running {
-                match self.generation_snapshot(&resolved.target, false) {
-                    Ok((_, fence)) if fence == resolved.fence => {}
-                    Ok(_) | Err(StoreError::Validation { .. }) => return self.checkpoint_stale(owner, &resolved, closing),
-                    Err(error) => return Err(error),
-                }
-                if retries < MAX_REVISION_RETRIES {
-                    retries += 1;
-                    previous = resolved;
-                    continue;
-                }
+            // After a commit that landed since the snapshot, a new frozen request joins the conversation it left.
+            if matches!(result, Err(StoreError::RevisionConflict { .. })) && resolved.phase == Phase::Running && retries < MAX_REVISION_RETRIES {
+                retries += 1;
+                previous = resolved;
+                continue;
             }
             result?;
             return Err(invalid("receipt-missing"));

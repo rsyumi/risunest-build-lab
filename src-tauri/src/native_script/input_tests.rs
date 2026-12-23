@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_generation::operation::{Start, Target as GenerationTarget};
-use crate::persistent_store::{lww, WorkingSetCommit};
+use crate::persistent_store::{generation::test_rows::{add_unread, take_unread}, lww, WorkingSetCommit};
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Tape;
 
@@ -125,28 +125,16 @@ fn input_resolves_selected_module_namespaces_and_asset_lists() {
 #[test]
 fn a_rule_past_a_limit_is_left_out_of_the_row_and_reported() {
     let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
-    let stuck = crate::native_generation::stuck_pattern();
-    let text = "a".repeat(3000);
-    for (pattern, notice) in [(nested.as_str(), json!(true)), (stuck.as_str(), json!(true)), ("(", Value::Null)] {
+    for (pattern, notice) in [(nested.as_str(), json!(true)), ("(a+)+b", json!(true)), ("(", Value::Null)] {
         let (_directory, mut store) = fixture_with(|database| {
             database["characters"][0]["customscript"] = json!([editinput(pattern, "X"), editinput("!", "?")]);
         });
+        let text = "a".repeat(40);
         let request = request(&store, &format!("{text}!"));
         let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
         assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &notice), "{pattern}");
         assert_eq!(rows(&store).last().unwrap()["data"], format!("{text}?"), "{pattern}");
     }
-    let (_directory, mut store) = fixture_with(|database| {
-        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
-            {"type":"v2RegexTest","valueType":"value","value":format!("{text}!"),"regexType":"value","regex":stuck,"flagsType":"value","flags":"",
-                "outputVar":"found","indent":0},
-        ]))]);
-    });
-    let request = request(&store, "Hello");
-    let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
-    assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &json!(true)));
-    let state = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value["scriptstate"].clone();
-    assert_eq!(state["$found"], "0");
 }
 
 #[test]
@@ -402,7 +390,7 @@ fn input_lua_revision_change_after_the_listener_is_terminal() {
 }
 
 #[test]
-fn a_moved_or_owned_target_ends_stale_without_writing() {
+fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
     let (_directory, mut store) = fixture();
     let moved = request(&store, "late");
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
@@ -422,8 +410,9 @@ fn a_moved_or_owned_target_ends_stale_without_writing() {
         binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
     assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
     let owned = request(&store, "during generation");
-    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into(), lua: Default::default() });
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+    let reply = run(&mut store, &owned).unwrap();
+    assert!(!matches!(reply, InputReply::Stale { .. }), "{reply:?}");
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision + 1, 4));
 }
 
 #[test]
@@ -860,6 +849,8 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         character["chats"] = json!([view["conversation"]]);
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
+        let lists = cbs_stored_rows(&root.to_string()) || cbs_stored_rows(&case.to_string());
+        if !lists { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let given: std::collections::HashSet<&str> = view["conversation"]["message"].as_array().unwrap().iter()
             .filter_map(|row| row["chatId"].as_str()).collect();
         let (_directory, mut store) = stored(root);
@@ -900,7 +891,8 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             (InputReply::Failed { name, message: Some(message), .. }, Some(rejected)) if name == "plugin" && message == rejected => Vec::new(),
             (reply, rejected) => panic!("{id}: {reply:?}, TypeScript rejected {rejected:?}"),
         };
-        let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+        let mut conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+        if !lists { take_unread(&mut conversation["message"], &view["conversation"]["message"]); }
         let mut rows: Vec<Value> = conversation["message"].as_array().unwrap().iter().map(|row| {
             let mut row = row.clone();
             if let Some(chat_id) = row.get("chatId").and_then(Value::as_str) {

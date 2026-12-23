@@ -8,7 +8,7 @@ use super::{
 };
 use crate::persistent_store::{
     commands::{with_store, with_store_mut},
-    generation::CancelReason,
+    generation::{preparation_tests::with_sub_model, CancelReason},
     PersistentStore, PersistentStoreState, StoreResult,
 };
 use loopback::serve;
@@ -271,7 +271,7 @@ fn setup_character(origin: &str, root: Value, messages: Option<Value>, character
     let mut character = fixture["character"].clone();
     for (key, value) in character_fields.as_object().unwrap() { character[key] = value.clone(); }
     character["chats"] = json!([conversation]);
-    setup_database(database, fixture["preset"].clone(), character)
+    setup_database(database, with_sub_model(&root, fixture["preset"].clone()), character)
 }
 
 fn setup_database(database: Value, preset: Value, character: Value) -> Harness {
@@ -5486,7 +5486,7 @@ fn setup_reroll(origin: &str, settings: Value) -> Harness {
     data["conversation"]["rerollRecovery"] = json!({"attemptId":"reroll","phase":"generating",
         "startIndex":3,"anchorId":"message-c","original":[original],"responseCount":1,"outputs":{}});
     data["character"]["chats"] = json!([data["conversation"]]);
-    let harness = setup_database(data["root"].clone(), data["preset"].clone(), data["character"].clone());
+    let harness = setup_database(data["root"].clone(), with_sub_model(&settings, data["preset"].clone()), data["character"].clone());
     harness.state().claim_renderer_document("1-live").unwrap();
     harness
 }
@@ -5687,6 +5687,46 @@ async fn proof_at_issued_names_only_the_pre_dispatch_units() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proof_before_dispatch_names_the_units_stored_so_far() {
+    use super::{operation::Start, preparation_effects::PreparedVariablePlan};
+    use crate::persistent_store::generation::{DispatchClaim, TerminalDecision};
+    let harness = setup("http://localhost", json!({}), None);
+    let ticket = harness.reserve().await;
+    let reserved = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+    assert_eq!((reserved.at, reserved.revision, reserved.receipts.effects.len()), ("preparing", harness.revision(), 0));
+    let owner = with_store_mut(harness.state(), |store| {
+        let Start::Started { owner, .. } = store.generation_start_preparation(&ticket)? else { panic!("not started") };
+        store.generation_ensure_history_ids(&owner).unwrap();
+        Ok(owner)
+    }).unwrap();
+    let started = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+    assert_eq!((started.at, started.revision, started.receipts.effects.len()), ("preparing", harness.revision(), 1));
+    assert!(started.affected_unit_keys.iter().any(|key| key == r#"["character","character","lastInteraction"]"#));
+    let variables = r#"["conversation","character","conversation","scriptstate"]"#;
+    assert!(!started.affected_unit_keys.iter().any(|key| key == variables));
+    let lifecycle = uuid::Uuid::new_v4().to_string();
+    let plan = PreparedVariablePlan { original: [("$mood".into(), None)].into(), assignments: vec![("mood".into(), json!("calm"))],
+        selected_preset_id: Some("preset-a".into()), ..Default::default() };
+    with_store_mut(harness.state(), |store| {
+        store.generation_mark_ready_owned(&owner, &lifecycle)?;
+        store.generation_send_variables(&owner, &lifecycle, &plan)
+    }).unwrap();
+    let written = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+    assert_eq!((written.at, written.revision, written.receipts.effects.len()), ("preparing", harness.revision(), 2));
+    assert!(written.revision > started.revision && written.affected_unit_keys.iter().any(|key| key == variables));
+    assert!(written.output_message_id.is_none() && written.receipts.output.is_none() && !written.failed_with_output);
+    // Reading the proof left the preparation running.
+    with_store_mut(harness.state(), |store| {
+        store.generation_send_memory(&owner, &lifecycle, None)?;
+        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle)?, DispatchClaim::Issued { .. }));
+        Ok(())
+    }).unwrap();
+    assert_eq!(commands::proof(harness.handle(), ticket.clone(), None).await.unwrap().at, "issued");
+    with_store_mut(harness.state(), |store| store.generation_settle_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User })).unwrap();
+    assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().at, "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
     use super::{inputs::PreparationError, operation::Start, preparation_effects::preparation_variables};
     use crate::persistent_store::generation::{DispatchClaim, TerminalDecision};
@@ -5723,8 +5763,9 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
                 let (plan, converted) = preparation_variables(&snapshot, &effects);
                 converted.unwrap();
                 let revision = store.revision()?;
-                let before = store.generation_effects_evidence(&ticket)?;
-                assert!(before.is_none());
+                let before = store.generation_effects_evidence(&ticket)?.unwrap();
+                assert_eq!((before.affected_unit_keys, before.receipts.len()),
+                    (vec![r#"["root","statics"]"#.to_owned(), r#"["character","character","lastInteraction"]"#.into()], 1));
                 if disposition == "failed" {
                     let status = store.generation_fail_preparation_with_variables(&owner, PreparationError::ContextLimit, &plan)?;
                     assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(PreparationError::ContextLimit)));

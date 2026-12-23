@@ -114,10 +114,8 @@ impl OwnerLimits {
             },
             compat: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_REQUEST_BYTES, max_text_units: MAX_REQUEST_BYTES,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
-            // Every update of a stream runs the rules over the whole reply so far, so the work of a long one has no bound,
-            // as that of the preparation has none.
             response: ir::Limits { max_owned_bytes: MAX_RESPONSE_OWNED_BYTES, max_json_bytes: MAX_BODY_BYTES, max_text_units: MAX_TEXT_UNITS,
-                max_values: MAX_VALUES, max_depth: 128, max_work: prepare::PREPARATION_LIMITS.max_work },
+                max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
             stream_checkpoint_interval: STREAM_CHECKPOINT_INTERVAL,
             receive_wait: RECEIVE_WAIT,
         }

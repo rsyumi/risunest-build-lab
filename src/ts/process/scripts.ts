@@ -771,7 +771,7 @@ async function applyScriptRegex(
                 : undefined,
         }))
     let conversationOperationCommitted = false
-    const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner?.session
+    const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner
     const useResultCache = options.cache !== 'bypass' && !retryableRead
     // The key does not hold a captured context, so such a display runs again each time it is drawn.
     const capturedDisplay = !!captureContext && mode === 'editdisplay'
@@ -816,7 +816,7 @@ async function applyScriptRegex(
             try {
                 requireScriptConversationOwner(conversationOwner)
             } catch (error) {
-                if (error instanceof ConversationSessionStaleError && options.outputPosition?.index() != null) return null
+                if (isConversationStop(error) && options.outputPosition?.index() != null) return null
                 throw error
             }
         }

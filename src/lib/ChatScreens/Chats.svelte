@@ -55,7 +55,7 @@
     import { yieldToMainThread } from 'src/ts/ui/yieldToUi'
     import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax'
     import { nextDisplayListenerOrder } from 'src/ts/process/luaDisplayTimeouts'
-    import { acknowledgeNativeLiveReply, getNativeLiveReply, watchNativeLiveReplyTarget } from 'src/ts/process/nativeLiveReply.svelte'
+    import { acknowledgeNativeLiveReply, getNativeLiveReply, placeNativeLiveReply, watchNativeLiveReplyTarget } from 'src/ts/process/nativeLiveReply.svelte'
     import LoadingIndicator from 'src/lib/UI/GUI/LoadingIndicator.svelte'
     import { language } from 'src/lang'
     import {
@@ -154,6 +154,9 @@
     }
 
     let chatBody: HTMLDivElement
+    /** The rows stored behind the place of a live reply. */
+    let chatTail: HTMLDivElement
+    const rowContainers = () => [chatTail, chatBody]
     let renderKeys = new Set<string>()
     let mountInstances = new Map<string, ChatInstance>()
     let mountedElements = new Map<string, HTMLElement>()
@@ -345,11 +348,23 @@
     const liveHistoryVersion = $derived(liveSourceSnapshot?.historyVersion)
     const liveStoredCount = $derived(liveSourceSnapshot?.totalMessages ?? messages?.length ?? 0)
     const continuedId = $derived(liveReply?.continuedMessageId)
-    const liveReplyIndex = $derived(continuedId === undefined ? liveStoredCount : liveStoredCount - 1)
+    const liveTailId = $derived((liveSourceSnapshot ? liveSourceSnapshot.rowAt(liveStoredCount - 1)?.message : messages?.at(-1))?.chatId)
+    /** A plugin or a button can store rows behind the reply, and change the ones before it. */
+    const liveReplyIndex = $derived.by(() => {
+        if (!liveReply || !liveReplyId) return liveStoredCount
+        const place = continuedId === undefined ? placeNativeLiveReply(liveReply, { after: liveTailId, index: liveStoredCount }) : undefined
+        const id = place ? place.after : continuedId
+        const index = id === undefined ? -1 : id === liveTailId ? liveStoredCount - 1
+            : !liveSourceSnapshot ? messages?.findLastIndex((message) => message.chatId === id) ?? -1
+            : (viewportSource?.captureResidentRows?.() ?? []).reduce((last, { absoluteIndex, message }) =>
+                message.chatId === id ? Math.max(last, absoluteIndex) : last, -1)
+        if (!place) return index
+        return index < 0 ? Math.min(place.index, liveStoredCount) : index + 1
+    })
     const visibleLiveReplyId = $derived.by(() => {
         if (!liveReplyId || continuedId !== undefined) return undefined
         const stored = liveSourceSnapshot
-            ? liveSourceSnapshot.rowAt(liveReplyIndex - 1)?.message.chatId === liveReplyId ||
+            ? liveTailId === liveReplyId ||
                 viewportSource?.captureResidentRows?.().some(({ message }) => message.chatId === liveReplyId)
             : messages?.some((message) => message.chatId === liveReplyId)
         return stored ? undefined : liveReplyId
@@ -433,7 +448,9 @@
         void liveHistoryVersion
         void liveParserRetry
         const resolver = parserProjectionResolver
-        if (liveDeferDisplay || !resolver?.resolveTransientTail) {
+        // Only a reply at the end has a delivery of its own.
+        if (liveDeferDisplay || !resolver?.resolveTransientTail ||
+            index < (continuedId === undefined ? liveStoredCount : liveStoredCount - 1)) {
             liveDisplay = { message, index, reply, ticket, settled }
             return
         }
@@ -1288,7 +1305,7 @@
             get liveReplyMessage() { return current() },
             get liveReplyDeferDisplay() { return liveDeferDisplay },
             idx: index,
-            totalLength: index + 1,
+            get totalLength() { return Math.max(index + 1, liveStoredCount) },
             isLastMemory: false,
             get img() { return (user ? resolvedUserImage : resolvedCharacterImage) ?? '' },
             get character() { return simpleChar },
@@ -1319,7 +1336,6 @@
         mountInstances.set(key, instance)
         renderedMessageIds.set(key, stored.chatId)
         element.dataset.nativeLiveReply = stored.chatId
-        element.classList.add('is-latest-chat-row')
         hasMountedUsableRow = true
         initialRowsLoading = false
         initialRowsLoadFailed = false
@@ -1337,7 +1353,7 @@
         const currentRenderKeys = new Set<string>()
         const orderedElements: HTMLElement[] = []
         const existingGaps = new Map(
-            Array.from(chatBody.children)
+            rowContainers().flatMap((container) => Array.from(container.children))
                 .filter((element): element is HTMLElement => element instanceof HTMLElement && !!element.dataset.chatGap)
                 .map((element) => [element.dataset.chatGap, element]),
         )
@@ -1439,7 +1455,7 @@
                 }
                 continue
             }
-            let replacing = index === totalMessages - 1 && replacementId !== undefined && message.chatId === replacementId
+            let replacing = replacementId !== undefined && index === liveReplyIndex && message.chatId === replacementId
             if (replacing && (hasActiveEditor(key) || pendingConversationDrafts().some(draft => editorDraftMatches(draft, index, message)))) {
                 // Only the stored Chat can save the draft. Acknowledge each hidden frame until the editor closes.
                 liveDisplay?.settled()
@@ -1448,7 +1464,8 @@
             if (index === totalMessages - 1 && message.chatId !== undefined &&
                 untrack(() => heldLiveDisplay?.message.chatId) === message.chatId) covered = liveCover ?? untrack(detachLiveRow)
             const previous = mountedElements.get(key)
-            if (previous && previous.dataset.nativeLiveReply !== (replacing ? replacementId : undefined)) {
+            if (previous && (previous.dataset.nativeLiveReply !== (replacing ? replacementId : undefined) ||
+                replacing && previous.dataset.chatIndex !== String(index))) {
                 removeMountedRow(key)
             }
             const element = ensureElement(key, row.index)
@@ -1461,6 +1478,7 @@
             currentRenderKeys.add(key)
             if (replacing) {
                 if (!mountInstances.has(key)) mountContinuedReply(key, element, index, message)
+                element.classList.toggle('is-latest-chat-row', index === totalMessages - 1)
                 orderedElements.push(element)
                 continue
             }
@@ -1803,13 +1821,16 @@
                 }
             }
 
-            const latest = visibleLiveReplyId === undefined && index === totalMessages - 1
+            const latest = index === totalMessages - 1 && (visibleLiveReplyId === undefined || liveReplyIndex <= index)
             element.classList.toggle('is-latest-chat-row', latest)
             element.classList.toggle('is-reroll-chat-row', index === rerollIndex)
             orderedElements.push(element)
         }
 
-        reconcileChatViewportChildren(chatBody, orderedElements)
+        const tailStart = visibleLiveReplyId === undefined ? Infinity : liveReplyIndex + startOffset
+        const tailRows = orderedElements.filter((element) => Number(element.dataset.chatGapStart ?? element.dataset.chatViewportIndex) >= tailStart)
+        reconcileChatViewportChildren(chatTail, tailRows)
+        reconcileChatViewportChildren(chatBody, orderedElements.slice(tailRows.length))
         for (const key of renderKeys) {
             if (!currentRenderKeys.has(key)) removeMountedRow(key)
         }
@@ -2866,7 +2887,7 @@
         for (const key of [...renderKeys]) removeMountedRow(key)
         for (const key of [...mountedElements.keys()]) removeMountedRow(key)
         renderKeys.clear()
-        chatBody?.replaceChildren()
+        for (const container of rowContainers()) container?.replaceChildren()
     }
 
     function addPin(key: string, reason: ChatViewportPinReason): void {
@@ -3084,7 +3105,7 @@
                 return
             }
         }
-        for (const gap of Array.from(chatBody.children)) {
+        for (const gap of rowContainers().flatMap((container) => Array.from(container.children))) {
             if (!(gap instanceof HTMLElement) || !gap.dataset.chatGap) continue
             const height = measureChatViewportRange(
                 Number(gap.dataset.chatGapStart), Number(gap.dataset.chatGapEnd),
@@ -3290,7 +3311,7 @@
         if (rowReleaseHold === 'pointer' && heldRowReleases.size > 0 && releaseHeldRows(readingPointTop(viewportAnchor)))
             return
         const containerRect = scrollContainer.getBoundingClientRect()
-        const gaps = [...chatBody.querySelectorAll<HTMLElement>('[data-chat-gap]')]
+        const gaps = rowContainers().flatMap((container) => [...container.querySelectorAll<HTMLElement>('[data-chat-gap]')])
         const visibleGap = gaps.find((gap) => {
             const rect = gap.getBoundingClientRect()
             return (
@@ -3338,7 +3359,7 @@
     }
 
     function checkIfAtBottom(): boolean {
-        if (scrollContainer && liveReplyElement) {
+        if (scrollContainer && liveReplyElement && !chatTail.childElementCount) {
             return liveReplyElement.getBoundingClientRect().top <= scrollContainer.getBoundingClientRect().bottom + 100
         }
         const sourceSnapshot = currentSourceSnapshot()
@@ -3638,9 +3659,11 @@
         const startOffset = hasConversationStart() ? 1 : 0
         const storedRowCount = currentMessageCount() + startOffset
         const liveElement = liveReplyElement
+        const liveIndex = visibleLiveReplyId === undefined ? storedRowCount : liveReplyIndex + startOffset
         if (liveElement) {
             const rect = liveElement.getBoundingClientRect()
-            rows.push({ index: storedRowCount, top: rect.top, bottom: rect.bottom })
+            for (const row of rows) if (row.index >= liveIndex) row.index += 1
+            rows.push({ index: liveIndex, top: rect.top, bottom: rect.bottom })
         }
         const target = resolveChatViewportStep(
             rows,
@@ -3652,7 +3675,7 @@
         if (target.kind === 'top') return jumpToTop()
         if (target.kind === 'bottom') return jumpToBottom()
         const options = { align: target.align, bottomInset }
-        if (liveElement && target.index === storedRowCount) {
+        if (liveElement && target.index === liveIndex) {
             initialLatestFollow = false
             if (currentPendingJump()) {
                 navigationGeneration += 1
@@ -3664,9 +3687,10 @@
             viewportAnchor = captureDomAnchor()
             return Promise.resolve(true)
         }
-        return target.index < startOffset
+        const index = liveElement && target.index > liveIndex ? target.index - 1 : target.index
+        return index < startOffset
             ? jumpToConversationStartRow(options)
-            : jumpTo(target.index - startOffset, options)
+            : jumpTo(index - startOffset, options)
     }
 
     let previousLength = 0
@@ -3721,11 +3745,14 @@
             if (scrollContainer) resizeObserver.observe(scrollContainer, { box: 'border-box' })
         }
         reconcileViewport()
-        chatBody.addEventListener('focusin', handleFocusIn)
-        chatBody.addEventListener('focusout', handleFocusOut)
-        chatBody.addEventListener('play', handleMediaPlay, true)
-        chatBody.addEventListener('pause', handleMediaStop, true)
-        chatBody.addEventListener('ended', handleMediaStop, true)
+        const containers = rowContainers()
+        for (const container of containers) {
+            container.addEventListener('focusin', handleFocusIn)
+            container.addEventListener('focusout', handleFocusOut)
+            container.addEventListener('play', handleMediaPlay, true)
+            container.addEventListener('pause', handleMediaStop, true)
+            container.addEventListener('ended', handleMediaStop, true)
+        }
         scrollContainer?.addEventListener('scroll', handleScrollEvent)
         scrollContainer?.addEventListener('wheel', handleUserScrollIntent, {
             passive: true,
@@ -3744,11 +3771,13 @@
         const unsubscribeProfile = subscribeRuntimePerformanceProfile(() => reconcileViewport())
         return () => {
             unsubscribeProfile()
-            chatBody.removeEventListener('focusin', handleFocusIn)
-            chatBody.removeEventListener('focusout', handleFocusOut)
-            chatBody.removeEventListener('play', handleMediaPlay, true)
-            chatBody.removeEventListener('pause', handleMediaStop, true)
-            chatBody.removeEventListener('ended', handleMediaStop, true)
+            for (const container of containers) {
+                container.removeEventListener('focusin', handleFocusIn)
+                container.removeEventListener('focusout', handleFocusOut)
+                container.removeEventListener('play', handleMediaPlay, true)
+                container.removeEventListener('pause', handleMediaStop, true)
+                container.removeEventListener('ended', handleMediaStop, true)
+            }
             scrollContainer?.removeEventListener('scroll', handleScrollEvent)
             scrollContainer?.removeEventListener('wheel', handleUserScrollIntent)
             scrollContainer?.removeEventListener('touchmove', handleUserScrollIntent)
@@ -3836,10 +3865,15 @@
         </button>
     </div>
 {/if}
+<div
+    class="flex flex-col-reverse"
+    bind:this={chatTail}
+></div>
 {#if liveRowDisplay}
     {#key liveRowDisplay.message.chatId}
         <div
-            class="chat-message-container is-latest-chat-row"
+            class="chat-message-container"
+            class:is-latest-chat-row={liveRowDisplay.index >= (visibleLiveReplyId === undefined ? liveStoredCount - 1 : liveStoredCount)}
             data-native-live-reply={liveRowDisplay.message.chatId}
             data-chat-index={liveRowDisplay.index}
             style:overflow-anchor="none"
