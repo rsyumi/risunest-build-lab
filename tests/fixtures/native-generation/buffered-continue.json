@@ -1,0 +1,4488 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "gpt4o",
+      "model": "gpt4o",
+      "base": "char",
+      "database": {
+        "root": {
+          "formatversion": 3,
+          "botPresetsId": "preset-a",
+          "selectedPersona": "persona-a",
+          "personas": [
+            {
+              "id": "persona-a",
+              "name": "Synthetic user",
+              "personaPrompt": "Synthetic persona.",
+              "note": "",
+              "icon": ""
+            }
+          ],
+          "aiModel": "gpt4o",
+          "plugins": [],
+          "modules": [],
+          "enabledModules": [],
+          "loadouts": [],
+          "openAIKey": "sk-synthetic-preview-openai-key-9d0e",
+          "genTime": 2,
+          "googleClaudeTokenizing": false,
+          "usePlainFetch": true,
+          "useStreaming": false,
+          "requestRetrys": 0,
+          "removeIncompleteResponse": false,
+          "useSayNothing": false,
+          "apiType": "gemini-3-flash-preview",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "temperature": 80,
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "frequencyPenalty": 70,
+          "PresensePenalty": 70,
+          "jailbreakToggle": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "loreBookDepth": 5,
+          "loreBookToken": 800,
+          "username": "Synthetic user",
+          "userIcon": "",
+          "userNote": "",
+          "additionalPrompt": "The assistant must act as {{char}}. user is {{user}}.",
+          "descriptionPrefix": "description of {{char}}: ",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "language": "en",
+          "translator": "",
+          "translatorMaxResponse": 1000,
+          "currentPluginProvider": "",
+          "zoomsize": 100,
+          "customBackground": "",
+          "textgenWebUIStreamURL": "wss://localhost/api/",
+          "textgenWebUIBlockingURL": "https://localhost/api/",
+          "autoTranslate": false,
+          "fullScreen": false,
+          "playMessage": false,
+          "iconsize": 100,
+          "theme": "",
+          "subModel": "gemini-3-flash-preview",
+          "waifuWidth": 100,
+          "waifuWidth2": 100,
+          "emotionPrompt": "",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "sdProvider": "",
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "NAIImgUrl": "https://image.novelai.net/ai/generate-image",
+          "NAIApiKey": "",
+          "NAIImgModel": "nai-diffusion-4-5-full",
+          "NAII2I": false,
+          "NAIREF": false,
+          "textTheme": "standard",
+          "emotionPrompt2": "",
+          "bias": [],
+          "showUnrecommended": false,
+          "elevenLabKey": "",
+          "voicevoxUrl": "",
+          "supaMemoryPrompt": "",
+          "showMemoryLimit": false,
+          "showFirstMessagePages": false,
+          "supaMemoryKey": "",
+          "hypaMemoryKey": "",
+          "voyageApiKey": "",
+          "supaModelType": "none",
+          "askRemoval": true,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "NAIImgConfig": {
+            "width": 1024,
+            "height": 1024,
+            "sampler": "k_euler_ancestral",
+            "noise_schedule": "karras",
+            "steps": 28,
+            "scale": 5,
+            "cfg_rescale": 0,
+            "sm": true,
+            "sm_dyn": false,
+            "noise": 0,
+            "strength": 0.6,
+            "image": "",
+            "base64image": "",
+            "InfoExtracted": 1,
+            "autoSmea": false,
+            "legacy_uc": false,
+            "use_coords": false,
+            "v4_prompt": {
+              "caption": {
+                "base_caption": "",
+                "char_captions": []
+              },
+              "use_coords": false,
+              "use_order": true
+            },
+            "v4_negative_prompt": {
+              "caption": {
+                "base_caption": "",
+                "char_captions": []
+              },
+              "legacy_uc": false
+            },
+            "variety_plus": false,
+            "decrisp": false,
+            "reference_mode": "",
+            "character_image": "",
+            "character_base64image": "",
+            "style_aware": false
+          },
+          "customTextTheme": {
+            "FontColorStandard": "#f8f8f2",
+            "FontColorBold": "#f8f8f2",
+            "FontColorItalic": "#8C8D93",
+            "FontColorItalicBold": "#8C8D93",
+            "FontColorQuote1": "#8BE9FD",
+            "FontColorQuote2": "#FFB86C"
+          },
+          "hordeConfig": {
+            "apiKey": "",
+            "model": "",
+            "softPrompt": ""
+          },
+          "novelai": {
+            "token": "",
+            "model": "clio-v1"
+          },
+          "loreBookPage": 0,
+          "loreBook": [
+            {
+              "name": "My First LoreBook",
+              "data": []
+            }
+          ],
+          "globalscript": [],
+          "sendWithEnter": true,
+          "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+          "autoSuggestPrefix": "",
+          "OAIPrediction": "",
+          "autoSuggestClean": true,
+          "imageCompression": true,
+          "enableBlockPartialEdit": false,
+          "enableDragPartialEdit": false,
+          "personaPrompt": "Synthetic persona.",
+          "classicMaxWidth": false,
+          "ooba": {
+            "max_new_tokens": 180,
+            "do_sample": true,
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "typical_p": 1,
+            "repetition_penalty": 1.15,
+            "encoder_repetition_penalty": 1,
+            "top_k": 20,
+            "min_length": 0,
+            "no_repeat_ngram_size": 0,
+            "num_beams": 1,
+            "penalty_alpha": 0,
+            "length_penalty": 1,
+            "early_stopping": false,
+            "seed": -1,
+            "add_bos_token": true,
+            "truncation_length": 4096,
+            "ban_eos_token": false,
+            "skip_special_tokens": true,
+            "top_a": 0,
+            "tfs": 1,
+            "epsilon_cutoff": 0,
+            "eta_cutoff": 0,
+            "formating": {
+              "header": "Below is an instruction that describes a task. Write a response that appropriately completes the request.",
+              "systemPrefix": "### Instruction:",
+              "userPrefix": "### Input:",
+              "assistantPrefix": "### Response:",
+              "seperator": "",
+              "useName": false
+            }
+          },
+          "ainconfig": {
+            "top_p": 0.7,
+            "rep_pen": 1.0625,
+            "top_a": 0.08,
+            "rep_pen_slope": 1.7,
+            "rep_pen_range": 1024,
+            "typical_p": 1,
+            "badwords": "",
+            "stoptokens": "",
+            "top_k": 140
+          },
+          "openrouterKey": "",
+          "openrouterRequestModel": "openai/gpt-3.5-turbo",
+          "nanogptKey": "",
+          "nanogptRequestModel": "",
+          "nanogptRequestModelName": "",
+          "nanogptProvider": "",
+          "nanogptSubscriptionState": "",
+          "nanogptUseSubscriptionEndpoint": false,
+          "NAIsettings": {
+            "topK": 12,
+            "topP": 0.85,
+            "topA": 0.1,
+            "tailFreeSampling": 0.915,
+            "repetitionPenalty": 2.8,
+            "repetitionPenaltyRange": 2048,
+            "repetitionPenaltySlope": 0.02,
+            "repostitionPenaltyPresence": 0,
+            "seperator": "",
+            "frequencyPenalty": 0.03,
+            "presencePenalty": 0,
+            "typicalp": 1,
+            "starter": "",
+            "cfg_scale": 1,
+            "mirostat_tau": 0,
+            "mirostat_lr": 1
+          },
+          "assetWidth": -1,
+          "animationSpeed": 0.4,
+          "colorScheme": {
+            "bgcolor": "#282a36",
+            "darkbg": "#21222c",
+            "borderc": "#6272a4",
+            "selected": "#44475a",
+            "draculared": "#ff5555",
+            "textcolor": "#f8f8f2",
+            "textcolor2": "#64748b",
+            "darkBorderc": "#4b5563",
+            "darkbutton": "#374151",
+            "type": "dark"
+          },
+          "colorSchemeName": "default",
+          "customColorScheme": {
+            "bgcolor": "#282a36",
+            "darkbg": "#21222c",
+            "borderc": "#6272a4",
+            "selected": "#44475a",
+            "draculared": "#ff5555",
+            "textcolor": "#f8f8f2",
+            "textcolor2": "#64748b",
+            "darkBorderc": "#4b5563",
+            "darkbutton": "#374151",
+            "type": "dark"
+          },
+          "hypaModel": "MiniLM",
+          "mancerHeader": "",
+          "emotionProcesser": "submodel",
+          "translatorType": "google",
+          "htmlTranslation": false,
+          "deeplOptions": {
+            "key": "",
+            "freeApi": false
+          },
+          "deeplXOptions": {
+            "url": "",
+            "token": ""
+          },
+          "autofillRequestUrl": true,
+          "customProxyRequestModel": "",
+          "generationSeed": -1,
+          "newOAIHandle": true,
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600,
+          "gptVisionQuality": "low",
+          "huggingfaceKey": "",
+          "fishSpeechKey": "",
+          "presetRegex": [],
+          "reverseProxyOobaArgs": {
+            "mode": "instruct"
+          },
+          "top_p": 1,
+          "google": {
+            "accessToken": "",
+            "projectId": ""
+          },
+          "promptSettings": {
+            "assistantPrefill": "",
+            "postEndInnerFormat": "",
+            "sendChatAsSystem": false,
+            "sendName": false,
+            "utilOverride": false,
+            "maxThoughtTagDepth": -1
+          },
+          "keiServerURL": "",
+          "top_k": 0,
+          "openrouterFallback": true,
+          "openrouterMiddleOut": false,
+          "removePunctuationHypa": true,
+          "memoryLimitThickness": 1,
+          "additionalParams": [],
+          "heightMode": "normal",
+          "antiClaudeOverload": false,
+          "maxSupaChunkSize": 1200,
+          "ollamaURL": "",
+          "ollamaModel": "",
+          "ollamaModelSource": "local",
+          "ollamaInputMode": "manual",
+          "ollamaRequestFormat": 15,
+          "ollamaApiKey": "",
+          "ollamaModelName": "",
+          "ollamaCloudModel": "",
+          "ollamaCloudModelName": "",
+          "ollamaThinkingMode": "auto",
+          "autoContinueChat": false,
+          "autoContinueMinTokens": 0,
+          "customTokenizer": "tik",
+          "instructChatTemplate": "chatml",
+          "useInstructPrompt": false,
+          "hanuraiEnable": false,
+          "hanuraiSplit": false,
+          "hanuraiTokens": 1000,
+          "textAreaSize": 0,
+          "sideBarSize": 0,
+          "textAreaTextSize": 0,
+          "combineTranslation": false,
+          "customPromptTemplateToggle": "",
+          "globalChatVariables": {},
+          "templateDefaultVariables": "",
+          "hypaAllocatedTokens": 3000,
+          "hypaChunkSize": 3000,
+          "dallEQuality": "standard",
+          "font": "default",
+          "customFont": "",
+          "lineHeight": 1.25,
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "legacyTranslation": false,
+          "comfyUiUrl": "http://localhost:8188",
+          "comfyConfig": {
+            "workflow": "",
+            "posNodeID": "",
+            "posInputName": "text",
+            "negNodeID": "",
+            "negInputName": "text",
+            "timeout": 30
+          },
+          "hideApiKey": true,
+          "unformatQuotes": false,
+          "ttsAutoSpeech": false,
+          "translatorInputLanguage": "auto",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "customCSS": "",
+          "strictJsonSchema": true,
+          "statics": {
+            "messages": 0,
+            "imports": 0
+          },
+          "customQuotes": false,
+          "customQuotesData": [
+            "“",
+            "”",
+            "‘",
+            "’"
+          ],
+          "namedMessageRole": "user",
+          "customGUI": "",
+          "customAPIFormat": 0,
+          "systemContentReplacement": "",
+          "systemRoleReplacement": "user",
+          "vertexAccessToken": "",
+          "vertexAccessTokenExpires": 0,
+          "vertexClientEmail": "",
+          "vertexPrivateKey": "",
+          "vertexRegion": "global",
+          "seperateParametersEnabled": false,
+          "seperateParameters": {
+            "memory": {},
+            "emotion": {},
+            "translate": {},
+            "otherAx": {},
+            "overrides": {}
+          },
+          "customFlags": [],
+          "enableCustomFlags": false,
+          "assetMaxDifference": 4,
+          "showSavingIcon": false,
+          "banCharacterset": [],
+          "showPromptComparison": false,
+          "OaiCompAPIKeys": {},
+          "reasoningEffort": 0,
+          "verbosity": 1,
+          "hypaV3Presets": [
+            {
+              "name": "Default",
+              "settings": {
+                "summarizationModel": "subModel",
+                "summarizationPrompt": "",
+                "reSummarizationPrompt": "",
+                "memoryTokensRatio": 0.2,
+                "extraSummarizationRatio": 0,
+                "maxChatsPerSummary": 6,
+                "recentMemoryRatio": 0.4,
+                "similarMemoryRatio": 0.4,
+                "enableSimilarityCorrection": false,
+                "preserveOrphanedMemory": false,
+                "processRegexScript": false,
+                "doNotSummarizeUserMessage": false,
+                "summaryChunkSeparator": "\\n\\n",
+                "useExperimentalImpl": false,
+                "summarizationRequestsPerMinute": 20,
+                "summarizationMaxConcurrent": 1,
+                "embeddingRequestsPerMinute": 100,
+                "embeddingMaxConcurrent": 1,
+                "alwaysToggleOn": false,
+                "queryChatCount": 3
+              }
+            }
+          ],
+          "hypaV3PresetId": 0,
+          "translatorPresets": [
+            {
+              "name": "Default",
+              "prompt": "",
+              "maxResponse": 1000
+            }
+          ],
+          "translatorPresetId": 0,
+          "translatorPrompt": "",
+          "showDeprecatedTriggerV2": false,
+          "returnCSSError": true,
+          "realmDirectOpen": false,
+          "blockedRealmCreators": [],
+          "checkCorruption": false,
+          "toggleConfirmRecommendedPreset": false,
+          "useExperimentalGoogleTranslator": false,
+          "thinkingType": "budget",
+          "deepseekThinkingType": "off",
+          "adaptiveThinkingEffort": "high",
+          "deepseekReasoningEffort": "high",
+          "hypaCustomSettings": {
+            "url": "",
+            "key": "",
+            "model": ""
+          },
+          "doNotChangeSeperateModels": false,
+          "modelTools": [],
+          "enableScrollToActiveChar": true,
+          "hotkeys": [
+            {
+              "key": "r",
+              "ctrl": true,
+              "alt": true,
+              "action": "reroll"
+            },
+            {
+              "key": "f",
+              "ctrl": true,
+              "alt": true,
+              "action": "unreroll"
+            },
+            {
+              "key": "t",
+              "ctrl": true,
+              "alt": true,
+              "action": "translate"
+            },
+            {
+              "key": "d",
+              "ctrl": true,
+              "alt": true,
+              "action": "remove"
+            },
+            {
+              "key": "e",
+              "ctrl": true,
+              "alt": true,
+              "action": "edit"
+            },
+            {
+              "key": "c",
+              "ctrl": true,
+              "alt": true,
+              "action": "copy"
+            },
+            {
+              "key": "Enter",
+              "ctrl": true,
+              "alt": true,
+              "action": "send"
+            },
+            {
+              "key": "s",
+              "ctrl": true,
+              "action": "settings"
+            },
+            {
+              "key": "h",
+              "ctrl": true,
+              "action": "home"
+            },
+            {
+              "key": "p",
+              "ctrl": true,
+              "action": "presets"
+            },
+            {
+              "key": "e",
+              "ctrl": true,
+              "action": "persona"
+            },
+            {
+              "key": "m",
+              "ctrl": true,
+              "action": "modelSelect"
+            },
+            {
+              "key": ".",
+              "ctrl": true,
+              "action": "toggleCSS"
+            },
+            {
+              "key": "[",
+              "ctrl": true,
+              "action": "prevChar"
+            },
+            {
+              "key": "]",
+              "ctrl": true,
+              "action": "nextChar"
+            },
+            {
+              "key": "`",
+              "ctrl": true,
+              "action": "quickMenu"
+            },
+            {
+              "key": "q",
+              "ctrl": true,
+              "action": "quickSettings"
+            },
+            {
+              "key": "v",
+              "ctrl": true,
+              "action": "toggleVoice"
+            },
+            {
+              "key": "l",
+              "ctrl": true,
+              "action": "toggleLog"
+            },
+            {
+              "key": "u",
+              "ctrl": true,
+              "action": "previewRequest"
+            },
+            {
+              "key": "w",
+              "ctrl": true,
+              "action": "webcam"
+            },
+            {
+              "key": " ",
+              "action": "focusInput"
+            },
+            {
+              "key": "g",
+              "ctrl": true,
+              "action": "scrollToActiveChar"
+            },
+            {
+              "key": "x",
+              "ctrl": true,
+              "action": "popupEditor"
+            },
+            {
+              "key": "o",
+              "ctrl": true,
+              "action": "loadout"
+            }
+          ],
+          "fallbackModels": {
+            "memory": [],
+            "emotion": [],
+            "translate": [],
+            "otherAx": [],
+            "model": []
+          },
+          "customModels": [],
+          "authRefreshes": [],
+          "openAIFlexProcessing": false,
+          "rememberToolUsage": true,
+          "simplifiedToolUse": false,
+          "streamGeminiThoughts": false,
+          "settingsCloseButtonSize": 24,
+          "hideAllImages": false,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "openaiCompatImage": {
+            "url": "",
+            "key": "",
+            "model": "",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "",
+            "model": "",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          },
+          "autoScrollToNewMessage": true,
+          "alwaysScrollToNewMessage": false,
+          "newMessageButtonStyle": "bottom-center",
+          "chatLoadInitialPages": 30,
+          "chatLoadAdditionalPages": 15,
+          "risunestInlayFormat": "webp",
+          "risunestInlayWebpQuality": 85,
+          "risunestInlayMaxDimension": 0,
+          "risunestInlaySkipReencode": true,
+          "risunestInlayAnimationMaxFps": 0,
+          "risunestInlayAnimationStillFrame": true,
+          "streamingDisplayOptimizationMode": "off",
+          "streamingThoughtMode": "recent",
+          "streamingDeferDisplayProcessing": false,
+          "risunestChatEditPopup": true,
+          "risunestScrollNavigation": true,
+          "risunestSyncStatusUi": true,
+          "echoMessage": "Echo Message",
+          "echoDelay": 0,
+          "promptInfoInsideChat": false,
+          "createFolderOnBranch": true,
+          "hamburgerButtonBottom": false,
+          "dynamicModelRegistry": true,
+          "saveSignatures": false,
+          "enableRisuaiProTools": false,
+          "keepSessionAlive": "off",
+          "loadoutApplyOptions": {
+            "modules": true,
+            "globalVariables": true,
+            "preset": true,
+            "persona": true
+          },
+          "longPressToPopupEditor": false,
+          "customSidebarItems": [],
+          "moveInsteadOfCopyOnCMPConvert": false,
+          "skipSavingAssetsOnWebSync": true,
+          "promptPreprocess": false,
+          "promptTemplate": null,
+          "moduleIntergration": "",
+          "jsonSchemaEnabled": false,
+          "jsonSchema": "",
+          "extractJson": "",
+          "messageNameTemplate": "",
+          "thinkingTokens": null,
+          "outputImageModal": false,
+          "seperateModelsForAxModels": false,
+          "seperateModels": {
+            "memory": "",
+            "emotion": "",
+            "translate": "",
+            "otherAx": ""
+          },
+          "fallbackWhenBlankResponse": false
+        },
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "gpt4o",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "character": {
+          "type": "character",
+          "chaId": "character",
+          "name": "Synthetic character",
+          "chatPage": 0,
+          "desc": "Synthetic description.",
+          "firstMessage": "Synthetic greeting.",
+          "bias": [],
+          "globalLore": [],
+          "customscript": [],
+          "triggerscript": [],
+          "sdData": [
+            [
+              "always",
+              "solo, 1girl"
+            ],
+            [
+              "negative",
+              ""
+            ],
+            [
+              "|character's appearance",
+              ""
+            ],
+            [
+              "current situation",
+              ""
+            ],
+            [
+              "$character's pose",
+              ""
+            ],
+            [
+              "$character's emotion",
+              ""
+            ],
+            [
+              "current location",
+              ""
+            ]
+          ],
+          "utilityBot": false,
+          "alternateGreetings": [],
+          "exampleMessage": "",
+          "creatorNotes": "",
+          "systemPrompt": "",
+          "tags": [],
+          "creator": "",
+          "characterVersion": "",
+          "personality": "",
+          "scenario": "",
+          "firstMsgIndex": -1,
+          "additionalData": {
+            "tag": [],
+            "creator": "",
+            "character_version": ""
+          },
+          "voicevoxConfig": {
+            "SPEED_SCALE": 1,
+            "PITCH_SCALE": 0,
+            "INTONATION_SCALE": 1,
+            "VOLUME_SCALE": 1
+          },
+          "additionalText": "",
+          "depth_prompt": {
+            "depth": 0,
+            "prompt": ""
+          },
+          "hfTTS": {
+            "model": "",
+            "language": "en"
+          },
+          "backgroundHTML": "",
+          "backgroundCSS": "",
+          "creation_date": 1767225600000,
+          "viewScreen": "none",
+          "emotionImages": [],
+          "newGenData": {
+            "prompt": "",
+            "negative": "",
+            "instructions": "",
+            "emotionInstructions": ""
+          },
+          "ttsMode": "",
+          "lastInteraction": 1767225600000,
+          "chats": [
+            {
+              "id": "conversation",
+              "name": "Synthetic conversation",
+              "note": "Synthetic author note.",
+              "fmIndex": -1,
+              "localLore": [],
+              "scriptstate": {},
+              "isStreaming": false,
+              "message": [
+                {
+                  "role": "user",
+                  "data": "First question.",
+                  "chatId": "message-a"
+                },
+                {
+                  "role": "char",
+                  "data": "First answer with \"quotes\" and 한글.",
+                  "chatId": "message-b"
+                },
+                {
+                  "role": "user",
+                  "data": "Second question with escaped braces.",
+                  "chatId": "message-c"
+                },
+                {
+                  "role": "char",
+                  "chatId": "continue-base",
+                  "data": "   The boat drifted",
+                  "saying": "character",
+                  "futureMessage": "keep me"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note.\n\n[Continue the last response]"
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "reverse-user",
+      "model": "reverse_proxy",
+      "base": "user",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "reverse_proxy",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "user",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "reverse_proxy",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "user",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note.\n\n[Continue the last response]"
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "reverse-blank",
+      "model": "reverse_proxy",
+      "base": "blank",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "reverse_proxy",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "user",
+          "chatId": "continue-base",
+          "data": "",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "reverse_proxy",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note.\n\n[Continue the last response]"
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "reverse-empty",
+      "model": "reverse_proxy",
+      "base": "empty",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "reverse_proxy",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "reverse_proxy",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note.\n\n[Continue the last response]"
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "reverse-cbs",
+      "model": "reverse_proxy",
+      "base": "cbs",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "reverse_proxy",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "The {{lower::BOAT}}{{#if {{equal::a::a}}}} drifted{{/if}} past {{char}}",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "reverse_proxy",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boatdrifted past Synthetic character"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note.\n\n[Continue the last response]"
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boatdrifted past Synthetic character   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "default",
+      "model": "gpt4o",
+      "base": "default",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "gpt4o",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "user",
+          "chatId": "continue-base",
+          "data": "*says nothing*",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "useSayNothing": true,
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "user",
+            "content": "*says nothing*"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note.\n\n[Continue the last response]"
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "*says nothing*   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "responses",
+      "model": "gpt-5.5-response-api",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "gpt-5.5-response-api",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "bias": [
+            [
+              "<|endoftext|>",
+              -100
+            ]
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "gpt-5.5-response-api",
+            "bias": [
+              [
+                "<|endoftext|>",
+                -100
+              ]
+            ],
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "input": [
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+              }
+            ],
+            "role": "developer"
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "[Start a new chat]"
+              }
+            ],
+            "role": "developer"
+          },
+          {
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Synthetic greeting.",
+                "annotations": []
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "First question."
+              }
+            ],
+            "role": "user"
+          },
+          {
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "First answer with \"quotes\" and 한글.",
+                "annotations": []
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Second question with {escaped} braces."
+              }
+            ],
+            "role": "user"
+          },
+          {
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "The boat drifted",
+                "annotations": []
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Synthetic author note.\n\n[Continue the last response]"
+              }
+            ],
+            "role": "developer"
+          }
+        ],
+        "text": {
+          "verbosity": "medium"
+        }
+      },
+      "reply": {
+        "id": "resp_synthetic",
+        "status": "completed",
+        "output": [
+          {
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "   across the river 한강.  ",
+                "annotations": []
+              }
+            ]
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "openrouter",
+      "model": "openrouter",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "openrouter",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "openrouterRequestModel": "synthetic/preview-model",
+          "bias": [
+            [
+              "[[42]]",
+              5
+            ]
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "openrouter",
+            "openrouterKey": "sk-synthetic-preview-openrouter-key-3f5a",
+            "openAIKey": "",
+            "bias": [
+              [
+                "[[42]]",
+                5
+              ]
+            ],
+            "openrouterRequestModel": "synthetic/preview-model",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note.\n\n[Continue the last response]"
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "nanogpt",
+      "model": "nanogpt",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "nanogpt",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "nanogpt",
+            "nanogptKey": "synthetic-preview-nanogpt-key-7b21",
+            "nanogptRequestModel": "synthetic/preview-nano",
+            "nanogptRequestModelName": "Synthetic Preview Nano",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "deepseek",
+      "model": "deepseek-chat",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "deepseek-chat",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "deepseek-chat",
+            "OaiCompAPIKeys": {
+              "deepseek": "sk-synthetic-preview-deepseek-key-0c4d"
+            },
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+          },
+          {
+            "role": "user",
+            "content": " "
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "user",
+            "content": "system: Synthetic author note."
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "deepinfra",
+      "model": "deepinfra_deepseek-ai/DeepSeek-V3",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "deepinfra_deepseek-ai/DeepSeek-V3",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "deepinfra_deepseek-ai/DeepSeek-V3",
+            "OaiCompAPIKeys": {
+              "deepinfra": "synthetic-deepinfra"
+            },
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+          },
+          {
+            "role": "user",
+            "content": " "
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "user",
+            "content": "system: Synthetic author note."
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "anthropic",
+      "model": "claude-sonnet-4-6",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "claude-sonnet-4-6",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "claude-sonnet-4-6",
+            "claudeAPIKey": "synthetic-preview-claude-key-6a1f",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Start"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic greeting."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "First question."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "First answer with \"quotes\" and 한글."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Second question with {escaped} braces."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "The boat drifted"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "system: Synthetic author note.\n\n[Continue the last response]"
+              }
+            ]
+          }
+        ],
+        "system": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+      },
+      "reply": {
+        "content": [
+          {
+            "type": "text",
+            "text": "   across the river 한강.  "
+          }
+        ],
+        "stop_reason": "end_turn"
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "reverse-claude",
+      "model": "reverse_proxy",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "reverse_proxy",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/fixture/v1",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "customAPIFormat": 2,
+          "customProxyRequestModel": "synthetic-proxy-claude",
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "reverse_proxy",
+            "openAIKey": "",
+            "forceReplaceUrl": "https://synthetic-preview.invalid/fixture/v1",
+            "customProxyRequestModel": "synthetic-proxy-claude",
+            "genTime": 1,
+            "customAPIFormat": 2
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Start"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "user",
+            "content": "System: Synthetic author note.\n\n[Continue the last response]"
+          }
+        ],
+        "system": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+      },
+      "reply": {
+        "content": [
+          {
+            "type": "text",
+            "text": "   across the river 한강.  "
+          }
+        ],
+        "stop_reason": "end_turn"
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "custom-claude",
+      "model": "xcustom:::anthropic",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "xcustom:::anthropic",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "xcustom:::anthropic",
+            "customModels": [
+              {
+                "id": "xcustom:::anthropic",
+                "name": "Synthetic anthropic",
+                "internalId": "synthetic-anthropic",
+                "format": 2,
+                "url": "https://synthetic-preview.invalid/anthropic",
+                "tokenizer": 2,
+                "flags": [
+                  6,
+                  8
+                ],
+                "key": "synthetic-anthropic-key",
+                "params": "header::X-Synthetic=v=1\nexample=json::{\"test\":true}"
+              }
+            ],
+            "additionalParams": [
+              [
+                "unused",
+                "true"
+              ]
+            ],
+            "applyAdditionalParamsToAll": true,
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Start"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic greeting."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "First question."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "First answer with \"quotes\" and 한글."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Second question with {escaped} braces."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "The boat drifted"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "System: Synthetic author note."
+              }
+            ]
+          }
+        ],
+        "system": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+      },
+      "reply": {
+        "content": [
+          {
+            "type": "text",
+            "text": "   across the river 한강.  "
+          }
+        ],
+        "stop_reason": "end_turn"
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "bedrock",
+      "model": "anthropic.claude-opus-4-1-20250805-v1:0",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "anthropic.claude-opus-4-1-20250805-v1:0",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "anthropic.claude-opus-4-1-20250805-v1:0",
+            "claudeAPIKey": "synthetic-id:synthetic-secret:us-east-1",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Start"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic greeting."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "First question."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "First answer with \"quotes\" and 한글."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Second question with {escaped} braces."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "The boat drifted"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "system: Synthetic author note."
+              }
+            ]
+          }
+        ],
+        "system": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+      },
+      "reply": {
+        "content": [
+          {
+            "type": "text",
+            "text": "   across the river 한강.  "
+          }
+        ],
+        "stop_reason": "end_turn"
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "gemini",
+      "model": "gemini-flash-latest",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "gemini-flash-latest",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "gemini-flash-latest",
+            "google": {
+              "accessToken": "synthetic-preview-gemini-key-2c7e",
+              "projectId": ""
+            },
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "contents": [
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Synthetic greeting."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "First question."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "First answer with \"quotes\" and 한글."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Second question with {escaped} braces."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "The boat drifted"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "system: Synthetic author note."
+              }
+            ]
+          }
+        ],
+        "systemInstruction": {
+          "parts": [
+            {
+              "text": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "candidates": [
+          {
+            "finishReason": "STOP",
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "   across the river 한강.  "
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "vertex",
+      "model": "gemini-2.5-flash-vertex",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "gemini-2.5-flash-vertex",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "gemini-2.5-flash-vertex",
+            "google": {
+              "projectId": "synthetic-vertex-project",
+              "accessToken": ""
+            },
+            "vertexClientEmail": "synthetic@synthetic-vertex-project.iam.gserviceaccount.com",
+            "vertexRegion": "us-central1",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "contents": [
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Synthetic greeting."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "First question."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "First answer with \"quotes\" and 한글."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Second question with {escaped} braces."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "The boat drifted"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "system: Synthetic author note."
+              }
+            ]
+          }
+        ],
+        "systemInstruction": {
+          "parts": [
+            {
+              "text": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "candidates": [
+          {
+            "finishReason": "STOP",
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "   across the river 한강.  "
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "detached",
+      "model": "gpt4o",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "gpt4o",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "seperateModelsForAxModels": true,
+          "seperateModels": {
+            "model": "gemini-flash-latest",
+            "memory": "",
+            "emotion": "",
+            "translate": "",
+            "otherAx": ""
+          },
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "google": {
+              "accessToken": "synthetic-preview-gemini-key-2c7e",
+              "projectId": ""
+            },
+            "openAIKey": "",
+            "genTime": 1,
+            "seperateModelsForAxModels": true,
+            "seperateModels": {
+              "model": "gemini-flash-latest",
+              "memory": "",
+              "emotion": "",
+              "translate": "",
+              "otherAx": ""
+            }
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "contents": [
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Synthetic greeting."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "First question."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "First answer with \"quotes\" and 한글."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Second question with {escaped} braces."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "The boat drifted"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "system: Synthetic author note.\n\n[Continue the last response]"
+              }
+            ]
+          }
+        ],
+        "systemInstruction": {
+          "parts": [
+            {
+              "text": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "candidates": [
+          {
+            "finishReason": "STOP",
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "   across the river 한강.  "
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "mistral",
+      "model": "mistral-small-latest",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "mistral-small-latest",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "mistral-small-latest",
+            "mistralKey": "synthetic-preview-mistral-key-5d9c",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+          },
+          {
+            "role": "user",
+            "content": " "
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "user",
+            "content": "system: Synthetic author note."
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "cohere",
+      "model": "cohere-command-r",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "cohere-command-r",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "cohere-command-r",
+            "cohereAPIKey": "synthetic-preview-cohere-key-5e8a",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "message": "system: Synthetic author note.",
+        "chat_history": [
+          {
+            "role": "USER",
+            "message": " "
+          },
+          {
+            "role": "CHATBOT",
+            "message": "Synthetic greeting."
+          },
+          {
+            "role": "USER",
+            "message": "First question."
+          },
+          {
+            "role": "CHATBOT",
+            "message": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "USER",
+            "message": "Second question with {escaped} braces."
+          },
+          {
+            "role": "CHATBOT",
+            "message": "The boat drifted"
+          }
+        ],
+        "preamble": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+      },
+      "reply": {
+        "text": "   across the river 한강.  "
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "ollama-cloud",
+      "model": "ollama-cloud",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "ollama-cloud",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "ollama-cloud",
+            "ollamaApiKey": "synthetic-preview-ollama-key-8e3b",
+            "ollamaCloudModel": "synthetic-cloud-model",
+            "ollamaThinkingMode": "high",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ]
+      },
+      "reply": {
+        "message": {
+          "role": "assistant",
+          "content": "   across the river 한강.  "
+        },
+        "done": true
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "ollama-cloud-chat",
+      "model": "ollama-cloud",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "ollama-cloud",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "ollama-cloud",
+            "ollamaApiKey": "synthetic-preview-ollama-key-8e3b",
+            "ollamaCloudModel": "synthetic-cloud-model",
+            "ollamaRequestFormat": 0,
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "ollama-cloud-responses",
+      "model": "ollama-cloud",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "ollama-cloud",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "ollama-cloud",
+            "ollamaRequestFormat": 18,
+            "ollamaApiKey": "synthetic-cloud",
+            "openAIKey": "synthetic-unused",
+            "ollamaCloudModel": "synthetic-cloud",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "input": [
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Synthetic main."
+              }
+            ],
+            "role": "system"
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Synthetic description."
+              }
+            ],
+            "role": "system"
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Synthetic persona."
+              }
+            ],
+            "role": "system"
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "[Start a new chat]"
+              }
+            ],
+            "role": "system"
+          },
+          {
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Synthetic greeting.",
+                "annotations": []
+              }
+            ],
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "First question."
+              }
+            ],
+            "role": "user"
+          },
+          {
+            "content": [
+              {
+                "type": "output_text",
+                "text": "First answer with \"quotes\" and 한글.",
+                "annotations": []
+              }
+            ],
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Second question with {escaped} braces."
+              }
+            ],
+            "role": "user"
+          },
+          {
+            "content": [
+              {
+                "type": "output_text",
+                "text": "The boat drifted",
+                "annotations": []
+              }
+            ],
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          {
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Synthetic author note."
+              }
+            ],
+            "role": "system"
+          }
+        ]
+      },
+      "reply": {
+        "id": "resp_synthetic",
+        "status": "completed",
+        "output": [
+          {
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "   across the river 한강.  ",
+                "annotations": []
+              }
+            ]
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "ollama-cloud-messages",
+      "model": "ollama-cloud",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "ollama-cloud",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "ollama-cloud",
+            "ollamaApiKey": "synthetic-preview-ollama-key-8e3b",
+            "ollamaCloudModel": "synthetic-cloud-model",
+            "ollamaRequestFormat": 2,
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Start"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic greeting."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "First question."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "First answer with \"quotes\" and 한글."
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Second question with {escaped} braces."
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "The boat drifted"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "System: Synthetic author note."
+              }
+            ]
+          }
+        ],
+        "system": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+      },
+      "reply": {
+        "content": [
+          {
+            "type": "text",
+            "text": "   across the river 한강.  "
+          }
+        ],
+        "stop_reason": "end_turn"
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "kobold",
+      "model": "kobold",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "kobold",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "koboldURL": "http://synthetic-kobold.invalid",
+          "instructChatTemplate": "llama3",
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "kobold",
+            "openAIKey": "",
+            "genTime": 1,
+            "instructChatTemplate": "llama3",
+            "koboldURL": "http://synthetic-kobold.invalid"
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "prompt": "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nSynthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\nSynthetic greeting.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nFirst question.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\nFirst answer with \"quotes\" and 한글.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nSecond question with {escaped} braces.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\nThe boat drifted<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nsystem: Synthetic author note.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+        "n": 1
+      },
+      "reply": {
+        "results": [
+          {
+            "text": "   across the river 한강.  "
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "ooba",
+      "model": "ooba",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "ooba",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "textgenWebUIBlockingURL": "http://synthetic-ooba.invalid/api",
+          "instructChatTemplate": "jinja",
+          "JinjaTemplate": "{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}",
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "ooba",
+            "openAIKey": "",
+            "textgenWebUIBlockingURL": "http://synthetic-ooba.invalid/api",
+            "genTime": 1,
+            "instructChatTemplate": "jinja",
+            "JinjaTemplate": "{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}"
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "prompt": "[system|Synthetic user|Synthetic character] Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]\n[assistant|Synthetic user|Synthetic character] Synthetic greeting.\n[user|Synthetic user|Synthetic character] First question.\n[assistant|Synthetic user|Synthetic character] First answer with \"quotes\" and 한글.\n[user|Synthetic user|Synthetic character] Second question with {escaped} braces.\n[assistant|Synthetic user|Synthetic character] The boat drifted\n[user|Synthetic user|Synthetic character] system: Synthetic author note.\n"
+      },
+      "reply": {
+        "choices": [
+          {
+            "text": "   across the river 한강.  "
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "mancer",
+      "model": "mancer",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "mancer",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "textgenWebUIBlockingURL": "http://synthetic-mancer.invalid/api",
+          "instructChatTemplate": "mistral",
+          "localStopStrings": [
+            "{{user}}:\\n",
+            "END"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "mancer",
+            "mancerHeader": "synthetic-preview-mancer-key-5d8a",
+            "openAIKey": "",
+            "textgenWebUIBlockingURL": "http://synthetic-mancer.invalid/api",
+            "genTime": 1,
+            "instructChatTemplate": "mistral",
+            "localStopStrings": [
+              "{{user}}:\\n",
+              "END"
+            ]
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "prompt": " [INST] System: Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat] [/INST] Synthetic greeting.  [INST] First question. [/INST] First answer with \"quotes\" and 한글.  [INST] Second question with {escaped} braces. [/INST] The boat drifted  [INST] system: Synthetic author note. [/INST]"
+      },
+      "reply": {
+        "results": [
+          {
+            "text": "   across the river 한강.  "
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "horde",
+      "model": "horde:::koboldcpp/Synth-7B",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "horde:::koboldcpp/Synth-7B",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "instructChatTemplate": "chatml",
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "horde:::koboldcpp/Synth-7B",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "prompt": "<|im_start|>user\nsystem: Synthetic main.<|im_end|>\n<|im_start|>user\nsystem: Synthetic description.<|im_end|>\n<|im_start|>user\nsystem: Synthetic persona.<|im_end|>\n<|im_start|>user\nsystem: [Start a new chat]<|im_end|>\n<|im_start|>assistant\nSynthetic greeting.<|im_end|>\n<|im_start|>user\nFirst question.<|im_end|>\n<|im_start|>assistant\nFirst answer with \"quotes\" and 한글.<|im_end|>\n<|im_start|>user\nSecond question with {escaped} braces.<|im_end|>\n<|im_start|>assistant\nThe boat drifted<|im_end|>\n<|im_start|>user\nsystem: Synthetic author note.<|im_end|>\n<|im_start|>assistant\n"
+      },
+      "reply": {
+        "done": true,
+        "is_possible": true,
+        "generations": [
+          {
+            "text": "   across the river 한강.  "
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "novelai",
+      "model": "novelai_kayra",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "novelai_kayra",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "bias": [
+            [
+              "{{char}}",
+              1.5
+            ]
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "novelai_kayra",
+            "novelai": {
+              "token": "synthetic-preview-novelai-token-5d8c"
+            },
+            "openAIKey": "",
+            "bias": [
+              [
+                "{{char}}",
+                1.5
+              ]
+            ],
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "input": "Synthetic main.\nSynthetic description.\nSynthetic persona.\nSynthetic greeting.\nFirst question.\nFirst answer with \"quotes\" and 한글.\nSecond question with {escaped} braces.\nThe boat drifted\nSynthetic author note."
+      },
+      "reply": {
+        "output": "   across the river 한강.  "
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "novellist",
+      "model": "novellist",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "novellist",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "responseVariants": {
+            "groupId": "continue-base",
+            "selectedId": "continue-base:1",
+            "candidates": [
+              {
+                "id": "continue-base:0",
+                "messages": [
+                  {
+                    "role": "char",
+                    "chatId": "continue-base",
+                    "data": "Earlier reply.",
+                    "saying": "character"
+                  }
+                ]
+              },
+              {
+                "id": "continue-base:1",
+                "messages": [
+                  {
+                    "role": "char",
+                    "chatId": "continue-base",
+                    "data": "   The boat drifted",
+                    "saying": "character"
+                  }
+                ]
+              }
+            ]
+          },
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "novellist",
+            "novellistAPI": "synthetic-novellist",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "text": "system: Synthetic main.\n\nsystem: Synthetic description.\n\nsystem: Synthetic persona.\n\nsystem: [Start a new chat]\n\nSynthetic greeting.\n\nFirst question.\n\nFirst answer with \n\nSynthetic character 「quotes」\n\n and 한글.\n\nSecond question with {escaped} braces.\n\nThe boat drifted\n\nsystem: Synthetic author note. 「"
+      },
+      "reply": {
+        "data": [
+          "夜空 🦊」"
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted「夜空 🦊」",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true,
+        "responseVariants": {
+          "candidates": [
+            {
+              "id": "continue-base:0",
+              "messages": [
+                {
+                  "chatId": "continue-base",
+                  "data": "Earlier reply.",
+                  "role": "char",
+                  "saying": "character"
+                }
+              ]
+            },
+            {
+              "id": "continue-base:1",
+              "messages": [
+                {
+                  "chatId": "continue-base",
+                  "data": "   The boat drifted",
+                  "role": "char",
+                  "saying": "character"
+                }
+              ]
+            }
+          ],
+          "groupId": "continue-base",
+          "selectedId": "continue-base:1"
+        }
+      }
+    },
+    {
+      "id": "instruct",
+      "model": "instructgpt35",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "instructgpt35",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "instructgpt35",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "prompt": "\n## Instruction\nSynthetic main.\n## Instruction\nSynthetic description.\n## Instruction\nSynthetic persona.\n## Instruction\n[Start a new chat]\n## Assistant\nSynthetic greeting.\n## User\nFirst question.\n## Assistant\nFirst answer with \"quotes\" and 한글.\n## User\nSecond question with {escaped} braces.\n## Assistant\nThe boat drifted\n## Instruction\nSynthetic author note.\n## Response\n"
+      },
+      "reply": {
+        "choices": [
+          {
+            "text": "   across the river 한강.  "
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "echo",
+      "model": "echo_model",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "echo_model",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "echo_model",
+            "echoMessage": "{\"echo\":\"Synthetic preview echo\"}",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": null,
+      "reply": null,
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted{\"echo\":\"Synthetic preview echo\"}",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
+      "id": "ollama-hosted",
+      "model": "ollama-hosted",
+      "base": "char",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "ollama-hosted",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "   The boat drifted",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "ollama-hosted",
+            "modules": [
+              {
+                "id": "selected",
+                "name": "selected",
+                "description": "",
+                "lorebook": [],
+                "trigger": [
+                  {
+                    "type": "request",
+                    "comment": "",
+                    "conditions": [],
+                    "effect": [
+                      {
+                        "type": "v2SetRequestState",
+                        "index": "0",
+                        "indexType": "value",
+                        "value": "selected",
+                        "valueType": "value",
+                        "indent": 0
+                      }
+                    ]
+                  },
+                  {
+                    "type": "start",
+                    "comment": "",
+                    "conditions": [],
+                    "effect": [
+                      {
+                        "type": "v2SystemPrompt",
+                        "location": "promptend",
+                        "value": "Start of selected",
+                        "valueType": "value",
+                        "indent": 0
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "inactive",
+                "name": "inactive",
+                "description": "",
+                "lorebook": [],
+                "trigger": [
+                  {
+                    "type": "request",
+                    "comment": "",
+                    "conditions": [],
+                    "effect": [
+                      {
+                        "type": "v2SetRequestState",
+                        "index": "0",
+                        "indexType": "value",
+                        "value": "inactive",
+                        "valueType": "value",
+                        "indent": 0
+                      }
+                    ]
+                  },
+                  {
+                    "type": "start",
+                    "comment": "",
+                    "conditions": [],
+                    "effect": [
+                      {
+                        "type": "v2SystemPrompt",
+                        "location": "promptend",
+                        "value": "Start of inactive",
+                        "valueType": "value",
+                        "indent": 0
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "enabledModules": [
+              "selected"
+            ],
+            "ollamaURL": "http://synthetic-ollama.invalid",
+            "ollamaModel": "synthetic-model",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "selected"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boat drifted"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          },
+          {
+            "role": "system",
+            "content": "Start of selected"
+          }
+        ]
+      },
+      "reply": {
+        "message": {
+          "role": "assistant",
+          "content": "   across the river 한강.  "
+        },
+        "done": true
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boat drifted   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    }
+  ]
+}
