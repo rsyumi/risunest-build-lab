@@ -1,14 +1,13 @@
 <script lang="ts">
 	import { requestChatData } from "src/ts/process/request/request";
     import { doingChat, type OpenAIChat } from "../../ts/process/index.svelte";
-    import { subscribeGenerationEnd } from "../../ts/process/generationEnd";
     import { type character, type Message } from "../../ts/storage/database.svelte";
 	import { DBState } from 'src/ts/stores.svelte';
     import { selectedCharID } from "../../ts/stores.svelte";
     import { isTauri } from 'src/ts/platform';
     import { translate } from "src/ts/translator/translator";
     import { CopyIcon, LanguagesIcon, RefreshCcwIcon } from "@lucide/svelte";
-    import { alertConfirm } from "src/ts/alert";
+    import { alertConfirm, alertError } from "src/ts/alert";
     import { language } from "src/lang";
     import { getUserName, replacePlaceholders } from "../../ts/util";
     import { onDestroy } from 'svelte';
@@ -23,16 +22,17 @@
     interface Props {
         send: () => any;
         messageInput: (string:string) => any;
-        readLatestMessages: (signal?: AbortSignal) => Promise<Message[]>;
-        writeSuggestions: (suggestions: readonly string[]) => Promise<boolean>;
+        readSuggestionRequest: (signal?: AbortSignal) => Promise<{
+            messages: Message[]
+            writeSuggestions(suggestions: readonly string[], isCurrent: () => boolean): Promise<boolean>
+        } | null>;
         getNavigationGeneration: () => number;
     }
 
     let {
         send,
         messageInput,
-        readLatestMessages,
-        writeSuggestions,
+        readSuggestionRequest,
         getNavigationGeneration,
     }: Props = $props();
     let suggestMessages:string[] = $state(
@@ -75,8 +75,9 @@
         const isCurrent = () => activeRequest === requestIdentity &&
             isAutoSuggestionRequestIdentityCurrent(requestIdentity, currentRequestIdentity())
         try {
-            const lastMessages = await readLatestMessages(signal)
-            if (!isCurrent() || lastMessages.length === 0) return
+            const request = await readSuggestionRequest(signal)
+            if (!isCurrent() || !request?.messages.length) return
+            const lastMessages = request.messages
             const prompt = DBState.db.autoSuggestPrompt && DBState.db.autoSuggestPrompt.length > 0 ? DBState.db.autoSuggestPrompt : defaultAutoSuggestPrompt
             let promptbody:OpenAIChat[] = [
                 {
@@ -106,6 +107,7 @@
             }
 
             const rq2 = await requestChatData({
+                nativeAux: true,
                 formated: promptbody,
                 bias: {},
                 currentChar : currentChar as character,
@@ -113,7 +115,7 @@
             }, 'submodel', isTauri ? null : signal)
             if(rq2.type !== 'fail' && rq2.type !== 'streaming' && rq2.type !== 'multiline' && isCurrent()){
                 var suggestMessagesNew = rq2.result.split('\n').filter(msg => msg.startsWith('-')).map(msg => msg.replace('-','').trim())
-                if (await writeSuggestions(suggestMessagesNew) && isCurrent()) {
+                if (await request.writeSuggestions(suggestMessagesNew, isCurrent) && isCurrent()) {
                     suggestMessages = suggestMessagesNew
                 }
             }
@@ -128,26 +130,18 @@
         }
     }
 
-    const unsub = doingChat.subscribe((v) => {
+    const unsub = doingChat.subscribe(async (v) => {
         if(v) {
             cancelSuggestionRequest()
             suggestMessages = []
+            return
         }
-    })
-    void requestSuggestions()
-
-    // The busy state also ends after Stop, a failed send or a preview. Only a finished reply needs new suggestions.
-    const unsubEnd = subscribeGenerationEnd(({ status, characterId, conversationId }) => {
-        const shown = currentRequestIdentity()
-        if (status !== 'completed' || shown?.characterId !== characterId || shown.conversationId !== conversationId) return
-        suggestMessages = []
         void requestSuggestions()
     })
 
     onDestroy(() => {
         cancelSuggestionRequest()
         unsub()
-        unsubEnd()
     })
 
     $effect.pre(() => {
@@ -164,12 +158,22 @@
         suggestMessagesTranslated = []
         if (!toggleTranslate || DBState.db.translator === '' || !suggestMessages?.length) return
 
+        const identity = currentRequestIdentity()
+        if (!identity) return
         const messages = suggestMessages.slice()
         let cancelled = false
         const translateSuggest = async () => {
             for (const message of messages) {
-                const translated = await translate(message, false)
-                if (cancelled) return
+                let translated: string
+                try {
+                    translated = await translate(message, false, undefined, 'throw')
+                } catch (error) {
+                    if (!cancelled && isAutoSuggestionRequestIdentityCurrent(identity, currentRequestIdentity())) {
+                        alertError(error instanceof Error ? error.message : String(error))
+                    }
+                    return
+                }
+                if (cancelled || !isAutoSuggestionRequestIdentityCurrent(identity, currentRequestIdentity())) return
                 suggestMessagesTranslated.push(translated)
             }
         }
