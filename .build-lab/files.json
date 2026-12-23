@@ -18471,8 +18471,8 @@
     {
       "path": "src/lib/ChatScreens/Chat.capturePresentation.test.ts",
       "mode": "100644",
-      "bytes": 116137,
-      "sha256": "b0d4b8a8736f43a2bbc906868f31dbf47f08648ad30c32167aba342c5edae656"
+      "bytes": 115984,
+      "sha256": "f3be7e6e78f998a0f8083c7131b05cc0cfdd09ba9315e8edfc6ca3cb74d1fa62"
     },
     {
       "path": "src/lib/ChatScreens/Chat.messageButtons.test.ts",
@@ -18483,14 +18483,14 @@
     {
       "path": "src/lib/ChatScreens/Chat.svelte",
       "mode": "100644",
-      "bytes": 90956,
-      "sha256": "4b29886737a988aae3db23b4a7aa2ddda8694fc09f629bbdda4cd1b5f82c4ace"
+      "bytes": 91274,
+      "sha256": "0642428bffb91a4b6384e4d6bf3115e3cc4097413f66c6b7745ce334a1396638"
     },
     {
       "path": "src/lib/ChatScreens/Chat.windowedInteractions.test.ts",
       "mode": "100644",
-      "bytes": 120489,
-      "sha256": "3f7416dcb2a17710d742d78795d8d887493981ee4210a26421d3cb126c7cfa8c"
+      "bytes": 91716,
+      "sha256": "a7f2450748b72c0c86e264cf406856c2188d5c5f8ae1775bb96c4a46391636a6"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.inlayLifecycle.test.ts",
@@ -18507,8 +18507,8 @@
     {
       "path": "src/lib/ChatScreens/ChatBody.svelte",
       "mode": "100644",
-      "bytes": 44606,
-      "sha256": "25de7b31fbb2ccd941e4e660e3ebe38a168a4d914d69286b482b4bcb30c57f24"
+      "bytes": 44515,
+      "sha256": "7428de60e69fe49d2c42f01d80afac3374d652a5bc809b18ce57ffed22ebe830"
     },
     {
       "path": "src/lib/ChatScreens/ChatBodyCaptureProbe.test.svelte",
@@ -18531,8 +18531,8 @@
     {
       "path": "src/lib/ChatScreens/ChatConversationStart.svelte",
       "mode": "100644",
-      "bytes": 7885,
-      "sha256": "8dde43b846a98016d39a07da3529187acd6ff1bd41018348cfe5617c90151611"
+      "bytes": 7453,
+      "sha256": "2370a04b01878a54c4b40992ff713ed34fc5b22613a7c511d8b4da5d3fcb57b2"
     },
     {
       "path": "src/lib/ChatScreens/ChatConversationStart.test.ts",
@@ -18645,14 +18645,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 182653,
-      "sha256": "4defc93852023ed9ecf43e4f429c072cb435d0a0c3d98330bf8f1190d3a56050"
+      "bytes": 181758,
+      "sha256": "cbebd6eaf2a2fa54d46bfb3fd2d662c7a54c4f5d78d443de97a45574fd972944"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 262471,
-      "sha256": "d2d3694a0c20429bd5f8c3a05c81a419df95c595b39c67abfdcddbbbc56b95c9"
+      "bytes": 251936,
+      "sha256": "55c48aff5fce4888f706705dd7e2b9af5d3e797af236c3cefcc4413cbe2b8320"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -18717,8 +18717,8 @@
     {
       "path": "src/lib/ChatScreens/LiveDisplayParserBoundary.svelte",
       "mode": "100644",
-      "bytes": 5883,
-      "sha256": "1cd1def4d6ad36c7c71e25100bd3be241c7ee64ee5e74f5e2f87f5a8d54e1bf6"
+      "bytes": 5776,
+      "sha256": "467ccfbf6a6c0d033f7b2244d0895a4279b0624ed2ab021cf7672bf167c115d9"
     },
     {
       "path": "src/lib/ChatScreens/LiveDisplayParserBoundary.test.ts",
@@ -19017,8 +19017,8 @@
     {
       "path": "src/lib/Others/BookmarkChatProbe.test.svelte",
       "mode": "100644",
-      "bytes": 564,
-      "sha256": "56eff7dc7bcb78c4d3d4794cbef56278f159af3b382f41785fba26173035ebcf"
+      "bytes": 542,
+      "sha256": "08ed56a70c146a92d15a384bdec3e69bbbd51eddf67b6dcff103d8688504ff44"
     },
     {
       "path": "src/lib/Others/BookmarkDisplayState.test.svelte.ts",
@@ -19029,14 +19029,14 @@
     {
       "path": "src/lib/Others/BookmarkList.displayLease.test.ts",
       "mode": "100644",
-      "bytes": 20760,
-      "sha256": "eea270c67cb987992fec938f544a7f9fbcc8e5891a805ed37f6510b21deed4e1"
+      "bytes": 20028,
+      "sha256": "418b8b03b0cf4a6ba5691f6745ca55ec9715e83a9fbaf90185bddfde75cf1ad5"
     },
     {
       "path": "src/lib/Others/BookmarkList.svelte",
       "mode": "100644",
-      "bytes": 12184,
-      "sha256": "83b7f934fb6fec98c28402705d0fe2874eb88073c367fc4472f95c5b628773bc"
+      "bytes": 11948,
+      "sha256": "c96e3d91d00f799854bd9b701167cf448410c0de76c76555536f8f77d3f971ba"
     },
     {
       "path": "src/lib/Others/BootFailurePanel.svelte",
@@ -21521,42 +21521,6 @@
       "mode": "100644",
       "bytes": 362,
       "sha256": "daa6ecc033d002b8e44aa1f4a14fe2e4a623131969ee504a8b404e3a1fc4a9ca"
-    },
-    {
-      "path": "src/probeBase/src+lib+ChatScreens+Chat.svelte.txt",
-      "mode": "100644",
-      "bytes": 91274,
-      "sha256": "0642428bffb91a4b6384e4d6bf3115e3cc4097413f66c6b7745ce334a1396638"
-    },
-    {
-      "path": "src/probeBase/src+lib+ChatScreens+ChatBody.svelte.txt",
-      "mode": "100644",
-      "bytes": 44515,
-      "sha256": "7428de60e69fe49d2c42f01d80afac3374d652a5bc809b18ce57ffed22ebe830"
-    },
-    {
-      "path": "src/probeBase/src+lib+ChatScreens+ChatConversationStart.svelte.txt",
-      "mode": "100644",
-      "bytes": 7453,
-      "sha256": "2370a04b01878a54c4b40992ff713ed34fc5b22613a7c511d8b4da5d3fcb57b2"
-    },
-    {
-      "path": "src/probeBase/src+lib+ChatScreens+Chats.svelte.txt",
-      "mode": "100644",
-      "bytes": 181758,
-      "sha256": "cbebd6eaf2a2fa54d46bfb3fd2d662c7a54c4f5d78d443de97a45574fd972944"
-    },
-    {
-      "path": "src/probeBase/src+lib+ChatScreens+LiveDisplayParserBoundary.svelte.txt",
-      "mode": "100644",
-      "bytes": 5776,
-      "sha256": "467ccfbf6a6c0d033f7b2244d0895a4279b0624ed2ab021cf7672bf167c115d9"
-    },
-    {
-      "path": "src/probeBase/src+lib+Others+BookmarkList.svelte.txt",
-      "mode": "100644",
-      "bytes": 11948,
-      "sha256": "c96e3d91d00f799854bd9b701167cf448410c0de76c76555536f8f77d3f971ba"
     },
     {
       "path": "src/styles.css",
@@ -34101,8 +34065,8 @@
     {
       "path": "tests/native/app-run/androidChecks.mjs",
       "mode": "100644",
-      "bytes": 27553,
-      "sha256": "8429e4413b92b83fb0a631595eff584a1ca2722cfdd958d39b2be1838560ae2e"
+      "bytes": 27521,
+      "sha256": "547277041094d37b1394a50a959bad76f350e6d2e67f3ebd55bd83e46297630f"
     },
     {
       "path": "tests/native/app-run/app.mjs",
@@ -34125,8 +34089,8 @@
     {
       "path": "tests/native/app-run/apple/measure.mjs",
       "mode": "100644",
-      "bytes": 3333,
-      "sha256": "c9718ffaff5a95fcc637eb6fe78dc6bf90a65810fe212966f8858a6554fd5b9c"
+      "bytes": 4797,
+      "sha256": "a5fa50185196718becd26939efd89eb2fabed537bde7956aebaeff7d00e128b6"
     },
     {
       "path": "tests/native/app-run/apple/observe.mjs",
@@ -34173,8 +34137,8 @@
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 10163,
-      "sha256": "92a3e8909ba8f7f1a93428ed6eb1cb200ab06c2661831224b5eb4cc7b6b74047"
+      "bytes": 10449,
+      "sha256": "2550b5983315c0a7d192722f1e66d0ea19c1072bffc97de33af5638190d9781f"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",
@@ -34185,8 +34149,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 13972,
-      "sha256": "d3512333e46f48d8cb3bea2e7e11a5c2e510274b5b0c44515ab1facaa1af14f4"
+      "bytes": 14034,
+      "sha256": "b8aeee67b77a04eaf555d79509aff0a3f44ddec84f732df6999f10e8854fc0c8"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
@@ -34323,8 +34287,8 @@
     {
       "path": "tests/native/ollama-route/driver.mjs",
       "mode": "100644",
-      "bytes": 290871,
-      "sha256": "d108f80b96f24eeee5333534a90dcd81ea36e394fbd242e5f320df6ec92fa01b"
+      "bytes": 285345,
+      "sha256": "4edd44a39dd899b4fe07f5f619e67a378aa3523fca72a8183df6731625225b27"
     },
     {
       "path": "tests/native/ollama-route/driver.node-test.mjs",
@@ -34413,8 +34377,8 @@
     {
       "path": "tests/native/ollama-route/run.mjs",
       "mode": "100644",
-      "bytes": 27628,
-      "sha256": "9d5a6771dd9c021d7059976f8d6b55059576f16220d2fc5dbf08177732fc1c78"
+      "bytes": 27570,
+      "sha256": "b4f3d503bb496c8e8f878e0327dc20705b6750dabfb90d27958cd31c387756fe"
     },
     {
       "path": "tests/native/ollama-route/sync-bound-run.mjs",
@@ -35856,8 +35820,8 @@
     {
       "path": "tests/native/ollama-route/README.md",
       "mode": "100644",
-      "bytes": 23743,
-      "sha256": "b5dd3fcb0af1be8631f4cf296d5a7ce5a6ea59662465c24346d6abeb01de42c8",
+      "bytes": 23337,
+      "sha256": "4384afe90cc81eddc60e9d067d05859fdadc3e23a254fad66693b488777421c7",
       "reason": "explanatory-document"
     },
     {
