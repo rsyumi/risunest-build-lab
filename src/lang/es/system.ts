@@ -168,6 +168,7 @@ export const system = {
         interaction: "No se pudo ejecutar el activador o el botón porque usa ajustes o contenido no compatibles con la ejecución en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
         continueReroll: "No se pudo continuar la respuesta porque su regeneración no terminó. Vuelve a abrir el chat e inténtalo de nuevo.",
         receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Vuelve a conectar la sincronización o desconéctala e inténtalo de nuevo.",
+        replyLimit: "La respuesta no se pudo procesar por completo porque superó el límite que la aplicación puede procesar.",
     },
     displayRecovery: {
         notice: "Se abrió el chat con la opción «Modificar visualización» desactivada.",

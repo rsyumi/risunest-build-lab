@@ -1296,7 +1296,7 @@ async fn edited_body_preview_keeps_the_page_result_or_restarts_from_the_prepared
         }).await.unwrap();
         assert!(offered);
         if blank {
-            let Preview::Body { body, process_emotions, .. } = preview else { panic!("expected the fallback body") };
+            let Preview::Body { body, process_emotions } = preview else { panic!("expected the fallback body") };
             assert!(body.contains("Second edit.") && !body.contains("First edit."));
             assert_eq!(body.matches("[request]").count(), 1, "fallback request edit");
             assert!(process_emotions.is_empty());

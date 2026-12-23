@@ -168,6 +168,7 @@ export const system = {
         interaction: "The trigger or button could not run because it uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
         continueReroll: "The response could not be continued because regenerating it did not finish. Open the chat again, then try again.",
         receiveInterrupted: "The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.",
+        replyLimit: "The reply could not be processed to the end because it went over the limit the app can process.",
     },
     displayRecovery: {
         notice: "Opened this chat with Modify Display turned off.",

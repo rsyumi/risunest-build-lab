@@ -35,12 +35,21 @@ pub(super) fn admit_tool(budget: &Budget) -> Result<Operation, Failure> {
     Operation::admit(operation_slots(), budget.clone(), Cancellation::new())
 }
 
-/// The limits of the HTTP requests a Send makes besides its provider request.
+/// The limits of the HTTP requests a Send makes besides its provider request: embeddings and token counts.
 pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
+    const RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+    const DECODED_BYTES: usize = 2 * RESPONSE_BYTES;
+    let smaller = |bytes: u64, most: usize| bytes.min(most as u64);
     http::Limits {
         url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
-        response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
-        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
+        response_bytes: transport.max_buffered_bytes.min(RESPONSE_BYTES), decode_owned: DECODED_BYTES * 3,
+        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum,
+        decode: super::ollama_decode::DecodeLimits {
+            max_encoded_bytes: smaller(transport.decode.max_encoded_bytes, RESPONSE_BYTES),
+            max_layer_decoded_bytes: smaller(transport.decode.max_layer_decoded_bytes, DECODED_BYTES),
+            max_total_decoded_bytes: smaller(transport.decode.max_total_decoded_bytes, DECODED_BYTES),
+            ..transport.decode
+        },
     }
 }
 

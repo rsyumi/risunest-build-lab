@@ -130,14 +130,10 @@ impl Variables {
 
     /// `commandOperation` flushes pending writes first. Subsequent trigger reads see stored text
     /// even when a prior effect produced a number or boolean. Its ordered effects are already queued.
-    pub fn flush_variables(&mut self) {
-        for (key, var) in self.pending.drain() { self.stored.insert(key, var.value); }
-    }
-
-    /// Another writer stored `value`, which is `undefined` for a removed variable.
-    pub fn observe(&mut self, key: &[u16], value: Value) {
-        self.pending.remove(key);
-        if matches!(value, Value::Undefined) { self.stored.remove(key); } else { self.stored.insert(key.to_vec(), value); }
+    pub fn flush_variables(&mut self, budget: &Budget) -> Result<(), StageError> {
+        budget.work(self.pending.len())?;
+        for (key, var) in std::mem::take(&mut self.pending) { self.stored.insert(key, var.value); }
+        Ok(())
     }
 
     /// Commands read `scriptstate['$' + key]` including earlier commands, without defaults.
