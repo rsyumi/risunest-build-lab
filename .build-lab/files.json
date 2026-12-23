@@ -2133,14 +2133,14 @@
     {
       "path": "benchmarks/rust-core-oracles/reply-edits.cases.mjs",
       "mode": "100644",
-      "bytes": 36418,
-      "sha256": "f236c3fc95f2079ecedcdbfcacda1cd3d8090816c37ef55d71084ffa45812574"
+      "bytes": 37516,
+      "sha256": "1c4aa0913d4b1ef351a143a7d0e360889cbae6de77fa04b4e2d577ba821abc54"
     },
     {
       "path": "benchmarks/rust-core-oracles/reply-edits.oracle.test.ts",
       "mode": "100644",
-      "bytes": 12702,
-      "sha256": "958ba405841c078c03cc7801e2f8fe14e577b74fa9f95b84802b1c0893a28024"
+      "bytes": 13221,
+      "sha256": "ad7e1b33c928905df7cf5edcd50b1fbdc8236c039818007abbf09377c1469b92"
     },
     {
       "path": "benchmarks/rust-core-oracles/response.cases.mjs",
@@ -15045,8 +15045,8 @@
     {
       "path": "src-tauri/src/native_generation/owner_response.rs",
       "mode": "100644",
-      "bytes": 98949,
-      "sha256": "3e2e00b2c8a0bc2a88fb71688d9669be50b3972c57886fa3966224cafc517f08"
+      "bytes": 99234,
+      "sha256": "00851dd778ec21990d65e4f7c335aea72460f61dc25aaf3865e1ab03e07580a8"
     },
     {
       "path": "src-tauri/src/native_generation/owner_response/stream_lua.rs",
@@ -15219,8 +15219,8 @@
     {
       "path": "src-tauri/src/native_generation/reply_edits_tests.rs",
       "mode": "100644",
-      "bytes": 50447,
-      "sha256": "aeacc641388bb97b44c719dc1566725fcae5124a84737fcb9d3cbd7a876f0111"
+      "bytes": 51795,
+      "sha256": "2994255406415555cfc8a2120d5a4dd7dec3944a17add493e885a805665e4d10"
     },
     {
       "path": "src-tauri/src/native_generation/reply_scripts_tests.rs",
@@ -33345,14 +33345,14 @@
     {
       "path": "tests/fixtures/rust-core/reply-edits/send.cases.json",
       "mode": "100644",
-      "bytes": 160075,
-      "sha256": "945c0094a6a4844bc101f26f50c9c4b0e55b41de3e093482363c429d719ad2f6"
+      "bytes": 167958,
+      "sha256": "1e11af537fb597589e53315fba251a5bcc9fa9e40bb0a6b6d81d6dfbd77666b3"
     },
     {
       "path": "tests/fixtures/rust-core/reply-edits/send.expected.json",
       "mode": "100644",
-      "bytes": 280667,
-      "sha256": "cfb367c1643596c9b132dd68c6cc60c0c541d2803a66f9b6c6822dd78b6e05b0"
+      "bytes": 293832,
+      "sha256": "33ebc0deb50789613e4b29802eb72bab36c2201d864303ec2702c885e7cb3e24"
     },
     {
       "path": "tests/fixtures/rust-core/response/application.cases.json",

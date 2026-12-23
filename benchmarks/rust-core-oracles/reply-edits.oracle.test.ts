@@ -34,6 +34,7 @@ import { sendChat } from '../../src/ts/process/index.svelte'
 import { generateResponseCandidate } from '../../src/ts/durableReroll'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { reserveGeneration } from '../../src/ts/process/generationState'
+import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { runInteractionInTypeScript } from '../../src/ts/process/interactionFallback'
 import { setToggleValue } from '../../src/ts/sidebarToggles'
 import luaRuntimeWasmUrl from 'wasmoon/dist/glue.wasm?url'
@@ -55,6 +56,8 @@ type Case = {
     lua?: string
     pressed?: RecordValue[]
     during?: During
+    /** A plugin edits the output, and `during` happens in its first call. */
+    plugin?: true
     records?: true
     replies: Reply[]
 }
@@ -102,8 +105,8 @@ function answer(reply: Reply) {
 }
 
 /** Presses the button, switches the toggle or edits fields of the page once a trigger of the send waits. */
-async function changeDuringWait(during: During) {
-    while (getCurrentChat().scriptstate?.$waiting !== 'yes') await sleep(1)
+async function changeDuringWait(during: During, waits: () => boolean = () => getCurrentChat().scriptstate?.$waiting === 'yes') {
+    while (!waits()) await sleep(1)
     if (during === 'toggle') return void setToggleValue('toggle_go', '1')
     if (typeof during === 'object') {
         // As the editors of the page assign them.
@@ -174,7 +177,13 @@ it('records the stored conversation after output triggers that move messages', a
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)
         let returned: boolean | { error: string }
-        const press = entry.during && changeDuringWait(entry.during)
+        const press = entry.during && !entry.plugin && changeDuringWait(entry.during)
+        let calls = 0
+        const plugin = async (text: string) => {
+            if (calls++ === 0) await changeDuringWait(entry.during!, () => true)
+            return `${text} Edited.`
+        }
+        if (entry.plugin) pluginV2.editoutput.add(plugin)
         const lease = entry.reroll && await runtime.acquireCompleteConversation(entry.id)
         const send = () => sendChat({ historyLimit: false, continue: entry.continue === true }, reservation)
         try {
@@ -184,6 +193,7 @@ it('records the stored conversation after output triggers that move messages', a
         }
         catch (error) { returned = { error: error instanceof Error ? error.message : String(error) } }
         finally {
+            pluginV2.editoutput.delete(plugin)
             reservation.release()
             if (lease) lease.release()
         }

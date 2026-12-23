@@ -892,6 +892,9 @@ impl Response {
                         transient: row.as_ref().zip(stream.as_ref().map(|pass| pass.previous)),
                         ..ScriptProgress::default()
                     }, Some(&mut writes.saved), |_, effect| stage.apply_committed_variable(&effect, budget))?;
+                    // A handler can take as long as a model request.
+                    reads.listen(&stage, snapshot, &mut writes, true, budget).map_err(stage_error)?;
+                    listener_history.moved |= reads.hear(&mut stage, &mut records, budget).map_err(stage_error)?;
                     let next = stage.resume(reply, budget);
                     // The run ends at the reply it could not use, so a failed step names the plugin's cause.
                     if next.is_err() { plugin_failure = failure; }

@@ -362,6 +362,14 @@ add('output-wait-listener-fields-choices', { ...local, during: theirs, character
     lua: during("upsertLocalLoreBook(id, 'Mine', 'mine', {})", mineFirst, "setName(id, 'Mine') setBackgroundEmbedding(id, 'Mine again.')") })
 add('output-wait-listener-lore', { ...local, during: theirs, lua: during("upsertLocalLoreBook(id, 'Mine', 'mine', {}) setChatVar(id, 'seen', tostring(#getLoreBooks(id, 'Theirs')))",
     "upsertLocalLoreBook(id, 'First', 'mine', {})") })
+// The fields change while a plugin edits the output.
+const readAndWrite = [...readFields, set('seen', '{{getvar::picked}} {{char}} {{description}} {{persona}} {{authornote}}'), ...writeFields((name) => `{{getvar::${name}}} mine`),
+    { type: 'v2CreateLorebook', ...value('name', 'Mine'), ...value('key', 'mine'), ...value('content', 'mine'), ...value('insertOrder', '100'), indent: 0 }]
+add('output-wait-plugin-fields', { ...local, during: theirs, plugin: true, character: shown, effects: readAndWrite,
+    lua: `onOutput = function(id) ${readByListener('read')} setName(id, 'Mine') upsertLocalLoreBook(id, 'Mine', 'mine', {}) end` })
+add('output-wait-plugin-choices', { ...local, during: theirs, plugin: true, character: shown, effects: readAndWrite, replies: [{ multiline: ['First.', 'Second.'] }],
+    lua: `listenEdit('editOutput', function(id, value) ${readByListener('read')} return value .. ' ' .. getDescription(id) end)` })
+add('output-wait-plugin-stream', { ...local, during: theirs, plugin: true, character: shown, effects: readAndWrite, replies: [{ stream: ['Synthetic reply.'] }] })
 // The chat reads another persona than the selected one, which the button changes.
 add('output-wait-listener-persona', { ...local, during: theirs, character: shown, replies: [{ multiline: ['First.', 'Second.'] }],
     root: { personas: [{ id: 'persona', name: 'User', personaPrompt: 'Selected persona.' }, { id: 'bound', name: 'Bound', personaPrompt: 'Bound persona.' }], selectedPersona: 'persona' },
