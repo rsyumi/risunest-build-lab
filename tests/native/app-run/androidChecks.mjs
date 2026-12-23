@@ -325,9 +325,12 @@ async function card(s, name) {
     return `-d content://media/external/images/media/${id} -t image/png`
 }
 const characters = s => s.app.evaluate(() => __appRun.all('[data-char-id]').map(element => element.dataset.charId))
+const imported = [['Import completed', 'Close']]
 /** The character of an opened card is the one that is added, with its greeting. */
 async function openedCard(s, before, name) {
     const id = await until(async () => (await characters(s)).find(value => !before.includes(value)), 'the character of the card', 60_000)
+    await delay(1_000)
+    await s.ready(imported)
     await s.app.evaluate(value => document.querySelector(`[data-char-id="${value}"]`).click(), id)
     await s.shown(`${name} says hello.`)
     return id
@@ -366,18 +369,22 @@ const starts = [
         const from = Date.now()
         await view(s, address)
         await s.app.adopt()
-        await s.ready()
+        await s.ready(imported)
         const ms = Date.now() - from
         await openedCard(s, before, 'Coldcard')
         return { ms }
     }],
     ['9.15 a link starts the app', async s => {
         await s.app.close()
-        // The answer of a sign-in that this process did not ask for, which has no effect.
+        // The answer of a sign-in that this process did not ask for. The app says that it cannot use it.
+        const refused = [['Error onedrive', 'OK']], done = s.expect()
         const link = 'risunestlocal://oauth/onedrive?error=access_denied&state=app-run'
         await view(s, `-d '${link}'`)
         await s.app.adopt()
-        await s.ready()
+        await s.ready(refused)
+        await delay(2_000)
+        await s.ready(refused)
+        await done()
         const current = await s.app.invoke('plugin:deep-link|get_current')
         assert.deepEqual(current, [link])
         const result = await exchange(s, { character: 'second', chat: 'second-c', question: 'After the link.', label: 'AFTERLINK' })

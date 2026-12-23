@@ -68,8 +68,8 @@ export class Session {
         return plan ?? { parts: ['An unplanned reply.'] }
     }
 
-    /** The sidebar is there, the terms are accepted and nothing else covers the screen. */
-    async ready() {
+    /** The sidebar is there, the terms are accepted and nothing else covers the screen. `answers` names the button for the text of a dialog that may come. */
+    async ready(answers = []) {
         const width = await this.app.evaluate('innerWidth')
         if (this.narrow) {
             await until(() => this.app.evaluate(() => __appRun.all('button[aria-label="Menu"]').length === 1), 'the menu button', 60_000)
@@ -86,6 +86,10 @@ export class Session {
             if (await this.app.evaluate(value => __appRun.modals().some(modal => __appRun.text(modal).includes(value)), hookConsent)) {
                 this.consents = (this.consents ?? 0) + 1
                 await this.choose('YES')
+                await delay(500)
+            }
+            for (const [text, button] of answers) if (await this.app.evaluate(value => __appRun.modals().some(modal => __appRun.text(modal).includes(value)), text)) {
+                await this.choose(button)
                 await delay(500)
             }
             return this.app.evaluate(() => __appRun.modals().length === 0)
