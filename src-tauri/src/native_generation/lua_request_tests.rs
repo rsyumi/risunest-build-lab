@@ -67,14 +67,6 @@ async fn lua_request_shares_six_attempts_across_start_output_and_the_legacy_brid
             assert_eq!(url, "https://example.invalid/info?q=1");
             format!("{origin}/info?q=1")
         });
-        let revision = harness.revision();
-        for kind in ["prompt", "body"] {
-            let mut request = harness.reserve_request();
-            request["kind"] = json!(kind);
-            let preview = bounded(commands::preview(harness.handle(), serde_json::from_value(request).unwrap())).await.unwrap();
-            assert!(matches!(preview, commands::Preview::Unsupported { unsupported } if unsupported == "lua-host:request"), "{kind}");
-        }
-        assert_eq!((harness.revision(), provider.requests(), api.requests()), (revision, 0, 0));
         let url = Some("https://example.invalid/info?q=1");
         let other = request_view(&harness, "other");
         assert!(bounded(crate::lua_request(other, url.map(str::to_owned))).await.is_err());
@@ -105,6 +97,30 @@ async fn lua_request_shares_six_attempts_across_start_output_and_the_legacy_brid
         assert_eq!(legacy_request(&view, url).await, response(state, "$seventh"));
         assert_eq!(api.requests(), 3);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_sends_the_requests_of_its_scripts_and_stores_nothing() {
+    let provider = serve("200 OK", &reply(json!("Answer.")), false).await;
+    let api = serve("200 OK", "looked up", false).await;
+    let origin = api.origin.clone();
+    let harness = setup_requests(&provider, false, true, r#"
+        onStart = async(function(id)
+            setChatVar(id, "found", json.decode(request(id, "https://example.invalid/info"):await()).data)
+        end)
+        listenEdit("editRequest", function(id, messages)
+            messages[#messages].content = getChatVar(id, "found")
+            return messages
+        end)
+    "#, move |_| origin.clone());
+    let revision = harness.revision();
+    let mut request = harness.reserve_request();
+    request["kind"] = json!("prompt");
+    let preview = bounded(commands::preview(harness.handle(), serde_json::from_value(request).unwrap())).await.unwrap();
+    let commands::Preview::Prompt { prompt, .. } = preview else { panic!("not a prompt") };
+    let prompt: Value = serde_json::from_str(prompt.get()).unwrap();
+    assert_eq!(prompt.as_array().unwrap().last().unwrap()["content"], "looked up");
+    assert_eq!((harness.revision(), provider.requests(), api.requests()), (revision, 0, 1));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

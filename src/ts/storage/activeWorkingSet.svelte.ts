@@ -56,8 +56,6 @@ import {
 } from './selectedConversationLifecycle'
 import { isConversationStreaming, restoreStreamingConversationState } from './streamingConversationRegistry'
 import { fillLorebookText } from './lorebookText'
-import { conversationPatch, diffFields } from './persistentUnitCapture'
-import { forgetShownDefaults, isUnusedFirstChat, recordShownDefaults, restoreShownDefaults } from './shownDefaults'
 
 type CompleteCharacter = character
 
@@ -390,7 +388,6 @@ export class ActiveWorkingSet {
     >()
 
     constructor(private readonly dependencies: ActiveWorkingSetDependencies) {
-        forgetShownDefaults()
         dependencies.subscribeConversationOperationActive?.((active) => {
             if (!active) this.scheduleSelectedConversationDemotion()
         })
@@ -1054,8 +1051,6 @@ export class ActiveWorkingSet {
 
         const resident = this.dependencies.getResidentCharacter?.(state.characterId)
         if (!resident) return false
-        // A windowed owner reads its rows from the store, which does not hold this chat yet.
-        if (isUnusedFirstChat(state.characterId, resident.chats)) return false
         const conversationIndex = resident.chats.findIndex(
             (conversation) => conversation === state.conversation,
         )
@@ -1371,6 +1366,14 @@ export class ActiveWorkingSet {
                 this.notifyActiveConversationViewportSource()
             },
             dispose,
+        }
+    }
+
+    /** Ends the open editors whose message a reply replaced, so that an older draft cannot overwrite the reply. */
+    releaseReplacedMessageEditors(): void {
+        for (const controller of this.windowedControllers) {
+            const row = controller.editorRow?.()
+            if (row && !holdsShownText(row.message, controller.chat.message[0])) controller.release()
         }
     }
 
@@ -1766,7 +1769,6 @@ export class ActiveWorkingSet {
 
         characterValue = this.normalizeCharacterCandidate(
             characterValue,
-            persistedCharacterValue,
             options.normalize,
             true,
         )
@@ -1856,7 +1858,6 @@ export class ActiveWorkingSet {
 
         const normalized = this.normalizeCharacterCandidate(
             hydrated.character,
-            hydrated.persistedDetail,
             options.normalize,
         )
         if (
@@ -1887,13 +1888,13 @@ export class ActiveWorkingSet {
         const afterDetail = captureCharacterDetail(normalized)
         const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
         const activationChange: WindowedConversationActivationChange = {}
-        if (diffFields(['character', id], { ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail).length > 0) {
+        if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
             activationChange.character = {
                 before: beforeDetail,
                 after: afterDetail,
             }
         }
-        if (conversationPatch(beforeMetadata, afterMetadata)) {
+        if (!conversationMetadataEqual(beforeMetadata, afterMetadata)) {
             activationChange.conversation = {
                 before: beforeMetadata,
                 after: afterMetadata,
@@ -2343,14 +2344,10 @@ export class ActiveWorkingSet {
 
     private normalizeCharacterCandidate(
         character: CompleteCharacter,
-        persisted: object,
         normalize?: (character: CompleteCharacter) => CompleteCharacter,
         allowFirstConversation = false,
     ): CompleteCharacter {
-        if (!normalize) {
-            restoreShownDefaults(character)
-            return character
-        }
+        if (!normalize) return character
         const characterId = character.chaId
         const conversations = [...character.chats]
         const conversationIds = conversations.map(
@@ -2376,10 +2373,8 @@ export class ActiveWorkingSet {
             allowFirstConversation &&
             conversations.length === 0 &&
             normalized.chats.length === 1
-        ) {
-            recordShownDefaults(persisted, 0, normalized)
+        )
             return normalized
-        }
         if (normalized.chats.length !== conversations.length) {
             throw new Error(
                 'Character normalization changed conversation membership',
@@ -2405,7 +2400,6 @@ export class ActiveWorkingSet {
                 )
             }
         }
-        recordShownDefaults(persisted, conversations.length, normalized)
         return normalized
     }
 
@@ -2776,6 +2770,10 @@ export class ActiveWorkingSet {
                 settle++
             ) {
                 await this.dependencies.coordinator.flushPendingData(flushReason)
+            }
+            if (persisted && persisted.revision > this.dependencies.coordinator.revision) {
+                // Another writer, such as a running send, stored a revision the page has not adopted.
+                await this.dependencies.coordinator.adoptObservedRevision?.(persisted.revision)
             }
             owner = this.followPromotedConversation(state, target)
             if ('complete' in owner) return owner.complete

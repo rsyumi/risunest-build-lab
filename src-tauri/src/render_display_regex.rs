@@ -8,6 +8,7 @@ use crate::render_display_cbs::history::History;
 use crate::render_display_cbs::{complete_history, DisplayCbs, DisplayHost, DisplayPrepared, DisplayRecords, DisplayRow};
 use crate::script_records;
 use risunest_cbs_experimental::cbs::processor::HistoryRead;
+use risunest_ir::clock::LocalDate;
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, LuaReply, LuaView, PageCall, ScopedTextProcessor,
     ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TextContext, TextOutput, TextProcessor, TextScope, TextVariables,
@@ -972,6 +973,7 @@ impl ScopedTextProcessor for ListenerCbs {
         let mut variables = ObservedVariables { variables: scope.variables, observe: &self.observe };
         (&mut self.cbs).process_scoped(input, context, TextScope { variables: &mut variables, trigger_id: scope.trigger_id }, budget)
     }
+    fn local_date(&self) -> Option<&dyn LocalDate> { self.cbs.local_date() }
 }
 
 /// Where a pass runs its row's Lua listeners.

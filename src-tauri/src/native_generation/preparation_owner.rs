@@ -3,11 +3,14 @@ use super::{
     host_port::{EmbeddingPhase, HostAnswer, HostCall, HostPort},
     inputs::{effective_settings, PreparationError, PreparationSnapshot},
     memory_http::{self as http, Executor, Operation, ReplyEnvelope},
+    memory_retrieval::local_chat,
     ollama_decode::{CancelOrigin, Cancellation},
     ollama_transport::TransportLimits,
     owner::{HypaProgress, HypaProgressSink, OwnerHost},
     lua_admission::{self, LuaRecords},
-    prepare::{self, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion, RequestSchema},
+    lua_models::ModelHost,
+    prepare::{self, AdmissionStage, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion, RequestSchema},
+    request_triggers::RequestView,
     scripts::ProcessEmotions,
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
@@ -15,6 +18,9 @@ use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, PageCall, Plugin
 use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
 use tokio::{sync::Semaphore, task::JoinHandle, time::Instant};
+
+mod summary_batch;
+use summary_batch::SummaryBatch;
 
 fn operation_slots() -> Arc<Semaphore> {
     static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -38,9 +44,9 @@ pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
     }
 }
 
-/// One queue per experimental HypaV3 run. Only the last minute's quota of task starts
-/// matters, even if a summary takes several provider attempts.
-struct SummaryRate {
+/// One queue of an experimental HypaV3 run, for its summaries or its embeddings. Only the last
+/// minute's quota of task starts matters, even if a summary takes several provider attempts.
+struct TaskRate {
     limit: usize,
     starts: OwnedVec<Instant>,
     oldest: usize,
@@ -64,7 +70,9 @@ impl Drop for HypaQueue {
     fn drop(&mut self) { self.close(); }
 }
 
-impl SummaryRate {
+impl TaskRate {
+    fn new(limit: usize, budget: &Budget) -> Result<Self, OwnerError> { Ok(Self { limit, starts: OwnedVec::new(budget)?, oldest: 0 }) }
+
     async fn start(&mut self, operation: &Operation, stop: Option<&Cancellation>) -> Result<bool, OwnerError> {
         let window = Duration::from_secs(60);
         loop {
@@ -93,7 +101,7 @@ impl SummaryRate {
 
 pub(super) struct AuxConfig {
     user_name: Text, plan: AuxPlan,
-    rate: Option<SummaryRate>,
+    rate: Option<TaskRate>,
     _charge: Charge,
 }
 
@@ -113,7 +121,7 @@ impl From<StageError> for OwnerError { fn from(error: StageError) -> Self { Self
 impl From<risunest_ir::Error> for OwnerError { fn from(error: risunest_ir::Error) -> Self { Self::Http(error.into()) } }
 
 pub(super) enum Work {
-    Build(PreparationSnapshot, Option<NativeCache>, ProcessEmotions),
+    Build(PreparationSnapshot, AdmissionStage, Option<NativeCache>, ProcessEmotions),
     Start(MachineCore),
     Resume { core: MachineCore, reply: HostReply },
     ResumeEmbedding { core: MachineCore, reply: HostReply, stop: Option<Cancellation> },
@@ -156,8 +164,8 @@ impl StepTask {
         let value = match operation.check() {
             Err(error) => TaskValue::Rejected { work, error },
             Ok(()) => match work {
-                Work::Build(snapshot, cache, emotions) => {
-                    let start = prepare::start_owned(&snapshot, &operation, cache, emotions);
+                Work::Build(snapshot, stage, cache, emotions) => {
+                    let start = prepare::start_owned(&snapshot, stage, &operation, cache, emotions);
                     TaskValue::Built { snapshot, start }
                 }
                 Work::Start(core) => TaskValue::Core(core.start(operation.budget())),
@@ -238,7 +246,7 @@ pub(super) struct Resources {
     host: Option<OwnerHost>,
     transport: TransportLimits,
     stop: Option<Cancellation>,
-    /// The preparing document serves both MiniLM and DistilBART here, independently of plugin calls.
+    /// The preparing document serves its local models here, independently of plugin calls.
     embedding_port: Option<Arc<HostPort>>,
     plugin_port: Option<Arc<HostPort>>,
     prompt_only: bool,
@@ -297,7 +305,14 @@ impl Resources {
         if let Some(executor) = self.executor.take() { return Ok(executor); }
         Executor::new(self.operation.clone(), http_limits(self.transport))
     }
-    fn capture_summary(&mut self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>) -> Result<(), OwnerError> {
+    fn capture_summary(&mut self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>, view: RequestView) -> Result<(), OwnerError> {
+        self.plan_summary(snapshot, names, renamed)?;
+        if let Some(config) = &mut self.memory {
+            config.plan.capture_rules(snapshot, view, self.operation.budget()).map_err(|_| StageError::Invalid("memory-config".into()))?;
+        }
+        Ok(())
+    }
+    fn plan_summary(&mut self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>) -> Result<(), OwnerError> {
         if self.memory.is_some() { return Ok(()); }
         let host = self.host.as_ref().ok_or_else(|| StageError::Invalid("memory-config".into()))?;
         // Reservation admitted this plan from the same records.
@@ -308,13 +323,13 @@ impl Resources {
         let budget = self.operation.budget();
         let mut config = AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?;
         if let Some(limit) = super::memory::experimental_summary_rate(snapshot, &db) {
-            config.rate = Some(SummaryRate { limit, starts: OwnedVec::new(budget)?, oldest: 0 });
+            config.rate = Some(TaskRate::new(limit, budget)?);
         }
         self.memory = Some(config);
         Ok(())
     }
     // Each effect has its own mode and streaming setting. Keep this plan out of the memory summary slot.
-    fn trigger_config(&self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>, request: &risunest_ir::stage::SubRequest)
+    fn trigger_config(&self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>, request: &risunest_ir::stage::SubRequest, view: RequestView)
         -> Result<AuxConfig, StageError> {
         let invalid = || StageError::Invalid("trigger-llm-config".into());
         let budget = self.operation.budget();
@@ -323,6 +338,7 @@ impl Resources {
         let db = effective_settings(snapshot).map_err(|_| invalid())?;
         let mut plan = super::triggers::llm_plan(snapshot, &db, &request.mode, *streaming, host.user_agent()).map_err(|_| invalid())?;
         if let Some(character) = renamed { plan.set_template_names(character, &names.user_name); }
+        plan.capture_rules(snapshot, view, budget).map_err(|_| invalid())?;
         AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)
     }
     fn reserve(operation: &Operation) -> Result<Charge, Failure> {
@@ -396,9 +412,29 @@ impl Completion {
     }
 }
 
+/// Ends once the page that started the send is gone, which can happen before owner registration or while the provider has
+/// yet to answer.
+async fn page_closed(page: Option<(aux_request::BanUpdates, Arc<AtomicBool>)>) {
+    let Some((mut updates, reset)) = page else { return std::future::pending().await };
+    let closed = async { while updates.changed().await.is_ok() {} };
+    tokio::pin!(closed);
+    // The supervisor closes the channel to wake a stalled call. Check the flag before polling a faster retry.
+    std::future::poll_fn(|cx| {
+        if reset.load(std::sync::atomic::Ordering::Acquire) { std::task::Poll::Ready(()) }
+        else { std::future::Future::poll(closed.as_mut(), cx) }
+    }).await
+}
+
+/// A summary enabled after reservation must not wait on a main-only pump.
+fn serves_summaries(snapshot: &PreparationSnapshot, preview: bool) -> bool {
+    snapshot.host.as_ref().is_some_and(|host| host.page_calls || host.has_edit_process() || (preview && host.needs_aux_exchange()))
+}
+
 async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, schema: Option<&mut RequestSchema>, transport: TransportLimits,
     operation: &Operation, stop: Option<&Cancellation>, v3_queued: Option<(usize, &mut HypaQueue)>, plugin_port: Option<&HostPort>, host: Option<&OwnerHost>,
     page_lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
+    #[cfg(test)]
+    if let Some(url) = host.and_then(|host| host.openai_test_url.as_deref()) { config.plan.set_openai_test_url(url); }
     let port_bytes = if plugin_port.is_some() { http::arc_bytes::<HostPort>()? } else { 0 };
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?))
@@ -408,16 +444,8 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     let page = host.and_then(|host| host.ban_updates.as_ref());
     let reset = || page.is_some_and(|(_, reset)| reset.load(std::sync::atomic::Ordering::Acquire));
     let updates = page.map(|(receiver, _)| receiver);
-    // A page can disappear before owner registration or while the provider has yet to answer.
-    let closed = async {
-        let Some(mut receiver) = updates.cloned() else { return std::future::pending::<()>().await };
-        while receiver.changed().await.is_ok() {}
-    };
-    tokio::pin!(closed);
-    // The supervisor closes the channel to wake a stalled call. Check the flag before polling a faster retry.
-    let mut page_closed = std::future::poll_fn(|cx| {
-        if reset() { std::task::Poll::Ready(()) } else { std::future::Future::poll(closed.as_mut(), cx) }
-    });
+    let page_closed = page_closed(page.cloned());
+    tokio::pin!(page_closed);
     let hypa_v3 = v3_queued.is_some();
     if let (Some(rate), Some((queued, queue))) = (config.rate.as_mut(), v3_queued) {
         tokio::select! { biased;
@@ -435,9 +463,9 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     let io = Cancellation::new();
     let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, character_name: None,
         hypa_v3, plugin_port: plugin_port.map(|port| Arc::new(port.preparing())) };
-    let pending = aux_request::run_preparation(&mut config.plan, request, context, &io, updates.cloned(), schema);
-    tokio::pin!(pending);
-    let (mut hard, mut soft) = (false, false);
+    let mut pending = Box::pin(aux_request::run_preparation(&mut config.plan, request, context, &io, updates.cloned(), schema));
+    let (mut hard, mut soft) = (false, stop.is_some_and(Cancellation::is_cancelled));
+    if soft { io.cancel_as(CancelOrigin::Caller); }
     loop {
         tokio::select! { biased;
             _ = operation.cancel().cancelled(), if !hard => { hard = true; io.cancel_as(CancelOrigin::Owner); }
@@ -446,29 +474,35 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
                 hard = true;
                 io.cancel_as(CancelOrigin::Owner);
             }
-            _ = async { match stop { Some(stop) => stop.cancelled().await, None => std::future::pending().await } }, if !soft => {
-                soft = true; io.cancel_as(CancelOrigin::Caller);
-            }
+            // Polled before the Stop, so that an answer that is complete by then is kept.
             reply = &mut pending => {
                 if !hard && (reset() || updates.is_some_and(|receiver| receiver.has_changed().is_err())) {
                     if let Some(lost) = page_lost { lost(); }
                 }
                 operation.check()?;
-                if hypa_v3 && stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
+                // A summary that arrived with the Stop is kept. The next request then observes the Stop.
+                if hypa_v3 && stop.is_some_and(Cancellation::is_cancelled) && !matches!(reply, Ok(HostReply::Llm(Ok(_)))) {
+                    return Ok(HostReply::Cancelled);
+                }
                 return reply.map_err(Into::into);
+            }
+            _ = async { match stop { Some(stop) => stop.cancelled().await, None => std::future::pending().await } }, if !soft => {
+                soft = true; io.cancel_as(CancelOrigin::Caller);
             }
         }
     }
 }
 
-/// The model request of a script the user started. The send's Stop does not reach it.
+/// The model request of a script. A user Stop of the send does not reach it.
 pub(super) async fn script_request(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
-    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost) -> Result<HostReply, OwnerError> {
+    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost, lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
     let port = port.filter(|_| config.plan.needs_plugin_port());
-    aux_call(request, config, None, transport, operation, None, None, port, Some(host), None).await
+    aux_call(request, config, None, transport, operation, None, None, port, Some(host), lost).await
 }
 
+/// `Memory` is the caller a user Stop interrupts, and the page finishes the others' work.
 pub(super) enum EmbeddingCaller { Memory, Trigger, Lua, Tool, Emotion }
+pub(super) const EMBEDDING_PAGE_LOST: &str = "Local embedding host is unavailable.";
 
 pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,
     caller: EmbeddingCaller) -> Result<HostReply, OwnerError> {
@@ -478,7 +512,7 @@ pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort
     // Page-dependent work must distinguish an inference error from losing its host.
     let unavailable = || match caller {
         EmbeddingCaller::Lua | EmbeddingCaller::Tool | EmbeddingCaller::Emotion => Err(StageError::Cancelled.into()),
-        _ => failed("Local embedding host is unavailable."),
+        _ => failed(EMBEDDING_PAGE_LOST),
     };
     let Some(port) = port else { return unavailable(); };
     let phase = match caller {
@@ -516,10 +550,10 @@ async fn local_summary(text: Text, port: Option<&HostPort>, operation: &Operatio
     -> Result<HostReply, OwnerError> {
     // A reached Supa or V2 batch finishes on Stop. Only hard cancellation interrupts this call.
     let budget = operation.budget();
-    let answer = match port {
-        Some(port) => port.call(HostCall::LocalSummary(text), operation.cancel(), budget).await,
-        None => HostAnswer::Lost,
+    let Some(port) = port else {
+        return Ok(HostReply::Failed { message: Text::from_str("Error: Local summary host is unavailable.", budget)? });
     };
+    let answer = port.call(HostCall::LocalSummary(text), operation.cancel(), budget).await;
     operation.check()?;
     let message = match answer {
         HostAnswer::Value(Value::Text(text)) => return Ok(HostReply::Value(Value::Text(text))),
@@ -633,8 +667,10 @@ pub(super) async fn trigger_wait(milliseconds: u32, cancel: &Cancellation, budge
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
-    let emotions = ProcessEmotions::default();
-    let completion = drive(Work::Build(snapshot, resources.cache.clone(), emotions.clone()), resources).await;
+    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_notice));
+    let stage = if resources.preview { AdmissionStage::Preview { body: !resources.prompt_only } } else { AdmissionStage::Owned };
+    // Boxed, because each caller up to the send's task would hold this state inline and copy it on its stack.
+    let completion = Box::pin(drive(Work::Build(snapshot, stage, resources.cache.clone(), emotions.clone()), resources)).await;
     if let Some(sink) = sink {
         let names = emotions.take();
         if !names.is_empty() { sink(names); }
@@ -643,13 +679,40 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resour
 }
 
 pub(super) async fn run_core(core: MachineCore, resources: Resources) -> Completion {
-    drive(Work::Start(core), resources).await
+    Box::pin(drive(Work::Start(core), resources)).await
+}
+
+/// A summary the run already received is paid for. A memory request that cannot run therefore fails only its own call,
+/// so that the policy returns what it has; a cancelled operation still ends the machine.
+fn failed_memory_call(error: OwnerError, operation: &Operation) -> Result<HostReply, OwnerError> {
+    operation.check()?;
+    let label = match &error {
+        OwnerError::Http(Failure::Limit(name) | Failure::Invalid(name) | Failure::Unsupported(name)) => *name,
+        OwnerError::Stage(StageError::Limit(name) | StageError::Invalid(name) | StageError::Unsupported(name)) => name.as_ref(),
+        _ => return Err(error),
+    };
+    Ok(HostReply::Failed { message: Text::from_str(label, operation.budget())? })
+}
+
+// A call of a script or trigger that failed by name. The machine ends with it, so the send fails under that name and
+// keeps what the effects before it changed. A cancelled call has no name and ends the run.
+fn failed_script_call(error: OwnerError, operation: &Operation) -> Result<HostReply, OwnerError> {
+    operation.check()?;
+    Ok(HostReply::Unsupported(match error {
+        OwnerError::Http(Failure::Invalid(name) | Failure::Unsupported(name)) => Cow::Borrowed(name),
+        OwnerError::Stage(StageError::Invalid(name) | StageError::Unsupported(name)) => name,
+        OwnerError::Http(Failure::Limit(name)) => Cow::Owned(format!("limit:{name}")),
+        OwnerError::Stage(StageError::Limit(name)) => Cow::Owned(format!("limit:{name}")),
+        error => return Err(error),
+    }))
 }
 
 async fn drive(mut work: Work, mut resources: Resources) -> Completion {
     let page = resources.plugin_port.as_deref().map(HostPort::preparing);
     let mut context = None;
     let mut hypa_queue = HypaQueue::default();
+    let mut embedding_rate = None;
+    let mut summaries: Option<SummaryBatch> = None;
     // Subrequests render before the preparation writes have been collected into a record plan.
     let mut renamed = None;
     let mut abandonment = Abandonment { operation: resources.operation.clone(), armed: true };
@@ -695,8 +758,14 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 return Completion::failed(error.into(), FailureState::Work(work), resources);
             }
         };
+        if let Some(redraw) = resources.host.as_ref().and_then(|host| host.redraw.as_ref()) {
+            for row in progress.take_redraws() { redraw(row); }
+        }
         if !matches!(&progress, CoreYield::NeedsHost { core, .. } if core.queued_hypa_v3().is_some()) {
             hypa_queue.close();
+        }
+        if !matches!(&progress, CoreYield::NeedsHost { request: HostRequest::LlmNext, .. }) {
+            if let Some(batch) = summaries.take() { resources.memory = batch.close().await; }
         }
         match progress {
             CoreYield::Done(mut raw) => {
@@ -738,22 +807,36 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     }
                     HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
                         // Hanurai, legacy Hypa, HypaV2 and trigger searches finish inference after a user Stop, while
-                        // HypaV3 can interrupt this dependency. A trigger search's call asks a page that stops on Stop to
-                        // finish it. Renderer loss and hard cancellation still close the port.
-                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
-                        if let Some(queued) = core.queued_hypa_v3().filter(|_| core.waiting_on_hypa_v3_embedding()
+                        // HypaV3 can interrupt this dependency. The call tells the page, whose own rule is the one of the
+                        // settings at reservation. Renderer loss and hard cancellation still close the port.
+                        let interrupts = core.waiting_on_hypa_v3_embedding();
+                        let stop = resources.stop.as_ref().filter(|_| interrupts);
+                        if let Some(queued) = core.queued_hypa_v3().filter(|_| interrupts
                             && !stop.is_some_and(Cancellation::is_cancelled)) {
                             hypa_queue.show(resources.host.as_ref(), HypaProgress::Similarity(queued));
                         }
-                        let caller = if core.waiting_on_trigger_search() { EmbeddingCaller::Trigger } else { EmbeddingCaller::Memory };
-                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, caller).await {
+                        let caller = if interrupts { EmbeddingCaller::Memory } else { EmbeddingCaller::Trigger };
+                        let reply = embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, caller).await;
+                        match reply.or_else(|error| failed_memory_call(error, &resources.operation)) {
                             Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: stop.cloned() },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
+                    HostRequest::LocalChat { model, messages } if core.waiting_on_hypa_v3_summary() && context.is_some() => {
+                        let stop = resources.stop.as_ref();
+                        if let Some(queued) = core.queued_hypa_v3().filter(|_| !stop.is_some_and(Cancellation::is_cancelled)) {
+                            hypa_queue.show(resources.host.as_ref(), HypaProgress::Summary(queued));
+                        }
+                        let reply = local_chat(model, messages, resources.embedding_port.as_deref(), &resources.operation, stop).await;
+                        match reply.or_else(|error| failed_memory_call(error, &resources.operation)) {
+                            Ok(reply) => work = Work::Resume { core, reply },
+                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                        }
+                    }
                     HostRequest::LocalSummary { text } if core.waiting_on_summary() && !core.waiting_on_hypa_v3_summary()
-                        && context.as_ref().and_then(|(snapshot, _)| snapshot.host.as_ref()).is_some_and(|host| host.local_distil_bart) => {
-                        match local_summary(text, resources.embedding_port.as_deref(), &resources.operation, resources.page_lost.as_deref()).await {
+                        && context.is_some() => {
+                        let reply = local_summary(text, resources.embedding_port.as_deref(), &resources.operation, resources.page_lost.as_deref()).await;
+                        match reply.or_else(|error| failed_memory_call(error, &resources.operation)) {
                             Ok(reply) => work = Work::Resume { core, reply },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
@@ -765,22 +848,70 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),
                         };
                         let stop = resources.stop.as_ref().filter(|_| resources.host.is_none() || core.waiting_on_hypa_v3_embedding());
-                        let reply = executor.execute(request, stop).await;
-                        match reply {
+                        if let Some(queued) = core.queued_hypa_v3().filter(|_| core.waiting_on_hypa_v3_embedding()) {
+                            let started = async {
+                                if embedding_rate.is_none() {
+                                    let invalid = || StageError::Invalid("memory-config".into());
+                                    let (snapshot, _) = context.as_ref().ok_or_else(invalid)?;
+                                    let db = effective_settings(snapshot).map_err(|_| invalid())?;
+                                    let limit = super::memory::experimental_embedding_rate(snapshot, &db).ok_or_else(invalid)?;
+                                    embedding_rate = Some(TaskRate::new(limit, resources.operation.budget())?);
+                                }
+                                embedding_rate.as_mut().unwrap().start(&resources.operation, stop).await
+                            }.await;
+                            match started {
+                                Ok(true) => hypa_queue.show(resources.host.as_ref(), HypaProgress::Similarity(queued)),
+                                Ok(false) => {
+                                    resources.executor = Some(executor);
+                                    work = Work::Resume { core, reply: HostReply::Cancelled };
+                                    continue;
+                                }
+                                Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                            }
+                        }
+                        let named = core.waiting_on_memory_http() || core.waiting_on_count();
+                        match executor.execute(request, stop).await.map_err(OwnerError::from) {
                             Ok(reply) => work = Work::ResumeHttp { core, executor, reply },
-                            Err(error) => { drop(executor); return Completion::failed(error.into(), FailureState::Core(core), resources); }
+                            Err(error) => {
+                                // The executor ended with its failed exchange, so the next request opens another.
+                                drop(executor);
+                                match if named { failed_memory_call(error, &resources.operation) } else { Err(error) } {
+                                    Ok(reply) => work = Work::Resume { core, reply },
+                                    Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                                }
+                            }
+                        }
+                    }
+                    request @ (HostRequest::LlmBatch(_) | HostRequest::LlmNext) if resources.host.is_some()
+                        && core.waiting_on_hypa_v3_summary() && context.is_some() => {
+                        let (snapshot, names) = context.as_ref().unwrap();
+                        let batch = match (request, summaries.take()) {
+                            (HostRequest::LlmBatch(requests), _) => SummaryBatch::new(requests, core.request_view().writes, snapshot, &mut resources),
+                            (_, Some(batch)) => Ok(batch),
+                            _ => Err(StageError::Invalid("summary-batch".into()).into()),
+                        };
+                        let mut batch = match batch {
+                            Ok(batch) => batch,
+                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                        };
+                        match batch.next(&mut resources, snapshot, names, renamed.as_deref(), &mut hypa_queue).await {
+                            Ok(reply) => {
+                                summaries = Some(batch);
+                                work = Work::Resume { core, reply };
+                            }
+                            Err(error) => {
+                                batch.close().await;
+                                return Completion::failed(error, FailureState::Core(core), resources);
+                            }
                         }
                     }
                     HostRequest::Llm(request) if resources.host.is_none() && resources.memory.is_some()
                         || resources.host.is_some() && core.waiting_on_summary() && context.is_some() => {
                         let summary_port = if let Some((snapshot, names)) = context.as_ref() {
-                            if let Err(error) = resources.capture_summary(snapshot, names, renamed.as_deref()) {
+                            if let Err(error) = resources.capture_summary(snapshot, names, renamed.as_deref(), core.request_view()) {
                                 return Completion::failed(error, FailureState::Core(core), resources);
                             }
-                            // A summary enabled after reservation must not wait on a main-only pump.
-                            resources.plugin_port.as_deref().filter(|_| snapshot.host.as_ref().is_some_and(|host| {
-                                host.page_calls || host.has_edit_process() || (resources.preview && host.needs_aux_exchange())
-                            }))
+                            resources.plugin_port.as_deref().filter(|_| serves_summaries(snapshot, resources.preview))
                         } else { None };
                         let v3_queued = core.waiting_on_hypa_v3_summary().then(|| core.queued_hypa_v3().unwrap_or_default());
                         let stop = resources.stop.as_ref().filter(|_| v3_queued.is_some() || resources.host.is_none());
@@ -789,7 +920,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             &resources.operation, stop, v3_queued.map(|queued| (queued, &mut hypa_queue)),
                             summary_port, resources.host.as_ref(), resources.page_lost.as_deref()).await;
                         if v3_queued == Some(0) { config.rate = None; }
-                        match reply {
+                        match reply.or_else(|error| failed_memory_call(error, &resources.operation)) {
                             Ok(reply) => work = Work::Resume { core, reply },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
@@ -797,7 +928,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     HostRequest::Llm(request) if resources.host.is_some() && context.is_some() && !core.waiting_on_summary() => {
                         let (snapshot, names) = context.as_ref().unwrap();
                         // Start triggers pass no abort signal. A user Stop keeps their writes, a hard stop cancels the call.
-                        let result = match resources.trigger_config(snapshot, names, renamed.as_deref(), &request) {
+                        let result = match resources.trigger_config(snapshot, names, renamed.as_deref(), &request, core.request_view()) {
                             Ok(mut config) => {
                                 let port = resources.plugin_port.as_deref().filter(|_| config.plan.needs_plugin_port());
                                 aux_call(&request, &mut config, core.auxiliary_schema(), resources.transport, &resources.operation,
@@ -814,7 +945,10 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                                 core.trigger_llm_limit();
                                 work = Work::Resume { core, reply: HostReply::Cancelled };
                             }
-                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                            Err(error) => match failed_script_call(error, &resources.operation) {
+                                Ok(reply) => work = Work::Resume { core, reply },
+                                Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                            },
                         }
                     }
                     // The wait for the Lua thread blocks, so it runs where the machine steps run; a stop is observed once
@@ -824,17 +958,21 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let (mut records, operation) = (std::mem::take(&mut resources.lua), resources.operation.clone());
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let lua_request = resources.host.as_ref().and_then(|host| host.lua_request.clone());
+                        let redraw = resources.host.as_ref().and_then(|host| host.redraw.clone());
                         core.seed_lua(&mut records);
                         let module_lua = core.module_lua.clone();
+                        let (host, plugin_port) = (resources.host.clone(), resources.plugin_port.clone());
                         let (port, lost) = (page.clone(), resources.page_lost.clone());
                         let (embedding, cache, transport) = (resources.embedding_port.clone(), resources.cache.clone(), resources.transport);
                         let run = move || {
-                            let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(),
-                                page: port.as_ref(), request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport };
+                            let models = host.as_ref().map(|host| ModelHost { host, port: plugin_port.as_deref(), lost: lost.as_deref() });
+                            let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(), models,
+                                page: port.as_ref(), request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport,
+                                redraw: redraw.as_ref() };
                             let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
                                 &mut |call| services.serve(call));
                             if matches!(answer, Err(StageError::Cancelled)) && !operation.cancel().is_cancelled() {
-                                if let Some(lost) = lost { lost(); }
+                                if let Some(lost) = &lost { lost(); }
                             }
                             (snapshot, names, records, answer)
                         };
@@ -869,7 +1007,10 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                                 if ran { core.served_lua(&reply); }
                                 work = Work::Resume { core, reply };
                             }
-                            Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),
+                            Err(error) => match failed_script_call(error.into(), &resources.operation) {
+                                Ok(reply) => work = Work::Resume { core, reply },
+                                Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                            },
                         }
                     }
                     HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditProcess), payload: Value::Text(text) } => {
@@ -882,7 +1023,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         }
                     }
                     HostRequest::Page(call) => match page_call(call, context.as_ref().map(|(snapshot, _)| &snapshot.history.character),
-                        page.as_ref(), &resources.operation, resources.page_lost.as_deref()).await {
+                        page.as_ref(), &resources.operation, resources.page_lost.as_deref()).await
+                        .or_else(|error| failed_script_call(error, &resources.operation)) {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                     },
@@ -890,7 +1032,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                     },
-                    request => work = Work::Resume { core, reply: HostReply::Unsupported(Cow::Borrowed(prepare::host_refusal(&request))) },
+                    // The machine ends with the name and keeps what it changed before.
+                    request => work = Work::Resume { core, reply: HostReply::Unsupported(prepare::unanswered_name(&request)) },
                 }
             }
         }

@@ -1,10 +1,10 @@
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::rng::Tape;
 use risunest_ir::stage::{Effect, EmbedRequest, HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, SubRequest, TokenCounter, TokenInput};
-use risunest_ir::{Budget, Limits, OwnedVec, Text, Value};
+use risunest_ir::{json, Budget, Limits, OwnedVec, Text, Value};
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use risunest_memory::hypa_v2::{SummaryOutput, SummaryService};
-use risunest_memory::hypa_v3::{HypaV3, HypaV3Config, HypaV3PreparedHistory};
+use risunest_memory::hypa_v3::{HypaV3, HypaV3Config, HypaV3PreparedHistory, TaskLimits};
 use std::borrow::Cow;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 
@@ -79,6 +79,29 @@ fn window_plan_falls_back_to_the_marker_for_empty_or_malformed_summaries() {
         metadata.push(4, "known".into());
         assert_eq!(metadata.plan(Some(&data), false, &budget).unwrap().extend_to, Some(2));
     }
+}
+
+#[test]
+fn window_plan_goes_on_after_a_summary_of_the_greeting() {
+    use risunest_memory::hypa_v3::HistoryWindowMemos;
+    let b = budget();
+    let id = |name: &str| Value::Text(text(name, &b));
+    let plan = |marker: Option<usize>, summaries: Vec<Value>, preserve| {
+        let mut metadata = HistoryWindowMemos::default();
+        if let Some(index) = marker { metadata.reset(index); }
+        for (index, id) in ["first", "second", "third"].into_iter().enumerate() { metadata.push(index + 4, id.into()); }
+        let plan = metadata.plan(Some(&stored(summaries, &b)), preserve, &b).unwrap();
+        (plan.extend_to, plan.greeting)
+    };
+    let greeting = || summary(vec![Value::Null, id("first")], &b);
+    let second = || summary(vec![id("second")], &b);
+    assert_eq!(plan(None, vec![greeting()], false), (Some(4), true));
+    assert_eq!(plan(None, vec![greeting(), second()], false), (Some(5), true));
+    assert_eq!(plan(None, vec![summary(vec![Value::Null], &b)], false), (Some(0), true));
+    // After a marker the prompt has no greeting, so cleanup removes that summary and keeps the next.
+    assert_eq!(plan(Some(3), vec![greeting()], false), (Some(3), false));
+    assert_eq!(plan(Some(3), vec![greeting(), second()], false), (Some(5), false));
+    assert_eq!(plan(Some(3), vec![greeting()], true), (Some(4), false));
 }
 
 #[test]
@@ -186,7 +209,7 @@ fn config(budget: &Budget) -> HypaV3Config {
     HypaV3Config { max_response: 0.0, memory_tokens_ratio: 0.5, extra_summarization_ratio: 0.0, max_chats_per_summary: 2.0,
         recent_memory_ratio: 0.3, similar_memory_ratio: 0.3, enable_similarity_correction: true, preserve_orphaned_memory: false,
         do_not_summarize_user_message: false, summary_chunk_separator: text("\\n\\n", budget), query_chat_count: 2.0,
-        use_experimental_impl: false, contextual_embedding: false, prepared: None }
+        use_experimental_impl: false, summary_limits: None, embedding_limits: None, contextual_embedding: false, prepared: None }
 }
 type Stage = HypaV3<Tokens, Search, Summaries, Tape>;
 fn failing(config: HypaV3Config, stored: Option<Value>, suspend: bool, log: &Log, tokens: Option<(usize, StageError)>, summary: Option<StageError>) -> Stage {
@@ -284,6 +307,86 @@ fn contextual_similarity_keeps_duplicate_chunk_positions() {
 }
 
 #[test]
+fn experimental_contextual_similarity_groups_chunks_and_embeds_each_query_alone() {
+    use risunest_memory::hypa_v1::*;
+    use std::collections::HashMap;
+
+    type Rows = Arc<Mutex<HashMap<CacheKey, Vec<u32>>>>;
+    struct Cache(Rows);
+    impl ImmediateCache for Cache {
+        fn read_batch(&mut self, keys: &[CacheKey], b: &Budget) -> Result<OwnedVec<Option<CacheRow>>, CacheError> {
+            let rows = self.0.lock().unwrap();
+            let mut found = OwnedVec::new(b).unwrap();
+            for key in keys {
+                found.push(rows.get(key).map(|bits| {
+                    let mut copy = OwnedVec::new(b).unwrap();
+                    copy.extend(bits).unwrap();
+                    CacheRow { key: *key, dimensions: bits.len(), bits: copy }
+                })).unwrap();
+            }
+            Ok(found)
+        }
+        fn write_batch(&mut self, _: &EmbeddingTarget, writes: &[CacheWrite], _: &Budget) -> Result<(), CacheError> {
+            let mut rows = self.0.lock().unwrap();
+            for write in writes { rows.insert(write.key.unwrap(), write.bits.as_slice().to_vec()); }
+            Ok(())
+        }
+    }
+    /// Embeds by a fixed table and records what each request held.
+    struct Service(Log);
+    impl Service {
+        fn vectors(texts: &[&str], b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+            let mut batch = OwnedVec::new(b)?;
+            for text in texts {
+                let mut vector = OwnedVec::new(b)?;
+                for value in match *text { "x" => [1.0, 0.0], "e" => [0.0, 1.0], "z" => [0.0, 1.0], _ => [-1.0, 0.0] } { vector.push(value)?; }
+                batch.push(Some(EmbeddingVector::F64(vector)))?;
+            }
+            Ok(Step::Done(batch))
+        }
+    }
+    impl EmbeddingService for Service {
+        fn embed_document_groups(&mut self, _: EmbeddingTarget, groups: OwnedVec<OwnedVec<Text>>, b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+            self.0.lock().unwrap().push("groups");
+            let groups: Vec<Vec<_>> = groups.as_slice().iter().map(|group| group.as_slice().iter().map(|chunk| chunk.as_unicode().unwrap()).collect()).collect();
+            assert_eq!(groups, [vec!["x", "x"], vec!["y", "z"]]);
+            Self::vectors(&groups.concat(), b)
+        }
+        fn embed(&mut self, request: EmbeddingRequest, b: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+            self.0.lock().unwrap().push("queries");
+            assert_eq!(request.purpose, EmbeddingPurpose::Query);
+            let EmbeddingInput::Batch(texts) = &request.input else { panic!("experimental queries travel together") };
+            let texts: Vec<_> = texts.as_slice().iter().map(|text| text.as_unicode().unwrap()).collect();
+            assert_eq!(texts, ["e", "f"]);
+            Self::vectors(&texts, b)
+        }
+        fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<EmbeddingBatch>, StageError> { unreachable!() }
+    }
+
+    let b = budget();
+    let entry = |content: &str, memo: &str| object(vec![("text", Value::Text(text(content, &b))),
+        ("chatMemos", array(vec![Value::Text(text(memo, &b))], &b))], &b);
+    let rows = Rows::default();
+    for (sent, requests) in [("cold", vec!["groups", "queries"]), ("warm", vec![])] {
+        let target = EmbeddingTarget::capture(&text("voyageContext3", &b), None, &text("", &b), &text("", &b), &b).unwrap()
+            .for_experimental_summary(50);
+        let log: Log = Arc::default();
+        let retrieval = HypaV1Retrieval::new(target, Cache(rows.clone()), Service(log.clone()), 8).unwrap();
+        // One parent fits. The newest chat asks for y, the one before it for z.
+        let settings = HypaV3Config { use_experimental_impl: true, contextual_embedding: true, memory_tokens_ratio: 0.3,
+            recent_memory_ratio: 0.0, similar_memory_ratio: 1.0, ..config(&b) };
+        let data = stored(vec![entry("x\n\nx", "b"), entry(" y\n\n \n\nz ", "d")], &b);
+        let mut stage = HypaV3::new(settings, Some(data), Tokens { log: Arc::default(), suspend: false, calls: 0, fail_on: None },
+            retrieval, Summaries { log: Arc::default(), suspend: false, fail: None }, Tape::new(Vec::new()));
+        let Step::Done(output) = stage.run(history(&b), &b).unwrap() else { panic!("{sent}: inline retrieval") };
+        assert!(output.error.is_none(), "{sent}: {:?}", output.error);
+        assert_eq!(output.chats[0].content.as_unicode(), Some("<Past Events Summary>\n y\n\n \n\nz \n</Past Events Summary>"), "{sent}");
+        assert_eq!(*log.lock().unwrap(), requests, "{sent}");
+        assert_eq!(rows.lock().unwrap().len(), 6, "{sent}: a repeated chunk keeps both positions");
+    }
+}
+
+#[test]
 fn stage_is_single_use_and_routes_each_reply_to_the_pending_dependency() {
     let b = budget();
     let log: Log = Arc::default();
@@ -307,7 +410,15 @@ fn stage_is_single_use_and_routes_each_reply_to_the_pending_dependency() {
         let mut routed = build(config(&b), None, true, &log);
         let request = advance(&mut routed, position, &b);
         let expected = match kind(&request) { "token" => "probe-token-reply", "summary" => "probe-summary-reply", _ => "probe-retrieval-reply" };
-        assert!(matches!(routed.resume(wrong, &b), Err(StageError::Invalid(name)) if name == expected));
+        match routed.resume(wrong, &b) {
+            Err(StageError::Invalid(name)) => assert_eq!((position < 8, name.as_ref()), (true, expected)),
+            // Two summaries were received before the last call, so the run ends with them.
+            Ok(Step::Done(output)) => {
+                assert_eq!((position, output.error.as_ref().and_then(Text::as_unicode)), (8, Some(format!("[HypaV3] {expected}").as_str())));
+                assert_eq!(output.effects.len(), 1);
+            }
+            _ => panic!("{position}: a misrouted reply ends the run"),
+        }
         assert!(matches!(routed.resume(reply(&request), &b), Err(StageError::Invalid(name)) if name == "hypa-v3-not-suspended"));
     }
 }
@@ -357,6 +468,19 @@ fn caught_failures_return_memory_once_and_other_failures_end_the_run() {
     let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!("completed summaries") };
     assert_eq!(value.get(b"summaries", &b).unwrap().and_then(Value::array).map(<[Value]>::len), Some(2));
 
+    // A failure TS throws away the run for keeps the summaries the run already made.
+    for (error, message) in [(boom(), "[HypaV3] boom"), (StageError::Limit(Cow::Borrowed("probe")), "[HypaV3] probe"),
+        (StageError::Invalid(Cow::Borrowed("probe")), "[HypaV3] probe")] {
+        let mut kept = config(&b);
+        kept.similar_memory_ratio = 0.0;
+        kept.recent_memory_ratio = 1.0;
+        let mut stage = failing(kept, None, false, &Log::default(), Some((6, error)), None);
+        let Ok(Step::Done(output)) = stage.run(history(&b), &b) else { panic!("{message}: the paid summaries stay") };
+        assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some(message));
+        let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!("{message}: one stored-memory effect") };
+        assert_eq!(value.get(b"summaries", &b).unwrap().and_then(Value::array).map(<[Value]>::len), Some(2), "{message}");
+    }
+
     // A tokenizer host failure outside the similarity `try` propagates as TS throws it; inside, it returns memory.
     let log: Log = Arc::default();
     let mut thrown = failing(config(&b), None, false, &log, Some((1, boom())), None);
@@ -388,6 +512,44 @@ fn caught_failures_return_memory_once_and_other_failures_end_the_run() {
     let mut tokenizer = build(config(&b), None, true, &log);
     assert_eq!(kind(&advance(&mut tokenizer, 0, &b)), "token");
     assert!(matches!(tokenizer.resume(HostReply::Cancelled, &b), Err(StageError::Cancelled)));
+}
+
+#[test]
+fn experimental_limits_that_start_no_task_end_the_run_before_its_request() {
+    let b = budget();
+    let limits = |per_minute, concurrent| Some(TaskLimits { per_minute, concurrent });
+    let build_with = |change: &dyn Fn(&mut HypaV3Config), log: &Log| {
+        let mut settings = config(&b);
+        settings.use_experimental_impl = true;
+        change(&mut settings);
+        build(settings, None, false, log)
+    };
+    // Without a saved summary the experimental form reserves no memory tokens until the history is over the limit.
+    let over = || { let mut input = history(&b); input.current_tokens = 21.0; input };
+    let rate = "[HypaV3] maxConcurrentTasks must be less than tasksPerMinute";
+    for (value, message) in [(limits(1.0, 2.0), rate), (limits(0.0, 1.0), rate),
+        (limits(1.0, 0.0), "[HypaV3] The number of concurrent requests must be greater than 0.")] {
+        let log: Log = Arc::default();
+        let Ok(Step::Done(output)) = build_with(&|c| c.summary_limits = value, &log).run(over(), &b) else { panic!("{value:?}") };
+        assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some(message));
+        assert!(output.effects.is_empty() && !log.lock().unwrap().contains(&"summary"), "{value:?}: nothing was requested");
+        // The summaries are paid for when the embedding limits are read.
+        let log: Log = Arc::default();
+        let Ok(Step::Done(output)) = build_with(&|c| c.embedding_limits = value, &log).run(over(), &b) else { panic!("{value:?}") };
+        assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some(message));
+        let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!("the paid summaries stay") };
+        assert_eq!(value.get(b"summaries", &b).unwrap().and_then(Value::array).map(<[Value]>::len), Some(2));
+        assert!(!log.lock().unwrap().contains(&"prepare"));
+    }
+    // Nothing to summarize reads no summary limits, and without similar memory the embedding limits are not read.
+    let log: Log = Arc::default();
+    let mut idle = build_with(&|c| {
+        c.summary_limits = limits(1.0, 2.0);
+        c.embedding_limits = limits(1.0, 2.0);
+        c.similar_memory_ratio = 0.0;
+    }, &log);
+    let Ok(Step::Done(output)) = idle.run(history(&b), &b) else { panic!("no summary needed") };
+    assert!(output.error.is_none(), "{:?}", output.error);
 }
 
 const REGEX_SEPARATORS: [(&str, &str); 8] = [
@@ -430,20 +592,18 @@ fn declines_and_the_ratio_error_come_before_any_dependency_call() {
         result
     };
     let declined = |result: Result<Step<MemoryOutput>, StageError>, field: &str| {
-        assert!(matches!(&result, Err(StageError::Unsupported(name)) if name == field), "{field}: {:?}", result.as_ref().err());
+        assert!(matches!(&result, Err(StageError::Invalid(name)) if name == field), "{field}: {:?}", result.as_ref().err());
     };
     let with = |change: &dyn Fn(&mut HypaV3Config)| -> HypaV3Config { let mut config = config(&b); change(&mut config); config };
-    declined(run(with(&|c| {
+    let Ok(Step::Done(output)) = run(with(&|c| {
         c.use_experimental_impl = true;
         c.similar_memory_ratio = 0.0;
         c.prepared = Some(HypaV3PreparedHistory::Boundary {
             effective_memos: vec![text("a", &b)], boundary_memo: text("a", &b), history_start_index: 1,
         });
-    }), None), "hypa-v3-experimental");
-    declined(run(with(&|c| {
-        c.use_experimental_impl = true;
-        c.contextual_embedding = true;
-    }), None), "hypa-v3-experimental");
+    }), None) else { panic!("experimental boundary") };
+    assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some("[HypaV3] Prepared history is unsupported by experimental Hypa V3"));
+    assert!(output.effects.is_empty());
     for experimental in [false, true] {
         let Ok(Step::Done(output)) = run(with(&|c| {
             c.use_experimental_impl = experimental;
@@ -460,16 +620,17 @@ fn declines_and_the_ratio_error_come_before_any_dependency_call() {
         declined(run(with(&|c: &mut HypaV3Config| c.max_chats_per_summary = value), None), "hypa-v3-max-chats-per-summary");
     }
     for value in [-1.0, 0.5, f64::NAN] { declined(run(with(&|c: &mut HypaV3Config| c.query_chat_count = value), None), "hypa-v3-query-chat-count"); }
-    declined(run(with(&|c: &mut HypaV3Config| c.contextual_embedding = true), None), "hypa-v3-contextual-embedding");
+    assert!(matches!(run(with(&|c: &mut HypaV3Config| c.contextual_embedding = true), None),
+        Err(StageError::Invalid(name)) if name == "hypa-v3-contextual-embedding"));
     // Supported expressions must still fail before the first dependency if the compiled pattern would exceed its limit.
-    let alternatives = "x|".repeat(risunest_regex::engine::DEFAULT_COMPILE_LIMITS.max_alternation_depth + 1);
+    let alternatives = "x|".repeat(risunest_regex::engine::DEFAULT_COMPILE_LIMITS.max_pattern_units / 2 + 1);
     for (separator, _) in REGEX_SEPARATORS {
         let long = match separator.strip_prefix('/') {
             Some(body) => format!("/{alternatives}{body}"),
             None => format!("{alternatives}{separator}"),
         };
         let result = run(with(&|c: &mut HypaV3Config| c.summary_chunk_separator = text(&long, &b)), None);
-        assert!(matches!(result, Err(StageError::Limit(name)) if name == "regex-alternation-depth"), "{separator}");
+        assert!(matches!(result, Err(StageError::Limit(name)) if name == "regex-pattern-units"), "{separator}");
     }
     // Both similarity checks apply only when similar memory is selected.
     let contextual = with(&|c: &mut HypaV3Config| { c.contextual_embedding = true; c.similar_memory_ratio = 0.0 });
@@ -481,18 +642,32 @@ fn declines_and_the_ratio_error_come_before_any_dependency_call() {
     }
     let entry = |properties: Vec<(&str, Value)>| object(properties, &b);
     let stored_cases = [
-        (Value::Text(text("x", &b)), "hypaV3Data"),
-        (array(Vec::new(), &b), "hypaV3Data"),
-        (entry(vec![("summary", array(Vec::new(), &b))]), "hypaV3Data.summaries"),
-        (entry(vec![("summaries", entry(vec![]))]), "hypaV3Data.summaries"),
-        (stored(vec![Value::Null], &b), "hypaV3Data.summaries"),
-        (stored(vec![array(Vec::new(), &b)], &b), "hypaV3Data.summaries"),
-        (stored(vec![entry(vec![("text", Value::Text(text("t", &b)))])], &b), "hypaV3Data.summaries.chatMemos"),
-        (stored(vec![entry(vec![("text", Value::Text(text("t", &b))), ("chatMemos", Value::Text(text("a", &b)))])], &b), "hypaV3Data.summaries.chatMemos"),
-        (stored(vec![entry(vec![("text", Value::Number(1.0)), ("chatMemos", array(Vec::new(), &b))])], &b), "hypaV3Data.summaries.text"),
-        (stored(vec![entry(vec![("chatMemos", array(Vec::new(), &b))])], &b), "hypaV3Data.summaries.text"),
+        Value::Text(text("x", &b)),
+        array(Vec::new(), &b),
+        entry(vec![("summary", array(Vec::new(), &b))]),
+        entry(vec![("summaries", entry(vec![]))]),
+        stored(vec![Value::Null], &b),
+        stored(vec![array(Vec::new(), &b)], &b),
+        stored(vec![entry(vec![("text", Value::Text(text("t", &b)))])], &b),
+        stored(vec![entry(vec![("text", Value::Text(text("t", &b))), ("chatMemos", Value::Text(text("a", &b)))])], &b),
     ];
-    for (value, field) in stored_cases { declined(run(config(&b), Some(value)), field); }
+    for value in stored_cases {
+        assert!(matches!(run(config(&b), Some(value)), Err(StageError::Invalid(name)) if name == risunest_memory::record::UNREADABLE_RECORD));
+    }
+    // A summary text of another type reads as text and stays as stored.
+    for (value, shown, kept) in [(Value::Number(12.5), "12.5", "12.5"), (Value::Undefined, "", "null"), (array(Vec::new(), &b), "", "[]")] {
+        let entry = entry(vec![("text", value), ("chatMemos", array(vec![Value::Text(text("a", &b))], &b)), ("isImportant", Value::Bool(true))]);
+        let log: Log = Arc::default();
+        let mut stage = build(config(&b), Some(stored(vec![entry], &b)), false, &log);
+        let mut input = history(&b);
+        input.max_context_tokens = 1000.0;
+        let Ok(Step::Done(output)) = stage.run(input, &b) else { panic!("{kept}") };
+        assert!(output.chats.iter().any(|chat| chat.content.as_unicode().unwrap().contains(&format!("<Past Events Summary>\n{shown}\n</Past Events Summary>"))), "{shown}");
+        let Some(Effect::ChatField { value, .. }) = output.effects.first() else { panic!() };
+        let saved = json::stringify(value, &b).unwrap().unwrap();
+        let saved = saved.as_unicode().unwrap();
+        assert!(if kept == "null" { !saved.contains("\"text\":\"\"") } else { saved.contains(&format!("\"text\":{kept}")) }, "{saved}");
+    }
     // A falsy record is no record.
     for value in [Value::Null, Value::Bool(false), Value::Number(0.0), Value::Text(text("", &b))] {
         let log: Log = Arc::default();
@@ -542,6 +717,7 @@ fn experimental_window_keeps_offscreen_memos_and_resumes_after_the_last_survivin
     settings.similar_memory_ratio = 0.0;
     settings.prepared = Some(HypaV3PreparedHistory::Window {
         effective_memos: ["earlier", "a", "b", "c", "d", "e", "f"].iter().map(|id| text(id, &b)).collect(),
+        greeting: false,
     });
     let mut stage = build(settings, Some(saved), false, &Log::default());
     let mut input = history(&b);
