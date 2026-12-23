@@ -5125,3 +5125,175 @@ describe('Chats imperative mount lifecycle', () => {
         expect(read).not.toHaveBeenCalled()
     })
 })
+
+describe('PROBE greeting', () => {
+    test.each((['array', 'session', 'persistent'] as const).flatMap((kind) => (['top', 'top-bottom-top'] as const).flatMap((path) =>
+        (['firstMessage', 'fmIndex', 'creatorNotes', 'alternate', 'name'] as const).map((change) => [kind, path, change] as const))))('PROBE greeting %s %s %s', async (kind, path, change) => {
+        chatScreenState.clear()
+        resetChatMountProbe()
+        imageMocks.mode = 'normal'
+        setRuntimePerformanceProfile('normal')
+        schedulingMocks.state.controlled = false
+        vi.stubGlobal('ResizeObserver', TestResizeObserver)
+        const target = document.createElement('div')
+        document.body.appendChild(target)
+        const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
+        const owner = makeCharacter(messages)
+        owner.chats[0].fmIndex = change === 'alternate' ? 0 : -1
+        owner.alternateGreetings = ['second greeting']
+        const view = mount(ChatsHarness, { target, props: {
+            initialCharacter: owner,
+            ...(kind === 'array' ? { initialMessages: messages }
+                : { initialViewportSource: kind === 'session' ? makeViewportSource(owner).source : makePersistentViewportSource(messages) }),
+        } }) as unknown as HarnessInstance
+        const greeting = () => conversationStartProbe(target)?.dataset.message
+        try {
+            await vi.waitFor(() => expect(probeElements(target).some((row) => row.dataset.message === 'message-199')).toBe(true))
+            void view.jumpToTop()
+            await vi.waitFor(() => expect(greeting()).toBe(change === 'alternate' ? 'second greeting' : 'first greeting'), { timeout: 3000 })
+            await new Promise((resolve) => setTimeout(resolve, 100))
+            if (path === 'top-bottom-top') {
+                void view.jumpToBottom()
+                await vi.waitFor(() => expect(greeting()).toBeUndefined(), { timeout: 3000 })
+                await vi.waitFor(() => expect(probeElements(target).some((row) => row.dataset.message === 'message-199')).toBe(true), { timeout: 3000 })
+                await new Promise((resolve) => setTimeout(resolve, 100))
+                void view.jumpToTop()
+                await vi.waitFor(() => expect(greeting()).toBe(change === 'alternate' ? 'second greeting' : 'first greeting'), { timeout: 3000 })
+                await new Promise((resolve) => setTimeout(resolve, 100))
+            }
+            const live = view.getCurrentCharacter()
+            if (change === 'firstMessage') live.firstMessage = 'edited greeting'
+            else if (change === 'fmIndex') live.chats[0].fmIndex = 0
+            else if (change === 'alternate') live.alternateGreetings[0] = 'edited alternate'
+            else if (change === 'name') live.name = 'Renamed'
+            else live.creatorNotes = 'a quote of the creator'
+            let shown = false
+            const updated = () => change === 'firstMessage' ? greeting() === 'edited greeting' : change === 'fmIndex' ? greeting() === 'second greeting'
+                : change === 'alternate' ? greeting() === 'edited alternate' : change === 'name' ? true
+                : [...target.querySelectorAll('[data-chat-conversation-start-content] [data-chat-probe]')].length > 1
+            for (let round = 0; round < 20 && !shown; round++) {
+                await new Promise((resolve) => setTimeout(resolve, 50))
+                shown = updated()
+            }
+            console.log(`PROBE GREETING ${kind} | ${path} | ${change} | ${shown ? 'updated' : 'STALE'}`)
+            expect(shown).toBe(true)
+        } finally {
+            await unmount(view as never)
+            target.remove()
+            vi.unstubAllGlobals()
+        }
+    }, 30_000)
+})
+
+describe('PROBE2 greeting', () => {
+    test.each((['session', 'persistent'] as const).flatMap((kind) => ([12, 40, 60] as const).flatMap((count) => (['jump', 'wheel'] as const).flatMap((way) =>
+        (['firstMessage', 'fmIndex', 'creatorNotes'] as const).map((change) => [kind, count, way, change] as const)))))('PROBE2 %s %s %s %s', async (kind, count, way, change) => {
+        chatScreenState.clear()
+        resetChatMountProbe()
+        imageMocks.mode = 'normal'
+        setRuntimePerformanceProfile('normal')
+        schedulingMocks.state.controlled = false
+        vi.stubGlobal('ResizeObserver', TestResizeObserver)
+        const target = document.createElement('div')
+        document.body.appendChild(target)
+        const messages = Array.from({ length: count }, (_, index) => makeMessage(index))
+        const owner = makeCharacter(messages)
+        owner.chats[0].fmIndex = -1
+        owner.alternateGreetings = ['second greeting']
+        const view = mount(ChatsHarness, { target, props: {
+            initialCharacter: owner,
+            initialViewportSource: kind === 'session' ? makeViewportSource(owner).source : makePersistentViewportSource(messages),
+        } }) as unknown as HarnessInstance
+        const greeting = () => conversationStartProbe(target)?.dataset.message
+        const quiet = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms))
+        try {
+            await vi.waitFor(() => expect(probeElements(target).some((row) => row.dataset.message === `message-${count - 1}`)).toBe(true))
+            await quiet()
+            const early = greeting() !== undefined
+            if (!early && way === 'jump') void view.jumpToTop()
+            if (!early && way === 'wheel') {
+                const box = target.querySelector<HTMLElement>('.scroll-parent')!
+                for (let step = 1; step <= 12 && greeting() === undefined; step++) {
+                    box.dispatchEvent(new Event('wheel'))
+                    box.scrollTop = -100 * step
+                    box.dispatchEvent(new Event('scroll'))
+                    await quiet(80)
+                }
+            }
+            await vi.waitFor(() => expect(greeting()).toBe('first greeting'), { timeout: 3000 })
+            await quiet()
+            const live = view.getCurrentCharacter()
+            if (change === 'firstMessage') live.firstMessage = 'edited greeting'
+            else if (change === 'fmIndex') live.chats[0].fmIndex = 0
+            else live.creatorNotes = 'a quote of the creator'
+            const updated = () => change === 'firstMessage' ? greeting() === 'edited greeting' : change === 'fmIndex' ? greeting() === 'second greeting'
+                : [...target.querySelectorAll('[data-chat-conversation-start-content] [data-chat-probe]')].length > 1
+            let shown = false
+            for (let round = 0; round < 20 && !shown; round++) { await quiet(50); shown = updated() }
+            console.log(`PROBE GREETING ${kind} | ${count} | ${early ? 'drawn at once' : way} | ${change} | ${shown ? 'updated' : 'STALE'}`)
+            expect(shown).toBe(true)
+        } finally {
+            await unmount(view as never)
+            target.remove()
+            vi.unstubAllGlobals()
+        }
+    }, 30_000)
+})
+
+describe('PROBE3 greeting', () => {
+    test.each((['session', 'persistent'] as const).flatMap((kind) => ([12, 40, 100] as const).flatMap((count) => (['jump', 'wheel'] as const).flatMap((way) =>
+        (['firstMessage', 'fmIndex', 'creatorNotes'] as const).map((change) => [kind, count, way, change] as const)))))('PROBE3 %s %s %s %s', async (kind, count, way, change) => {
+        chatScreenState.clear()
+        resetChatMountProbe()
+        imageMocks.mode = 'normal'
+        setRuntimePerformanceProfile('normal')
+        schedulingMocks.state.controlled = false
+        vi.stubGlobal('ResizeObserver', TestResizeObserver)
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('scroll-parent') ? 500 : 0 })
+        const target = document.createElement('div')
+        document.body.appendChild(target)
+        const messages = Array.from({ length: count }, (_, index) => makeMessage(index))
+        const owner = makeCharacter(messages)
+        owner.chats[0].fmIndex = -1
+        owner.alternateGreetings = ['second greeting']
+        const view = mount(ChatsHarness, { target, props: {
+            initialCharacter: owner,
+            initialViewportSource: kind === 'session' ? makeViewportSource(owner).source : makePersistentViewportSource(messages),
+        } }) as unknown as HarnessInstance
+        const greeting = () => conversationStartProbe(target)?.dataset.message
+        const quiet = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms))
+        try {
+            await vi.waitFor(() => expect(probeElements(target).some((row) => row.dataset.message === `message-${count - 1}`)).toBe(true))
+            await quiet()
+            const early = greeting() !== undefined
+            const drawnRows = probeElements(target).length
+            if (!early && way === 'jump') void view.jumpToTop()
+            if (!early && way === 'wheel') {
+                const box = target.querySelector<HTMLElement>('.scroll-parent')!
+                for (let step = 1; step <= 130 && greeting() === undefined; step++) {
+                    box.dispatchEvent(new Event('wheel'))
+                    box.scrollTop = -100 * step
+                    box.dispatchEvent(new Event('scroll'))
+                    await quiet(20)
+                }
+            }
+            await vi.waitFor(() => expect(greeting()).toBe('first greeting'), { timeout: 3000 })
+            await quiet()
+            const live = view.getCurrentCharacter()
+            if (change === 'firstMessage') live.firstMessage = 'edited greeting'
+            else if (change === 'fmIndex') live.chats[0].fmIndex = 0
+            else live.creatorNotes = 'a quote of the creator'
+            const updated = () => change === 'firstMessage' ? greeting() === 'edited greeting' : change === 'fmIndex' ? greeting() === 'second greeting'
+                : [...target.querySelectorAll('[data-chat-conversation-start-content] [data-chat-probe]')].length > 1
+            let shown = false
+            for (let round = 0; round < 20 && !shown; round++) { await quiet(50); shown = updated() }
+            console.log(`PROBE GREETING ${kind} | ${count} | ${early ? 'drawn at once' : way} | ${drawnRows} rows first | ${change} | ${shown ? 'updated' : 'STALE'}`)
+            expect(shown).toBe(true)
+        } finally {
+            await unmount(view as never)
+            target.remove()
+            vi.unstubAllGlobals()
+            vi.restoreAllMocks()
+        }
+    }, 30_000)
+})

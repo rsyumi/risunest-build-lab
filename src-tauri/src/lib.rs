@@ -53,11 +53,6 @@ pub mod native_file_jobs;
 pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
-#[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
-mod heap_trim;
-// The other platforms are not asked for memory.
-#[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
-mod heap_trim { pub(crate) fn soon() {} }
 mod native_generation;
 mod asset_lists;
 mod cbs_records;
