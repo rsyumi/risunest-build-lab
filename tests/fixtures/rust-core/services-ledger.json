@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "scope": "Every name crates/core/services returns as ServiceError::Unsupported, which sends the call back to its TypeScript path, with what TypeScript does there and the Rust core unit that removes the decline.",
+  "declines": {
+    "image-comfy-workflow-form": { "unit": "step I", "typescript": "generateAIImage runs the legacy ComfyUI mode on a workflow whose node inputs is an array, or whose configured node ID names a property the parsed prompt inherits: the assignment resizes the array or reads the inherited member, and the outcome depends on the engine." },
+    "translation-llm": { "unit": "BR21", "typescript": "translateMain translates with the LLM translator through translateLLM and requestChatData; a VOICEVOX or Hugging Face speech call that needs it ends with the same decline and sayTTS runs in TypeScript." }
+  }
+}
