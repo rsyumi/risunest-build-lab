@@ -5,8 +5,8 @@
     import { isLoadedPreset } from 'src/ts/storage/effectiveIdentityState'
     import { doingChat } from 'src/ts/process/generationState'
     import { isConversationSummaryStub } from 'src/ts/storage/conversationResidency'
-    import { activeRerollConversations, recoverInterruptedReroll } from 'src/ts/durableReroll'
-    import { getHistoryWindowMemoryMode, openSelectedHistoryWindow, type SelectedHistoryWindow } from 'src/ts/process/index.svelte'
+    import { activeRerollConversations, openRerollTail, recoverInterruptedReroll, type ResponseTailWindow } from 'src/ts/durableReroll'
+    import { openSelectedHistoryWindow, opensResponseTail } from 'src/ts/process/index.svelte'
     import {
         acquireCompleteConversation,
         captureSelectedConversationTarget,
@@ -39,16 +39,15 @@
         }
         void (async () => {
             let lease: Awaited<ReturnType<typeof acquireCompleteConversation>> | undefined
-            let window: SelectedHistoryWindow | null = null
+            let window: ResponseTailWindow | null = null
             try {
                 // A restored native ticket may still commit its output and recovery evidence together.
                 if (await waitForNativeGenerationTarget(target) === 'fenced') return
-                const startIndex = isSelected()?.rerollRecovery?.startIndex
+                const recovery = isSelected()?.rerollRecovery
                 const currentTarget = captureSelectedConversationTarget()
-                if (startIndex === undefined || currentTarget?.characterId !== characterId || currentTarget.conversationId !== conversationId) return
-                if (getHistoryWindowMemoryMode(true) !== null) {
-                    // The tail from the message before the reroll holds everything recovery rewrites.
-                    window = await openSelectedHistoryWindow({ tailStart: () => Math.max(startIndex - 1, 0) })
+                if (!recovery || currentTarget?.characterId !== characterId || currentTarget.conversationId !== conversationId) return
+                if (opensResponseTail()) {
+                    window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart }), recovery)
                     if (!window || window.chat.id !== conversationId || window.chat.rerollRecovery?.attemptId !== attemptId || !isSelected()) return
                     recoverInterruptedReroll(window.chat, window.controller)
                 } else {

@@ -18,7 +18,7 @@ import { getModuleAssets } from './modules'
 import { findCharacterById } from './scriptCharacterLookup'
 import { captureDisplayOwner } from './scriptConversationOwner'
 import { recordDisplayEmotions } from './scriptEmotion'
-import { noticeDisplayRegexTimeout, noticeDisplayScriptsLeftOut, noticeScriptTimeout } from './scriptTimeoutNotice'
+import { noticeDisplayRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import type { ProcessScriptOptions } from './scripts'
 
 // Native display passes of the open conversation that can change it run one at a time, so that each reads what the last one wrote.
@@ -103,13 +103,13 @@ async function runNativeDisplay(
         if (result.skipped?.length) console.warn('Display steps left out:', result.skipped)
         if (result.timedOut) noticeScriptTimeout(true)
         if (result.regexTimedOut) noticeDisplayRegexTimeout(run.characterId, run.conversationId)
-        if (result.skipped?.some((step) => step !== 'regex')) noticeDisplayScriptsLeftOut(run.characterId, run.conversationId)
         commit(result.variables)
         // Each @@inject targets this same row. Its final value is one edit.
         const injected = result.edits.at(-1)
         if (live && injected && !streaming) await editDisplayRow(selected, run, injected.data, options)
-        if (result.emotions.length > 0) {
-            recordDisplayEmotions(char.chaId, run.conversationId, [run.index, data], result.emotions.map(([name, image]) => [name, image, Date.now()]))
+        if (result.emotions.length > 0 || char.emotionImages?.length) {
+            const emotions = result.emotions.map(([name, image]): [string, string, number] => [name, image, Date.now()])
+            recordDisplayEmotions(char.chaId, run.conversationId, run.index, data, emotions, options.rowPart, run.history.capture()?.history.totalMessages)
         }
         const text = result.dynamicAssets
             ? await matchDynamicAssets(char, result.text, options.captureContext?.moduleAssets ?? getModuleAssets(), new Map(), options.signal)

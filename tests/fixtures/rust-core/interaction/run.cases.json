@@ -2528,6 +2528,1212 @@
         ],
         "lowLevelAccess": true
       }
+    },
+    {
+      "id": "input-stop-wait",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "stop",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "impersonate",
+                "role": "char",
+                "value": "Kept."
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "after",
+                "value": "never"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text) setChatVar(id, 'c', 'never') return text end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-stop-wait-loop",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "stop",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.05",
+                "valueType": "value",
+                "indent": 1
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "picked",
+                "sourceType": "value",
+                "source": "1",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-variable-wait-loop",
+      "action": {
+        "kind": "input",
+        "text": "Hello {{getvar::seen}}"
+      },
+      "during": "variable",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.05",
+                "valueType": "value",
+                "indent": 1
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "shared",
+                "sourceType": "value",
+                "source": "theirs",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{getvar::other}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-variable-wait-write",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "variable",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "shared",
+                "value": "mine"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "other",
+                "value": "mine"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "first",
+                "value": "{{getvar::shared}}"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "shared",
+                "value": "{{getvar::shared}} mine"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-edit-wait",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "edit-other",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetMessageAtIndex",
+                "index": "0",
+                "indexType": "value",
+                "outputVar": "first",
+                "indent": 0
+              },
+              {
+                "type": "modifychat",
+                "index": "1",
+                "value": "Edited answer."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-append-wait",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "append",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetLastMessage",
+                "outputVar": "last",
+                "indent": 0
+              },
+              {
+                "type": "impersonate",
+                "role": "char",
+                "value": "Added."
+              },
+              {
+                "type": "v2GetMessageCount",
+                "outputVar": "count",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-stop-loop",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "stop",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "picked",
+                "sourceType": "value",
+                "source": "1",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-variable-loop",
+      "action": {
+        "kind": "input",
+        "text": "Hello {{getvar::seen}}"
+      },
+      "during": "variable",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "shared",
+                "sourceType": "value",
+                "source": "theirs",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{getvar::other}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-variable-loop-write",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "variable",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "shared",
+                "value": "mine"
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "other",
+                "sourceType": "value",
+                "source": "1",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "first",
+                "value": "{{getvar::shared}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-variable-loop-twice",
+      "action": {
+        "kind": "input",
+        "text": "Hello {{getvar::seen}}"
+      },
+      "during": "variable-twice",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "shared",
+                "sourceType": "value",
+                "source": "again",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{getvar::other}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-append-loop",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "during": "append",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2GetLastMessage",
+                "outputVar": "last",
+                "indent": 1
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "last",
+                "sourceType": "value",
+                "source": "Added meanwhile.",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "v2GetMessageCount",
+                "outputVar": "count",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-lua-stop-sleep",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "stop",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    sleep(id, 200):await()\n    setChatVar(id, 'second', '1')\n    sleep(id, 200):await()\n    setChatVar(id, 'third', '1')\nend)\nlistenEdit('editInput', function(id, text) setChatVar(id, 'c', 'never') return text end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-lua-variable-sleep-loop",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "variable",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    while getChatVar(id, 'shared') ~= 'theirs' do sleep(id, 50):await() end\n    setChatVar(id, 'seen', getChatVar(id, 'other'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-lua-variable-sleep-write",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "variable",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'shared', 'mine')\n    setChatVar(id, 'other', 'mine')\n    setChatVar(id, 'waiting', '1')\n    sleep(id, 400):await()\n    setChatVar(id, 'first', getChatVar(id, 'shared'))\n    setChatVar(id, 'other', getChatVar(id, 'other') .. ' mine')\nend)"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "second",
+                "value": "{{getvar::shared}} {{getvar::other}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-lua-edit-sleep",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "edit-other",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    sleep(id, 400):await()\n    setChatVar(id, 'first', getChat(id, 0).data)\n    setChat(id, 1, 'Edited answer.')\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-lua-append-sleep",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "append",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    sleep(id, 400):await()\n    setChatVar(id, 'last', getChat(id, -1).data)\n    addChat(id, 'char', 'Added.')\n    setChatVar(id, 'count', tostring(getChatLength(id)))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-variable-wait-loop",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "during": "variable",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.05",
+                "valueType": "value",
+                "indent": 1
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "shared",
+                "sourceType": "value",
+                "source": "theirs",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{getvar::other}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-variable-sleep-loop",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "during": "variable",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    while getChatVar(id, 'shared') ~= 'theirs' do sleep(id, 50):await() end\n    setChatVar(id, 'seen', getChatVar(id, 'other'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-lore-loop",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetVar",
+                "operator": "=",
+                "var": "i",
+                "valueType": "value",
+                "value": "0",
+                "indent": 0
+              },
+              {
+                "type": "v2LoopNTimes",
+                "value": "12",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetLorebookAlwaysActive",
+                "index": "i",
+                "indexType": "var",
+                "value": true,
+                "indent": 1
+              },
+              {
+                "type": "v2SetVar",
+                "operator": "+=",
+                "var": "i",
+                "valueType": "value",
+                "value": "1",
+                "indent": 1
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              }
+            ]
+          }
+        ],
+        "globalLore": [
+          {
+            "key": "key 0",
+            "comment": "Entry 0",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 1",
+            "comment": "Entry 1",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 2",
+            "comment": "Entry 2",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 3",
+            "comment": "Entry 3",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 4",
+            "comment": "Entry 4",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 5",
+            "comment": "Entry 5",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 6",
+            "comment": "Entry 6",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 7",
+            "comment": "Entry 7",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 8",
+            "comment": "Entry 8",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 9",
+            "comment": "Entry 9",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 10",
+            "comment": "Entry 10",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "key 11",
+            "comment": "Entry 11",
+            "content": "Quiet docks.",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-repeated-writes",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "1"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "b",
+                "value": "1"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "2"
+              },
+              {
+                "type": "v2SetCharacterDesc",
+                "value": "First.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetReplaceGlobalNote",
+                "value": "First.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetPersonaDesc",
+                "value": "First.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetAuthorNote",
+                "value": "First.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "modifychat",
+                "index": "0",
+                "value": "First."
+              },
+              {
+                "type": "modifychat",
+                "index": "2",
+                "value": "First."
+              },
+              {
+                "type": "cutchat",
+                "start": "1",
+                "end": "3"
+              },
+              {
+                "type": "modifychat",
+                "index": "0",
+                "value": "Second."
+              },
+              {
+                "type": "modifychat",
+                "index": "1",
+                "value": "Second."
+              },
+              {
+                "type": "modifychat",
+                "index": "1",
+                "value": "Third."
+              },
+              {
+                "type": "v2SetCharacterDesc",
+                "value": "Second.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetReplaceGlobalNote",
+                "value": "Second.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "3"
+              },
+              {
+                "type": "v2SetPersonaDesc",
+                "value": "Second.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetAuthorNote",
+                "value": "Second.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetCharacterDesc",
+                "value": "Third.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "4"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-repeated-writes",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    setChatVar(id, 'a', '1')\n    setChatVar(id, 'b', '1')\n    setChatVar(id, 'a', '2')\n    setDescription(id, 'First.')\n    setName(id, 'First')\n    upsertLocalLoreBook(id, 'topic', 'first', {})\n    setChat(id, 0, 'First.')\n    setChat(id, 0, 'Second.')\n    insertChat(id, 0, 'char', 'Inserted.')\n    setChat(id, 0, 'Inserted second.')\n    setChat(id, 1, 'Third.')\n    upsertLocalLoreBook(id, 'topic', 'second', {})\n    setDescription(id, 'Second.')\n    sleep(id, 10):await()\n    setChatVar(id, 'a', getChatVar(id, 'a') .. '3')\n    setChatVar(id, 'a', getChatVar(id, 'a') .. '4')\n    setDescription(id, getDescription(id) .. ' Third.')\n    upsertLocalLoreBook(id, 'other', 'third', {})\n    setChat(id, 1, getChat(id, 1).data .. ' Fourth.')\nend)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onButtonClick(id)\n    setChatVar(id, 'a', getChatVar(id, 'a') .. ':second')\n    setChat(id, 1, getChat(id, 1).data .. ' Fifth.')\n    setDescription(id, getDescription(id) .. ' Fourth.')\nend"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

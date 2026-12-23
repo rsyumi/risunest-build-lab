@@ -91,8 +91,8 @@ pub struct Database {
     pub viewport: (u32, u32),
     /// `getModules()`, or `arg.modules` when the caller sets it: the conversation's modules in selection order.
     pub modules: Vec<Module>,
-    /// `getModuleLorebooks()`, or `arg.moduleLorebooks`: the lorebooks of those modules in module order.
-    pub module_lorebooks: Vec<AssetEntries>,
+    /// `getModuleLorebooks()`, or `arg.moduleLorebooks`: the lore entries of those modules in module order.
+    pub module_lorebooks: Vec<Value>,
     /// `getModelInfo(db.aiModel)`, the model record as an object; None declines the registrations that read it.
     pub model_info: Option<Value>,
     /// `db.language`; None is undefined.
@@ -111,7 +111,7 @@ pub struct Module {
     pub assets: Option<AssetEntries>,
 }
 
-/// The entries of an asset list or a lorebook.
+/// The entries of an asset list.
 #[derive(Debug)]
 pub enum AssetEntries {
     Loaded(Vec<Value>),
@@ -119,11 +119,7 @@ pub enum AssetEntries {
     Stored(Arc<dyn AssetReader>),
 }
 
-impl Default for AssetEntries {
-    fn default() -> Self { Self::Loaded(Vec::new()) }
-}
-
-/// Reads an asset list or a lorebook outside the snapshot.
+/// Reads an asset list outside the snapshot.
 pub trait AssetReader: std::fmt::Debug + Send + Sync {
     /// Passes the entries to `visit` in stored order until it returns false.
     fn read(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError>;
@@ -255,7 +251,7 @@ pub struct Character {
     /// `defaultVariables`: `key=value` lines.
     pub default_variables: Units,
     /// `globalLore ?? []`, of `arg.chara` when the caller sets a character there.
-    pub global_lore: AssetEntries,
+    pub global_lore: Vec<Value>,
     /// `emotionImages` and `additionalAssets`, each entry `[name, path, ...]`; None is undefined.
     pub emotion_images: Option<AssetEntries>,
     pub additional_assets: Option<AssetEntries>,
@@ -287,7 +283,7 @@ pub struct Chat {
     /// fields, and its `role` and `data` read as text where a registration reads them as text.
     pub messages: Vec<Value>,
     /// `localLore ?? []`.
-    pub local_lore: AssetEntries,
+    pub local_lore: Vec<Value>,
     /// `getHistoryWindowStart(chat)`: the absolute index of `messages[0]`; None for a chat without a window.
     pub window_start: Option<usize>,
 }
