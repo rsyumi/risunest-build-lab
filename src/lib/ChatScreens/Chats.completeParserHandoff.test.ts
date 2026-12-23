@@ -272,6 +272,7 @@ describe('Chats complete parser source handoff', () => {
                         } as any,
                         captureSelectedConversationTarget: () =>
                             ({ ...selection }) as any,
+                        getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocallyForCheckpoint: async () => true,
                         captureSelectedConversationAuthority: () =>
                             windowed
                                 ? ({ ...selection, totalMessages } as any)
@@ -493,6 +494,7 @@ describe('Chats complete parser source handoff', () => {
                         } as any,
                         captureSelectedConversationTarget: () =>
                             ({ ...selection }) as any,
+                        getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocallyForCheckpoint: async () => true,
                         captureSelectedConversationAuthority: () =>
                             windowed
                                 ? ({
@@ -696,16 +698,11 @@ describe('Chats complete parser source handoff', () => {
                 const completed = await (mounted as HarnessInstance).jumpTo(0, {
                     align: 'start',
                 })
-                // A changed count or navigation ends the greeting's request, and the rows need no lease of
-                // their own, so the fixture demotes once.
-                const demoted =
-                    handoffChange === 'count-after-proof' ||
-                    handoffChange === 'navigation-before-proof'
                 await vi.waitFor(() =>
                     expect({ promotions, demotions, windowed }).toEqual({
                         promotions: 1,
-                        demotions: demoted ? 1 : 0,
-                        windowed: demoted,
+                        demotions: handoffChange === 'count-after-proof' ? 1 : 0,
+                        windowed: handoffChange === 'count-after-proof',
                     }),
                 )
                 if (handoffChange === 'unchanged') {
@@ -734,7 +731,9 @@ describe('Chats complete parser source handoff', () => {
                 await new Promise((resolve) => setTimeout(resolve, 0))
                 expect({ promotions, demotions }).toEqual({
                     promotions: 1,
-                    demotions: demoted ? 1 : 0,
+                    // A changed count invalidates the greeting's original history request.
+                    // Releasing that aborted lease permits the fixture to demote once.
+                    demotions: handoffChange === 'count-after-proof' ? 1 : 0,
                 })
                 expect(acquireGreeting).toHaveBeenCalledTimes(1)
             } finally {
