@@ -13,7 +13,10 @@ pub(crate) struct GithubTransport {
 
 impl GithubTransport {
     pub(crate) fn new() -> Result<Self, String> {
-        let client = reqwest::Client::builder()
+        let client = reqwest::Client::builder();
+        #[cfg(test)]
+        let client = client.dns_resolver(crate::platform_tls::loopback::resolver());
+        let client = client
             .redirect(reqwest::redirect::Policy::limited(5))
             .user_agent("RisuNest updater")
             .build()
