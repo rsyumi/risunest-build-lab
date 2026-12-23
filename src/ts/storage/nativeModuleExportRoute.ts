@@ -140,7 +140,7 @@ function exportNativeRootModule(
         try {
             return await dependencies.runExport(request, options)
         } catch (error) {
-            if (!loadProjector || !(error instanceof NativeFileJobError) || error.code !== 'native-module-export-declined') throw error
+            if (!loadProjector || !(error instanceof NativeFileJobError) || error.code !== 'native-module-charx-projection-limit') throw error
         }
         const assertPinnedModule = () => {
             assertAuthority()

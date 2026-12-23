@@ -7,8 +7,7 @@
 // `portraitLogicalId`, `module`) through `activatePreparedNativeModuleContent`. `to-character` runs
 // `convertModuleToCharacter(module)` with `root` as the database, `risum-export` writes `module` through
 // `exportModuleLegacy` without saving it, and `module-charx` exports `module` through `exportModule`, whose fallback
-// portrait the asset store saves as `noneImage`; `stored` loads the module as the app loads a stored root before that.
-// `decline` names the `Unsupported` the Rust port must answer instead of
+// portrait the asset store saves as `noneImage`. `decline` names the `Unsupported` the Rust port must answer instead of
 // a result; a case TS rejects without one must be an `Invalid` error in Rust.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -194,12 +193,6 @@ moduleCharx('module-charx-indicators', indicatorModule)
 moduleCharx('module-charx-no-icon', { name: 'No icon', description: 'Uses none.webp', id: 'm2', lorebook: [lore()], assets: [['bg', 'stored-bg', 'webp'], ['remote', 'https://example.invalid/r.png', 'png']] })
 moduleCharx('module-charx-minimal', { name: 'Minimal', id: 'm3', icon: 'stored-icon' })
 moduleCharx('module-charx-toggle-binding', { name: 'Toggles', id: 'm4', icon: 'i', regex, trigger }, { root: { defaultToggleValues: { a: '1' } } })
-// Lore entries without a text the app fills in, or in the form before `bookVersion` 2.
-const storedCharx = (id, entry, extra = {}) => moduleCharx(`module-charx-stored-${id}`, { name: 'Stored', id: 'm5', lorebook: [entry, lore()] }, { stored: true, ...extra })
-storedCharx('no-content', { key: 'alpha', insertorder: 100, comment: 'No content', mode: 'normal', alwaysActive: false, selective: false })
-storedCharx('no-key', { content: 'Hello <char>, this is <user>.\n@@end', activationPercent: 40, insertorder: 100, comment: 'No key', mode: 'normal', alwaysActive: true, selective: false })
-storedCharx('no-secondkey', { key: 'beta', content: 'Beta', insertorder: 100, comment: 'No second key', mode: 'normal', alwaysActive: false, selective: true })
-storedCharx('extensions-list', lore({ extentions: [] }), { decline: 'globalLore' })
 
 writeFileSync(`${dir}modules.cases.json`, `${JSON.stringify({ schema: 1, cases }, null, 2)}\n`)
 console.log(`wrote ${cases.length} cases`)

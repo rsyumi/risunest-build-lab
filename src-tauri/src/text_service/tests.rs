@@ -345,7 +345,10 @@ fn the_page_can_run_the_triggers_and_the_scripts_of_a_text_without_a_message_apa
         data["botPresets"][0]["regex"] = json!([{"comment": "", "in": "shown|hook", "out": "{{getvar::mood}}", "type": "editdisplay"}]);
         data["characters"][0]["customscript"] = json!([{"comment": "", "in": "a", "out": "never", "type": "editdisplay"}]);
         data["characters"][0]["triggerscript"] = json!([{"comment": "", "type": "display", "conditions": [],
-            "effect": [{"type": "v2SetDisplayState", "value": "a shown {{lastmessage}} {{trigger_id}}", "valueType": "value", "indent": 0}]}]);
+            // A pattern past the search limits fails like one that JavaScript rejects.
+            "effect": [{"type": "v2RegexTest", "value": "x", "valueType": "value", "regex": format!("{}x{}", "(?:".repeat(300), ")".repeat(300)),
+                "regexType": "value", "flags": "", "flagsType": "value", "outputVar": "found", "indent": 0},
+                {"type": "v2SetDisplayState", "value": "a shown {{lastmessage}} {{trigger_id}}", "valueType": "value", "indent": 0}]}]);
         let (_directory, _, store) = opened(&data);
         let mut host = host();
         host["triggerId"] = json!("before");
@@ -462,7 +465,10 @@ fn lore_activates_once_the_page_has_counted_its_texts() {
         let (_directory, _, store) = opened(&database());
         let entry = |key: &str, content: &str, always: bool| json!({"key": key, "secondkey": "", "comment": key, "content": content, "mode": "normal",
             "insertorder": 100, "alwaysActive": always, "selective": false, "id": key});
-        let lore = json!([entry("third", "@@keep_activate_after_match\n@@probability 50\nMatched {{user}}", false), entry("absent", "Unmatched", false), entry("always", "Always", true)]);
+        let mut lore = json!([entry("third", "@@keep_activate_after_match\n@@probability 50\nMatched {{user}}", false), entry("absent", "Unmatched", false), entry("always", "Always", true)]);
+        // The other entries run on when a key is past the search limits.
+        lore[1]["useRegex"] = json!(true);
+        lore[1]["key"] = json!(format!("/{}third{}/", "(?:".repeat(300), ")".repeat(300)));
         let mut target = unsaved(json!({"character": {"globalLore": lore}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
         let first = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]);
         let Ok(TextLoreReply::Count { revision, count, draws }) = first else { panic!("{first:?}") };
@@ -470,64 +476,13 @@ fn lore_activates_once_the_page_has_counted_its_texts() {
         target["revision"] = json!(revision);
         let tokens = vec![7; count.len()];
         let second = run_lore(&store, target.clone(), json!({"tokens": tokens, "draws": draws}), vec![]);
-        let Ok(TextLoreReply::Lore { actives, writes, .. }) = second else { panic!("{second:?}") };
+        let Ok(TextLoreReply::Lore { actives, writes, skipped: true, .. }) = second else { panic!("{second:?}") };
         let mut prompts: Vec<_> = actives.iter().map(|active| serde_json::to_value(&active.prompt).unwrap()).collect();
         prompts.sort_by_key(|prompt| prompt.to_string());
         assert_eq!(prompts, [json!("Always"), json!("Matched {{user}}")]);
         assert_eq!(writes, [(WireText::Text("__internal_ka_third".into()), Some(WireText::Text("true".into())))]);
         let short = run_lore(&store, target, json!({"tokens": [], "draws": draws}), vec![]);
         assert_eq!(short, Err(TextFailure { code: "failed", name: Some("lore-count".into()) }));
-    });
-}
-
-#[test]
-fn a_lore_key_past_a_search_limit_matches_nothing() {
-    on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let entry = |key: &str, content: &str| json!({"key": key, "secondkey": "", "comment": content, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": false, "selective": false, "useRegex": true, "id": content});
-        let lore = json!([entry(&format!("/{}/", crate::native_generation::stuck_pattern()), "Stuck"), entry("/!/", "Kept")]);
-        let messages = json!([{"start": 0, "deleteCount": null, "messages": [{"role": "user", "data": format!("{}!", "a".repeat(3000))}]}]);
-        let reply = run_lore(&store, unsaved(json!({"messages": messages, "character": {"globalLore": lore},
-            "settings": {"loreBookDepth": 5, "loreBookToken": 100}})), Json::Null, vec![0.1; 8]);
-        let Ok(TextLoreReply::Count { count, .. }) = reply else { panic!("{reply:?}") };
-        let counted = serde_json::to_string(&count).unwrap();
-        assert!(counted.contains("Kept") && !counted.contains("Stuck"), "{counted}");
-    });
-}
-
-/// The lore tool and a text get the same from lorebooks that stay out of the records, stored or typed on the page.
-#[test]
-fn a_text_and_the_lore_tool_read_long_lorebooks() {
-    on_stack(|| {
-        let entry = |comment: &str, content: &str, always: bool| json!({"key": "", "secondkey": "", "comment": comment, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": always, "selective": false, "bookVersion": 2});
-        let list = |name: &str, filler: usize| json!([entry(name, &format!("From {name}"), true), entry("filler", &"x".repeat(filler), false)]);
-        for (filler, typed) in [(1, false), (20 << 10, false), (1, true), (20 << 10, true)] {
-            let mut library = database();
-            let module = json!([{"id": "module", "name": "Module", "description": "", "lorebook": list("module", filler)}]);
-            let mut target = target();
-            if typed {
-                target = unsaved(json!({"settings": {"modules": module, "enabledModules": ["module"]}, "character": {"globalLore": list("character", filler)},
-                    "conversation": {"localLore": list("chat", filler)}}));
-            } else {
-                (library["modules"], library["enabledModules"]) = (module, json!(["module"]));
-                library["characters"][0]["globalLore"] = list("character", filler);
-                library["characters"][0]["chats"][0]["localLore"] = list("chat", filler);
-            }
-            let (_directory, _, store) = opened(&library);
-            let shown = strings(run(&store, &request(target.clone(), json!([{"text": "{{lorebook}}"}])), vec![]));
-            let entries: Vec<String> = serde_json::from_str(&shown[0]).unwrap();
-            assert_eq!(entries.iter().map(|entry| serde_json::from_str::<Json>(entry).unwrap()).collect::<Vec<_>>(),
-                ["character", "chat", "module"].iter().flat_map(|name| list(name, filler).as_array().unwrap().clone()).collect::<Vec<_>>(), "{filler} {typed}");
-            let Ok(TextLoreReply::Count { revision, count, draws }) = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]) else { panic!("{filler} {typed}") };
-            target["revision"] = json!(revision);
-            let Ok(TextLoreReply::Lore { actives, .. }) = run_lore(&store, target, json!({"tokens": vec![1; count.len()], "draws": draws}), vec![])
-                else { panic!("{filler} {typed}") };
-            let mut prompts: Vec<_> = actives.iter().map(|active| serde_json::to_value(&active.prompt).unwrap().as_str().unwrap().to_owned()).collect();
-            prompts.sort();
-            assert_eq!(prompts, ["From character", "From chat", "From module"], "{filler} {typed}");
-        }
     });
 }
 

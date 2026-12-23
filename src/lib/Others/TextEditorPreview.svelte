@@ -22,7 +22,7 @@
     let { value, presetEditor = false }: Props = $props()
     // Opened from the settings window, the preview reads the preset it edits.
     const database = $derived(presetEditor ? presetEditorDBState.db : DBState.db)
-    let tokens = $state(0)
+    let tokens = $state<number | null>(0)
     let showToggles = $state(false)
     // The app core reads the history it needs itself.
     const history = createEditorHistory(() => isTauri || presetEditor ? null
@@ -67,7 +67,7 @@
         if (text === null) return
         tokenize(text, database)
             .then((count) => { if (text === parsed) tokens = count })
-            .catch(() => { if (text === parsed) tokens = 0 })
+            .catch(() => { if (text === parsed) tokens = null })
     })
 </script>
 
@@ -95,7 +95,7 @@
                 aria-pressed={showToggles}
                 onclick={() => (showToggles = !showToggles)}
             >{language.customPromptTemplateToggle}</button>
-            <span>{language.tokens}: {tokens}</span>
+            <span>{language.tokens}: {tokens ?? '?'}</span>
         </div>
     </div>
     {#if showToggles}

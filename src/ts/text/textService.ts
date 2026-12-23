@@ -4,7 +4,7 @@ import { get } from 'svelte/store'
 import { language } from '../../lang'
 import { getPageModelInfo } from '../model/modellist'
 import {
-    answerScriptSteps, asksAgain, displayHost, highlight, js, noticeNoRoom, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext,
+    answerScriptSteps, asksAgain, displayHost, highlight, js, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext,
     type NativeDisplayRunner, type NativeScriptStep, type WireText,
 } from '../parser/nativeDisplayRender'
 import type { LLMModel } from '../model/types'
@@ -246,10 +246,8 @@ export function displayScriptRunner(text: string, context: NativeDisplayContext,
                 signal?.throwIfAborted()
                 if (!(error instanceof TextServiceError)) throw error
                 // A pass whose page scripts ran does not run again.
-                const reason = error.code === 'stale' ? 'display-stale' : error.code === 'limit' ? 'budget' : error.detail ?? ''
-                if (started || !await asksAgain(reason, attempt, signal)) {
+                if (started || !await asksAgain(error.code === 'stale' ? 'display-stale' : error.detail ?? '', attempt, signal)) {
                     captured.read({ all: true })
-                    await noticeNoRoom(reason, context)
                     return null
                 }
             }
@@ -276,6 +274,7 @@ export async function activateLore(target = selectedTextTarget()): Promise<LoreA
         if (!('actives' in second)) throw new TextServiceError('failed', 'lore-count')
         return second
     }, true)
+    if (lore.skipped) (await import('../process/scriptTimeoutNotice')).noticeRegexTimeout()
     const writes = readWrites(lore.writes)
     if (writes.length) {
         const { setSelectedChatVariable } = await import('../process/selectedChatVariables')
@@ -333,7 +332,7 @@ type WireLore = Omit<ActivatedLore, 'pos' | 'prompt' | 'source' | 'inject' | 'de
     inject: Omit<ActivatedLore['inject'], 'location' | 'param'> & { location: WireText, param: WireText } | null
 }
 type LoreReply = { revision: number, count: WireText[], draws: number[] } | {
-    revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites
+    revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites, skipped: boolean
 }
 
 export const command = <T>(name: string, request: Record<string, unknown>) => call<T>(name, { request })

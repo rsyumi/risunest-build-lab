@@ -88,7 +88,7 @@ fn assert_request(id: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(String::from_utf8(spec.body.clone()).expect("utf-8"), want.need("body").string(), "{id}: body");
 }
 
-const REQUEST_CASES: usize = 71;
+const REQUEST_CASES: usize = 77;
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
@@ -141,7 +141,7 @@ fn request_bytes_match_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, native with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, failed, declined, refused), (61, 4, 3, 1, 2));
+    assert_eq!((sent, thrown, failed, declined, refused), (67, 4, 3, 1, 2));
 }
 
 fn json_text(value: &Jv) -> String {
@@ -285,7 +285,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, declined, skipped, refused), (48, 4, 1, 16, 2));
+    assert_eq!((sent, thrown, declined, skipped, refused), (54, 4, 1, 16, 2));
 }
 
 #[test]

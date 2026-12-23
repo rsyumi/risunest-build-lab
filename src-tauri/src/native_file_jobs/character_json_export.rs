@@ -742,15 +742,20 @@ pub(super) fn project_metadata<T: Send>(
     if character.is_object() && character.get("additionalData").is_none_or(Value::is_null) {
         let mut opened = character.clone();
         opened["additionalData"] = json!({"tag": [], "creator": "", "character_version": ""});
-        return project_metadata_with_refusal(&opened, job, projection_declined, project);
+        return project_metadata_with_refusal(&opened, job, |_| projection_declined(), project);
     }
-    project_metadata_with_refusal(character, job, projection_declined, project)
+    project_metadata_with_refusal(character, job, |_| projection_declined(), project)
+}
+
+pub(super) enum ProjectionRefusal {
+    Limit,
+    Unsupported,
 }
 
 pub(super) fn project_metadata_with_refusal<T: Send>(
     source_value: &Value,
     job: &JobControl,
-    refuse: impl Fn() -> NativeJobError,
+    refuse: impl Fn(ProjectionRefusal) -> NativeJobError,
     project: impl FnOnce(&IrValue, &mut usize, &Budget) -> Result<T, StageError> + Send,
 ) -> Result<T, NativeJobError> {
     let mut source = LimitedWriter::new(Vec::new(), MAX_MAPPED_CARD_BYTES);
@@ -759,7 +764,7 @@ pub(super) fn project_metadata_with_refusal<T: Send>(
             cancelled("character export cancelled before encoding")
         } else if error.is_io() {
             // The in-memory writer only refuses input that exceeds its byte limit.
-            refuse()
+            refuse(ProjectionRefusal::Limit)
         } else {
             invalid_input("pinned character metadata could not be encoded")
         }
@@ -784,7 +789,8 @@ pub(super) fn project_metadata_with_refusal<T: Send>(
         Ok(metadata) => Ok(metadata),
         Err(_) if job.is_cancel_requested() => Err(cancelled("character export cancelled before encoding")),
         Err(StageError::Cancelled) => Err(cancelled("character export cancelled before encoding")),
-        Err(StageError::Unsupported(_) | StageError::Limit(_)) => Err(refuse()),
+        Err(StageError::Unsupported(_)) => Err(refuse(ProjectionRefusal::Unsupported)),
+        Err(StageError::Limit(_)) => Err(refuse(ProjectionRefusal::Limit)),
         Err(_) => Err(invalid_input("character metadata projection failed")),
     }
 }

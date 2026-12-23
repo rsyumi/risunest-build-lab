@@ -43,10 +43,10 @@ fn undefined_role(budget: &Budget) -> Result<BuildError, BuildError> {
     Ok(BuildError::Thrown(js::text("Cannot read properties of undefined (reading 'role')", budget)?))
 }
 
-fn history_entry(role: &str, message: &Text, budget: &Budget) -> Result<J, BuildError> {
+fn history_entry(role: &str, message: J, budget: &Budget) -> Result<J, BuildError> {
     let mut entry = js::new_object();
     js::set_str(&mut entry, "role", js::str_value(role, budget)?, budget)?;
-    js::set_str(&mut entry, "message", J::Str(message.copy(budget)?), budget)?;
+    js::set_str(&mut entry, "message", message, budget)?;
     Ok(entry)
 }
 
@@ -57,35 +57,33 @@ pub fn build_request(call: &ProviderCall, inputs: &CohereInputs<'_>, budget: &Bu
     let mut formated: Vec<&PromptMessage> = call.messages.iter().collect();
 
     // The last user turn, with the turns after it folded in.
-    let mut last_prompt = js::text("", budget)?;
+    let last_prompt;
     let Some(last) = formated.last() else { return Err(undefined_role(budget)?) };
     if last.role == Role::User {
-        last_prompt = last.content.copy(budget)?;
+        last_prompt = js::content_of(last, budget)?;
         formated.pop();
     } else {
+        let mut folded = js::text("", budget)?;
         loop {
             let Some(chat) = formated.pop() else {
                 return Err(BuildError::Fail(js::text("Cohere requires a user message to generate a response", budget)?));
             };
-            let mut prompt = match chat.role {
-                Role::User => js::text("", budget)?,
-                Role::System => js::text("system: ", budget)?,
-                Role::Assistant => js::text("assistant: ", budget)?,
-                Role::Function => js::text("function: ", budget)?,
-            };
+            let mut prompt = if chat.role == Role::User { js::text("", budget)? }
+                else { js::concat(&chat.role_text(budget)?, &js::text(": ", budget)?, budget)? };
             prompt.append(&js::text("\n", budget)?)?;
             prompt.append(&chat.content)?;
-            prompt.append(&last_prompt)?;
-            last_prompt = prompt;
+            prompt.append(&folded)?;
+            folded = prompt;
             if chat.role == Role::User { break; }
         }
+        last_prompt = J::Str(folded);
     }
 
     // A leading system message becomes the preamble.
-    let mut preamble: Option<&Text> = None;
+    let mut preamble: Option<&PromptMessage> = None;
     let Some(first) = formated.first() else { return Err(undefined_role(budget)?) };
     if first.role == Role::System {
-        preamble = Some(&first.content);
+        preamble = Some(first);
         formated.remove(0);
     }
 
@@ -95,15 +93,15 @@ pub fn build_request(call: &ProviderCall, inputs: &CohereInputs<'_>, budget: &Bu
             Role::Assistant => "CHATBOT",
             Role::System => "SYSTEM",
             Role::User => "USER",
-            Role::Function => continue,
+            Role::Function | Role::Other => continue,
         };
-        if chat.content.len_units() == 0 { continue; }
-        history.push(history_entry(role, &chat.content, budget)?);
+        let message = js::content_of(chat, budget)?;
+        if js::truthy(&message) { history.push(history_entry(role, message, budget)?); }
     }
     let has_history = !history.is_empty();
 
     let mut body = js::new_object();
-    js::set_str(&mut body, "message", J::Str(last_prompt), budget)?;
+    js::set_str(&mut body, "message", last_prompt, budget)?;
     js::set_str(&mut body, "chat_history", J::Arr(history), budget)?;
     let names: Vec<Text> = ["temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"].iter().map(|name| js::text(name, budget)).collect::<Result<_, _>>()?;
     for (name, value) in params::apply_parameters(&names, inputs.sampling, &call.mode, &call.model.id, budget)? {
@@ -113,13 +111,15 @@ pub fn build_request(call: &ProviderCall, inputs: &CohereInputs<'_>, budget: &Bu
     if !inputs.ai_model.equals_ascii(b"cohere-command-r-03-2024") && !inputs.ai_model.equals_ascii(b"cohere-command-r-plus-04-2024") {
         js::set_str(&mut body, "safety_mode", js::str_value("NONE", budget)?, budget)?;
     }
-    if let Some(preamble) = preamble.filter(|text| text.len_units() != 0) {
-        if has_history {
-            js::set_str(&mut body, "preamble", J::Str(preamble.copy(budget)?), budget)?;
-        } else {
-            let mut message = js::text("system: ", budget)?;
-            message.append(preamble)?;
-            js::set_str(&mut body, "message", J::Str(message), budget)?;
+    if let Some(first) = preamble {
+        let preamble = js::content_of(first, budget)?;
+        if js::truthy(&preamble) {
+            if has_history {
+                js::set_str(&mut body, "preamble", preamble, budget)?;
+            } else {
+                let message = js::concat(&js::text("system: ", budget)?, &first.content, budget)?;
+                js::set_str(&mut body, "message", J::Str(message), budget)?;
+            }
         }
     }
 

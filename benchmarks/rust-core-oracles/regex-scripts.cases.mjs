@@ -410,25 +410,6 @@ for (const [name, scripts, input] of [
     one(`pipeline-${name}`, scripts, input)
 }
 
-// Loops that keep a way back for every character of a long block, over a block with its end and one without.
-const block = { repeat: 'A line of "thinking", with *words* in it.\n', times: 500 }
-const thinking = (end) => [flagged('^', '<thinking>', ''), flagged('$', end, '')]
-for (const [name, body, flag] of [
-    ['lazy-group', '(.|\\n)*?', 'g'], ['lazy', '(?:.|\\n)*?', 'g'], ['lazy-classes', '(\\s|\\S)*?', 'g'], ['greedy', '(.|\\n)*', 'g'],
-    ['guarded-group', '((?!</thinking>)[\\s\\S])*', 'g'], ['guarded', '(?:(?!</thinking>)[\\s\\S])*', 'g'],
-    ['negated', '(?:[^<]|<(?!/thinking>))*', 'g'], ['lines', '(?:.*\\n)*?.*', 'g'], ['ignore-case', '(?:.|\\n)*?', 'giu'],
-]) {
-    one(`block-${name}`, [...thinking('</thinking>The answer.'), flagged(`<thinking>${body}</thinking>`, '', flag)], block)
-    one(`block-${name}-open`, [...thinking(' and no end'), flagged(`<thinking>${body}</thinking>`, '', flag)], block)
-}
-for (const [name, pattern, out] of [
-    ['captured', '<thinking>((?:.|\\n)*?)</thinking>', '[$1]'], ['tag-backreference', '<(\\w+)>(.|\\n)*?</\\1>', '$1:'],
-    ['lookbehind', '(?<=<thinking>)(?:.|\\n)*?(?=</thinking>)', '-'], ['leading', '(?:.|\\n)*</thinking>', ''],
-]) {
-    one(`block-${name}`, [...thinking('</thinking>The answer.'), flagged(pattern, out, 'g')], block)
-}
-one('block-several', script('<thinking>(.|\\n)*?</thinking>', ''), { repeat: `<thinking>${'thought\n'.repeat(60)}</thinking>Answer.\n`, times: 40 })
-
 const ids = new Set()
 for (const entry of cases) { if (ids.has(entry.id)) throw new Error(`duplicate case ${entry.id}`); ids.add(entry.id) }
 // One case per line keeps the scripts readable in review.

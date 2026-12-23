@@ -1,5 +1,6 @@
 use super::character_json_export::{
     expected_card_assets, lower_metadata, project_metadata, project_metadata_with_refusal,
+    ProjectionRefusal,
 };
 use super::charx::CharXLimits;
 use super::available_payload::{available_payload_size, open_available_payload};
@@ -11,7 +12,6 @@ use super::{
     CharacterCharxContainer, JobControl, JobPhase, JobProgress, JobResultSummary, NativeJobError,
 };
 use crate::asset_repository::{owner_manifest_codec::OwnerManifestEntry, PayloadCas};
-use crate::native_generation::root_defaults;
 use crate::persistent_store::export::{self, destination};
 use crate::persistent_store::{PreparedRisuSaveExport, RevisionReadLease, StoreResult};
 use risunest_formats::{card_export::project_charx, ids::RandomIds, module_export};
@@ -118,7 +118,13 @@ fn derive_module_charx_metadata(
     let (card, mut overlay) = project_metadata_with_refusal(
         module,
         job,
-        || NativeJobError::new("native-module-export-declined", "Module CharX export requires compatibility metadata"),
+        |refusal| match refusal {
+            ProjectionRefusal::Limit => NativeJobError::new(
+                "native-module-charx-projection-limit",
+                "Module CharX projection requires compatibility metadata",
+            ),
+            ProjectionRefusal::Unsupported => invalid_input("Module CharX projection is unsupported"),
+        },
         |module, remaining, budget| {
             let mut ids = RandomIds(OsEntropy);
             // The blank character's chat toggles are transient and never enter the card.
@@ -274,7 +280,6 @@ where
             )
             .map_err(store_error)?;
             let mut value = projected.value;
-            if let Some(lorebook) = value.get_mut("lorebook") { root_defaults::load_lorebook(lorebook, true); }
             let (card, module) = match metadata {
                 Some(metadata) => metadata,
                 None => derive_module_charx_metadata(&value, job)?,
@@ -1520,68 +1525,6 @@ mod tests {
         }
     }
 
-    /// A stored module exports as the page exports the module it loaded, itself or with the page's metadata where the
-    /// projection declines.
-    #[test]
-    fn module_charx_of_a_stored_module_matches_the_page() {
-        type RawObject = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
-        // Other cases hold lone surrogates, which serde_json does not read.
-        fn stored(file: &str) -> impl Iterator<Item = Value> {
-            let file: RawObject = serde_json::from_str(file).unwrap();
-            let cases: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(file["cases"].get()).unwrap();
-            cases.into_iter().filter(|case| serde_json::from_str::<RawObject>(case.get()).unwrap()["id"].get().starts_with("\"module-charx-stored-"))
-                .map(|case| serde_json::from_str(case.get()).unwrap())
-        }
-        let read = |bytes: &[u8]| -> Value { serde_json::from_slice(bytes).unwrap() };
-        let cases = stored(include_str!("../../../tests/fixtures/rust-core/formats/modules.cases.json"));
-        let expected = stored(include_str!("../../../tests/fixtures/rust-core/formats/modules.expected.json"));
-        let (mut written, mut declined) = (0, 0);
-        for (case, record) in cases.zip(expected) {
-            let id = case["id"].as_str().unwrap();
-            assert_eq!(record["id"], id);
-            let page = read(record["result"]["ok"].as_str().unwrap().as_bytes());
-            let directory = TempDir::new().unwrap();
-            let mut store = PersistentStore::open(directory.path()).unwrap();
-            let staging = store.replace_begin().unwrap().staging_id;
-            store.replace_put_root(&staging, &json!({"modules": [case["module"]]})).unwrap();
-            store.replace_put_presets(&staging, &[]).unwrap();
-            let revision = store.replace_commit(&staging, Some(0)).unwrap().revision;
-            let destination = directory.path().join("stored.module.charx");
-            let owned = directory.path().join("outbound");
-            fs::create_dir(&owned).unwrap();
-            let mut export = |metadata| export_module_charx(
-                store.prepare_risu_save_export(revision).unwrap(), 0, metadata, &owned, &directory.path().join("handoffs"),
-                Some(&destination), &JobRegistry::default().create(JobKind::ExportModuleCharx).unwrap(),
-            );
-            if case["decline"].is_null() {
-                export(None).unwrap();
-                written += 1;
-            } else {
-                assert_eq!(export(None).unwrap_err().code, "native-module-export-declined", "{id}");
-                assert!(!destination.exists(), "{id}");
-                let mut card = page["card"].clone();
-                card["data"]["assets"][0]["uri"] = json!("ccdefault:");
-                export(Some((card, page["risum"]["module"].clone()))).unwrap();
-                declined += 1;
-            }
-            let mut zip = ZipArchive::new(File::open(&destination).unwrap()).unwrap();
-            let mut entry = |name: &str| {
-                let mut bytes = Vec::new();
-                zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
-                bytes
-            };
-            let mut card = read(&entry("card.json"));
-            let mut risum = read(super::super::risum_export::tests::metadata_text(&entry("module.risum")).as_bytes());
-            // The clock, the container's place of the portrait and the fresh id of the module.
-            card["data"]["modification_date"] = page["card"]["data"]["modification_date"].clone();
-            card["data"]["assets"][0]["uri"] = json!("");
-            risum["module"]["id"] = page["risum"]["module"]["id"].clone();
-            assert_eq!(card, page["card"], "{id}");
-            assert_eq!(risum, page["risum"], "{id}");
-        }
-        assert_eq!((written, declined), (3, 1));
-    }
-
     #[test]
     fn module_charx_retries_only_bounded_metadata_for_the_pinned_revision() {
         let directory = TempDir::new().unwrap();
@@ -1605,7 +1548,7 @@ mod tests {
             store.prepare_risu_save_export(revision).unwrap(),
             0, None, &owned, &handoffs, Some(&destination), &create_job(),
         ).unwrap_err();
-        assert_eq!(error.code, "native-module-export-declined");
+        assert_eq!(error.code, "native-module-charx-projection-limit");
         assert_eq!(fs::read(&destination).unwrap(), b"existing archive");
         assert!(fs::read_dir(&owned).unwrap().next().is_none());
         assert!(!handoffs.exists());

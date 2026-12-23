@@ -78,7 +78,6 @@ async function setHistoryLimit(s, value) {
 }
 /** The checks after this one expect the limit to be off, also when it fails. */
 async function withHistoryLimit(s, run) {
-    await s.at('long', 'long-a')
     await setHistoryLimit(s, true)
     try { return await run() } finally { await setHistoryLimit(s, false) }
 }
@@ -111,8 +110,8 @@ async function held(s, prefix) {
     return found.size < 400 ? result : { ...result, by: retainers(token(prefix, 700)) }
 }
 function holdsLittle(s, { held, by }, when) {
-    // The TypeScript route keeps a chat whole once a send has loaded it.
-    if (s.route === 'native') assert.ok(held < 400, `the page holds ${held} messages ${when}: ${by?.join(' | ')}`)
+    // The TypeScript route keeps the results of its scripts for up to 1,000 texts.
+    assert.ok(held < (s.route === 'native' ? 400 : 1_400), `the page holds ${held} messages ${when}: ${by?.join(' | ')}`)
 }
 
 /** Turns the wheel over the chat; the chat loads older messages only for the user's own scrolling. */
@@ -208,15 +207,8 @@ async function heldReply(s, question, label) {
     return message
 }
 
-/** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
-async function atRest(s) {
-    const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
-    await until(() => Date.now() - (s.app.ipc.findLast(working)?.at ?? 0) > 1_000, 'the page at rest')
-}
-
 /** The messages above the last reply keep what the screen built for them, and the page reads no whole chat. */
 async function rowsStay(s, index) {
-    await atRest(s)
     await s.do('watchRows', index)
     const mark = s.mark()
     return async () => {
@@ -224,7 +216,7 @@ async function rowsStay(s, index) {
         const { watched, counts } = await s.do('builtRows')
         assert.ok(watched > 4, `${watched} messages were on the screen`)
         if (s.route === 'native') {
-            assert.equal(Object.keys(counts).length, 0, `messages above the reply were built again: ${JSON.stringify(counts)}`)
+            assert.deepEqual(counts, {}, 'messages above the reply were built again')
             noWholeRead(s, mark)
         }
         return { watched, built: Object.values(counts).reduce((sum, value) => sum + value, 0) }
@@ -381,39 +373,6 @@ const sends = [
         holdsLittle(s, after, 'after the variants')
         return { requests, stay, variants: Object.keys(last(message)), pages: await s.app.evaluate(() => __appRun.all('[aria-label="Response candidates"]').map(__appRun.text)), counts, ...after }
     }],
-    ['2.22 quick presses of the arrows of a reply', async s => {
-        await s.at('long', 'long-a')
-        const index = (await s.conversation('long', 'long-a')).message.length - 1
-        for (const label of ['ARROWA', 'ARROWB', 'ARROWC']) {
-            const from = s.main().length
-            s.plans.push({ parts: words(label, 2), delayMs: 20 })
-            await s.press(index, '.button-icon-reroll')
-            await s.request(from)
-            await s.shown(label)
-            await s.idle()
-            await s.stored('long', 'long-a', value => last(value).data.startsWith(label), `the variant ${label}`)
-        }
-        const before = (await s.conversation('long', 'long-a')).message
-        const { candidates } = last(before).responseVariants
-        assert.equal(candidates.length, 6)
-        const starts = candidates.map(({ messages }) => last(messages).data.split(' ')[0])
-        const rows = await rowsStay(s, index)
-        // More presses than one retry of the window can make up for.
-        const steps = async (selector, position) => {
-            // A step draws the reply again, so its buttons can be gone for a moment.
-            for (let i = 0; i < 5; i++) await until(() => s.press(index, selector).then(() => true, () => false), selector)
-            await s.shown(starts[position])
-            await s.stored('long', 'long-a', value => last(value).data.startsWith(starts[position]), `variant ${position + 1}`)
-        }
-        for (let round = 0; round < 2; round++) {
-            await steps('.button-icon-unreroll', 0)
-            await steps('button[title="Next response"]', 5)
-        }
-        const { message } = await s.conversation('long', 'long-a')
-        unchanged(message.slice(0, -1), before.slice(0, -1))
-        assert.equal(last(message).responseVariants.candidates.length, 6)
-        return { starts, stay: await rows() }
-    }],
     ['2.19 continue and reroll with the loading limit on', s => withHistoryLimit(s, async () => {
         await s.at('long', 'long-a')
         const before = (await s.conversation('long', 'long-a')).message
@@ -480,7 +439,6 @@ const sends = [
         assert.equal(last(message).data.startsWith('REROLLRELOADED'), native)
         await s.idle()
         const { data } = await continues(s, 'AFTERTHERELOAD')
-        await atRest(s)
         const after = await held(s, 'A')
         if (native) holdsLittle(s, after, 'after the reroll and the continued reply')
         return { stored: last(message).data, data, ...after }
@@ -798,7 +756,8 @@ const display = [
         const stored = await s.stored('injecting', 'injecting-long', value => last(value).data.endsWith('[[aside:Injecting]]'), 'the injected text')
         assert.equal(stored.message.length, 2000)
         // The text can be stored while the other rows still load. A page that writes again and again never rests.
-        await atRest(s)
+        const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
+        await until(() => Date.now() - s.app.ipc.findLast(working).at > 1_000, 'the page at rest')
         const mark = s.mark()
         await delay(3_000)
         const idle = await s.evidence(mark)

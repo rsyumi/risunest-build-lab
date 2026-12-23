@@ -237,11 +237,10 @@ impl PersistentStore {
         -> StoreResult<(StoredHistory, Fence)> {
         let (db, read) = self.read_view(Some(lease))?;
         if read.generation != target.library_identity { return Err(invalid("stale-target")); }
-        let mut character = self.read_character(&target.character_id, Some(lease))?.ok_or_else(|| invalid("missing-character"))?.value;
+        let character = self.read_character(&target.character_id, Some(lease))?.ok_or_else(|| invalid("missing-character"))?.value;
         if character.get("type").and_then(Value::as_str) != Some("character") { return Err(invalid("unsupported-character")); }
-        let mut metadata = self.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
+        let metadata = self.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
             .ok_or_else(|| invalid("missing-conversation"))?.value;
-        root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
         let fence = capture_fence(db, target, metadata.total_messages)?;
         let whole = !matches!(history, HistoryRead::Metadata)
             && names_stored_rows(settings.iter().copied().chain([&character, &metadata.conversation]));

@@ -184,9 +184,8 @@ fn unescape(text: &Text) -> String {
 
 pub(in crate::native_generation) fn lower_messages(messages: &[PromptMessage], content: impl Fn(&Text) -> String) -> Vec<PreparedMessage> {
     messages.iter().map(|message| {
-        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
         let name = message.name.as_ref().map(saved_text);
-        PreparedMessage { role: role.into(), content: content(&message.content), name }
+        PreparedMessage { role: message.role.name().into(), content: content(&message.content), name }
     }).collect()
 }
 

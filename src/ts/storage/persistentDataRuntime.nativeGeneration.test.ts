@@ -764,6 +764,32 @@ describe('native generation guard in the save path', () => {
         expect(backgroundErrors).toEqual([])
     })
 
+    it('shows a failed cancel, which leaves the reply running, and only logs a failed release of its baseline', async () => {
+        const { store, runtime, native, backgroundErrors } = await nativeRuntime({ windowed: true })
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const unreleased = new Error('Synthetic lost release')
+            const uncancelled = new Error('Synthetic lost cancel')
+            const acquire = store.acquireRevision.bind(store)
+            store.acquireRevision = async revision => {
+                store.acquireRevision = acquire
+                const lease = await acquire(revision)
+                vi.spyOn(lease, 'release').mockRejectedValue(unreleased)
+                return lease
+            }
+            native.port.cancel = async () => { throw uncancelled }
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const plugin = runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [], [], [{ ...TARGET, messages: [row('p1', 'plugin row')] }])
+            await vi.waitFor(() => expect(backgroundErrors).toEqual([uncancelled]))
+
+            native.proofs.set('1', proofAt((await store.readRoot()).revision, 'cancelled', []))
+            await expect(runtime.settleNativeGeneration(routeStatus('cancelled', 'none'))).resolves.toBe('released')
+            await plugin
+            await vi.waitFor(() => expect(log.mock.calls.map(call => call.at(-1))).toContain(unreleased))
+            expect(backgroundErrors).toEqual([uncancelled])
+        } finally { log.mockRestore() }
+    })
+
     it('PLUG: stores the messages a plugin sets beside the running send, and the reply below them', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)

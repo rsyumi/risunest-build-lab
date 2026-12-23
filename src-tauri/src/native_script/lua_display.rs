@@ -228,7 +228,7 @@ pub(super) fn listener(host: &mut LuaHost, mut turn: Box<Turn>) -> ControlFlow<L
             Ok(overlay) => match job.processor.take() {
                 Some(processor) => overlay.with_processor(Rc::new(RefCell::new(processor))),
                 None => overlay,
-            }.with_lists(display.rows.lists()),
+            },
             Err(label) => return ControlFlow::Break(Err(LuaFailure::plain(label))),
         }
     };
@@ -364,9 +364,7 @@ impl Conversation for DisplaySource {
         self.overlay.refresh_persona_history(processor, budget)
     }
     fn has_processor(&self) -> bool { self.overlay.has_processor() }
-    fn visit_lore(&self, budget: &Budget, visit: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
-        self.overlay.visit_lore(budget, visit)
-    }
+    fn module_lore(&self) -> &[Value] { self.overlay.module_lore() }
     fn lore_input(&self, budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> { self.overlay.lore_input(budget) }
     fn expand_cbs(&self, input: &Text, budget: &Budget) -> Result<Text, String> { self.overlay.expand_cbs(input, budget) }
     fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> { self.overlay.persona_description(budget) }

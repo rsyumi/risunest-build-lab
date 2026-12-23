@@ -501,7 +501,7 @@ fn destination_error(error: destination::DestinationWriteError) -> NativeJobErro
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
     use crate::asset_repository::{owner_manifest_codec, PayloadCas};
     use crate::import_export_jobs::{parse_risum, ImportLimits, JobStaging};
@@ -955,7 +955,7 @@ pub(super) mod tests {
     }
 
     /// The metadata frame of a RISUM file, decoded.
-    pub(in super::super) fn metadata_text(file: &[u8]) -> String {
+    fn metadata_text(file: &[u8]) -> String {
         let length = u32::from_le_bytes(file[2..6].try_into().unwrap()) as usize;
         let mut decode = [0_u8; 256];
         for (byte, encoded) in RPACK_MAP[..256].iter().enumerate() {

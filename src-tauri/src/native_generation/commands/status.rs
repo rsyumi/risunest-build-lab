@@ -115,7 +115,13 @@ pub(crate) async fn status_after<R: Runtime>(app: AppHandle<R>, ticket: Ticket, 
     let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
     let deadline = tokio::time::Instant::now() + wait;
     let mut updates = changes().subscribe();
-    let first = read_published(&app, &ticket).await?;
+    let first = wait_for_publication(&app, &ticket, |store, ticket| {
+        let scope = owner::scope(store)?;
+        let ports = registry().find(&scope, ticket).map(|operation|
+            [operation.host_port.clone(), operation.preparation_host_port.as_ref().map(|slot| slot.port.clone())]);
+        for port in ports.into_iter().flatten().flatten() { port.page_runs(); }
+        read(store, ticket)
+    }).await?;
     let status_changed = after.is_some_and(|after| {
         let mut observed = StatusObservation::from(&first);
         if after.streaming.is_none() { observed.streaming = None; }

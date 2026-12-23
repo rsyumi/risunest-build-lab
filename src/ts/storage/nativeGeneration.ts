@@ -373,6 +373,8 @@ export async function nativeGenerationHostExchange(request: {
     banCharacterset?: string[]
     releaseBanUpdates?: true
     emotion?: true
+    /** Stops the reply from waiting for this page's plugins. `idle` says that it still could have. */
+    releasePlugins?: true
 }): Promise<NativeHostExchange> {
     requireTauri()
     const { ticket, consumer, serve, holding, answer, waitMs, preparation, releasePreparation, banCharacterset, releaseBanUpdates } = request
@@ -383,6 +385,7 @@ export async function nativeGenerationHostExchange(request: {
         ...(releasePreparation && { releasePreparation }),
         ...(banCharacterset && { banCharacterset }),
         ...(releaseBanUpdates && { releaseBanUpdates }),
+        ...(request.releasePlugins && { releasePlugins: true }),
     })
 }
 
@@ -639,6 +642,8 @@ export function createNativeGenerationPort(
     reportError?: (message: string) => void,
 ): NativeGenerationPort {
     const observed = new Map<string, string>()
+    // Whether the handoff of a restored ticket failed, which shows its own notice. A handoff ends once its ticket has settled.
+    const lostHosts = new Map<string, Promise<boolean>>()
     const key = (ticket: NativeGenerationTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
     const remember = (status: NativeGenerationStatus) => {
         const id = key(status.ticket)
@@ -657,13 +662,20 @@ export function createNativeGenerationPort(
         }
     }
     return {
-        handoffRestoredHost,
+        handoffRestoredHost: handoffRestoredHost && ((ticket, signal, onProviderStart) => {
+            const handoff = handoffRestoredHost(ticket, signal, onProviderStart)
+            lostHosts.set(key(ticket), handoff.then(() => false, () => true))
+            return handoff
+        }),
         reportRestoredToolAlert: reportError,
         reportRestoredHostFailure: reportError && ((status: NativeGenerationRouteStatus & { failure?: NativeGenerationFailure | null }) => {
             const failure = status.failure
             if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost') return
             const message = nativeGenerationFailureMessage(failure)
-            if (message) reportError(message)
+            if (!message) return
+            const lost = lostHosts.get(key(status.ticket))
+            if (!lost) return reportError(message)
+            void lost.then(reported => { if (!reported) reportError(message) })
         }),
         async active() {
             const statuses = await result(nativeGenerationActive())
