@@ -138,7 +138,7 @@ export function colorschemeModule() {
 
 export function pluginMcpModule() {
     return {
-        registerMCPModule: vi.fn(), unregisterMCPModule: vi.fn(), registeredCustomPluginMCPs: new Map(),
+        registerMCPModule: vi.fn(), unregisterMCPModule: vi.fn(),
     } satisfies Partial<typeof import('src/ts/process/mcp/pluginmcp')>
 }
 
@@ -167,7 +167,7 @@ export function modellistModule() {
 }
 
 export function requestModule() {
-    return { requestPluginModel: vi.fn() } satisfies Partial<typeof import('src/ts/process/request/request')>
+    return { requestChatDataMain: vi.fn() } satisfies Partial<typeof import('src/ts/process/request/request')>
 }
 
 export function modulesModule() {
