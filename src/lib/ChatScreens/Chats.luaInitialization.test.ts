@@ -75,6 +75,7 @@ vi.mock('src/ts/alert', () => ({
 }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'android' }))
 vi.mock('src/ts/tokenizer', () => ({ tokenize: vi.fn() }))
+vi.mock('src/ts/model/modellist', () => ({ getModelInfo: vi.fn() }))
 vi.mock('src/ts/util', () => ({
     asBuffer: vi.fn(),
     parseKeyValue: () => [],
