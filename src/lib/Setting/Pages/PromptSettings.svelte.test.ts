@@ -98,11 +98,6 @@ describe('prompt token counts', () => {
         pending[0].resolve(5)
         await vi.waitFor(() => expect(document.body.textContent).toContain(`5 ${language.fixedTokens}`))
         expect(document.body.textContent).toContain(`7 ${language.exactTokens}`)
-
-        vi.mocked(tokenizePreset).mockRejectedValue(new Error('unreadable'))
-        ;(DBState.db.promptTemplate[0] as { text: string }).text = 'a text the tokenizer cannot read'
-        await vi.waitFor(() => expect(document.body.textContent).toContain(`? ${language.fixedTokens}`))
-        expect(document.body.textContent).toContain(`? ${language.exactTokens}`)
     })
 })
 

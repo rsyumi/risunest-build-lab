@@ -2,13 +2,14 @@ import { invoke } from '@tauri-apps/api/core'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import type { GeneratingConversation } from '../storage/persistentDataStore'
 import { openGenerationRequestPhase } from './generationRequestPhase'
+import { alertStore } from '../alert'
 import { bodyIntercepterStore } from '../stores.svelte'
+import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import {
     retryNativeGenerationRead, type NativeHostCall, type NativeHostExchange, type NativeGenerationPreview,
     type NativeGenerationPreviewReply, type NativePluginParticipation,
 } from '../storage/nativeGeneration'
 import { documentConsumer, waitWhileLive, type HostSend } from './nativePluginHostWire'
-import { lostExchangeMessage } from './nativeRefusalMessage'
 import type { PreviewBodyCall } from './nativePluginHostCalls'
 import { startPump } from './nativePluginHostPump'
 
@@ -45,16 +46,12 @@ export async function serveNativePreview(operation: string, reply: Promise<Nativ
     preview: NativePreviewHost): Promise<NativeGenerationPreview> {
     const lost = new AbortController()
     let served = false
-    let refusal: unknown
     let pending: { id: string; kind: NativeHostCall['kind'] } | undefined
     const exchange = async (request: Parameters<HostSend>[0], close = false) => {
         // The answer of an open Lua question can arrive while the next call is held.
         if (request.answer?.last && request.answer.id === pending?.id) pending = undefined
         const response = await invoke<NativeHostExchange>('native_generation_preview_host_exchange', {
             operation, ...request, holding: request.holding ?? null, answer: request.answer ?? null, close,
-        }).catch(error => {
-            refusal = error
-            throw error
         })
         if (response.state === 'call') {
             served = true
@@ -102,11 +99,12 @@ export async function serveNativePreview(operation: string, reply: Promise<Nativ
     })
     const losePage = () => lost.abort()
     window.addEventListener('pagehide', losePage, { once: true })
-    // An afterRequest handler that throws ends the host too, with its own error.
-    void host.finished.catch(error => lost.abort(error === refusal ? new Error(lostExchangeMessage(error)) : error))
+    void host.finished.catch(error => lost.abort(error))
     try {
-        const { processEmotions, ...result } = await waitWhileLive(reply, lost.signal, preview.assertTarget)
+        const { processEmotions, scripts, ...result } = await waitWhileLive(reply, lost.signal, preview.assertTarget)
         lost.signal.throwIfAborted()
+        for (const msg of scripts?.errors ?? []) alertStore.set({ type: 'error', msg })
+        if (scripts?.timedOut) noticeScriptTimeout(false)
         if (served && 'unsupported' in result) throw new Error('Native preview refused after preparation started')
         // The preview result can arrive before the observer sees that Lua dropped its search.
         if (pending?.kind === 'embed' && preview.localMiniLM) pending = undefined

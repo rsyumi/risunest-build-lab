@@ -6,12 +6,6 @@ export const appRoots = ['src', 'tests', 'scripts', 'src-tauri/src']
 export const appTestIncludes = appRoots.map(root => `${root}/${testSuffix}`)
 export const luaWorkerTests = ['src/ts/process/scriptings.test.ts', 'src/ts/process/scriptings.historyWindow.test.ts']
 export const extendedAppTests = ['src/ts/storage/selectedConversationEvictionCorpus.test.ts']
-// Tests that pose as the app load the native modules that its build puts in place of the TypeScript ones.
-export const nativeAppTests = [
-  'src/ts/process/nativePluginHost.test.ts',
-  'src/ts/storage/nativeInput.test.ts',
-  'src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts',
-]
 // Tests that need no DOM run without happy-dom, which skips its per-file setup.
 export const nodeAppTests = [
   'scripts/phase3AndroidSmoke.test.ts',
@@ -100,6 +94,7 @@ export const nodeAppTests = [
   'src/ts/plugins/conversationContext.test.ts',
   'src/ts/plugins/conversationPatch.test.ts',
   'src/ts/plugins/generationEndEvents.test.ts',
+  'src/ts/plugins/generationSetterMessages.test.ts',
   'src/ts/plugins/hostToolBridge.test.ts',
   'src/ts/plugins/pluginAndroidInitBoundary.test.ts',
   'src/ts/plugins/pluginChatOutputListeners.test.ts',
@@ -393,7 +388,6 @@ export function ownerOf(path) {
   if (under(path, 'server/manager/gui') && ordinaryTest.test(path)) return 'manager'
   if (under(path, 'tools/web-risu-export/tests') && ordinaryTest.test(path)) return 'web-export'
   if (extendedAppTests.includes(path)) return 'app-extended'
-  if (nativeAppTests.includes(path)) return 'app-native'
   if (nodeAppTestSet.has(path)) return 'app-node'
   if (ordinaryTest.test(path) && (under(path, 'benchmarks') || harnessVitestTests.includes(path))) return 'harness'
   if (ordinaryTest.test(path) && appRoots.some(root => under(path, root))) return 'app'
@@ -432,7 +426,7 @@ export function selectNodeTests(files, owner = 'node') {
 // A listed path that no longer exists would silently stop routing a renamed test.
 export function assertListedTestsExist(files) {
   const present = new Set(files.map(normalizePath))
-  const missing = [...extendedAppTests, ...nativeAppTests, ...nodeAppTests, ...luaWorkerTests].filter(path => !present.has(path))
+  const missing = [...extendedAppTests, ...nodeAppTests, ...luaWorkerTests].filter(path => !present.has(path))
   if (missing.length) throw new Error(`Listed test entries missing: ${missing.join(', ')}`)
 }
 

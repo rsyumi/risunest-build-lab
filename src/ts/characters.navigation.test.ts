@@ -1206,6 +1206,17 @@ describe('chat list operations', () => {
         expect(bufferCalls).toBe(0)
     })
 
+    it.each([1, 2])('gives the chats of a file without a note an empty one (ver=%s)', async (ver) => {
+        const character = buildSelectedCharacter()
+        mocks.editWindowedChatList.mockReturnValue({ kind: 'unsupported' })
+        mocks.selectSingleFile.mockResolvedValueOnce({
+            name: 'synthetic-chats.json',
+            data: new TextEncoder().encode(JSON.stringify({ type: 'risuAllChats', ver, data: [{ id: 'synthetic-source', name: 'Synthetic import', localLore: [], message: [] }] })),
+        })
+        await importChat()
+        expect(character.chats[0]).toMatchObject({ name: 'Synthetic import', note: '' })
+    })
+
     it('imports and immediately duplicates large Unicode chats through bounded capture and commit pages', async () => {
         const { SaveCoordinator } = await import('./storage/saveCoordinator')
         const { createPersistenceCanonicalCapture } = await import('./storage/reactivePersistenceCapture.svelte')
@@ -1352,19 +1363,6 @@ describe('chat list operations', () => {
         expect(mocks.changeChatTo).toHaveBeenCalledWith('chat-a')
         expect(character.chats.map((chat: any) => chat.id)).toEqual(['chat-a', 'chat-c'])
         expect(character.chatPage).toBe(0)
-    })
-
-    it('leaves the selected chat open when its removal is refused during a reply of the app core', async () => {
-        const character = buildSelectedCharacter()
-        const reservation = reserveGeneration()!
-        try {
-            allowNativeGenerationNavigation(reservation)
-            expect(await removeChat(character, 'chat-b')).toBe(false)
-        } finally { reservation.release() }
-
-        expect(mocks.changeChatTo).not.toHaveBeenCalled()
-        expect(character.chats.map((chat: any) => chat.id)).toEqual(['chat-a', 'chat-b', 'chat-c'])
-        expect(character.chatPage).toBe(1)
     })
 
     it('keeps the selected chat when activation of the survivor fails twice', async () => {

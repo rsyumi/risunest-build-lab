@@ -579,6 +579,19 @@ function mergeVariableMap(live: unknown, expected: unknown, next: unknown): unkn
     return merged
 }
 
+/** Both sides add tool calls. The stored ones stay beside those changed from `expected` to `next`. */
+function mergeToolCalls(stored: unknown, expected: unknown, next: unknown): unknown {
+    if (!variableMap(stored) || !variableMap(next)) return next
+    const merged = new Map(Object.entries(stored))
+    for (const id of new Set([...Object.keys(expected ?? {}), ...Object.keys(next)])) {
+        const [before, after] = [expected, next].map((calls) => variableMap(calls) && Object.hasOwn(calls, id) ? calls[id] : undefined)
+        if (valuesEqual(before, after)) continue
+        if (after !== undefined) merged.set(id, after)
+        else merged.delete(id)
+    }
+    return Object.fromEntries(merged)
+}
+
 function mergeOperationVariables(
     live: ConversationMetadata,
     expected: ConversationMetadata,
@@ -1166,8 +1179,8 @@ export class ActiveConversationSession {
     readonly conversationId: string
 
     private conversation: Chat
-    private readonly onMutation?: (event: ActiveConversationMutationEvent) => void
-    private readonly onPinReleased?: () => void
+    private onMutation?: (event: ActiveConversationMutationEvent) => void
+    private onPinReleased?: () => void
     private readonly residency: SegmentedConversationResidency
     private readonly pins = new Map<ActiveConversationPinReason, number>()
     private readonly residencyRangePins = new Map<ActiveConversationPinReason, number>()
@@ -1309,9 +1322,12 @@ export class ActiveConversationSession {
         return true
     }
 
-    /** Install a changed durable conversation underneath pending writes without replacing the live owner. */
+    /**
+     * Install a changed durable conversation underneath pending writes without replacing the live owner.
+     * `mergeRows` places the unsaved rows itself when the stored ones changed.
+     */
     adoptGenerationHead(base: Chat, stored: Chat, revision: number, outputIndex: number, publishedPatch: boolean,
-        mergePendingMessage?: PendingMessageMerge): number | null {
+        mergePendingMessage?: PendingMessageMerge, mergeRows?: (before: readonly Message[], live: readonly Message[], stored: readonly Message[]) => Message[]): number | null {
         this.assertActive()
         const live = this.conversation
         const storedMetadata = captureConversationMetadata(stored)
@@ -1324,6 +1340,8 @@ export class ActiveConversationSession {
                 if (Object.hasOwn(storedMetadata, key)) metadata[key] = storedMetadata[key]
                 else delete metadata[key]
             }
+            const toolCalls = mergeToolCalls(storedMetadata.toolCalls, baseMetadata.toolCalls, localMetadata.toolCalls)
+            if (toolCalls) metadata.toolCalls = toolCalls
         }
 
         let mappedIndex: number | null = outputIndex >= 0 ? outputIndex : null
@@ -1346,6 +1364,9 @@ export class ActiveConversationSession {
                     if (!valuesEqual(message, stored.message[index])) ranges.push({ start: index, deleteCount: 1, messages: [message] })
                 })
             } else ranges.push(messageReplaceRange(stored.message, live.message))
+        } else if (mergeRows) {
+            const range = messageReplaceRange(stored.message, mergeRows(base.message, live.message, stored.message))
+            ranges = range.messages.length || range.deleteCount ? [range] : []
         } else {
             const overlay = new WindowedConversationOverlay(this.characterId, this.conversationId, this.storeRevision, base.message.length)
             const previous = base.message.slice()
@@ -2446,7 +2467,10 @@ export class ActiveConversationSession {
         this.pins.clear()
         this.residencyRangePins.clear()
         this.locatorRegistry.clear()
+        // A mounted row can keep this session, and the callbacks of its owner refer to the conversation too.
         this.conversation = null as unknown as Chat
+        this.onMutation = undefined
+        this.onPinReleased = undefined
     }
 
     private assertActive(): void {

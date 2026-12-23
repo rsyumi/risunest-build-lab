@@ -8,8 +8,8 @@
 //! `__proto__` key anywhere; TS's `card.data.extensions[key] = value` would set the prototype), `ccAssets`,
 //! `additionalAssets` and `emotionImages` (not arrays of tuples; CCv3 only, `createBaseV2` never reads them),
 //! `globalLore` (not an array of objects with a string `key`, a string `secondkey` when selective, and object
-//! `extentions`), `loreExt` and `extentions` (not objects) and `toPrimitive` (an object with an own `toString` turned
-//! into a string).
+//! `extentions`; a CCv3 card takes an absent one as empty), `loreExt` and `extentions` (not objects) and `toPrimitive`
+//! (an object with an own `toString` turned into a string).
 
 use crate::ids::Ids;
 use crate::js::{
@@ -60,8 +60,7 @@ pub fn project_charx(character: &Value, ids: &mut dyn Ids, clock: &dyn Clock, bu
     };
     let trigger = or_empty(risuai.take(b"triggerscript", budget)?)?;
     let regex = or_empty(risuai.take(b"customScripts", budget)?)?;
-    // `createBaseV3` declined a `globalLore` that is not an array, so `?? []` never applies.
-    let lorebook = copy(field(character, "globalLore", budget)?.expect("an array"), budget)?;
+    let lorebook = or_empty(field(character, "globalLore", budget)?.map(|lore| copy(lore, budget)).transpose()?)?;
     let mut module = empty_object(budget)?;
     set(&mut module, "name", Value::Text(module_name), budget)?;
     set(&mut module, "description", Value::Text(description), budget)?;
@@ -81,9 +80,14 @@ fn create_base(character: &Value, v3: Option<&dyn Clock>, budget: &Budget) -> Re
     // Only `createBaseV3` reads the asset lists, before the lore.
     let assets = match v3 { Some(_) => Some(card_assets(character, budget)?), None => None };
 
-    let Some(Value::Array(lore)) = read("globalLore")? else { return Err(unsupported("globalLore")) };
-    let mut entries = Vec::with_capacity(lore.as_slice().len());
-    for lore in lore.as_slice() {
+    let lore = match read("globalLore")? {
+        Some(Value::Array(lore)) => lore.as_slice(),
+        // `char.globalLore ?? []`, which only `createBaseV3` has.
+        lore if v3.is_some() && nullish(lore) => &[],
+        _ => return Err(unsupported("globalLore")),
+    };
+    let mut entries = Vec::with_capacity(lore.len());
+    for lore in lore {
         budget.work(1)?;
         entries.push(book_entry(lore, v3.is_some(), budget)?);
     }
@@ -198,8 +202,8 @@ fn create_base(character: &Value, v3: Option<&dyn Clock>, budget: &Budget) -> Re
     Ok(card)
 }
 
-/// `data.assets` of a CCv3 card: the stored `ccAssets`, then the additional assets, then the emotions and, with any
-/// emotion list, the `ccdefault:` portrait.
+/// `data.assets` of a CCv3 card: the stored `ccAssets`, then the additional assets, the emotions and the `ccdefault:`
+/// portrait.
 fn card_assets(character: &Value, budget: &Budget) -> Result<Value, StageError> {
     let read = |key: &str| field(character, key, budget);
     let mut assets = match read("ccAssets")? {
@@ -237,10 +241,10 @@ fn card_assets(character: &Value, budget: &Budget) -> Result<Value, StageError> 
             let tuple = tuple.array().unwrap_or_default();
             push(&mut assets, asset("emotion", tuple.get(1), tuple.first(), text("png", budget)?)?)?;
         }
-        let portrait = text("ccdefault:", budget)?;
-        let main = text("main", budget)?;
-        push(&mut assets, asset("icon", Some(&portrait), Some(&main), text("png", budget)?)?)?;
     }
+    let portrait = text("ccdefault:", budget)?;
+    let main = text("main", budget)?;
+    push(&mut assets, asset("icon", Some(&portrait), Some(&main), text("png", budget)?)?)?;
     Ok(assets)
 }
 

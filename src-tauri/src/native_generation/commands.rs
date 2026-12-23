@@ -15,7 +15,7 @@ use super::{
 };
 use crate::native_log::logged;
 use crate::native_script::input_host;
-use crate::native_script::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
+use crate::native_script::lua_thread::{handler_error, RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::{
     commands::{copy_document, hypa::native_cache::NativeCache, with_store_if_ready},
     generation::{CancelReason, Execution, FailureDescriptor, GenerationRequestPatch, OutputReceipt, RerollAction, RerollDisposition, TerminalDecision},
@@ -177,6 +177,9 @@ pub(crate) struct RouteStatus {
     pub(crate) checkpoint: DecimalU64,
     pub(crate) committed_revision: Option<i64>,
     pub(crate) pending_commit: bool,
+    /// Nothing runs for the send any more, and what it left is not settled yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) recovering: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) reroll_pending: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -224,7 +227,8 @@ pub(crate) struct RouteStatus {
     pub(crate) emotion_local_embedding: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) image_view: bool,
-    /// The cumulative `alertError` texts, in round order, so a missed status never loses an alert.
+    /// The cumulative `alertError` texts of tool rounds and of failed start and named triggers, in order, so a missed
+    /// status never loses an alert.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tool_alerts: Vec<String>,
     /// What scripts asked to draw again. The initiating page draws it once it holds the writes made before.
@@ -242,6 +246,18 @@ pub(crate) struct RouteSpeech {
     pub(crate) streamed: bool,
 }
 
+/// What the page has seen of a notice.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase", tag = "kind")]
+enum NoticeKind { Error, Timeout }
+
+fn notice_kind(notice: &Option<RequestListenerNotice>) -> Option<NoticeKind> {
+    notice.as_ref().map(|notice| match notice {
+        RequestListenerNotice::Timeout => NoticeKind::Timeout,
+        RequestListenerNotice::Error { .. } | RequestListenerNotice::Trigger { .. } => NoticeKind::Error,
+    })
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StatusObservation {
@@ -255,15 +271,17 @@ pub(crate) struct StatusObservation {
     output: RouteOutput,
     cancel_decision: Option<CancelReason>,
     diagnostics_available: bool,
-    lua_request_notice: Option<RequestListenerNotice>,
-    lua_output_notice: Option<RequestListenerNotice>,
-    lua_output_trigger_notice: Option<RequestListenerNotice>,
+    lua_request_notice: Option<NoticeKind>,
+    lua_output_notice: Option<NoticeKind>,
+    lua_output_trigger_notice: Option<NoticeKind>,
     #[serde(default)]
     tool_alerts: usize,
     #[serde(default)]
     redraw: u32,
     #[serde(default)]
     regex_timeout_notice: bool,
+    #[serde(default)]
+    recovering: bool,
     streaming: Option<bool>,
 }
 
@@ -273,10 +291,10 @@ impl From<&RouteStatus> for StatusObservation {
             checkpoint: status.checkpoint,
             committed_revision: status.committed_revision, pending_commit: status.pending_commit,
             preparation_ready: status.preparation_ready, output: status.output, cancel_decision: status.cancel_decision,
-            diagnostics_available: status.diagnostics_available, lua_request_notice: status.lua_request_notice,
-            lua_output_notice: status.lua_output_notice, lua_output_trigger_notice: status.lua_output_trigger_notice,
+            diagnostics_available: status.diagnostics_available, lua_request_notice: notice_kind(&status.lua_request_notice),
+            lua_output_notice: notice_kind(&status.lua_output_notice), lua_output_trigger_notice: notice_kind(&status.lua_output_trigger_notice),
             tool_alerts: status.tool_alerts.len(), redraw: status.redraw.count,
-            regex_timeout_notice: status.regex_timeout_notice, streaming: Some(status.streaming) }
+            regex_timeout_notice: status.regex_timeout_notice, recovering: status.recovering, streaming: Some(status.streaming) }
     }
 }
 
@@ -409,13 +427,16 @@ struct LiveDiagnostic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run { Reserved, Running, Finished }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 struct ListenerNotices {
     request: Option<RequestListenerNotice>,
     output: Option<RequestListenerNotice>,
     output_trigger: Option<RequestListenerNotice>,
     regex_timeout: bool,
 }
+
+/// How many different errors of start and named triggers one send shows.
+const MAX_SCRIPT_ALERTS: usize = 8;
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
     renderer_reset: Arc<AtomicBool>, emotion_view: Option<EmotionView>,
@@ -675,7 +696,7 @@ fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool, 
             let frozen = if evidence.status.phase == Phase::Completed && matches!(evidence.output, OutputState::Committed(_)) {
                 operation.unresolved_stream_emotions.as_ref().or(operation.stream_emotions.as_ref())
             } else { operation.stream_emotions.as_ref() };
-            Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready,
+            Ok((target, operation.diagnostic.clone(), operation.lua_notices.clone(), operation.run == Run::Running && !operation.diagnostic_ready,
                 operation.process_emotions.clone(), operation.emotions.clone(), frozen.cloned(),
                 operation.tool_alerts.clone(), operation.redraw.clone(), operation.speech.clone()))
         }
@@ -798,7 +819,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         resend_chat,
         committed_revision: status.committed_revision,
         pending_commit: status.pending_commit, preparation_ready: status.preparation_ready, preparation_error: status.preparation_error,
-        reroll_pending: false, reroll_detached: false,
+        recovering: false, reroll_pending: false, reroll_detached: false,
         stopped: status.stopped,
         dispatch: match dispatch { DispatchState::None => RouteDispatch::None, DispatchState::Issued => RouteDispatch::Issued, DispatchState::Uncertain => RouteDispatch::Uncertain },
         output_record_keys: Vec::new(),
@@ -835,6 +856,8 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let stream_emotions = if current { frozen.or_else(|| published?.emotions()) } else { None };
     let mut status = route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, process_emotions, emotions,
         stream_emotions, tool_alerts, redraw, speech);
+    status.recovering = store.generation_left_open(ticket)?
+        || status.pending_commit && !owner::is_live(&scope, ticket) && store.generation_given_up(ticket)?;
     if status.phase.terminal() && !pending && !status.pending_commit {
         status.reroll_pending = store.generation_reroll_pending(ticket)?;
         if let Some(operation) = registry().find(&scope, ticket) {
@@ -857,6 +880,10 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
 fn read(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<(RouteStatus, bool)> {
     match service::resolve_owner(store, ticket) {
         Ok(_) | Err(StoreError::CommitBusy) => {}
+        // The next look tries again to store what an ended process left.
+        Err(error) if matches!(store.generation_left_open(ticket), Ok(true)) => {
+            crate::nlog!("warn", "native generation {} of an earlier process is not settled yet: {error}", ticket.sequence.0);
+        }
         Err(error) => return Err(error),
     }
     report(store, ticket, true)

@@ -326,7 +326,6 @@ export const languageChineseTraditional = {
         urlOpenFailed: "無法開啟網址。",
         "toomuchtoken": "錯誤：最低所需 Token 數已超過最大上下文長度",
         chatTooLong: "聊天內容過長，無法傳送訊息。請刪除較早的訊息，或在新聊天中重試。",
-        requestTooLarge: "請求過大，無法傳送。請縮短聊天或文字，或將附件總大小控制在 45MB 以內，然後再試一次。",
         "unknownModel": "錯誤：無法識別所選的模型",
         "httpError": "錯誤：請求發生錯誤：",
         unexpectedToolUse: "模型要求使用未提供的工具。",
@@ -341,7 +340,7 @@ export const languageChineseTraditional = {
             "這可能是 CORS 錯誤。由於瀏覽器限制，此問題只會在網頁版發生。請嘗試使用桌面本機版或其他版本的 RisuNest",
         "networkFetchPlain": "這可能是一般 Fetch 錯誤。請嘗試在設定中停用「強制一般 Fetch」",
         "requestLogRemoved": "此請求記錄已被移除",
-        "requestLogRemovedDesc": "重新啟動應用程式或重新整理畫面後，請求記錄就會刪除。",
+        "requestLogRemovedDesc": "只會保留最近的請求記錄，重新啟動應用程式或重新整理畫面後就會刪除。",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `無法復原 ${characterNames || "未知角色"} 的冷儲存資料。${unresolvedCount > 0 ? `有 ${unresolvedCount} 個項目無法連結到角色。` : ""}\n\n若繼續，${unavailableCount} 個冷儲存項目將無法使用，受影響的角色或對話資料可能永久遺失。${includeQuestion ? "\n\n仍要繼續不完整的復原嗎？" : ""}`,
     },

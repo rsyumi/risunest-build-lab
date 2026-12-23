@@ -153,7 +153,13 @@ fn experimental_preset<'a>(snapshot: &PreparationSnapshot, db: &'a Value) -> Opt
 fn tasks_per_minute(limits: TaskLimits) -> usize { limits.per_minute.ceil() as usize }
 
 pub(super) fn experimental_summary_rate(snapshot: &PreparationSnapshot, db: &Value) -> Option<usize> {
-    experimental_preset(snapshot, db)?.summary_limits().map(tasks_per_minute)
+    experimental_summary_limits(snapshot, db).map(|(per_minute, _)| per_minute)
+}
+
+/// How many summaries start in a minute and how many are open at the same time.
+pub(super) fn experimental_summary_limits(snapshot: &PreparationSnapshot, db: &Value) -> Option<(usize, usize)> {
+    let limits = experimental_preset(snapshot, db)?.summary_limits()?;
+    Some((tasks_per_minute(limits), limits.concurrent.ceil() as usize))
 }
 
 pub(super) fn experimental_embedding_rate(snapshot: &PreparationSnapshot, db: &Value) -> Option<usize> {
@@ -240,6 +246,8 @@ pub(super) fn admit_summary(snapshot: &PreparationSnapshot, db: &Value, budget: 
 struct QualifiedSummary {
     adapter: Result<(Summary<SharedText>, Option<Text>), StageError>,
     paid: Option<Arc<PaidMemory>>,
+    /// The request plans allow several summaries to be open at the same time.
+    together: bool,
 }
 
 const SUMMARY_FAILURE_MESSAGE: &str = "Memory summary request failed.";
@@ -252,6 +260,11 @@ impl SummaryService for QualifiedSummary {
     fn summarize(&mut self, text: Text, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
         self.ready()?.0.summarize(text, budget)
     }
+    fn runs_together(&self) -> bool { self.together && self.adapter.as_ref().is_ok_and(|(summary, _)| summary.runs_together()) }
+    fn summarize_all(&mut self, texts: Vec<Text>, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        self.ready()?.0.summarize_all(texts, budget)
+    }
+    fn following(&mut self) -> Result<Step<SummaryOutput>, StageError> { self.ready()?.0.following() }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
         let paid = self.paid.clone();
         let (summary, key) = self.ready()?;
@@ -340,7 +353,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> V3Stage<T, R> {
     fn step(&self, step: Result<Step<MemoryOutput>, StageError>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         self.keeper.keep(&step, || self.policy.paid(budget));
         match &step {
-            Ok(Step::NeedsHost(HostRequest::Llm(_) | HostRequest::LocalChat { .. })) => self.cut.wait_for_v3_summary(self.policy.queued_summaries()),
+            Ok(Step::NeedsHost(HostRequest::Llm(_) | HostRequest::LlmBatch(_) | HostRequest::LlmNext | HostRequest::LocalChat { .. })) => self.cut.wait_for_v3_summary(self.policy.queued_summaries()),
             Ok(Step::NeedsHost(HostRequest::Embed(_) | HostRequest::Http(_))) => match self.policy.queued_embeddings() {
                 Some(queued) => self.cut.wait_for_v3_embedding(queued),
                 // No limit counts the standard mode's requests or the groups of a contextual model.
@@ -667,13 +680,15 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
                     Some(memo) => HypaV3PreparedHistory::Boundary {
                         boundary_memo: Text::from_str(memo, budget)?, effective_memos, history_start_index: 0,
                     },
-                    None => HypaV3PreparedHistory::Window { effective_memos },
+                    None => HypaV3PreparedHistory::Window { effective_memos, greeting: window.greeting },
                 })
             }).transpose()?,
         };
         let stored = snapshot.history.conversation.get("hypaV3Data").map(|value| ir_value(value, 0, budget)).transpose()?;
         let keeper = keeper(&["hypaV3Data"]);
-        let policy = HypaV3::new(config, stored, tokens, retrieval, QualifiedSummary { adapter: summary, paid: keeper.slot() }, rng);
+        // Stored CBS in a schema or a template renders from the prompt in progress, which serves one request at a time.
+        let together = !aux_request::summary_uses_schema_cbs(snapshot, db);
+        let policy = HypaV3::new(config, stored, tokens, retrieval, QualifiedSummary { adapter: summary, paid: keeper.slot(), together }, rng);
         return Ok(Box::new(V3Stage { policy, cut, keeper }));
     }
     let hypa_v2 = hypa_v2_active(snapshot);
@@ -705,7 +720,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         let stored = snapshot.history.conversation.get("hypaV2Data").map(|value| ir_value(value, 0, budget)).transpose()?;
         let retrieval = route_retrieval(db, cut.clone(), stop_dependency(db), cache, false, budget)?;
         let keeper = keeper(&["hypaV2Data"]);
-        let policy = HypaV2::new(config, stored, tokens, retrieval, QualifiedSummary { adapter: summary, paid: keeper.slot() });
+        let policy = HypaV2::new(config, stored, tokens, retrieval, QualifiedSummary { adapter: summary, paid: keeper.slot(), together: false });
         return Ok(Box::new(V2Stage { policy, cut, keeper }));
     }
     let names = names(snapshot, db, budget).map_err(|_| invalid("response-marker"))?;
@@ -721,6 +736,6 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
     let inner = route_retrieval(db, cut.clone(), stop_dependency(db), cache, !as_hyper, budget)?;
     let retrieval = LegacyRetrieval { inner, cut: cut.clone() };
     let keeper = keeper(&["supaMemoryData", "lastMemory"]);
-    let policy = SupaMemory::new(config, stored, tokens, retrieval, QualifiedSummary { adapter: summary, paid: keeper.slot() });
+    let policy = SupaMemory::new(config, stored, tokens, retrieval, QualifiedSummary { adapter: summary, paid: keeper.slot(), together: false });
     Ok(Box::new(SupaStage { policy, cut, keeper }))
 }

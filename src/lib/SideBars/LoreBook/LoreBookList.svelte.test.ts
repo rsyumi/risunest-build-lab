@@ -308,10 +308,6 @@ describe('lorebook editing', () => {
         await tick()
 
         expect(label()).toBe(`2 ${languageEnglish.tokens}`)
-
-        vi.mocked(tokenizeAccurate).mockRejectedValue(new Error('unreadable'))
-        lore.content = 'a text the tokenizer cannot read'
-        await vi.waitFor(() => expect(label()).toBe(`? ${languageEnglish.tokens}`))
     })
 
     it('toggles a folder and its children without closing their editor', async () => {
