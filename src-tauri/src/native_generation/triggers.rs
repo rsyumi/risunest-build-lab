@@ -8,7 +8,7 @@ use super::rng::{RunEntropy, SharedRng};
 use super::trigger_similarity;
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{
-    Effect, HostReply, Pattern, PatternEngine, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
+    Effect, HostReply, Pattern, PatternEngine, PatternMatch, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -18,26 +18,61 @@ use risunest_regex::{engine::JsPatternEngine, runner::OutputLimits};
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, SimilaritySearch, TriggerRun};
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, OnceLock};
 
-/// The patterns of a trigger run. One past what the engine compiles acts as one that JavaScript rejects, and `limits`
-/// give the notice of a rule a limit stopped.
-pub(crate) struct Patterns { engine: JsPatternEngine, limits: Option<Arc<OutputLimits>> }
+/// The patterns of a trigger run. One past what the engine compiles acts as one that JavaScript rejects. One that a
+/// search limit stopped fails its later searches at once, and `limits` give the notice of both.
+pub(crate) struct Patterns { engine: JsPatternEngine, limits: Arc<OutputLimits>, stopped: Arc<AtomicBool> }
 
 impl Patterns {
-    pub(crate) fn new(limits: Option<Arc<OutputLimits>>) -> Self { Self { engine: JsPatternEngine::default(), limits } }
+    pub(crate) fn new(limits: Option<Arc<OutputLimits>>) -> Self {
+        Self { engine: JsPatternEngine::default(), limits: limits.unwrap_or_default(), stopped: Arc::default() }
+    }
+
+    /// Set once a limit stops a pattern.
+    pub(crate) fn stopped(&self) -> Arc<AtomicBool> { self.stopped.clone() }
 }
 
 impl PatternEngine for Patterns {
     fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
-        self.engine.compile(source, flags, budget).map_err(|error| match error {
-            StageError::Unsupported(_) => {
-                if let Some(limits) = &self.limits { limits.tell(); }
-                StageError::Invalid(Cow::Borrowed("regex-syntax"))
+        match self.engine.compile(source, flags, budget) {
+            Ok(pattern) => Ok(Box::new(LimitedPattern::new(pattern, source, flags, self.limits.clone(), self.stopped.clone()))),
+            Err(StageError::Unsupported(_)) => {
+                self.stopped.store(true, Ordering::Relaxed);
+                self.limits.tell();
+                Err(StageError::Invalid(Cow::Borrowed("regex-syntax")))
             }
-            error => error,
-        })
+            Err(error) => Err(error),
+        }
     }
+}
+
+/// A pattern that `limits` leave out once a search of it went past one: from then on every search fails with a limit.
+pub(super) struct LimitedPattern {
+    pattern: Box<dyn Pattern + Send>,
+    source: Vec<u16>,
+    flags: String,
+    limits: Arc<OutputLimits>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl LimitedPattern {
+    pub(super) fn new(pattern: Box<dyn Pattern + Send>, source: &Text, flags: &Text, limits: Arc<OutputLimits>, stopped: Arc<AtomicBool>) -> Self {
+        Self { pattern, source: source.units().collect(), flags: String::from_utf16_lossy(&flags.units().collect::<Vec<_>>()), limits, stopped }
+    }
+}
+
+impl Pattern for LimitedPattern {
+    fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
+        if self.limits.skips_pattern(&self.source, &self.flags) { return Err(StageError::Limit(Cow::Borrowed("regex-left-out"))); }
+        let found = self.pattern.exec_units(input, last_index, budget);
+        if matches!(&found, Err(StageError::Limit(name)) if name.starts_with("regex-")) {
+            self.stopped.store(true, Ordering::Relaxed);
+            self.limits.record_pattern(&self.source, &self.flags);
+        }
+        found
+    }
+    fn group_names(&self) -> &[(Text, usize)] { self.pattern.group_names() }
 }
 
 // The request the prompt machine runs the start trigger with.
@@ -200,7 +235,7 @@ impl BufferedOutput {
     fn output_runner(&mut self, trigger: TriggerInput, text: ScopedText, counter: impl TokenCounter + Send + 'static)
         -> Box<dyn TriggerRunner + Send> {
         let run = TriggerRun::new(trigger, text, counter, Patterns::new(self.limits.clone()), self.runtime.rng.clone(), RandomIds(OsEntropy))
-            .for_buffered_output(self.input.history_start.is_none()).with_records();
+            .for_buffered_output(self.input.history_start.is_none()).with_records().with_loop_pauses();
         let run = if self.lua_seed.is_some() { run.with_lua() } else { run };
         let run = if self.host.as_ref().is_some_and(|host| host.page_calls) { run.with_page_calls() } else { run };
         let run = if self.models { run.with_llm() } else { run };
@@ -338,7 +373,8 @@ pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text:
     let run = TriggerRun::new(input, text, counter, Patterns::new(limits), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm()
         .with_refresh_sink(refresh);
     let run = match search { Some(search) => run.with_similarity(search), None => run };
-    let run = if page_calls { run.with_page_calls() } else { run };
+    // Without a page nobody can change what a loop waits for.
+    let run = if page_calls { run.with_page_calls().with_loop_pauses() } else { run };
     Box::new(StartTrigger { run })
 }
 
@@ -359,6 +395,9 @@ impl<R: TriggerRunner> TriggerRunner for StartTrigger<R> {
         self.run.apply(effect, budget).map_err(route_error)
     }
     fn take_effects(&mut self) -> Vec<Effect> { self.run.take_effects() }
+    fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> { self.run.observe(effect, budget).map_err(route_error) }
+    fn pauses_loop(&self) -> bool { self.run.pauses_loop() }
+    fn held(&self) -> Vec<&Effect> { self.run.held() }
 }
 
 // A CBS refusal of the scoped processor, a tokenizer guard and a failure of the Lua host are refusals. The owner wires

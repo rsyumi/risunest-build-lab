@@ -107,34 +107,26 @@ describe('SaveCoordinator', () => {
         expect(coordinator.hasPendingPersistenceWork).toBe(false)
     })
 
-    it.each(['set back', 'added and removed'] as const)('settles a row that was %s when the metadata changed after its record', async (kind) => {
+    it('does not acknowledge all-resident session evidence whose metadata no longer matches the capture', async () => {
         const database = makeChattyDatabase()
         const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
+        const onPersisted = vi.fn()
         const coordinator = new SaveCoordinator({store: makeStore(commit), captureRoot: () => captureRoot(database),
             captureCharacters: () => database.characters, captureSelectedCharacter: () => database.characters[0],
-            replaceDatabase: () => undefined})
+            replaceDatabase: () => undefined, onConversationMutationPersisted: onPersisted})
         coordinator.initialize(2)
         const conversation = database.characters[0].chats[1]
         const session = new ActiveConversationSession({characterId: 'char-a', conversationId: 'two', conversation,
             storeRevision: 2, onMutation: (event) => coordinator.recordActiveConversationMutation(event)})
-        const row = {...conversation.message[0]}
-        if (kind === 'set back') {
-            session.transaction((transaction) => transaction.edit(transaction.locate(0), {...row, data: 'Typed'}))
-            session.transaction((transaction) => transaction.edit(transaction.locate(0), row))
-        } else {
-            const count = conversation.message.length
-            session.transaction((transaction) => transaction.append({role: 'char', data: 'Partial reply'}))
-            session.transaction((transaction) => transaction.delete(transaction.locate(count)))
-        }
-        conversation.name = 'Changed after the record'
-        await coordinator.flushPendingDataLocally('metadata-after-record')
-        expect(commit.mock.calls.flatMap(([request]) => request.unitMutations ?? [])).toEqual([
-            {key: '["conversation","char-a","two","name"]', type: 'set', value: 'Changed after the record'},
-        ])
-        // The stored rows are the ones the chat shows, so no commit may change any.
-        expect(commit.mock.calls.flatMap(([request]) => request.conversations ?? [])
-            .filter(({deleteCount, messages}) => deleteCount || messages.length)).toEqual([])
-        expect(coordinator.hasPendingPersistenceWork).toBe(false)
+        session.transaction((transaction) => transaction.edit(transaction.locate(0), {...conversation.message[0]}))
+        conversation.name = 'Changed after evidence'
+        await expect(coordinator.flushPendingDataLocally('uncovered-session-metadata')).rejects.toThrow('Pending conversation mutations could not be persisted')
+        expect(commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({unitMutations: [
+            {key: '["conversation","char-a","two","name"]', type: 'set', value: 'Changed after evidence'},
+        ]}))
+        expect(onPersisted).not.toHaveBeenCalled()
+        expect(session.persistedVersion).toBe(0)
+        expect(coordinator.hasPendingPersistenceWork).toBe(true)
     })
 
     it('retains covered all-resident session evidence until its independent detail commit succeeds', async () => {

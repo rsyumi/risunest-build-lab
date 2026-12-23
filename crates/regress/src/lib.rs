@@ -178,6 +178,8 @@ pub use control::{MatchAbort, MatchBudget, MatchLimits, MatchUsage, ReservationO
 mod cursor;
 mod emit;
 mod exec;
+#[cfg(all(feature = "std", feature = "utf16"))]
+mod hints;
 mod indexing;
 mod insn;
 mod ir;

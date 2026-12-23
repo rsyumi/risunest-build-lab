@@ -218,24 +218,8 @@ async function nativeRuntime(options: {
     let conflict: PersistentReceiveConflict | null = null
     const saveFailures: unknown[] = []
     const backgroundErrors: unknown[] = []
-    // Every runtime of this file shares the live database, so none may save after its test.
-    const timers = new Set<unknown>()
-    let ended = false
-    disposers.push(() => {
-        ended = true
-        for (const timer of timers) clearTimeout(timer as ReturnType<typeof setTimeout>)
-    })
     const runtime: PersistentDataRuntime = createPersistentDataRuntime({
         store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
-        clock: {
-            setTimeout(callback, delay) {
-                if (ended) return undefined
-                const timer = setTimeout(callback, delay)
-                timers.add(timer)
-                return timer
-            },
-            clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
-        },
         onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
         onBackgroundError: (error) => backgroundErrors.push(error),
         onReceiveConflictChanged: value => { conflict = value },
@@ -368,6 +352,23 @@ function officialPublisherFake() {
     const publish = vi.fn(async () => undefined)
     const pin = vi.fn(async (_revision: DataRevision) => ({ publish, dispose: async () => undefined }))
     return { publish, pin }
+}
+
+/** Mounted rows at indexes 0, 1, ... that each read one chat variable; `rendered()` says which rendered again since. */
+function watchDisplayRows(keys: readonly string[]) {
+    const rows = keys.map((key, index) => {
+        const display = registerDisplayRow(() => index)
+        const record = new DisplayReadRecord()
+        record.note(key)
+        display.track('body', record)
+        return display
+    })
+    const reloads = () => keys.map((_, index) => get(ReloadChatPointer)[index] ?? 0)
+    const before = reloads()
+    return {
+        rendered: () => reloads().map((value, index) => value !== before[index]),
+        dispose: () => { for (const display of rows) display.dispose() },
+    }
 }
 
 describe('native generation guard in the save path', () => {
@@ -932,6 +933,25 @@ describe('native generation guard in the save path', () => {
             expect(await selectedRows(runtime)).toEqual([...expected, ['p3', 'last row']])
             expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
             expect(native.cancels).toEqual([])
+            expect(saveFailures).toEqual([])
+            expect(backgroundErrors).toEqual([])
+        })
+
+        it.each([false, true])('shows what a start trigger stored before its wait, and renders the rows that read it (windowed=%s)', async windowed => {
+            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
+            const changes = indexChanges(store)
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const rows = watchDisplayRows(['waiting', 'steady'])
+            try {
+                const revision = await nativeCommit(store, native, changes,
+                    { unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $waiting: 'yes' } }] }, [])
+                native.proofs.set('1', proofAt(revision, 'preparing', []))
+                runtime.followNativeGenerationCommit(ticket(), revision)
+                await vi.waitFor(() => expect(rows.rendered()).toEqual([true, false]))
+            } finally {
+                rows.dispose()
+            }
+            expect(liveConversation().scriptstate).toEqual({ $waiting: 'yes' })
             expect(saveFailures).toEqual([])
             expect(backgroundErrors).toEqual([])
         })
@@ -2869,22 +2889,6 @@ describe('native script commit adoption', () => {
     /** Records recency of the windowed target, which only a save places. */
     const recordRecency = (runtime: PersistentDataRuntime) =>
         expect(runtime.recordSelectedCharacterLastInteraction(runtime.captureSelectedConversationAuthority()!, getDatabase().characters[1].lastInteraction, 1234)).toBe(true)
-    /** Mounted rows at indexes 0, 1, ... that each read one chat variable; `rendered()` says which rendered again since. */
-    function watchDisplayRows(keys: readonly string[]) {
-        const rows = keys.map((key, index) => {
-            const display = registerDisplayRow(() => index)
-            const record = new DisplayReadRecord()
-            record.note(key)
-            display.track('body', record)
-            return display
-        })
-        const reloads = () => keys.map((_, index) => get(ReloadChatPointer)[index] ?? 0)
-        const before = reloads()
-        return {
-            rendered: () => reloads().map((value, index) => value !== before[index]),
-            dispose: () => { for (const display of rows) display.dispose() },
-        }
-    }
     /** A chat variable of the fixture conversation as a script reads it: through the session, which a windowed conversation has not. */
     const readVariable = (runtime: PersistentDataRuntime, key: string) => {
         const session = runtime.getActiveConversationSession()

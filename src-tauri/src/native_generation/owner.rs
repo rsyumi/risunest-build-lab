@@ -27,13 +27,14 @@ use super::{
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
-    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
+    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision, WaitedMessages},
     PersistentStore, StoreError, StoreResult,
 };
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use async_trait::async_trait;
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
 use risunest_providers::common::attempts::Next;
+use risunest_regex::runner::OutputLimits;
 use std::{cell::Cell, sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
 use super::{aux_request, cbs, commands, emotion, gemini_images, igp, inputs, output_count, preparation_effects, preparation_owner, prepare, provider_http, request_triggers, rng, tool_driver, tool_entries, triggers};
@@ -131,9 +132,10 @@ impl OwnerLimits {
     }
 }
 
+/// What the page learns during a preparation: queued memory work, or the revision that a waiting start trigger stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum HypaProgress { Summary(usize), Similarity(usize) }
+pub(super) enum HypaProgress { Summary(usize), Similarity(usize), Stored(i64) }
 
 pub(super) type HypaProgressSink = Arc<dyn Fn(Option<HypaProgress>) + Send + Sync>;
 
@@ -149,7 +151,7 @@ pub(crate) struct OwnerHost {
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     speech: Option<owner_response::SpeechSink>,
-    regex_notice: Option<Arc<dyn Fn() + Send + Sync>>,
+    regex_limits: Option<Arc<OutputLimits>>,
     pub(super) redraw: Option<super::redraw::RedrawSink>,
     process_emotions: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
     hypa_progress: Option<HypaProgressSink>,
@@ -184,7 +186,7 @@ impl OwnerHost {
     }
 
     pub(super) fn with_regex_notice(mut self, notice: Arc<dyn Fn() + Send + Sync>) -> Self {
-        self.regex_notice = Some(notice);
+        self.regex_limits = Some(Arc::new(OutputLimits::new(Some(notice))));
         self
     }
 
@@ -193,7 +195,8 @@ impl OwnerHost {
         self
     }
 
-    pub(super) fn regex_notice(&self) -> Option<Arc<dyn Fn() + Send + Sync>> { self.regex_notice.clone() }
+    /// The rules that a limit stopped in this send, which its later stages leave out as well.
+    pub(super) fn regex_limits(&self) -> Option<Arc<OutputLimits>> { self.regex_limits.clone() }
 
     pub(super) fn with_process_emotions(mut self, sink: Arc<dyn Fn(Vec<String>) + Send + Sync>) -> Self {
         self.process_emotions = Some(sink);
@@ -219,7 +222,7 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None, regex_notice: None, redraw: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
+            speech: None, regex_limits: None, redraw: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
             lua_request: None, ban_updates: None, #[cfg(test)] openai_test_url: None })
     }
 }
@@ -261,7 +264,7 @@ pub(super) fn segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, work: imp
     tokio::task::spawn_blocking(move || run_segment(&*access, work))
 }
 
-fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
+pub(super) fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     let mut work = Some(work);
     let mut output = None;
     access.segment(&mut |store| if let Some(work) = work.take() { output = Some(work(store)); })?;

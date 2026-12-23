@@ -1720,7 +1720,7 @@ fn the_persona_processor_starts_after_the_view_and_reads_current_call_message_ed
     let text=|value| Text::from_str(value,&budget).unwrap();
     let row=json!({"role":"char","data":"view row","chatId":"v"});
     let module = json!({"comment":"note","content":"M {{previouschatlog::0}}","key":"{{char}}","alwaysActive":false});
-    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: vec![json::parse_json(&module.to_string(),&budget).unwrap()].into(), history_start: 0,
+    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: vec![json::parse_json(&json!([module]).to_string(),&budget).unwrap()].into(), history_start: 0,
         character:json!({"name":"old","globalLore":[{"comment":"note","content":"G {{char}}"},{"comment":"Note","content":"other"}]}),
         conversation:json!({"localLore":[{"comment":"note","content":"L {{getvar::pending}}"},{"comment":"note","content":"again"}]}),
         messages:vec![json!({"role":"user","data":"old row","chatId":"old"})],

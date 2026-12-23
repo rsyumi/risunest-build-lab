@@ -6,7 +6,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     NormalizationWitness, NormalizationReceipt, NormalizationEvidence, NormalizationResolution,
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
-use crate::native_generation::preparation_effects::{selected_persona_id, PreparedRecord, PreparedVariablePlan, RecordUnit};
+use crate::native_generation::preparation_effects::{selected_persona_id, settled, PreparedRecord, PreparedVariablePlan, RecordUnit};
 use follow::{Joined, RerollRows, StreamPlace};
 use merge::MessageEdits;
 use reply_edits::ReplyPlace;
@@ -28,13 +28,16 @@ pub(crate) use history::*;
 
 mod partial_rows;
 pub(super) use partial_rows::complete_rows;
-pub(crate) use partial_rows::{is_partial, move_partial_row};
+pub(crate) use partial_rows::{is_partial, move_partial_row, restored_rows};
 #[cfg(test)]
 pub(crate) use partial_rows::test_rows;
 mod request_patch;
 mod reply_edits;
 mod reroll;
 mod unresolved;
+mod waits;
+
+pub(crate) use waits::{KeptVariables, MessagesRead, Waited, WaitedMessages};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -284,7 +287,7 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
 // The character's six record fields, the persona's prompt and the conversation's `localLore`.
 const MAX_RECORD_UNITS: usize = 8;
 
-fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<UnitKey> {
+pub(super) fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<UnitKey> {
     let parts = match unit {
         RecordUnit::Character(field) => vec!["character", character_id, *field],
         RecordUnit::Persona(id) => vec!["persona", id.as_str(), "personaPrompt"],
@@ -339,8 +342,8 @@ fn effect_error(error: GenerationError) -> StoreError {
 }
 
 // The chat variables, author note, summaries, record writes and message edits share a write that compares the values the
-// stage read. A note or record another writer changed after that read keeps the live value, a variable keeps the value
-// written last, and the other writes still land. The effect's fence holds the messages unchanged until the write, `count`
+// stage read. A note or record another writer changed after that read keeps the live value, a lorebook takes the new entries, a
+// variable keeps the value written last, and the other writes still land. The effect's fence holds the messages unchanged until the write, `count`
 // of them without a stored reply. `root` is the current root, which a persona write reads.
 fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Value>, plan: &PreparedVariablePlan, keys: &SendEffectKeys,
     record: &Record, count: i64) -> StoreResult<EffectPlan> {
@@ -418,7 +421,12 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
                 persona.get("personaPrompt")
             }
         };
-        if current != write.original.as_ref() { continue; }
+        let merged;
+        let write = if current == write.original.as_ref() { write } else {
+            let Some(record) = settled(write, current.cloned()) else { continue };
+            merged = record;
+            &merged
+        };
         if let Some(mutation) = record_mutation(write, &record.target.character_id, &record.target.conversation_id)? { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
@@ -1886,7 +1894,7 @@ fn same_generation_target(left: &Target, right: &Target) -> bool {
 }
 
 fn reroll_mutation(db: &Connection, record: &Record, conversation: &mut Value, keys: &SendEffectKeys, message: &mut Value, index: i64,
-    written: Option<&Value>) -> StoreResult<UnitMutation> {
+    predecessor: Option<&str>) -> StoreResult<UnitMutation> {
     let absolute_index = usize::try_from(index).map_err(|_| invalid("reroll-recovery"))?;
     // Recovery compares the row with its saved copy. The LWW unit stores nested keys in canonical order.
     let canonical = risunest_sync_wire::payload_value::encode(message).map_err(super::lww::error)?;
@@ -1896,7 +1904,10 @@ fn reroll_mutation(db: &Connection, record: &Record, conversation: &mut Value, k
     if send_mode::awaits_first_reroll_output(recovery) {
         if let Some(start) = reroll::reroll_start(db, record, recovery, index)? { recovery["startIndex"] = Value::from(start); }
     }
-    send_mode::track_reroll(recovery, written, message, absolute_index).ok_or_else(|| invalid("reroll-recovery"))?;
+    let tracked = if let Some(predecessor) = predecessor {
+        send_mode::replace_tracked_reroll(recovery, predecessor, message, absolute_index)
+    } else { send_mode::track_reroll(recovery, message, absolute_index) };
+    tracked.ok_or_else(|| invalid("reroll-recovery"))?;
     Ok(UnitMutation::Set { key: keys.reroll_recovery.clone(), value: std::mem::take(recovery) })
 }
 
@@ -4145,7 +4156,7 @@ impl PersistentStore {
                 else { return Err(invalid("request-patch")); };
             let next = messages.get_mut(at).ok_or_else(|| invalid("request-patch"))?;
             let keys = send_effect_unit_keys(&previous.target)?;
-            let recovery = reroll_mutation(db, &previous, &mut snapshot.conversation, &keys, next, index, Some(&tail))?;
+            let recovery = reroll_mutation(db, &previous, &mut snapshot.conversation, &keys, next, index, id)?;
             commit.unit_mutations.get_or_insert_with(Vec::new).push(recovery);
             units.insert(ListenerUnit::Reroll);
             Ok(Some((units, Some(request_digest), graph_changed)))

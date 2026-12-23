@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import DOMPurify from 'dompurify'
+import { get } from 'svelte/store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { language } from '../../lang'
 
@@ -35,7 +36,7 @@ import { setDatabaseLite, type Database, type Message } from '../storage/databas
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
 import { loadDeviceSettings } from '../storage/deviceSettings'
 import { WindowedConversationOverlay } from '../storage/windowedConversationOverlay'
-import { DBState, selectedCharID } from '../stores.svelte'
+import { alertStore, DBState, selectedCharID } from '../stores.svelte'
 import type { NativeDisplayContext } from '../parser/nativeDisplayRender'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import {
@@ -401,6 +402,12 @@ describe('the display scripts of a text', () => {
             // Any later change can let the scripts run.
             expect(reads).toEqual([{ all: true }])
         })
+
+    it('tells that a text past the limits of the core stays without its scripts', async () => {
+        app.answer = () => { throw { code: 'limit', name: 'owned-bytes' } }
+        await expect(displayScriptRunner('text', context)(input(unanswered))).resolves.toBeNull()
+        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.displayScriptsLeftOut })
+    })
 
     it('stops between two steps once the caller aborts', async () => {
         const controller = new AbortController()
