@@ -1358,7 +1358,8 @@ mod tests {
             .collect();
         let characters = ["vits", "normal"].map(|mode| json!({
             "type": "character", "chaId": mode, "name": format!("CCv2 {mode}"),
-            "image": portrait.key, "globalLore": [], "chats": [],
+            "image": portrait.key, "chats": [],
+            "globalLore": [{"mode": "normal", "insertorder": 100, "alwaysActive": false, "selective": true}],
             "emotionImages": [["smile", omitted.key]],
             "additionalAssets": [["extra", omitted.key, "bin"]],
             "ttsMode": mode, "vits": {"id": "synthetic", "name": "Voice", "files": files},
@@ -1450,6 +1451,10 @@ mod tests {
             let metadata: Value = serde_json::from_slice(&STANDARD.decode(encoded).unwrap()).unwrap();
             assert_eq!(metadata["spec"], "chara_card_v2");
             assert_eq!(metadata["spec_version"], "2.0");
+            // The page shows the texts that a stored entry lacks as empty.
+            let entry = &metadata["data"]["character_book"]["entries"][0];
+            assert_eq!([&entry["keys"], &entry["secondary_keys"]], [&json!([""]); 2]);
+            assert_eq!([&entry["content"], &entry["comment"]], [&json!(""); 2]);
             let risuai = &metadata["data"]["extensions"]["risuai"];
             assert!(risuai.get("emotions").is_none());
             assert!(risuai.get("additionalAssets").is_none());

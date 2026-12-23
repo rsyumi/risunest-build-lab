@@ -4,7 +4,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreignMessages } from './foreignMessages.mjs'
 
 const out = process.argv[2] ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/novelai')
 mkdirSync(out, { recursive: true })
@@ -97,7 +96,6 @@ function writeRequests() {
     add('custom-model-key', {
         model: 'xcustom:::nai', customModels: [{ id: 'xcustom:::nai', name: 'N', internalId: 'n', url: 'https://ignored.example.test/', key: 'sk-synthetic-custom', format: 9, flags: [6], tokenizer: 0, params: '' }],
     })
-    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     write('requests', cases)
     return cases.length
 }

@@ -27,7 +27,7 @@ use super::{
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
-    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
+    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision, WaitedMessages},
     PersistentStore, StoreError, StoreResult,
 };
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
@@ -132,9 +132,10 @@ impl OwnerLimits {
     }
 }
 
+/// What the page learns during a preparation: queued memory work, or the revision that a waiting start trigger stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum HypaProgress { Summary(usize), Similarity(usize) }
+pub(super) enum HypaProgress { Summary(usize), Similarity(usize), Stored(i64) }
 
 pub(super) type HypaProgressSink = Arc<dyn Fn(Option<HypaProgress>) + Send + Sync>;
 
@@ -263,7 +264,7 @@ pub(super) fn segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, work: imp
     tokio::task::spawn_blocking(move || run_segment(&*access, work))
 }
 
-fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
+pub(super) fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     let mut work = Some(work);
     let mut output = None;
     access.segment(&mut |store| if let Some(work) = work.take() { output = Some(work(store)); })?;
@@ -710,6 +711,16 @@ impl<'a> OutputLua<'a> {
     // An outstanding question may finish on Stop, but its answer must not start another paid request.
     pub(super) fn stop_requested(&self) -> bool {
         registry().entries.iter().any(|entry| entry.reason.is_some() && Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag()))
+    }
+
+    pub(super) fn lost(&self) { output_authority_lost(self.0); }
+}
+
+pub(super) fn output_authority_lost(cancel: &Cancellation) {
+    if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &cancel.flag())) {
+        entry.reason.get_or_insert(CancelReason::Authority);
+        entry.hard_cancel.cancel();
+        entry.cancel.cancel();
     }
 }
 

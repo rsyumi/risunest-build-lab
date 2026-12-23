@@ -122,6 +122,27 @@ pub(crate) fn move_partial_row(fields: &mut Map<String, Value>, position: impl F
     }
 }
 
+/// Whether two reads of a message have the same fields, as far as both read them.
+fn same_read(left: &Value, right: &Value) -> bool {
+    match (left.as_object(), right.as_object()) {
+        (Some(left_fields), Some(right_fields)) if is_partial(left) || is_partial(right) =>
+            READ_FIELDS.iter().all(|field| left_fields.get(*field) == right_fields.get(*field)),
+        _ => left == right,
+    }
+}
+
+/// `started` and `result`, which was made of it, with the stored indexes that the messages of `started` have in `current`.
+/// None when `current` has other messages.
+pub(crate) fn restored_rows(started: &[Value], result: &[Value], current: &[Value]) -> Option<[Vec<Value>; 2]> {
+    if started.len() != current.len() || !started.iter().zip(current).all(|(left, right)| same_read(left, right)) { return None; }
+    let places: std::collections::HashMap<u64, usize> = started.iter().enumerate()
+        .filter_map(|(at, row)| Some((row.get(PARTIAL)?.as_u64()?, at))).collect();
+    Some([started, result].map(|rows| rows.iter().cloned().map(|mut row| {
+        if let Some(fields) = row.as_object_mut() { move_partial_row(fields, |index| places.get(&(index as u64)).copied()); }
+        row
+    }).collect()))
+}
+
 /// Removes a field. The mark of a partial row stands for the fields that nothing read.
 pub(super) fn remove_field(fields: &mut Map<String, Value>, field: &str) {
     if field == PARTIAL { fields.retain(|field, _| READ_FIELDS.contains(&field.as_str())); } else { fields.shift_remove(field); }

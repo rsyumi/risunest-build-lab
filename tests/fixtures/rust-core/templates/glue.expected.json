@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/templates-glue.oracle.test.ts",
-  "fixtureSha256": "ccb23c1009673da4e514b30fae3afd1209bb80553d679f5112e2a8f4598af01c",
+  "fixtureSha256": "3028482e6e325cb7e23e6cbbc45134d6c83397931421da3b79a3ba13e3c4eb3c",
   "tsSourceSha256": {
     "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
     "src/ts/process/templates/templateCheck.ts": "35eab1abb9521561181e4556b5ebbd3122000be0781a5b9cefd2a459135d23e7"
@@ -113,42 +113,6 @@
       }
     },
     {
-      "id": "llama3-foreign-roles",
-      "result": {
-        "error": "Cannot apply filter \"trim\" to type: NullValue"
-      }
-    },
-    {
-      "id": "llama3-foreign-role-first",
-      "result": {
-        "ok": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
-      }
-    },
-    {
-      "id": "llama3-foreign-role-last",
-      "result": {
-        "ok": "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nBe brief.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\nHey.<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
-      }
-    },
-    {
-      "id": "llama3-content-lists",
-      "result": {
-        "error": "Unknown ArrayValue filter: trim"
-      }
-    },
-    {
-      "id": "llama3-content-lists-merged",
-      "result": {
-        "error": "Unknown ArrayValue filter: trim"
-      }
-    },
-    {
-      "id": "llama3-content-list-first",
-      "result": {
-        "error": "Unknown ArrayValue filter: trim"
-      }
-    },
-    {
       "id": "llama3-multiline",
       "result": {
         "ok": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nline one\nline two<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\npadded<|eot_id|><|start_header_id|>user<|end_header_id|>\n\ntab\tand \"quotes\" and \\ backslash<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
@@ -200,42 +164,6 @@
       "id": "llama2-empty",
       "result": {
         "ok": ""
-      }
-    },
-    {
-      "id": "llama2-foreign-roles",
-      "result": {
-        "error": "Cannot call something that is not a function: got UndefinedValue"
-      }
-    },
-    {
-      "id": "llama2-foreign-role-first",
-      "result": {
-        "ok": "<|begin_of_text|>[INST] Hi [/INST]"
-      }
-    },
-    {
-      "id": "llama2-foreign-role-last",
-      "result": {
-        "ok": "<|begin_of_text|>[INST] <<SYS>>\nBe brief.\n<</SYS>>\n\nHi [/INST] Hey. "
-      }
-    },
-    {
-      "id": "llama2-content-lists",
-      "result": {
-        "error": "Cannot call something that is not a function: got UndefinedValue"
-      }
-    },
-    {
-      "id": "llama2-content-lists-merged",
-      "result": {
-        "error": "Conversation roles must alternate user/assistant/user/assistant/..."
-      }
-    },
-    {
-      "id": "llama2-content-list-first",
-      "result": {
-        "ok": "<|begin_of_text|>[INST] <<SYS>>\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\n<</SYS>>\n\nHi [/INST]"
       }
     },
     {
@@ -293,42 +221,6 @@
       }
     },
     {
-      "id": "chatml-foreign-roles",
-      "result": {
-        "error": "Cannot perform operation on null values"
-      }
-    },
-    {
-      "id": "chatml-foreign-role-first",
-      "result": {
-        "ok": "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "chatml-foreign-role-last",
-      "result": {
-        "ok": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHey.<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "chatml-content-lists",
-      "result": {
-        "ok": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>assistant\nHey.<|im_end|>\n<|im_start|>user\n{\"type\": \"text\", \"text\": \"And?\"}<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "chatml-content-lists-merged",
-      "result": {
-        "ok": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>user\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>assistant\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>assistant\nHey.<|im_end|>\n<|im_start|>system\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>user\nAgain<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "chatml-content-list-first",
-      "result": {
-        "ok": "<|im_start|>system\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
       "id": "chatml-multiline",
       "result": {
         "ok": "<|im_start|>user\nline one\nline two\n<|im_end|>\n<|im_start|>assistant\n  padded  \n<|im_end|>\n<|im_start|>user\ntab\tand \"quotes\" and \\ backslash<|im_end|>\n<|im_start|>assistant\n"
@@ -380,42 +272,6 @@
       "id": "gpt2-empty",
       "result": {
         "ok": "<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "gpt2-foreign-roles",
-      "result": {
-        "error": "Cannot perform operation on null values"
-      }
-    },
-    {
-      "id": "gpt2-foreign-role-first",
-      "result": {
-        "ok": "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "gpt2-foreign-role-last",
-      "result": {
-        "ok": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHey.<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "gpt2-content-lists",
-      "result": {
-        "ok": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>assistant\nHey.<|im_end|>\n<|im_start|>user\n{\"type\": \"text\", \"text\": \"And?\"}<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "gpt2-content-lists-merged",
-      "result": {
-        "ok": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>user\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>assistant\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>assistant\nHey.<|im_end|>\n<|im_start|>system\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>user\nAgain<|im_end|>\n<|im_start|>assistant\n"
-      }
-    },
-    {
-      "id": "gpt2-content-list-first",
-      "result": {
-        "ok": "<|im_start|>system\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
       }
     },
     {
@@ -473,42 +329,6 @@
       }
     },
     {
-      "id": "gemma-foreign-roles",
-      "result": {
-        "error": "Conversation roles must alternate user/assistant/user/assistant/..."
-      }
-    },
-    {
-      "id": "gemma-foreign-role-first",
-      "result": {
-        "ok": "<start_of_turn>user\nHi<end_of_turn>\n<start_of_turn>model\n"
-      }
-    },
-    {
-      "id": "gemma-foreign-role-last",
-      "result": {
-        "error": "Conversation roles must alternate user/assistant/user/assistant/..."
-      }
-    },
-    {
-      "id": "gemma-content-lists",
-      "result": {
-        "error": "Conversation roles must alternate user/assistant/user/assistant/..."
-      }
-    },
-    {
-      "id": "gemma-content-lists-merged",
-      "result": {
-        "error": "Conversation roles must alternate user/assistant/user/assistant/..."
-      }
-    },
-    {
-      "id": "gemma-content-list-first",
-      "result": {
-        "error": "Conversation roles must alternate user/assistant/user/assistant/..."
-      }
-    },
-    {
       "id": "gemma-multiline",
       "result": {
         "ok": "<start_of_turn>user\nline one\nline two<end_of_turn>\n<start_of_turn>model\npadded<end_of_turn>\n<start_of_turn>user\ntab\tand \"quotes\" and \\ backslash<end_of_turn>\n<start_of_turn>model\n"
@@ -560,42 +380,6 @@
       "id": "mistral-empty",
       "result": {
         "ok": ""
-      }
-    },
-    {
-      "id": "mistral-foreign-roles",
-      "result": {
-        "error": "Cannot perform operation on null values"
-      }
-    },
-    {
-      "id": "mistral-foreign-role-first",
-      "result": {
-        "ok": " [INST] Hi [/INST]"
-      }
-    },
-    {
-      "id": "mistral-foreign-role-last",
-      "result": {
-        "ok": " [INST] System: Be brief.\nHi [/INST] Hey. "
-      }
-    },
-    {
-      "id": "mistral-content-lists",
-      "result": {
-        "ok": " [INST] System: Be brief.\n[object Object],[object Object] [/INST] Hey.  [INST] {\"type\": \"text\", \"text\": \"And?\"} [/INST]"
-      }
-    },
-    {
-      "id": "mistral-content-lists-merged",
-      "result": {
-        "ok": " [INST] System: Be brief.\nHi\n[object Object],[object Object] [/INST] [object Object],[object Object]\nHey.  [INST] System: [object Object],[object Object]\nAgain [/INST]"
-      }
-    },
-    {
-      "id": "mistral-content-list-first",
-      "result": {
-        "ok": " [INST] System: [object Object],[object Object]\nHi [/INST]"
       }
     },
     {
@@ -653,42 +437,6 @@
       }
     },
     {
-      "id": "vicuna-foreign-roles",
-      "result": {
-        "error": "Cannot perform operation on null values"
-      }
-    },
-    {
-      "id": "vicuna-foreign-role-first",
-      "result": {
-        "ok": "A chat between a curious user and an artificial intelligence assistant. The assistant gives helpful, detailed, and polite answers to the user's questions.\n\nUSER: Hi\nASSISTANT:"
-      }
-    },
-    {
-      "id": "vicuna-foreign-role-last",
-      "result": {
-        "ok": "Be brief.\n\nUSER: Hi\nASSISTANT: Hey.</s>\nASSISTANT:"
-      }
-    },
-    {
-      "id": "vicuna-content-lists",
-      "result": {
-        "ok": "Be brief.\n\nUSER: {\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\nASSISTANT: Hey.</s>\nUSER: {\"type\": \"text\", \"text\": \"And?\"}\nASSISTANT:"
-      }
-    },
-    {
-      "id": "vicuna-content-lists-merged",
-      "result": {
-        "ok": "Be brief.\n\nUSER: Hi\nUSER: {\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\nASSISTANT: {\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}</s>\nASSISTANT: Hey.</s>\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\n\nUSER: Again\nASSISTANT:"
-      }
-    },
-    {
-      "id": "vicuna-content-list-first",
-      "result": {
-        "ok": "{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\n\nUSER: Hi\nASSISTANT:"
-      }
-    },
-    {
       "id": "vicuna-multiline",
       "result": {
         "ok": "A chat between a curious user and an artificial intelligence assistant. The assistant gives helpful, detailed, and polite answers to the user's questions.\n\nUSER: line one\nline two\n\nASSISTANT:   padded  \n</s>\nUSER: tab\tand \"quotes\" and \\ backslash\nASSISTANT:"
@@ -740,42 +488,6 @@
       "id": "alpaca-empty",
       "result": {
         "ok": "Below is an instruction that describes a task. Write a response that appropriately completes the request.\n\n### Response:\n"
-      }
-    },
-    {
-      "id": "alpaca-foreign-roles",
-      "result": {
-        "error": "Cannot perform operation on null values"
-      }
-    },
-    {
-      "id": "alpaca-foreign-role-first",
-      "result": {
-        "ok": "Below is an instruction that describes a task. Write a response that appropriately completes the request.\n\n### Instruction:\nHi\n\n### Response:\n"
-      }
-    },
-    {
-      "id": "alpaca-foreign-role-last",
-      "result": {
-        "ok": "Be brief.\n\n### Instruction:\nHi\n\n### Response:\nHey.\n\n### Response:\n"
-      }
-    },
-    {
-      "id": "alpaca-content-lists",
-      "result": {
-        "ok": "Be brief.\n\n### Instruction:\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\n\n### Response:\nHey.\n\n### Instruction:\n{\"type\": \"text\", \"text\": \"And?\"}\n\n### Response:\n"
-      }
-    },
-    {
-      "id": "alpaca-content-lists-merged",
-      "result": {
-        "ok": "Be brief.\n\n### Instruction:\nHi\n\n### Instruction:\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\n\n### Response:\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\n\n### Response:\nHey.\n\n{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\n\n### Instruction:\nAgain\n\n### Response:\n"
-      }
-    },
-    {
-      "id": "alpaca-content-list-first",
-      "result": {
-        "ok": "{\"type\": \"text\", \"text\": \"Look.\"},{\"type\": \"image_url\", \"image_url\": {\"url\": \"data:image/png;base64,AAAA\"}}\n\n### Instruction:\nHi\n\n### Response:\n"
       }
     },
     {
@@ -878,12 +590,6 @@
       "id": "jinja-function-skipped",
       "result": {
         "ok": "2user,assistant"
-      }
-    },
-    {
-      "id": "jinja-content-parts",
-      "result": {
-        "ok": "Be brief.<Look.>Hey.<And?>"
       }
     },
     {

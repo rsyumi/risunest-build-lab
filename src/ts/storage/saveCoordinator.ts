@@ -25,6 +25,7 @@ import type {
     AssetAlias,
     AssetOwnerHead,
     CharacterDetail,
+    CharacterSummary,
     ContentChangeKey,
     ConversationMutation,
     ConversationMetadataPatch,
@@ -41,6 +42,7 @@ import type {
     RootMutation,
     WorkingSetCommit,
     PersistentUnitMutation,
+    Versioned,
     NativeConflictCopyField,
     WholeMessageIntent,
 } from './persistentDataStore'
@@ -199,7 +201,8 @@ export interface SaveCoordinatorDependencies {
      * when another writer changed it, or with `storedTotalMessages` as for `onLocalRevision`.
      */
     onWindowedSelectedConversationRevision?(revision: DataRevision, totalMessages?: number, preserveRows?: boolean, storedTotalMessages?: number, rewritten?: readonly ConversationRowsRewrite[]): void
-    onSelectedConversationRemoved?(characterId: string, conversationId: string, remaining: readonly ConversationSummary[] | null): void
+    /** `remaining` is null when its character left as well, and `archived` is what the store keeps of an archived one. */
+    onSelectedConversationRemoved?(characterId: string, conversationId: string, remaining: readonly ConversationSummary[] | null, archived?: CharacterSummary): void
     onConversationMutationPersistenceStarted?(
         event: ActiveConversationMutationEvent,
     ): ConversationMutationPersistenceHandle | null | undefined
@@ -360,7 +363,7 @@ export interface CapturedReceiveConversationEdits {
     isCurrent(): boolean
     prepareDiscard(): {
         assertCurrent(): void
-        assertRemovalCovered(characterIds: ReadonlySet<string>, conversations: ReadonlyArray<{ characterId: string; conversationId: string }>): void
+        assertArchiveCovered(characterIds: ReadonlySet<string>): void
         publish(persisted: CompleteCharacter | null, authority: WindowedConversationPersistenceAuthority | null): void
     }
 }
@@ -510,6 +513,18 @@ function withConversationPatch(metadata: WindowedMetadata, patch: ConversationMe
         updated.scriptstate = variables as Chat['scriptstate']
     }
     return updated
+}
+
+/** The character and chats left once the open chat is gone. An archived character has neither, only its summary. */
+async function readRemainingOwner(reader: PersistentRevisionReader, characterId: string): Promise<{
+    owner: Versioned<CharacterDetail> | null
+    remaining: ConversationSummary[] | null
+    archived?: CharacterSummary
+}> {
+    const summary = await reader.readCharacterSummary(characterId)
+    if (summary?.archived) return { owner: null, remaining: null, archived: summary }
+    const owner = await reader.readCharacter(characterId)
+    return { owner, remaining: owner ? await readPinnedConversationSummaries(reader, characterId) : null }
 }
 
 /** Leaves out the streaming state, which belongs to the running reply and changes while the chat is not selected. */
@@ -3693,7 +3708,7 @@ export class SaveCoordinator {
         }
     }
 
-    private notePassedNativeRevisions(base: DataRevision, through: DataRevision): void {
+    notePassedNativeRevisions(base: DataRevision, through: DataRevision): void {
         if (!this.dependencies.nativeGenerationGuard?.snapshot().length) return
         if (this.passedNativeRevisions) this.passedNativeRevisions.through = Math.max(this.passedNativeRevisions.through, through)
         else this.passedNativeRevisions = { base, through }
@@ -4730,12 +4745,11 @@ export class SaveCoordinator {
                 }
                 const metadata = await pinned.readConversationMetadata(authority.characterId, authority.conversationId)
                 if (!metadata) {
-                    const owner = await pinned.readCharacter(authority.characterId)
-                    const remaining = owner ? await readPinnedConversationSummaries(pinned, authority.characterId) : null
+                    const { owner, remaining, archived } = await readRemainingOwner(pinned, authority.characterId)
                     if (this.windowedCharacterBaseline !== baseline) return
                     this.currentRevision = revision
                     this.releaseRemovedSelectedConversation(!owner, remaining ?? undefined, owner?.value.chatPage)
-                    this.dependencies.onSelectedConversationRemoved?.(authority.characterId, authority.conversationId, remaining)
+                    this.dependencies.onSelectedConversationRemoved?.(authority.characterId, authority.conversationId, remaining, archived)
                     return
                 }
                 this.assertReadRevision(revision, metadata.revision)
@@ -5000,7 +5014,7 @@ export class SaveCoordinator {
     }
 
     private installCompleteGenerationHead(owner: CompleteGenerationOwner, character: CompleteCharacter, base: Chat,
-        stored: Chat | null, revision: DataRevision, publishedPatch: boolean, remaining?: readonly ConversationSummary[] | null): void {
+        stored: Chat | null, revision: DataRevision, publishedPatch: boolean, remaining?: readonly ConversationSummary[] | null, archived?: CharacterSummary): void {
         const { session, phase } = owner
         const persisted = stored ? { ...character, chats: character.chats.map(chat => chat.id === session.conversationId ? stored : chat) }
             : captureMaterializedCharacter({ ...character, chats: reconcileConversationSummaries(character.chats, remaining ?? []) })
@@ -5013,7 +5027,7 @@ export class SaveCoordinator {
             event.sessionToken !== session.sessionToken)
         if (!stored) {
             phase.loseOutput()
-            this.dependencies.onSelectedConversationRemoved?.(session.characterId, session.conversationId, remaining ?? null)
+            this.dependencies.onSelectedConversationRemoved?.(session.characterId, session.conversationId, remaining ?? null, archived)
             return
         }
         const version = session.version
@@ -5036,15 +5050,15 @@ export class SaveCoordinator {
             this.assertReadRevision(revision, reader.revision)
             const stored = await reader.readConversation(session.characterId, session.conversationId)
             if (stored) stored.value = withShownConversationDefaults(session.characterId, stored.value)
-            const remainingOwner = stored ? null : await reader.readCharacter(session.characterId)
-            const remaining = stored ? undefined : remainingOwner ? await readPinnedConversationSummaries(reader, session.characterId) : null
+            const { owner: remainingOwner, remaining, archived } = stored
+                ? { owner: null, remaining: undefined, archived: undefined } : await readRemainingOwner(reader, session.characterId)
             if (this.dependencies.getCompleteGenerationOwner?.()?.phase !== owner.phase) return
             if (stored && canonicalJson(stored.value) === canonicalJson(base)) {
                 session.advanceStoreRevision(revision)
                 return
             }
             this.installCompleteGenerationHead(owner, remainingOwner ? { ...character, chatPage: remainingOwner.value.chatPage } : character,
-                base, stored?.value ?? null, revision, false, remaining)
+                base, stored?.value ?? null, revision, false, remaining, archived)
         })
     }
 
@@ -5785,12 +5799,13 @@ export class SaveCoordinator {
         }
     }
 
-    /** A row written while the deletion of its chat was being applied goes with the chat. */
+    /** A row written while the deletion of its chat, or the archive of its character, was being applied goes with the chat. */
     dropDeletedConversationMutations(affectedKeys: readonly string[]): void {
         if (this.pendingConversationMutations.length === 0) return
         const affected = new Set(affectedKeys)
         this.pendingConversationMutations = this.pendingConversationMutations.filter(({ event: { characterId, conversationId } }) =>
             (!affected.has(JSON.stringify(['exists', 'character', characterId])) &&
+                !affected.has(JSON.stringify(['archive', characterId])) &&
                 !affected.has(JSON.stringify(['exists', 'conversation', characterId, conversationId]))) ||
             this.dependencies.captureCharacter(characterId)?.chats.some((chat) => chat.id === conversationId))
     }
@@ -6714,11 +6729,9 @@ export class SaveCoordinator {
                 assertCurrent()
                 return {
                     assertCurrent,
-                    assertRemovalCovered: (characterIds, conversations) => {
+                    assertArchiveCovered: characterIds => {
                         assertCurrent()
-                        if (this.pendingConversationMutations.some(entry => !covered.has(entry) &&
-                            (characterIds.has(entry.event.characterId) || conversations.some(target =>
-                                target.characterId === entry.event.characterId && target.conversationId === entry.event.conversationId)))) {
+                        if (this.pendingConversationMutations.some(entry => !covered.has(entry) && characterIds.has(entry.event.characterId))) {
                             throw new ConversationJournalConflictError('journal-owner-changed')
                         }
                     },
@@ -6749,17 +6762,15 @@ export class SaveCoordinator {
         }
     }
 
-    assertReceiveRemovalHasNoPendingEdits(characterIds: ReadonlySet<string>, conversations: ReadonlyArray<{ characterId: string; conversationId: string }>): void {
+    assertReceiveArchiveHasNoPendingEdits(characterIds: ReadonlySet<string>): void {
         const authority = this.windowedCharacterBaseline?.authority
         const live = this.dependencies.captureSelectedConversationAuthority?.()
         if (authority && (authority.overlay?.dirty || live?.sessionVersion !== live?.persistedSessionVersion ||
             this.pendingWindowedActivationChange || this.pendingCharacterRecency || this.pendingWindowedChatListChange) &&
-            (characterIds.has(authority.characterId) ||
-            conversations.some(target => target.characterId === authority.characterId && target.conversationId === authority.conversationId))) {
+            characterIds.has(authority.characterId)) {
             throw new ConversationJournalConflictError('journal-owner-changed')
         }
-        if (this.pendingConversationMutations.some(({ event }) => characterIds.has(event.characterId) ||
-            conversations.some(target => target.characterId === event.characterId && target.conversationId === event.conversationId))) {
+        if (this.pendingConversationMutations.some(({ event }) => characterIds.has(event.characterId))) {
             throw new ConversationJournalConflictError('journal-owner-changed')
         }
     }
@@ -6802,7 +6813,6 @@ export class SaveCoordinator {
                 throw new ConversationJournalConflictError('journal-changed')
             }
         }
-        if (chatList) throw new ConversationJournalConflictError('concurrent-conversation-list')
         if (baseline.authority.sessionToken !== authority.sessionToken ||
             baseline.authority.persistedSessionVersion !== authority.persistedSessionVersion) throw new ConversationJournalConflictError('missing-history')
         let version = authority.persistedSessionVersion
@@ -6983,6 +6993,8 @@ export class SaveCoordinator {
                     list.before = shell
                     list.beforeCanonical = shellCanonical(shell)
                     list.after = captureWindowedCharacterShell(selected as CompleteCharacter)
+                    // An unsaved interaction time is written by its own record.
+                    if (this.pendingCharacterRecency) list.after.lastInteraction = shell.lastInteraction
                     this.dropSettledChatListChange()
                 }
             }

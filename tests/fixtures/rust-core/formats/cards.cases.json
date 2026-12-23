@@ -11349,8 +11349,33 @@
           }
         ]
       },
-      "now": 1767225600123,
-      "decline": "globalLore"
+      "now": 1767225600123
+    },
+    {
+      "id": "export-lore-no-texts",
+      "kind": "export",
+      "character": {
+        "name": "Bare",
+        "globalLore": [
+          {
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "selective": true
+          },
+          {
+            "key": null,
+            "secondkey": null,
+            "insertorder": 100,
+            "comment": null,
+            "content": null,
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          }
+        ]
+      },
+      "now": 1767225600123
     },
     {
       "id": "export-lore-extentions-string",
@@ -15792,8 +15817,32 @@
       "kind": "export-v2",
       "character": {
         "name": "No lore"
-      },
-      "decline": "globalLore"
+      }
+    },
+    {
+      "id": "export-v2-lore-no-texts",
+      "kind": "export-v2",
+      "character": {
+        "name": "Bare",
+        "globalLore": [
+          {
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "selective": true
+          },
+          {
+            "key": null,
+            "secondkey": null,
+            "insertorder": 100,
+            "comment": null,
+            "content": null,
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          }
+        ]
+      }
     },
     {
       "id": "export-v2-lore-key-number",
@@ -16187,6 +16236,32 @@
       "kind": "charx",
       "character": {
         "name": "x"
+      },
+      "now": 1767225601234
+    },
+    {
+      "id": "charx-lore-no-texts",
+      "kind": "charx",
+      "character": {
+        "name": "Bare",
+        "globalLore": [
+          {
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "selective": true
+          },
+          {
+            "key": null,
+            "secondkey": null,
+            "insertorder": 100,
+            "comment": null,
+            "content": null,
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          }
+        ]
       },
       "now": 1767225601234
     },

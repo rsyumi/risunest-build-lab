@@ -61,8 +61,7 @@
     let emos:[string, string][] = $state([])
     let iconButtonSize = window.innerWidth > 360 ? 24 as const : 20 as const
     const tokenFields = ['desc', 'firstMsg', 'localNote'] as const
-    // Null while it is counted, and '?' for a text the tokenizer cannot read.
-    type TokenCount = { text: string, count: number | '?' | null }
+    type TokenCount = { text: string, count: number | null }
     let tokens = $state<Partial<Record<typeof tokenFields[number], TokenCount>>>({})
     let tokenChatId: string | undefined
 
@@ -88,9 +87,9 @@
         })
         if (!pending.length) return
         // CBS expands synchronously, so the effect tracks the fields and messages it reads.
-        const counts = await tokenizeAccurateList(inputs, undefined, undefined, history).catch(() => null)
+        const counts = await tokenizeAccurateList(inputs, undefined, undefined, history)
         // Each result belongs to its original entry, even if an edit or promotion replaced it.
-        pending.forEach((entry, index) => entry.count = counts ? counts[index] : '?')
+        pending.forEach((entry, index) => entry.count = counts[index])
     }
 
     let assetFileExtensions:string[] = $state([])
@@ -174,7 +173,7 @@
 
 </script>
 
-{#snippet tokenCount(count: TokenCount["count"] | undefined)}
+{#snippet tokenCount(count: number | null | undefined)}
     <span class="text-textcolor2 mb-6 text-sm min-h-[1lh]">{#if count != null}{count} {language.tokens}{/if}</span>
 {/snippet}
 
