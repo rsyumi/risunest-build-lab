@@ -7439,9 +7439,8 @@ async fn multiline_same_text_receipt_cannot_acknowledge_a_failed_refresh_before_
     assert_eq!(first.source_sequence, 1);
     assert_eq!(first.output_hash, risunest_sync_wire::hash(b"A"));
     assert_eq!(chat["message"][harness.message_count]["data"], "A");
-    // B reads the store after its dialog, then adds a variable and variants without changing A's text. Fail that write
-    // before it enters the store.
-    harness.faults(vec![None, Some(Fault::Unavailable)]);
+    // B adds a variable and variants without changing A's text. Fail that write before it enters the store.
+    harness.faults(vec![Some(Fault::Unavailable)]);
     assert!(plugin_editoutput::answer(&port, consumer, id, r#"{"ok":true,"value":"second"}"#).await.is_none());
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");

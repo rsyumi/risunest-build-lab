@@ -16,11 +16,10 @@ vi.mock('svelte/internal/client', async (original) => {
         return () => dispose?.()
     } }
 })
-const alerts = vi.hoisted(() => ({ errors: [] as string[], input: async () => '' }))
+const alerts = vi.hoisted(() => ({ errors: [] as string[] }))
 vi.mock('../../src/ts/alert', async (original) => {
     const actual = await original<typeof import('../../src/ts/alert')>()
-    return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(message instanceof Error ? message.message : message) },
-        alertInput: () => alerts.input() }
+    return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(message instanceof Error ? message.message : message) } }
 })
 vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('../generation-send/happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
 
@@ -32,10 +31,8 @@ import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStore
 import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { sendChat } from '../../src/ts/process/index.svelte'
-import { generateResponseCandidate } from '../../src/ts/durableReroll'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { reserveGeneration } from '../../src/ts/process/generationState'
-import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { runInteractionInTypeScript } from '../../src/ts/process/interactionFallback'
 import { setToggleValue } from '../../src/ts/sidebarToggles'
 import luaRuntimeWasmUrl from 'wasmoon/dist/glue.wasm?url'
@@ -44,21 +41,17 @@ import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 type RecordValue = Record<string, unknown>
 /** Fields of the chat, the character and the selected persona, and chat variables. */
 type Fields = { chat?: RecordValue; character?: RecordValue; persona?: string; variables?: Record<string, string> }
-type During = 'wait' | 'twice' | 'toggle' | 'stop' | Fields
+type During = 'wait' | 'twice' | 'toggle' | Fields
 type Reply = { content: string } | { stream: string[] } | { multiline: string[] }
 type Case = {
     id: string
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages: Message[]
     continue?: boolean
-    /** Generates another candidate for the last answer. */
-    reroll?: true
     effects?: RecordValue[]
     start?: RecordValue[]
     lua?: string
     pressed?: RecordValue[]
     during?: During
-    /** `during` happens in the first call of a plugin that edits the output, or while the first dialog of a script is open. */
-    within?: 'plugin' | 'dialog'
     records?: true
     replies: Reply[]
 }
@@ -105,10 +98,9 @@ function answer(reply: Reply) {
     return new Response(line(reply.content, true), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
 
-/** Presses the button or Stop, switches the toggle or edits fields of the page once a trigger of the send waits. */
-async function changeDuringWait(during: During, stop: AbortController, waits: () => boolean = () => getCurrentChat().scriptstate?.$waiting === 'yes') {
-    while (!waits()) await sleep(1)
-    if (during === 'stop') return stop.abort()
+/** Presses the button, switches the toggle or edits fields of the page once a trigger of the send waits. */
+async function changeDuringWait(during: During) {
+    while (getCurrentChat().scriptstate?.$waiting !== 'yes') await sleep(1)
     if (during === 'toggle') return void setToggleValue('toggle_go', '1')
     if (typeof during === 'object') {
         // As the editors of the page assign them.
@@ -179,29 +171,10 @@ it('records the stored conversation after output triggers that move messages', a
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)
         let returned: boolean | { error: string }
-        const stop = new AbortController()
-        const press = entry.during && !entry.within && changeDuringWait(entry.during, stop)
-        let calls = 0
-        const within = async () => {
-            if (calls++ === 0) await changeDuringWait(entry.during!, stop, () => true)
-            return 'Edited.'
-        }
-        alerts.input = within
-        const plugin = async (text: string) => `${text} ${await within()}`
-        if (entry.within === 'plugin') pluginV2.editoutput.add(plugin)
-        const lease = entry.reroll && await runtime.acquireCompleteConversation(entry.id)
-        const send = () => sendChat({ historyLimit: false, continue: entry.continue === true, signal: stop.signal }, reservation)
-        try {
-            returned = await (entry.reroll ? generateResponseCandidate({ chat: getCurrentChat(), currentChat: getCurrentChat,
-                session: () => runtime.getActiveConversationSession(), isCurrent: () => true, createId: () => crypto.randomUUID(),
-                flush: () => runtime.flushPendingDataLocally('reroll'), generate: send, aborted: () => false }) : send())
-        }
+        const press = entry.during && changeDuringWait(entry.during)
+        try { returned = await sendChat({ historyLimit: false, continue: entry.continue === true }, reservation) }
         catch (error) { returned = { error: error instanceof Error ? error.message : String(error) } }
-        finally {
-            pluginV2.editoutput.delete(plugin)
-            reservation.release()
-            if (lease) lease.release()
-        }
+        finally { reservation.release() }
         await press
         await runtime.flushPendingDataLocally(`reply-edits-${entry.id}-after`)
         const chat = (await store.readConversation('character', 'conversation'))!.value

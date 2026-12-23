@@ -880,11 +880,11 @@ pub(crate) fn put_lore(lore: &mut Vec<Json>, entry: Json) {
 }
 
 // A trigger writes the selected persona, even when the conversation reads a different one.
-pub(crate) fn bound_elsewhere(root: &Json, conversation: &Json) -> bool {
-    let Some(id) = conversation.get("bindedPersona").and_then(Json::as_str).filter(|id| !id.is_empty()) else { return false };
-    let Some(Json::Array(personas)) = root.get("personas") else { return false };
+fn bound_elsewhere(snapshot: &ConversationSnapshot) -> bool {
+    let Some(id) = snapshot.conversation.get("bindedPersona").and_then(Json::as_str).filter(|id| !id.is_empty()) else { return false };
+    let Some(Json::Array(personas)) = snapshot.root.get("personas") else { return false };
     let bound = personas.iter().take_while(|persona| !persona.is_null()).position(|persona| persona["id"] == id);
-    bound.is_some() && bound != selected_persona(root, personas)
+    bound.is_some() && bound != selected_persona(&snapshot.root, personas)
 }
 
 /// Replay only the processor's inputs. TextScope reads variables directly from the live overlay.
@@ -899,7 +899,7 @@ pub(crate) fn apply_cbs_view(processor: &mut dyn ScopedTextProcessor, view: &Lua
             }
             Effect::ChatVariable { .. } => {}
             Effect::ChatField { field, .. } if !field.equals_ascii(b"note") && !field.equals_ascii(b"localLore") => {}
-            Effect::PersonaPrompt { .. } if bound_elsewhere(&snapshot.root, &snapshot.conversation) => {}
+            Effect::PersonaPrompt { .. } if bound_elsewhere(snapshot) => {}
             _ => processor.apply(effect, budget)?,
         }
     }
@@ -1396,7 +1396,7 @@ impl Conversation for Overlay {
             }
             Effect::PersonaPrompt { value } => {
                 state.persona = Some(copy_value(value, &self.budget()).map_err(ir_error)?);
-                if bound_elsewhere(&self.snapshot.root, &self.snapshot.conversation) { Ok(()) } else { read(stored) }
+                if bound_elsewhere(&self.snapshot) { Ok(()) } else { read(stored) }
             }
             _ => Err("lua-view-observe".into()),
         }

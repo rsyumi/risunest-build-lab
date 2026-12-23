@@ -4585,7 +4585,7 @@ async fn stop_during_lua_output_confirmation_discards_the_answer_and_following_n
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_during_lua_edit_output_keeps_what_the_listener_writes_and_skips_the_following_question() {
+async fn stop_during_lua_edit_output_discards_the_answer_and_following_question() {
     for windowed in [false, true] {
         assert_output_dialog(windowed, OutputConfirmation::StopDuringEdit).await;
     }
@@ -4744,17 +4744,16 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
     let (_, _, last_wait) = listener_waits.last().unwrap();
     let receipt = last_wait.receipts.effects.iter().find(|receipt| receipt["receiptRevision"] == last_wait.revision)
         .expect("missing description receipt");
-    // The listener that a Stop leaves to its end writes the description again.
-    assert_eq!(proof.receipts.effects.contains(receipt), stop_at != Some("reply"), "listener write was replayed");
+    assert!(proof.receipts.effects.contains(receipt), "listener write was replayed");
     let saved = harness.conversation();
     if stop_at == Some("reply") {
         assert_eq!((status.phase, status.cancel_decision, status.output, server.requests()),
             (Phase::Cancelled, Some(CancelReason::User), RouteOutput::None, 1));
         assert_eq!(harness.messages(), before);
         assert!(proof.output_message_id.is_none() && proof.receipts.output.is_none());
-        assert_eq!(saved["localLore"][0]["content"], "Listener lore.");
+        assert_eq!(saved["localLore"], json!([]));
         assert_eq!(saved["scriptstate"]["$listened"], "before reply");
-        assert_reopened_output(harness, saved, Some("Synthetic response. Edited"));
+        assert_reopened_output(harness, saved, Some("Before reply."));
         return;
     }
     let phase = if stop { Phase::Cancelled } else { Phase::Completed };
