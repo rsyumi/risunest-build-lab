@@ -8,7 +8,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, PreparedRecord, PreparedVariablePlan, RecordUnit};
 use reply_edits::ReplyPlace;
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -22,6 +22,11 @@ mod output;
 
 pub(crate) use history::*;
 
+mod partial_rows;
+pub(super) use partial_rows::complete_rows;
+pub(crate) use partial_rows::{is_partial, move_partial_row};
+#[cfg(test)]
+pub(crate) use partial_rows::test_rows;
 mod request_patch;
 mod reply_edits;
 mod reroll;
@@ -435,9 +440,10 @@ fn response_fields(record: &Record, plan: &PreparedVariablePlan) -> StoreResult<
 fn response_mutation(connection: &Connection, history: &StoredHistory, root: Option<&Value>, plan: &PreparedVariablePlan,
     keys: &SendEffectKeys, target: &Target, count: i64) -> StoreResult<EffectPlan> {
     let mut result = variable_mutation(history, root, plan, keys, target, count)?;
-    if plan.patched_rows.is_empty() { return Ok(result); }
     let EffectPlan::Edits { messages: ConversationMutation::ReplaceRange { start, messages, .. }, .. } = &mut result
         else { return Ok(result); };
+    complete_rows(connection, &target.library_identity, &target.character_id, &target.conversation_id, messages)?;
+    if plan.patched_rows.is_empty() { return Ok(result); }
     let mut read = connection.prepare_cached(
         "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
          AND message_index IN (SELECT value FROM json_each(?4))")?;
@@ -2504,7 +2510,7 @@ impl PersistentStore {
                     if index != end { return Err(invalid("history-gap")); }
                     // The reply has its own byte limit.
                     if index != slot {
-                        bytes = bytes.checked_add(serde_json::to_vec(&row)?.len()).ok_or_else(|| invalid("history-limit"))?;
+                        bytes = bytes.checked_add(partial_rows::row_size(&row, false)?).ok_or_else(|| invalid("history-limit"))?;
                         if bytes > RECORDED_HISTORY_BYTES { return Err(invalid("history-limit")); }
                     }
                     reached_user = row["role"] != "char";
@@ -2539,6 +2545,9 @@ impl PersistentStore {
         let (slot, last) = (output_index(&parent), fence.count - 1);
         let Some(row) = usize::try_from(slot).ok().and_then(|slot| slot.checked_sub(snapshot.history.offset()))
             .and_then(|at| snapshot.history.messages.get(at)) else { return Err(refused()); };
+        let mut row = row.clone();
+        complete_rows(&self.connection, &parent.target.library_identity, &parent.target.character_id, &parent.target.conversation_id,
+            std::slice::from_mut(&mut row))?;
         let tail = snapshot.history.messages.last().and_then(|row| row["chatId"].as_str()).filter(|id| !id.is_empty());
         let reroll = &snapshot.history.conversation["rerollRecovery"];
         if parent.phase != Phase::Completed || *used != used_continue_tokens || !same_generation_target(&intent.target, &parent.target)
@@ -2546,7 +2555,7 @@ impl PersistentStore {
             || parent.fence != *fence || parent.reply_place.is_none() && slot != last || row["chatId"].as_str() != Some(output_message_id(&parent))
             || row["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())).as_ref() != Some(output_hash)
             || !reroll_matches(&parent, &snapshot.history.conversation)
-            || parent.preparation.as_ref().is_some_and(|p| p.reroll_attempt.is_some()) && !send_mode::tracked_reroll_predecessor(reroll, row, slot)
+            || parent.preparation.as_ref().is_some_and(|p| p.reroll_attempt.is_some()) && !send_mode::tracked_reroll_predecessor(reroll, &row, slot)
             || !matches!(self.generation_output_receipt(&parent, *sequence, output_hash)?, ReceiptCheck::Verified(_)) {
             return Err(refused());
         }
@@ -2953,7 +2962,8 @@ impl PersistentStore {
             let (mut snapshot, fence) = self.generation_preparation_with_records(&intent, &lease, initial,
                 RECORDED_HISTORY_BYTES, root, preset)?;
             if fence == record.fence && history_for_card.is_some_and(|needs_history| needs_history(&snapshot.history.character)) {
-                snapshot.history.messages = self.generation_rows_at_lease(&intent.target, history, &fence,
+                let whole = names_stored_rows(text_records(&snapshot));
+                snapshot.history.messages = self.generation_rows_at_lease(&intent.target, history, &fence, whole,
                     RECORDED_HISTORY_BYTES, &lease)?;
                 snapshot.history.window = history.window();
             }
@@ -2985,7 +2995,7 @@ impl PersistentStore {
                 }
                 if window.boundary_sources.is_none() {
                     let memos = self.generation_hypa_v3_memos(&record.target, &lease, total)?;
-                    snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: memos.into_effective_memos(), boundary_memo: None });
+                    snapshot.hypa_v3_window = Some(PreparedHypaV3Window { greeting: memos.greeting(), effective_memos: memos.into_effective_memos(), boundary_memo: None });
                 } else if matches!(preparation.normalization, Normalization::Settled { .. }) {
                     // The message fence preserves the parser and ID proof. Only prompt assembly needs the memo list.
                     let memos = self.generation_hypa_v3_memos(&record.target, &lease, total)?;
@@ -3095,7 +3105,10 @@ impl PersistentStore {
                 }
                 EffectPlan::Mutations(mutations) => (Some(mutations), None),
                 // The edits and the unit writes land in one revision under one receipt.
-                EffectPlan::Edits { units, messages, count } => {
+                EffectPlan::Edits { units, mut messages, count } => {
+                    if let ConversationMutation::ReplaceRange { character_id, conversation_id, messages, .. } = &mut messages {
+                        complete_rows(&self.connection, &previous.target.library_identity, character_id, conversation_id, messages)?;
+                    }
                     if let Some(window) = previous.preparation.as_ref().and_then(|value| value.window) {
                         if !matches!(&messages, ConversationMutation::ReplaceRange { start, .. }
                             if usize::try_from(*start).is_ok_and(|start| start >= window.start))
@@ -3293,9 +3306,18 @@ impl PersistentStore {
             previous = self.generation_send_interaction(owner, previous, external_hard)?;
             if previous.phase != Phase::Running { return Ok(status(&owner.ticket, &previous)); }
         }
-        let (offset, messages, revision) = match self.generation_admitted_snapshot(&owner.ticket, &previous)? {
-            Ok(snapshot) => (snapshot.history.offset(), snapshot.history.messages, snapshot.history.revision),
-            Err(status) => return Ok(status),
+        let mut retries = 0;
+        let (offset, messages, revision) = loop {
+            let mut history = match self.generation_admitted_snapshot(&owner.ticket, &previous)? {
+                Ok(snapshot) => snapshot.history,
+                Err(status) => return Ok(status),
+            };
+            // Another writer can move the revision between the two reads.
+            match self.generation_complete_vacant_rows(&previous.target, &mut history) {
+                Ok(()) => break (history.offset(), history.messages, history.revision),
+                Err(StoreError::RevisionConflict { .. }) if retries < MAX_REVISION_RETRIES => retries += 1,
+                Err(error) => return Err(error.into()),
+            }
         };
         let preparation = previous.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?;
         let assignments = match &preparation.normalization {

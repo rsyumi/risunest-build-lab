@@ -57,6 +57,7 @@ use risunest_ir::chat_ml::parse_chat_ml;
 use risunest_ir::num::{number_to_text, to_number};
 use risunest_ir::provider::OutputShape;
 use risunest_ir::rng::Rng;
+use risunest_ir::writes::Writes;
 use risunest_ir::stage::{
     Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, Pattern, PatternEngine,
     ScopedTextProcessor, StageError, Step, SubRequest, TextContext, TextScope, TextVariables, TokenCounter, TokenInput,
@@ -121,7 +122,7 @@ pub struct TriggerRun<P, C, E, R, I> {
     rng: R,
     ids: I,
     phase: Phase,
-    effects: Vec<Effect>,
+    effects: Pending,
     console: Vec<Value>,
     refreshes: Vec<Option<Value>>,
     refresh: Option<RefreshSink>,
@@ -142,6 +143,24 @@ pub struct TriggerRun<P, C, E, R, I> {
     tokens: Option<Tokens>,
     records: bool,
     page: bool,
+    loop_pauses: bool,
+}
+
+/// The writes the owner has not taken.
+#[derive(Default)]
+struct Pending {
+    writes: Writes,
+    /// Where the writes stand that the processor has not read.
+    unread: Vec<usize>,
+}
+
+impl Pending {
+    fn clear(&mut self) { *self = Self::default(); }
+
+    fn record(&mut self, effect: Effect) {
+        let at = self.writes.push(effect);
+        self.unread.push(at);
+    }
 }
 
 /// A run between its start and the end of its effects, kept by the runner while an effect waits for the host.
@@ -176,6 +195,8 @@ enum Waiting {
     Dialog { output: Text, parse: bool },
     /// A dialog of a command, whose answer is the next command's pipe.
     Pipe,
+    /// The pause of a long loop.
+    Loop,
 }
 
 #[derive(Clone, Copy)]
@@ -188,7 +209,7 @@ impl Waiting {
             Self::Llm { .. } => Wait::Llm,
             Self::Similarity { .. } => Wait::Similarity,
             Self::Lua => Wait::Lua,
-            Self::Page | Self::Dialog { .. } | Self::Pipe => Wait::Page,
+            Self::Page | Self::Dialog { .. } | Self::Pipe | Self::Loop => Wait::Page,
         }
     }
 }
@@ -224,10 +245,10 @@ struct Tokens {
 impl<P, C, E, R, I> TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
-        Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
+        Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Pending::default(), console: Vec::new(),
             refreshes: Vec::new(), refresh: None, sends: Vec::new(), rejected: None, stop: None,
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
-            tokens: None, records: false, page: false }
+            tokens: None, records: false, page: false, loop_pauses: false }
     }
 
     /// The search `v2CheckSimilarity` runs.
@@ -292,6 +313,18 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         self
     }
 
+    /// The owner answers a [`HostRequest::Wait`] after every 101 rounds of loops in one trigger, where TypeScript lets the
+    /// page go on. Such a pause stores no variables ([`TriggerRun::pauses_loop`]).
+    pub fn with_loop_pauses(mut self) -> Self {
+        self.loop_pauses = true;
+        self
+    }
+
+    /// The run waits only to let others go on: what it wrote stays its own until a later wait.
+    pub fn pauses_loop(&self) -> bool {
+        matches!(self.running.as_ref().and_then(|running| running.waiting.as_ref()), Some(Waiting::Loop))
+    }
+
     /// Hands over each display refresh whenever the run stops for the host or ends, for an owner that keeps the run
     /// behind [`TriggerRunner`].
     pub fn with_refresh_sink(mut self, sink: RefreshSink) -> Self {
@@ -307,6 +340,24 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     /// run's, so its owner sends them once the run has ended. Any other run belongs to a generation, which only adds the
     /// messages.
     pub fn take_sends(&mut self) -> Vec<Text> { std::mem::take(&mut self.sends) }
+
+    /// The run holds message edits its owner has not taken.
+    pub fn edits_messages(&self) -> bool { self.effects.writes.iter().any(|effect| matches!(effect, Effect::Message(_))) }
+
+    /// What another writer stored while the run waited for its host: a chat variable, the global variables, or the whole
+    /// message list, which only a run without message edits takes over. The run reads it from then on and hands none of it
+    /// over, as TypeScript reads the conversation of the page after each wait.
+    pub fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        if !matches!(self.phase, Phase::Host { .. }) { return Err(invalid("trigger-observe")); }
+        let Some(state) = self.running.as_mut().and_then(|running| running.state.as_mut()) else { return Ok(()) };
+        match effect {
+            Effect::ChatVariable { name, value } => state.vars.observe(&units(name), copy_value(value, budget)?),
+            Effect::Message(edit @ MessageEdit::Replace { .. }) => edit_chat(&mut state.chat, &mut state.vars, edit, budget)?,
+            Effect::GlobalVariables { .. } => {}
+            _ => return Err(invalid("trigger-observe")),
+        }
+        self.processor.apply(effect, budget)
+    }
 
     /// The source and flags of the last pattern the RegExp constructor rejects, which names them in its error.
     pub fn rejected_pattern(&self) -> Option<&(Text, Text)> { self.rejected.as_ref() }
@@ -330,9 +381,13 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         match result {
             Ok(Step::NeedsHost(request)) => {
                 let searching = matches!(self.running.as_ref().and_then(|running| running.waiting.as_ref()), Some(Waiting::Similarity { .. }));
-                let flush_variables = searching || matches!(&request, HostRequest::Wait { .. } | HostRequest::Llm(_)
+                let flush_variables = searching || !self.pauses_loop() && matches!(&request, HostRequest::Wait { .. } | HostRequest::Llm(_)
                     | HostRequest::Page(PageCall::Input(_) | PageCall::Select { .. } | PageCall::Image { .. }));
                 self.phase = Phase::Host { flush_variables };
+                // What such a wait stores is read back as the conversation holds it.
+                if let Some(state) = self.running.as_mut().and_then(|running| running.state.as_mut()).filter(|_| flush_variables) {
+                    state.vars.flush_variables();
+                }
                 self.committed |= request.kind().commits();
                 Ok(Step::NeedsHost(request))
             }
@@ -395,13 +450,13 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let Running { mode, manual_name, program, top, state, waiting, stored, .. } = running;
         let State { mut stack, chat, vars, system, current_id, queue, shown } = state.take().ok_or_else(|| invalid("trigger-run"))?;
         // Every effect the runner still holds has reached the processor.
-        let applied = self.effects.len();
+        self.effects.unread.clear();
         let mut run = Interp {
             program, top, mode: *mode, manual_name: manual_name.as_ref(), input: &self.input, chat, vars, system,
-            effects: &mut self.effects, applied, processor: &mut self.processor, counter: &mut self.counter,
+            effects: &mut self.effects, processor: &mut self.processor, counter: &mut self.counter,
             similarity: self.similarity.as_deref_mut(), patterns: &mut self.patterns, rng: &mut self.rng, ids: &mut self.ids,
             console: &mut self.console, refreshes: &mut self.refreshes, sends: &mut self.sends, rejected: &mut self.rejected, stop: self.stop.as_deref(), current_id, queue, budget, called: None, site: None, waiting: None,
-            buffered_output: self.buffered_output, record_writes: self.records, shown, returned: false, stored,
+            buffered_output: self.buffered_output, record_writes: self.records, loop_pauses: self.loop_pauses, shown, returned: false, stored,
         };
         if let Some(answer) = answer {
             let waited = waiting.take().ok_or_else(|| invalid("trigger-waiting"))?;
@@ -415,7 +470,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 if self.buffered_output && self.lua && self.records {
                     // Draining must be infallible, even after cancellation. Only take_effects confirms delivery.
                     stored.publishing.clear();
-                    for effect in self.effects.iter().filter(|effect| output_record(effect, self.keep_failed_variables)) {
+                    for effect in self.effects.writes.iter().filter(|effect| output_record(effect, self.keep_failed_variables)) {
                         stored.publishing.push(effect.copy(budget)?);
                     }
                 }
@@ -428,7 +483,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let Running { mode, temp_vars, .. } = self.running.take().ok_or_else(|| invalid("trigger-run"))?;
         // An early return hands its caller no result, and the conversation commits without the message edits.
         if returned && shown.is_none() {
-            self.effects.retain(|effect| !matches!(effect, Effect::Message(_)));
+            self.effects.writes.take_if(|effect| matches!(effect, Effect::Message(_)));
             for text in &mut system { *text = literal("", budget)?; }
         }
         let [start, history_end, end] = system;
@@ -464,7 +519,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             if tokens.next == tokens.queue.len() {
                 let mut output = tokens.output.take().ok_or(StageError::Invalid(Cow::Borrowed("trigger-tokens")))?;
                 output.tokens = tokens.total;
-                output.effects = std::mem::take(&mut self.effects);
+                output.effects = self.effects.writes.take();
                 self.tokens = None;
                 return Ok(Step::Done(output));
             }
@@ -727,6 +782,16 @@ pub fn reaches_tokenize(input: &TriggerInput, request: &TriggerRequest, budget: 
     Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| matches!(op, Op::Tokenize { .. }))))
 }
 
+/// Whether `runTrigger(char, mode, arg)` over `input` can reach a `v2Wait`, during which others change the conversation.
+pub fn reaches_wait(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
+    Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| matches!(op, Op::Wait { .. }))))
+}
+
+/// Whether `runTrigger(char, mode, arg)` over `input` can reach a loop, which can go on until another writer or Stop ends it.
+pub fn reaches_loop(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
+    Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| matches!(op, Op::Loop | Op::LoopTimes { .. }))))
+}
+
 impl<P, C, E, R, I> TriggerRunner for TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     fn admit(&self, request: &TriggerRequest, budget: &Budget) -> Result<(), StageError> {
@@ -783,19 +848,20 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     /// image or timer, while a windowed local lorebook stays in the chat draft until success.
     fn take_effects(&mut self) -> Vec<Effect> {
         match self.phase {
-            Phase::Host { .. } if !self.buffered_output => kept(&mut self.effects),
+            Phase::Host { .. } if !self.buffered_output => self.effects.writes.take_if(|effect| !matches!(effect, Effect::Message(_))),
             Phase::Host { flush_variables } => {
                 if let Some(run) = &mut self.running {
-                    run.stored.published.append(&mut run.stored.publishing);
+                    run.stored.published.extend(run.stored.publishing.drain(..));
                 }
                 let whole = self.keep_failed_variables;
-                self.effects.extract_if(.., |effect| output_record(effect, whole)
-                    || flush_variables && matches!(effect, Effect::ChatVariable { .. })).collect()
+                self.effects.writes.take_if(|effect| output_record(effect, whole)
+                    || flush_variables && matches!(effect, Effect::ChatVariable { .. }))
             }
             Phase::Failed => {
-                self.effects.retain(|effect| output_record(effect, self.keep_failed_variables)
+                let mut effects = self.effects.writes.take();
+                effects.retain(|effect| output_record(effect, self.keep_failed_variables)
                     || self.keep_failed_variables && !matches!(effect, Effect::Message(_)));
-                std::mem::take(&mut self.effects)
+                effects
             }
             Phase::Ready | Phase::Done | Phase::Declined => Vec::new(),
         }
@@ -805,12 +871,6 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 fn output_record(effect: &Effect, whole: bool) -> bool {
     matches!(effect, Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. })
         || whole && matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"localLore"))
-}
-
-fn kept(effects: &mut Vec<Effect>) -> Vec<Effect> {
-    let (kept, held) = std::mem::take(effects).into_iter().partition(|effect| !matches!(effect, Effect::Message(_)));
-    *effects = held;
-    kept
 }
 
 fn copy_text(text: Option<&Text>, budget: &Budget) -> Result<Option<Text>, StageError> {
@@ -988,7 +1048,7 @@ struct Stored {
     /// A live description that can differ from the trigger's clone, even after the owner drains effects.
     command_desc: Option<Effect>,
     /// The output Lua host uses a fixed base. Keep the records drained by the owner in later Lua views.
-    published: Vec<Effect>,
+    published: Writes,
     publishing: Vec<Effect>,
     invocations: u64,
     /// The selections the `/trigger` commands made.
@@ -999,7 +1059,7 @@ impl Stored {
     fn new(input: &TriggerInput, commands: bool, budget: &Budget) -> Result<Self, StageError> {
         let selected = match &input.selected_persona { Some(prompt) => Some(copy_value(prompt, budget)?), None => None };
         Ok(Self { persona: copy_value(&input.persona_prompt, budget)?, selected, bound_elsewhere: input.persona_bound_elsewhere,
-            lore_owner: None, commands, command_desc: None, published: Vec::new(), publishing: Vec::new(), invocations: 0, named: Vec::new() })
+            lore_owner: None, commands, command_desc: None, published: Writes::default(), publishing: Vec::new(), invocations: 0, named: Vec::new() })
     }
 }
 
@@ -1007,7 +1067,13 @@ struct Invoked { stop: bool, send_ai: bool }
 
 /// The trigger an invocation is running, whose body is its invocation's `trigger`: its effect index and its
 /// `v2LoopNTimes` counters by header index.
-struct Active { low_level: bool, index: i64, counts: HashMap<usize, f64> }
+struct Active {
+    low_level: bool,
+    index: i64,
+    counts: HashMap<usize, f64>,
+    /// The rounds of loops since the last pause.
+    rounds: u32,
+}
 
 /// The selection an invocation runs: the run's own, the target of the `v2RunTrigger` at `effect` of `trigger`, or the
 /// one of [`Stored::named`] a command chose.
@@ -1055,9 +1121,7 @@ struct Interp<'a, P, C, E, R, I> {
     vars: Variables,
     /// `additonalSysPrompt.start`, `.historyend` and `.promptend`, shared by every invocation.
     system: [Text; 3],
-    effects: &'a mut Vec<Effect>,
-    /// The effects already fed to the processor.
-    applied: usize,
+    effects: &'a mut Pending,
     processor: &'a mut P,
     counter: &'a mut C,
     similarity: Option<&'a mut (dyn SimilaritySearch + Send + 'static)>,
@@ -1075,6 +1139,7 @@ struct Interp<'a, P, C, E, R, I> {
     budget: &'a Budget,
     buffered_output: bool,
     record_writes: bool,
+    loop_pauses: bool,
     called: Option<Called>,
     /// The trigger the running effect belongs to, by its index in the program, and the invocation running it.
     site: Option<(usize, Target)>,
@@ -1096,7 +1161,7 @@ fn read_var(vars: &Variables, frame: &Frame, key: &Text, budget: &Budget) -> Res
 
 /// `setVar(key, value)`: a local of the invocation at `currentIndent`, else the access write, emitted when it changes.
 /// A display run writes only its `tempVars`, a local included (`:1405-1412`).
-fn write_var(vars: &mut Variables, frame: &mut Frame, effects: &mut Vec<Effect>, key: &Text, value: Var, budget: &Budget)
+fn write_var(vars: &mut Variables, frame: &mut Frame, effects: &mut Pending, key: &Text, value: Var, budget: &Budget)
     -> Result<(), StageError> {
     if vars.is_display() {
         vars.set_temp(key, value, budget)?;
@@ -1110,10 +1175,10 @@ fn write_var(vars: &mut Variables, frame: &mut Frame, effects: &mut Vec<Effect>,
     write_chat_var(vars, effects, key, &units, value, budget)
 }
 
-fn write_chat_var(vars: &mut Variables, effects: &mut Vec<Effect>, key: &Text, units: &[u16], value: Var, budget: &Budget)
+fn write_chat_var(vars: &mut Variables, effects: &mut Pending, key: &Text, units: &[u16], value: Var, budget: &Budget)
     -> Result<(), StageError> {
     let effect = copy_value(&value.value, budget)?;
-    if vars.set(units, value, budget)? { effects.push(Effect::ChatVariable { name: key.copy(budget)?, value: effect }); }
+    if vars.set(units, value, budget)? { effects.record(Effect::ChatVariable { name: key.copy(budget)?, value: effect }); }
     Ok(())
 }
 
@@ -1123,7 +1188,7 @@ fn variable_name(key: Option<&Text>, budget: &Budget) -> Result<Text, StageError
 }
 
 /// The trigger variables CBS reads and writes (`operationGetChatVar`, `:1338-1341`).
-struct Scope<'s> { vars: &'s mut Variables, frame: &'s mut Frame, effects: &'s mut Vec<Effect> }
+struct Scope<'s> { vars: &'s mut Variables, frame: &'s mut Frame, effects: &'s mut Pending }
 
 impl TextVariables for Scope<'_> {
     // The CBS processor reads through `get_value`, which keeps a value as written. A processor that reads only
@@ -1155,6 +1220,53 @@ impl TextVariables for ConversationScope<'_> {
     fn set(&mut self, _key: Option<&Text>, _value: Option<&Text>, _budget: &Budget) -> Result<(), StageError> {
         Err(invalid("trigger-display-cbs-write"))
     }
+}
+
+/// A Lua chat edit on the messages the run reads, by the rule its [`MessageEdit`] variant names.
+fn edit_chat(chat: &mut Chat, vars: &mut Variables, edit: &MessageEdit, budget: &Budget) -> Result<(), StageError> {
+    let length = chat.messages.len();
+    let history_start = chat.history_start;
+    budget.work(length.saturating_add(1))?;
+    let role = |role: &MessageRole| literal(match role { MessageRole::User => "user", MessageRole::Char => "char" }, budget);
+    match edit {
+        MessageEdit::SetData { index, data } => {
+            let row = window_at_index(*index, history_start, length).and_then(|at| chat.messages.get_mut(at));
+            let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
+            row.data = vars.fresh(copy_value(data, budget)?);
+        }
+        MessageEdit::SetRole { index, role: to } => {
+            let row = window_at_index(*index, history_start, length).and_then(|at| chat.messages.get_mut(at));
+            let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
+            row.role = role(to)?;
+        }
+        MessageEdit::Cut { start, end } => {
+            chat.keep(window_slice(*start, *end, history_start, length));
+        }
+        MessageEdit::Remove { index } => {
+            if let Some(at) = window_splice_index(*index, history_start, length).filter(|&at| at < length) {
+                chat.messages.remove(at);
+            }
+        }
+        MessageEdit::Append { role: by, data, chat_id } => {
+            let data = copy_value(data, budget)?;
+            let message = Message { role: role(by)?, data: vars.fresh(data), id: Some(chat_id.copy(budget)?), writable: true };
+            chat.messages.push(message);
+        }
+        MessageEdit::Insert { index, role: by, data, chat_id } => {
+            let Some(at) = window_splice_index(*index, history_start, length) else { return Ok(()) };
+            let data = copy_value(data, budget)?;
+            let message = Message { role: role(by)?, data: vars.fresh(data), id: Some(chat_id.copy(budget)?), writable: true };
+            chat.messages.insert(at, message);
+        }
+        MessageEdit::Replace { messages: rows } => {
+            // An assigned value that is not an array reads as an empty list, as a stored one does.
+            let mut messages = Vec::with_capacity(rows.stored_list().len());
+            for row in rows.stored_list() { messages.push(message(row, vars, budget)?); }
+            chat.messages = messages;
+        }
+        _ => return Err(unsupported("trigger-lua-effect")),
+    }
+    Ok(())
 }
 
 /// `JSON.parse` in a `try`: `Ok(None)` is the caught `SyntaxError` or `TypeError`.
@@ -1221,10 +1333,9 @@ enum Tried<T> { Value(T), Before, After }
 impl<'a, P, C, E, R, I> Interp<'a, P, C, E, R, I>
 where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     fn sync(&mut self) -> Result<(), StageError> {
-        while self.applied < self.effects.len() {
-            self.processor.apply(&self.effects[self.applied], self.budget)?;
-            self.applied += 1;
-        }
+        let Pending { writes, unread } = &mut *self.effects;
+        for &at in unread.iter() { self.processor.apply(&writes[at], self.budget)?; }
+        unread.clear();
         Ok(())
     }
 
@@ -1232,8 +1343,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     fn emit(&mut self, effect: Effect) -> Result<(), StageError> {
         self.sync()?;
         self.processor.apply(&effect, self.budget)?;
-        self.effects.push(effect);
-        self.applied += 1;
+        self.effects.writes.push(effect);
         Ok(())
     }
 
@@ -1452,8 +1562,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 self.sync()?;
                 // `{{persona}}` reads the persona the conversation binds, else the root's prompt.
                 if !self.stored.bound_elsewhere { self.processor.apply(&effect, budget)?; }
-                self.effects.push(effect);
-                self.applied += 1;
+                self.effects.writes.push(effect);
             }
             Op::GetGlobalNote { output } => {
                 let note = match &frame.records.note {
@@ -1656,7 +1765,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     }
 
     fn edit_message(&mut self, edit: MessageEdit) -> Result<(), StageError> {
-        self.edit_chat(&edit)?;
+        edit_chat(&mut self.chat, &mut self.vars, &edit, self.budget)?;
         self.emit(Effect::Message(edit))
     }
 
@@ -1684,7 +1793,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             }
             (Waiting::Similarity { output, legacy }, Answer::Similarity(found)) => self.store_similar(frame, &output, legacy, found),
             (Waiting::Lua, Answer::Lua(reply)) => self.lua_reply(frame, reply),
-            (Waiting::Page, Answer::Page(HostReply::Value(_))) => Ok(()),
+            (Waiting::Page | Waiting::Loop, Answer::Page(HostReply::Value(_))) => Ok(()),
             (Waiting::Dialog { output, parse }, Answer::Page(HostReply::Value(value))) => {
                 let key = if parse { self.parse(frame, &output)? } else { output };
                 let value = self.vars.fresh(value);
@@ -1694,7 +1803,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 if let Some(pipeline) = &mut frame.pipeline { pipeline.pipe = string_of(Var { value, id: 0 }, self.budget)?; }
                 Ok(())
             }
-            (Waiting::Page | Waiting::Dialog { .. } | Waiting::Pipe, Answer::Page(reply)) => thrown(reply),
+            (Waiting::Page | Waiting::Dialog { .. } | Waiting::Pipe | Waiting::Loop, Answer::Page(reply)) => thrown(reply),
             _ => Err(invalid("trigger-waiting")),
         }
     }
@@ -1736,7 +1845,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         };
         let deadline = if mode == TriggerMode::Manual { LuaDeadline::UserStarted } else { LuaDeadline::Listener };
         let mut effects = Vec::new();
-        for effect in self.stored.published.iter().chain(self.effects.iter()) {
+        for effect in self.stored.published.iter().chain(self.effects.writes.iter()) {
             if self.buffered_output || matches!(effect, Effect::Message(_)) { effects.push(effect.copy(budget)?); }
         }
         let mut locals = Vec::new();
@@ -1779,7 +1888,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                         let Some(local) = window_at_index(*index, start, self.chat.messages.len()) else { continue };
                         *index = (start + local) as f64;
                     }
-                    self.edit_chat(&edit)?;
+                    edit_chat(&mut self.chat, &mut self.vars, &edit, self.budget)?;
                     self.emit(Effect::Message(edit))?;
                 }
                 effect @ (Effect::CharacterField { .. } | Effect::ChatField { .. }) if (!self.buffered_output || self.record_writes) && lua_record(&effect) => {
@@ -1797,54 +1906,6 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             }
         }
         if stop_sending { frame.stop = true; }
-        Ok(())
-    }
-
-    /// A Lua chat edit on the messages the run reads, by the rule its [`MessageEdit`] variant names.
-    fn edit_chat(&mut self, edit: &MessageEdit) -> Result<(), StageError> {
-        let budget = self.budget;
-        let length = self.chat.messages.len();
-        let history_start = self.chat.history_start;
-        budget.work(length.saturating_add(1))?;
-        let role = |role: &MessageRole| literal(match role { MessageRole::User => "user", MessageRole::Char => "char" }, budget);
-        match edit {
-            MessageEdit::SetData { index, data } => {
-                let row = window_at_index(*index, history_start, length).and_then(|at| self.chat.messages.get_mut(at));
-                let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
-                row.data = self.vars.fresh(copy_value(data, budget)?);
-            }
-            MessageEdit::SetRole { index, role: to } => {
-                let row = window_at_index(*index, history_start, length).and_then(|at| self.chat.messages.get_mut(at));
-                let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
-                row.role = role(to)?;
-            }
-            MessageEdit::Cut { start, end } => {
-                self.chat.keep(window_slice(*start, *end, history_start, length));
-            }
-            MessageEdit::Remove { index } => {
-                if let Some(at) = window_splice_index(*index, history_start, length).filter(|&at| at < length) {
-                    self.chat.messages.remove(at);
-                }
-            }
-            MessageEdit::Append { role: by, data, chat_id } => {
-                let data = copy_value(data, budget)?;
-                let message = Message { role: role(by)?, data: self.vars.fresh(data), id: Some(chat_id.copy(budget)?), writable: true };
-                self.chat.messages.push(message);
-            }
-            MessageEdit::Insert { index, role: by, data, chat_id } => {
-                let Some(at) = window_splice_index(*index, history_start, length) else { return Ok(()) };
-                let data = copy_value(data, budget)?;
-                let message = Message { role: role(by)?, data: self.vars.fresh(data), id: Some(chat_id.copy(budget)?), writable: true };
-                self.chat.messages.insert(at, message);
-            }
-            MessageEdit::Replace { messages: rows } => {
-                // An assigned value that is not an array reads as an empty list, as a stored one does.
-                let mut messages = Vec::with_capacity(rows.stored_list().len());
-                for row in rows.stored_list() { messages.push(message(row, &mut self.vars, budget)?); }
-                self.chat.messages = messages;
-            }
-            _ => return Err(unsupported("trigger-lua-effect")),
-        }
         Ok(())
     }
 
@@ -2129,6 +2190,13 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     current.frame.indent = body.effects[at].indent;
                     self.site = Some((current.trigger, current.target));
                     active.index = self.effect(&mut current.frame, active.low_level, body, at, &mut active.counts)? + 1;
+                    if self.loop_pauses && matches!(body.effects[at].op, Op::EndIndent { end_of_loop: true, .. }) {
+                        active.rounds += 1;
+                        if active.rounds > 100 {
+                            active.rounds = 0;
+                            self.waiting = Some((Waiting::Loop, HostRequest::Wait { milliseconds: 1 }));
+                        }
+                    }
                     if std::mem::take(&mut self.returned) {
                         let done = stack.pop().ok_or_else(|| invalid("trigger-stack"))?;
                         let Some(parent) = stack.last_mut() else {
@@ -2177,7 +2245,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     if !self.condition(&mut current.frame, condition)? { passes = false; break; }
                 }
                 if passes {
-                    current.active = Some(Active { low_level: trigger.low_level, index: 0, counts: HashMap::new() });
+                    current.active = Some(Active { low_level: trigger.low_level, index: 0, counts: HashMap::new(), rounds: 0 });
                 } else {
                     current.trigger += 1;
                 }
@@ -2329,7 +2397,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     Some(saved) => saved,
                     None => {
                         let value = receiver(self.src(frame, source)?)?;
-                        self.vars.flush_variables(budget)?;
+                        self.vars.flush_variables();
                         Pipeline { commands: script::pipeline(&value, budget)?, next: 0, pipe: literal("", budget)? }
                     }
                 };

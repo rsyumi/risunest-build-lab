@@ -1,5 +1,6 @@
 pub(crate) mod operation;
 pub(crate) mod inputs;
+pub(crate) mod root_defaults;
 pub(crate) mod host_port;
 mod inlay_read;
 pub(crate) mod send_mode;

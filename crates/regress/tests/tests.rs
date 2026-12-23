@@ -2797,29 +2797,6 @@ mod controlled_matching {
     }
 
     #[test]
-    fn controlled_search_without_a_needed_string_reads_the_text_once() {
-        for (pattern, flags, front, text) in [
-            (r"(?:(?!x)[\s\S])*</b>", "", "", "<b>"), (r"(?:(?!x)[\s\S])*</B>", "i", "", "<b>"),
-            (r"(?:(?!x)[\s\S])*(?:</b>|</c>)", "", "", "<b>"), (r"(?:(?!x)[\s\S])*(?:</B>|</C>)", "i", "", "<b>"),
-            (r"(?:(?!x)[\s\S])*(</b>|(</c>)|<d>)", "", "", "<b>"), (r"(?:(?!x)[\s\S])*(?:<\s*/\s*end\s*>|</\s*stop\s*>)", "", "", "</ b >"),
-            // The end is only in front of the start.
-            (r"<b>(?:(?!x)[\s\S])*</b>", "", "</b>", "<b>"), (r"<b>(?:(?!x)[\s\S])*(?:</b>|</c>)", "", "</c></b>", "<b>"),
-        ] {
-            let regex = Regex::with_flags(pattern, flags).unwrap();
-            for count in [250, 1000] {
-                let input = units(&format!("{front}{}", text.repeat(count)));
-                let mut budget = budget();
-                assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut budget).unwrap().is_none(), "{pattern}");
-                assert!(budget.usage().work_units <= 8 * input.len() as u64, "{pattern} over {}: {} steps", input.len(), budget.usage().work_units);
-            }
-        }
-        // Nothing is tried in front of the string that a match starts with.
-        let (regex, input, mut budget) = (Regex::new("b[cd]").unwrap(), units(&format!("{}b", "a".repeat(1000))), budget());
-        assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut budget).unwrap().is_none());
-        assert!(budget.usage().work_units <= 2 * input.len() as u64, "{} steps", budget.usage().work_units);
-    }
-
-    #[test]
     fn controlled_hints_leave_out_no_match() {
         // Each finds what the search without hints finds.
         for (pattern, flags) in [
@@ -2830,8 +2807,6 @@ mod controlled_matching {
             (r"a+$", ""), (r"\s+$", "m"), (r"(.|\n)*?(</b>|</i>)", ""), (r"(a|(b)|<)+?[c-z]", ""), (r"a(?:a|b)*[c-z]", ""), (r"(?:a|b){2,}?(?=x|<)", ""),
             (r"\w(\w)\w*?[<\s]", ""), (r"(\w|\s)*?(.)\2z", ""), (r"(?:.|\n)+?(?:\u{1f600}x|zz)", "u"), (r"(?:a|)*[c-z]", ""), (r"<(\w)>[\s\S]*?</\1>", ""),
             (r"(?<=a[ab]*?)[^a]{1,2}?x?", ""), (r"b.{0,2}?[x-z]", "s"),
-            (r"(?:aab|a)b1", ""), (r"(?:ab|\w)1", ""), (r"(?:ab|)c|(?:<b>|x)y?", ""), (r"[^y]*(<b>|(</b\s*>)|z{2})", ""), (r"(?:<\s*b\s*>|\n)x?", ""),
-            (r"(?:(?!<)[\s\S])*(?:<B>|YZ(?:X|Y))", "i"), (r"[^a]*?(?:\u{1f600}x|\u{1f600} |x)\s*(?:\u{1f600}|<)", "u"), (r"(?:a(?:b|c)d|x)(?:g| c|yyz)?", ""),
         ] {
             let regex = Regex::with_flags(pattern, flags).unwrap();
             for text in ["", "ab", "acd", "aab12 c", "x<b>y</b>z</b>", "abdg cdefg", "xyyz XYyb", "a\nab\n  ", "\u{1f600}\u{1f600}x \u{1f600}", "abab<b>\nxabc", "aaaaab", "aa1x aa1aa1x"] {

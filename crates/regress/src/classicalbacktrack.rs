@@ -1124,23 +1124,20 @@ struct Literals<Position>([Option<(Position, Position)>; crate::hints::MAX_LITER
 impl<Position: PositionType> Literals<Position> {
     /// Moves on to a search from `from`, which is never before an earlier one. Returns whether they are all there, and
     /// where the first one is. All these calls together read the input once for each literal at most.
-    fn advance<Input: InputIndexer<Position = Position>>(&mut self, literals: &[Vec<crate::hints::Literal>], input: &Input,
+    fn advance<Input: InputIndexer<Position = Position>>(&mut self, literals: &[Vec<crate::hints::Chars>], input: &Input,
         mut from: Position, budget: &mut crate::MatchBudget<'_>) -> Result<Option<Position>, crate::MatchAbort> {
-        for (list, found) in literals.iter().zip(&mut self.0) {
+        for (literal, found) in literals.iter().zip(&mut self.0) {
             if found.is_none_or(|(start, _)| start < from) {
                 let mut start = from;
-                while !list.iter().any(|literal| {
+                *found = loop {
+                    budget.charge(1)?;
                     let mut end = start;
-                    literal.iter().all(|chars| scm::CharSet { chars }.matches(input, Forward::new(), &mut end))
-                }) {
-                    budget.charge(list.len())?;
+                    if literal.iter().all(|chars| scm::CharSet { chars }.matches(input, Forward::new(), &mut end)) {
+                        break Some((start, end));
+                    }
                     let Some(next) = input.next_right_pos(start) else { return Ok(None) };
                     start = next;
-                }
-                // A match may use another one of the list, which starts here at the earliest.
-                let shortest = list.iter().map(Vec::len).min().unwrap_or(0);
-                let end = (0..shortest).try_fold(start, |end, _| input.next_right_pos(end));
-                *found = Some((start, end.unwrap_or(start)));
+                };
             }
             from = found.expect("found above").1;
         }

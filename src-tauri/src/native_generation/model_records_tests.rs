@@ -348,7 +348,7 @@ fn malformed_model_ids_and_count_keys_read_as_text() {
     assert_eq!(ids(json!({"aiModel":"gpt4o","fallbackModels":{"model":[7,"echo_model"]}})), ["gpt4o", "echo_model"]);
 
     let budget = Budget::new(PREPARATION_LIMITS, Default::default()).unwrap();
-    for (key, printed) in [(json!(7), "7"), (json!(null), "null"), (json!({"key":"synthetic"}), "")] {
+    for (key, printed) in [(json!(7), "7"), (json!(null), ""), (json!({"key":"synthetic"}), "")] {
         let mut harness = output_harness("http://127.0.0.1:9", &json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":key}},
             "preset":{"aiModel":"gemini-flash-latest"}}));
         let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();

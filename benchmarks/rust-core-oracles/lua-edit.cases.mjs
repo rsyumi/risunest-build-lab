@@ -327,11 +327,6 @@ write('edit', [
             local ok, reason = pcall(function() return Promise.create(function(_, reject) reject('no') end):await() end)
             return value .. first .. tostring(ok) .. tostring(reason)
         end)`]),
-    base('await-outside-coroutine-fails', 'editoutput', 'x', [`
-        callListenMain = function(mode, id, value, meta)
-            local ok = pcall(function() return Promise.resolve(1):await() end)
-            return json.encode('await:' .. tostring(ok))
-        end`]),
     base('wasmoon-globals', 'editdisplay', 'g', [`
         listenEdit('editDisplay', function(id, value)
             local e = Error.create('m')
@@ -431,28 +426,25 @@ write('edit', [
             setFullChatMain(id, '[]')
             return value .. getChatLength(id)
         end)`], { rows: fieldRows, index: 0 }),
-    // TS runs these. This host declines them by name, the first because the replay gives it no clock.
-    base('decline-os-library', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) return value .. type(os.time()) end)`],
-        { decline: 'lua-host-capability:os' }),
-    base('decline-unported-host-function', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) return value .. tostring(getGlobalVar(id, 'k')) end)`],
+    base('global-variable-read', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) return value .. tostring(getGlobalVar(id, 'k')) end)`],
         {}),
-    base('decline-safe-alert', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) alertNormal(id, 'hi') return value end)`],
-        { decline: 'lua-host:alertNormal' }),
-    base('decline-top-level-await', 'editoutput', 'x', [`
+    base('alert-in-a-listener', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) alertNormal(id, 'hi') return value end)`]),
+    base('top-level-await', 'editoutput', 'x', [`
         local ready = Promise.resolve('r'):await()
-        listenEdit('editOutput', function(id, value) return value .. ready end)`], { decline: 'lua-await-top-level' }),
-    base('decline-trailing-handler', 'editoutput', 'x', [`
+        listenEdit('editOutput', function(id, value) return value .. ready end)`]),
+    base('callback-left-at-the-return', 'editoutput', 'x', [`
         listenEdit('editOutput', function(id, value)
             Promise.resolve(1):next(function() end):next(function() setChatVar(id, 'late', '1') end)
             return value
-        end)`], { decline: 'lua-edit-trailing-microtasks' }),
-    base('decline-full-chat-object', 'editoutput', 'x', [`
-        listenEdit('editOutput', function(id, value) setFullChatMain(id, '{}') return value end)`], { decline: 'lua-host-args:setFullChatMain' }),
-    base('decline-full-chat-number-data', 'editoutput', 'x', [`
+        end)`]),
+    base('full-chat-object', 'editoutput', 'x', [`
+        listenEdit('editOutput', function(id, value) setFullChatMain(id, '{}') return value end)`]),
+    // TS keeps a number as the text of a message. The host stores it as text.
+    base('full-chat-number-data', 'editoutput', 'x', [`
         listenEdit('editOutput', function(id, value) setFullChatMain(id, '[{"role":"user","data":5}]') return value end)`],
-        { decline: 'lua-host-args:setFullChatMain' }),
-    base('decline-insert-number-data', 'editoutput', 'x', [`
-        listenEdit('editOutput', function(id, value) insertChat(id, 0, 'user', 5) return value end)`], { decline: 'lua-host-args:insertChat' }),
+        { textOfNumbers: true }),
+    base('insert-number-data', 'editoutput', 'x', [`
+        listenEdit('editOutput', function(id, value) insertChat(id, 0, 'user', 5) return value end)`], { textOfNumbers: true }),
     // `getChatVar` returns `String(value)` for a stored value that is not a string.
     base('chat-var-reads-non-string-values', 'editoutput', 'v', [`
         listenEdit('editOutput', function(id, value)

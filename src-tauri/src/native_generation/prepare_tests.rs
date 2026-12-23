@@ -1,6 +1,6 @@
 use crate::native_generation::{cbs::{Draws, Entropy, HostCapture}, inputs::{OllamaIntent, PreparationError, PreparationSnapshot},
     operation::Target, prepare::{prepare_ollama, prepare_ollama_with, PreparedOllamaTurn, PreparedSend}};
-use crate::persistent_store::{PersistentStore, WorkingSetCommit, RootMutation, ConversationMutation};
+use crate::persistent_store::{generation::test_rows::as_read, PersistentStore, WorkingSetCommit, RootMutation, ConversationMutation};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -33,6 +33,13 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
         assert_eq!(edits.base_count, rows.len());
         rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
     }
+    rows
+}
+
+// `rows` of the fixture conversation as the send stores them, with the fields it did not read.
+fn completed(store: &PersistentStore, mut rows: Vec<Value>) -> Vec<Value> {
+    let (db, read) = store.read_view(None).unwrap();
+    super::partial_rows::complete_rows(db, &read.generation, "character", "conversation", &mut rows).unwrap();
     rows
 }
 
@@ -80,15 +87,23 @@ pub(super) fn dialog_start_card() -> Value {
         {"type":"v2ShowAlert","valueType":"value","value":"Synthetic alert.","indent":0}]}]})
 }
 
+/// The selected preset of a page that holds `root`, which has the sub-model of that preset.
+pub(crate) fn with_sub_model(root: &Value, mut preset: Value) -> Value {
+    if let (Some(model), None) = (root.get("subModel"), preset.get("subModel")) { preset["subModel"] = model.clone(); }
+    preset
+}
+
 pub(crate) fn database(case: &Value) -> Value {
-    let fixture = cases();
+    let mut fixture = cases();
+    // The app has loaded this root, so it has no older form.
+    fixture["root"]["formatversion"] = json!(5);
     let mut root = merge(&fixture["root"], &case["root"]);
     let mut character = merge(&fixture["character"], &case["character"]);
     let mut conversation = merge(&fixture["conversation"], &case["conversation"]);
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
     character["chats"] = json!([conversation]);
     root["characters"] = json!([character]);
-    root["botPresets"] = json!([merge(&fixture["preset"], &case["preset"])]);
+    root["botPresets"] = json!([with_sub_model(&case["root"], merge(&fixture["preset"], &case["preset"]))]);
     root
 }
 
@@ -191,10 +206,11 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(snapshot.history.revision, intent.target.expected_revision);
-    assert_eq!(snapshot.root, root);
+    // The settings that the stored root lacks have their defaults.
+    for (key, value) in root.as_object().unwrap() { assert_eq!(&snapshot.root[key], value, "{key}"); }
     assert_eq!(snapshot.preset, preset);
     assert_eq!(snapshot.history.character, character);
-    assert_eq!(snapshot.history.messages, conversation["message"].as_array().unwrap().clone());
+    assert_eq!(snapshot.history.messages, as_read(conversation["message"].as_array().unwrap(), 0));
     let prepared = prepare_ollama(&snapshot).unwrap();
     assert_eq!(prepared.messages.first().unwrap().content, "Synthetic main.");
     assert_eq!(prepared.messages.last().unwrap().content, "Synthetic author note.");
@@ -203,7 +219,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let mut host = lore_host();
     host.plugins = Some(Default::default());
     intent.host = Some(host);
-    let mut without_plugins = root.clone();
+    let mut without_plugins = snapshot.root.clone();
     without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
     assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
@@ -689,7 +705,7 @@ fn matches_real_typescript_ollama_oracle() {
             // The history the start trigger left, which TS sent from and stored.
             assert_eq!(case["triggerEditsMessages"] == true, attempt.variables.messages.is_some(), "{}", case["id"]);
             match observation.get("storedMessages") {
-                Some(expected) => assert_stored_rows(&messages_after(&snapshot.history.messages, &attempt.variables), expected,
+                Some(expected) => assert_stored_rows(&completed(&store, messages_after(&snapshot.history.messages, &attempt.variables)), expected,
                     &snapshot.history.messages, case["id"].as_str().unwrap()),
                 None => assert!(case["triggerEditsMessages"] != true, "{}", case["id"]),
             }
@@ -1998,6 +2014,8 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         character["chats"] = json!([view["conversation"]]);
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
+        // The page held this root, so its load is behind it.
+        root["formatversion"] = json!(5);
         let (_directory, mut store, intent) = stored(&root);
         let (snapshot, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
         if view["character"]["prebuiltAssetCommand"] == true {
@@ -2201,7 +2219,8 @@ fn start_trigger_rows_run_natively() {
             assert_eq!(stored_after(&owned.history.conversation, &attempt.variables), (scriptstate, note), "{id}");
             // A trigger error drops the message edits of the start trigger, which TS's failed send never stores.
             if trigger_error { assert!(attempt.variables.messages.is_none(), "{id}"); } else {
-                assert_stored_rows(&messages_after(&owned.history.messages, &attempt.variables), &rows, &owned.history.messages, id);
+                let stored = completed(&store, messages_after(&owned.history.messages, &attempt.variables));
+                assert_stored_rows(&stored, &rows, &owned.history.messages, id);
             }
         }
         if case["triggerEditsMessages"] == true { assert!(attempt.variables.messages.is_some(), "{}", case["id"]); }
@@ -2365,31 +2384,28 @@ fn a_lua_error_ts_raises_inside_the_handler_keeps_the_send() {
 }
 
 // Repeating an ordinary prompt section grows the assembled request after the stored rows have been read. A card
-// with only onStart still sends that entire request through Lua, so a request past the host's limits fails the owned
-// send.
+// with only onStart still sends that entire request through Lua, which has nothing to change in it, so a request past
+// the host's limits is sent as it is.
 #[test]
-fn an_oversized_edit_request_fails_the_owned_send() {
-    use crate::native_generation::operation::Phase;
+fn an_oversized_edit_request_is_sent_as_it_is() {
     use risunest_native_lua_experimental::Limits;
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let text = "Rewrite this paragraph while preserving the narrator's voice. ".repeat(8192);
+    // Every message is sent without the space around it, whatever its length.
+    let text = "Rewrite this paragraph while preserving the narrator's voice. ".repeat(8192).trim_end().to_owned();
     let cap = Limits::default().values.utf8_bytes;
-    let outcomes: Vec<_> = [cap / 2, cap].into_iter().map(|bytes| {
+    // Half the value cap exhausts the engine's memory in the JSON round trip, and the whole cap exceeds the edit's limits.
+    for bytes in [cap / 2, cap] {
         let card = json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
             {"type":"triggerlua","code":"function onStart(id) end"}]}]},
             "messages":[{"role":"user","data":text,"chatId":"last"}],
             "preset":{"maxContext":64_000_000,"formatingOrder":vec!["lastChat"; bytes / text.len() + 1]}});
         let (_directory, mut store, intent) = stored(&database(&card));
         let ticket = crate::native_generation::service::reserve_ollama(&mut store, &intent).unwrap();
-        match crate::native_generation::service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
-            crate::native_generation::service::PreparedGeneration::Failed { error, status } => Some((error, status.phase)),
-            _ => None,
-        }
-    }).collect();
-    // Half the value cap exhausts the engine's memory in the JSON round trip, and the whole cap exceeds the edit's
-    // limits: the Lua run reports either, and the send fails with its name.
-    assert_eq!(outcomes, [PreparationError::Unsupported("lua-memory".into()), PreparationError::Unsupported("lua-edit-limit".into())]
-        .map(|error| Some((error, Phase::Failed))));
+        let prepared = crate::native_generation::service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
+        let crate::native_generation::service::PreparedGeneration::Ready { prepared, .. } = prepared else { panic!("{bytes}: {prepared:?}") };
+        let sent: usize = prepared.messages.iter().filter(|message| message.content == text).count();
+        assert_eq!(sent, bytes / text.len() + 1, "{bytes}");
+    }
 }
 
 #[test]
@@ -2411,10 +2427,10 @@ fn an_edit_request_fits_after_normal_token_trimming() {
     assert!(prepared.messages.iter().all(|message| !message.content.contains("Older notes")));
 }
 
-// A long chat: at the host's node limit a reader of the whole history prepares, and one row past it the send fails.
+// A long chat: at the host's node limit a reader of the whole history prepares, and one row past it the script ends
+// there. Its earlier writes stay and the send goes on.
 #[test]
-fn a_whole_history_reader_fails_the_send_one_row_past_the_host_limit() {
-    use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
+fn a_whole_history_reader_ends_its_script_one_row_past_the_host_limit() {
     let card = |count: usize| {
         let mut card = lua_card("setChatVar(id, 'rows', #getFullChat(id))", json!({}));
         card["messages"] = (0..count).map(|index| json!({"role": if index % 2 == 0 { "user" } else { "char" }, "data": "m",
@@ -2424,11 +2440,8 @@ fn a_whole_history_reader_fails_the_send_one_row_past_the_host_limit() {
     // A row is nine nodes and the list one more, under the 16,384 nodes of the test chain's engines.
     let (state, _) = lua_send(&card(1820));
     assert_eq!(state["$rows"], json!(1820));
-    let (_directory, mut store, intent) = stored(&database(&card(1821)));
-    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    assert_eq!(admit_ollama(&snapshot).map(|_| ()), Ok(()));
-    // The script had already started, so the run failed and is not one that was declined before it did anything.
-    assert_eq!(prepare_ollama_owned(&snapshot).result.err(), Some(PreparationError::Invalid("lua-host-limit".into())));
+    let (state, _) = lua_send(&card(1821));
+    assert_eq!(state, json!({"$before": "kept"}));
 }
 
 // A function inside a table is left out of an object and written as null in an array, and a later read in the same
@@ -2864,7 +2877,7 @@ fn presend_history_keeps_disabled_and_reset_rows_and_their_variables() {
     expected[0]["data"] = json!("Synthetic character");
     expected[1]["data"] = json!("Synthetic user reset.");
     expected[3]["data"] = json!("Selected 3.");
-    assert_eq!(messages_after(&snapshot.history.messages, &attempt.variables), expected);
+    assert_eq!(completed(&store, messages_after(&snapshot.history.messages, &attempt.variables)), expected);
     assert_eq!(stored_after(&snapshot.history.conversation, &attempt.variables).0, json!({"$same":same,"$n":"3","preserve":"value"}));
 }
 
@@ -3630,4 +3643,127 @@ fn malformed_author_note_preset_lists_are_read_as_deleted() {
         assert!(!prepared.messages.iter().any(|message| message.content.contains('\u{1f600}')));
         assert!(attempt.variables.assignments.is_empty() && attempt.variables.note.is_none());
     }
+}
+
+#[test]
+fn probe_sends_match_the_recorded_sends() {
+    use risunest_ir::budget::{Budget, Limits};
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let read = |name: &str| -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/rust-core/prompt").join(name);
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let (cases, expected) = (read("send.cases.json"), read("send.expected.json"));
+    let recorded = expected["cases"].as_array().unwrap();
+    let base = &recorded[0]["result"]["database"]["root"];
+    let plain = |value: &str| value.chars().map(|unit| match unit { '\u{e9b8}' => '{', '\u{e9b9}' => '}', '\u{e9ba}' => '(', '\u{e9bb}' => ')',
+        '\u{e9bc}' => '<', '\u{e9bd}' => '>', '\u{e9be}' => ':', '\u{e9bf}' => ';', other => other }).collect::<String>();
+    let clean = |value: &Value| -> Value {
+        let mut value = value.clone();
+        if let Some(text) = value["content"].as_str().map(plain) { value["content"] = json!(text); }
+        if let Some(map) = value.as_object_mut() { map.retain(|_, value| !(value.is_null() || value.as_array().is_some_and(Vec::is_empty))); }
+        value
+    };
+    let (mut same, mut different) = (0, 0);
+    for (case, recorded) in cases["cases"].as_array().unwrap().iter().zip(recorded).skip(1) {
+        let id = case["id"].as_str().unwrap();
+        if !id.starts_with("probe-") { continue; }
+        let (result, view) = (&recorded["result"], &recorded["result"]["database"]);
+        let mut root = base.clone();
+        for (key, value) in view["rootChanges"]["set"].as_object().unwrap() { root[key] = value.clone(); }
+        for key in view["rootChanges"]["removed"].as_array().unwrap() { root.as_object_mut().unwrap().remove(key.as_str().unwrap()); }
+        let mut character = view["character"].clone();
+        character["chats"] = json!([view["conversation"]]);
+        root["characters"] = json!([character]);
+        root["botPresets"] = json!([view["preset"]]);
+        let (_directory, mut store, mut intent) = stored(&root);
+        intent.host = serde_json::from_value(result["nativeHost"].clone()).unwrap();
+        if case["continue"] == true { intent.mode = serde_json::from_value(json!({"kind": "continue", "usedContinueTokens": 0})).unwrap(); }
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let draws = Draws::Pinned(Entropy { now: case["now"].as_f64(), draws: case["random"].as_array().map(|values| values.iter().map(|value| value.as_f64().unwrap()).collect()) });
+        let mut problems = Vec::new();
+        if let Err(error) = admitted(&snapshot) { problems.push(format!("admission {error:?}")); }
+        let started = std::time::Instant::now();
+        let attempt = prepare_ollama_with(&snapshot, &draws);
+        let took = started.elapsed().as_millis();
+        let state = stored_after(&snapshot.history.conversation, &attempt.variables).0;
+        let rows: Vec<Value> = messages_after(&snapshot.history.messages, &attempt.variables).iter().map(|row| row["data"].clone()).collect();
+        let budget = Budget::new(Limits { max_owned_bytes: 1 << 28, max_json_bytes: 1 << 26, max_text_units: 1 << 24, max_values: 1 << 20, max_depth: 64, max_work: 1 << 40 },
+            std::sync::Arc::default()).unwrap();
+        match attempt.result {
+            Ok(PreparedSend::Turn(turn)) => {
+                let got: Vec<Value> = turn.buffered_messages().unwrap().iter().map(|message| {
+                    let text = risunest_ir::json::stringify(&message.to_value(&budget).unwrap(), &budget).unwrap().unwrap();
+                    clean(&serde_json::from_str(text.as_unicode().unwrap()).unwrap())
+                }).collect();
+                let want: Vec<Value> = result["request"]["prompt_chat"].as_array().into_iter().flatten().map(clean).collect();
+                if result["sent"] != true { problems.push(format!("TS did not send: {} {}", result["errors"], result["failure"])); }
+                if got.len() != want.len() { problems.push(format!("messages ts {} rust {}", want.len(), got.len())); }
+                for index in 0..got.len().max(want.len()) {
+                    let (got, want) = (got.get(index).unwrap_or(&Value::Null), want.get(index).unwrap_or(&Value::Null));
+                    if got != want { problems.push(format!("[{index}]\n    ts   {want}\n    rust {got}")); }
+                }
+                let tokens = json!({"inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens, "maxContext": turn.max_context});
+                if tokens != result["generation"] { problems.push(format!("tokens ts {} rust {tokens}", result["generation"])); }
+            }
+            Ok(PreparedSend::Stopped) => problems.push("rust stopped".into()),
+            Err(error) => if result["sent"] == true { problems.push(format!("rust {error:?}, TS sent")); } else { println!("PROBE both fail {id}: {error:?} {} {}", result["errors"], result["failure"]); },
+        }
+        let empty = |value: &Value| value.is_null() || value.as_object().is_some_and(serde_json::Map::is_empty);
+        if state != result["scriptstate"] && !(empty(&state) && empty(&result["scriptstate"])) { problems.push(format!("variables\n    ts   {}\n    rust {state}", result["scriptstate"])); }
+        let want = if result["rewritten"].is_null() { json!(snapshot.history.messages.iter().map(|row| row["data"].clone()).collect::<Vec<_>>()) } else { result["rewritten"].clone() };
+        if json!(rows) != want { problems.push(format!("stored rows\n    ts   {want}\n    rust {}", json!(rows))); }
+        if problems.is_empty() { same += 1; println!("PROBE same {id} {took} ms"); } else { different += 1; println!("PROBE DIFFERENT {id} {took} ms: {}", problems.join("\n  ")); }
+    }
+    println!("PROBE total same {same} different {different}");
+}
+
+#[test]
+fn probe_prepare_cost() {
+    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/ollama-text.expected.json")).unwrap();
+    let view = &expected["cases"][0]["result"]["database"];
+    let words = ["library", "tower", "garden", "river", "market", "castle", "forest", "harbor", "bridge", "temple"];
+    let run = |name: &str, rows: usize, preset: Value, fields: Value| {
+        let mut root = view["root"].clone();
+        let mut character = view["character"].clone();
+        for (key, value) in fields.as_object().unwrap() { character[key] = value.clone(); }
+        let mut conversation = view["conversation"].clone();
+        conversation["message"] = json!((0..rows).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" }, "chatId":format!("row-{index}"),
+            "data":format!("Row {index}. \"Good evening,\" she says in the {} and *closes* the door. [HP: {index}/20] <status>calm</status> ", words[index % 10]).repeat(6)})).collect::<Vec<_>>());
+        character["chats"] = json!([conversation]);
+        root["characters"] = json!([character]);
+        let mut settings = view["preset"].clone();
+        settings["maxContext"] = json!(10_000_000);
+        for (key, value) in preset.as_object().unwrap() { settings[key] = value.clone(); }
+        root["botPresets"] = json!([settings]);
+        for (key, value) in settings.as_object().unwrap() { if key != "id" && key != "name" { root[key] = value.clone(); } }
+        let (_directory, mut store, intent) = stored(&root);
+        let started = std::time::Instant::now();
+        let (snapshot, draws) = pinned(&json!({"id":"cbs-local-time", "timeZone":"America/New_York", "now":1767225600000.0}), store.generation_preparation_snapshot(&intent).unwrap());
+        let read = started.elapsed();
+        let attempt = prepare_ollama_with(&snapshot, &draws);
+        let result = attempt.result.map(|prepared| { let turn = prepared.turn(); (turn.buffered_messages().unwrap().len(), turn.input_tokens) });
+        println!("PROBE cost {name}: read {} ms, prepared {} ms, {result:?}", read.as_millis(), started.elapsed().as_millis());
+    };
+    let lore = |count: usize, link: bool| json!((0..count).map(|index| {
+        let next = if link && index % 7 == 0 { format!(" It leads to place{}.", index + 7) } else { String::new() };
+        json!({"key":format!("place{index}, {} {index}, hidden{index}", words[index % 10]), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"), "id":format!("lore-{index}"),
+            "content":format!("The place {index} keeps old books.{next} {}", "Nobody has seen it for a long time. ".repeat(20)), "mode":"normal", "alwaysActive":index == 0, "selective":false})
+    }).collect::<Vec<_>>());
+    let rules = |count: usize| json!((0..count).map(|index| match index % 4 {
+        0 => json!({"comment":"", "type":"editprocess", "in":format!("<tag{index}>([\\s\\S]*?)</tag{index}>"), "out":"", "ableFlag":false}),
+        1 => json!({"comment":"", "type":"editprocess", "in":"\\[HP: (\\d+)/(\\d+)\\]", "out":"hp $1", "ableFlag":false}),
+        2 => json!({"comment":"", "type":"editprocess", "in":format!("(?<!\\w)word{index}(?!\\w)"), "out":"{{user}}", "ableFlag":true, "flag":"gi"}),
+        _ => json!({"comment":"", "type":"editprocess", "in":format!("^#{index} (.+)$"), "out":"$1", "ableFlag":true, "flag":"gm"}),
+    }).collect::<Vec<_>>());
+    let settings = json!({"tokenBudget":100000, "scanDepth":20, "recursiveScanning":true});
+    run("rows 100", 100, json!({}), json!({}));
+    run("rows 1000", 1000, json!({}), json!({}));
+    run("rows 2000", 2000, json!({}), json!({}));
+    run("rows 1000, rules 60", 1000, json!({}), json!({"customscript":rules(60)}));
+    run("rows 2000, rules 60", 2000, json!({}), json!({"customscript":rules(60)}));
+    run("lore 500", 40, json!({}), json!({"globalLore":lore(500, false), "loreSettings":settings}));
+    run("lore 2000", 40, json!({}), json!({"globalLore":lore(2000, false), "loreSettings":settings}));
+    run("lore 500 linked", 40, json!({}), json!({"globalLore":lore(500, true), "loreSettings":settings}));
+    run("lore 2000 linked", 40, json!({}), json!({"globalLore":lore(2000, true), "loreSettings":settings}));
 }

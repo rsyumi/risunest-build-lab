@@ -1,17 +1,18 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/text-service.oracle.test.ts",
-  "fixtureSha256": "9437f6fd17421eaea9fd266eabf7b1aa348217062ebea9567beb99c939b44e9f",
+  "fixtureSha256": "5422dcc82f4302f72585b6aaf700390aba7259f3adec76c5c1a52f52ed75df9b",
   "tsSourceSha256": {
-    "src/ts/text/textService.ts": "ffe64e66b5ac42d7a5334b45ff77244927d8426fb6f8259ffe2a8b39617a0283",
-    "src/ts/text/webEngine.ts": "4ebba679f3df47befd8a7aaf12096b0c6b9b7c602ce69f80e466f4fe170f1277",
-    "src/ts/parser/parser.svelte.ts": "51721110cb84e38eca9686f2cc1d37a9fde422abf3dc61d1cf4cc3c7634e615d",
+    "src/ts/text/textService.ts": "75e33a733a611fcc08a5e264ecf62442de8a91325e8ac3b666fa20b77b593f40",
+    "src/ts/text/webEngine.ts": "9c3e71fb747c219545eba49657d90e74a77b401bd584a824562f0541b032d05a",
+    "src/ts/parser/parser.svelte.ts": "5298ea3a8dc0fd01aec43ffea04723e119da24b2984e25d4494f7cf47de2fce8",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
-    "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/process/scripts.ts": "8d18525e7863141661c4e84dc3a8f3970a025ac6981b7ecc9af6009da96ab9b2",
+    "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
+    "src/ts/process/scripts.ts": "cfe17a93d449babe00b79605385aa6f77d31cdf374b6f5b6a070606e415b2e02",
     "src/ts/process/lorebook.svelte.ts": "7a9b630ab8cea7423d7f7ab510f00eac92e31a766d9ba98d665b75ee676b60f3",
-    "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
-    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956"
+    "src/ts/process/modules.ts": "d52c3b15ba4d871555469fc3f3088cf4ac5dc9b8dccd94fb808234315e5e24c3",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/storage/databasePreparation.ts": "d7e56a7bbab000765cab5f21c4b33f56d234897e78d2fe170536ffaff6712ad2"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -1662,7 +1663,7 @@
         "result": {
           "texts": [
             {
-              "text": "1|[\"gamma-asset\"]|[\"{\\\"key\\\":\\\"harbor\\\",\\\"comment\\\":\\\"harbor\\\",\\\"content\\\":\\\"Harbor lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\",\"{\\\"key\\\":\\\"dock\\\",\\\"comment\\\":\\\"dock\\\",\\\"content\\\":\\\"Dock lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"gamma\\\",\\\"comment\\\":\\\"alpha\\\",\\\"content\\\":\\\"Gamma lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]",
+              "text": "1|[\"gamma-asset\"]|[\"{\\\"key\\\":\\\"harbor\\\",\\\"comment\\\":\\\"harbor\\\",\\\"content\\\":\\\"Harbor lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\",\"{\\\"key\\\":\\\"dock\\\",\\\"comment\\\":\\\"dock\\\",\\\"content\\\":\\\"Dock lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"gamma\\\",\\\"comment\\\":\\\"alpha\\\",\\\"content\\\":\\\"Gamma lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\"]",
               "writes": []
             }
           ]
@@ -7194,7 +7195,7 @@
         "result": {
           "texts": [
             {
-              "text": "[\"{\\\"key\\\":\\\"harbor\\\",\\\"comment\\\":\\\"harbor\\\",\\\"content\\\":\\\"Harbor lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\",\"{\\\"key\\\":\\\"dock\\\",\\\"comment\\\":\\\"dock\\\",\\\"content\\\":\\\"Dock lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"alpha\\\",\\\"comment\\\":\\\"alpha\\\",\\\"content\\\":\\\"Alpha lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\"]",
+              "text": "[\"{\\\"key\\\":\\\"harbor\\\",\\\"comment\\\":\\\"harbor\\\",\\\"content\\\":\\\"Harbor lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\",\"{\\\"key\\\":\\\"dock\\\",\\\"comment\\\":\\\"dock\\\",\\\"content\\\":\\\"Dock lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"alpha\\\",\\\"comment\\\":\\\"alpha\\\",\\\"content\\\":\\\"Alpha lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\"]",
               "writes": []
             }
           ]
@@ -9765,7 +9766,8 @@
                     "mode": "normal",
                     "alwaysActive": false,
                     "selective": false,
-                    "useRegex": false
+                    "useRegex": false,
+                    "bookVersion": 2
                   }
                 ],
                 "assets": [
@@ -9955,7 +9957,8 @@
                     "mode": "normal",
                     "alwaysActive": true,
                     "selective": false,
-                    "useRegex": false
+                    "useRegex": false,
+                    "bookVersion": 2
                   }
                 ],
                 "assets": [
@@ -9981,7 +9984,8 @@
                     "mode": "normal",
                     "alwaysActive": true,
                     "selective": false,
-                    "useRegex": false
+                    "useRegex": false,
+                    "bookVersion": 2
                   }
                 ],
                 "assets": [
@@ -10007,7 +10011,8 @@
                     "mode": "normal",
                     "alwaysActive": true,
                     "selective": false,
-                    "useRegex": false
+                    "useRegex": false,
+                    "bookVersion": 2
                   }
                 ],
                 "assets": [
@@ -10033,7 +10038,8 @@
                     "mode": "normal",
                     "alwaysActive": true,
                     "selective": false,
-                    "useRegex": false
+                    "useRegex": false,
+                    "bookVersion": 2
                   }
                 ],
                 "assets": [
@@ -10209,7 +10215,8 @@
                     "mode": "normal",
                     "alwaysActive": true,
                     "selective": false,
-                    "useRegex": false
+                    "useRegex": false,
+                    "bookVersion": 2
                   }
                 ],
                 "assets": [
@@ -10962,6 +10969,152 @@
               "source": "message 2 by user",
               "activated": "harbor"
             },
+            {
+              "prompt": "\u0001{{rin}}:how is the harbor?\u0001",
+              "source": "message 2 by user",
+              "activated": "harbor"
+            },
+            {
+              "prompt": "\u0001{{rin}}:how is the harbor?\u0001",
+              "source": "message 2 by user",
+              "activated": "harbor"
+            }
+          ],
+          "written": {}
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "lore-old-format",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {
+            "loreBookToken": 8000,
+            "modules": [
+              {
+                "id": "module-a",
+                "name": "Alpha",
+                "description": "",
+                "namespace": "alpha",
+                "lorebook": [
+                  {
+                    "key": "",
+                    "secondkey": "",
+                    "insertorder": 100,
+                    "comment": "",
+                    "content": "@@depth 0\nModule of {{char}}.",
+                    "mode": "normal",
+                    "alwaysActive": true,
+                    "selective": false,
+                    "useRegex": false,
+                    "bookVersion": 2
+                  }
+                ],
+                "assets": [
+                  [
+                    "alpha-asset",
+                    "path-alpha",
+                    "png"
+                  ]
+                ],
+                "customModuleToggle": "flavor=Flavor"
+              }
+            ]
+          },
+          "character": {
+            "globalLore": [
+              {
+                "key": "harbor",
+                "secondkey": "",
+                "insertorder": 1,
+                "comment": "",
+                "content": "First entry of the harbor lore.",
+                "mode": "normal",
+                "alwaysActive": false,
+                "selective": false,
+                "useRegex": false,
+                "bookVersion": 2
+              },
+              {
+                "key": "harbor",
+                "secondkey": "",
+                "insertorder": 2,
+                "comment": "",
+                "content": "Second entry of the harbor lore.",
+                "mode": "normal",
+                "alwaysActive": false,
+                "selective": false,
+                "useRegex": false,
+                "bookVersion": 2
+              }
+            ]
+          },
+          "conversation": {
+            "localLore": []
+          }
+        },
+        "result": {
+          "actives": [
+            {
+              "depth": 0,
+              "pos": "",
+              "prompt": "First entry of the harbor lore.",
+              "role": "system",
+              "order": 1,
+              "tokens": 8,
+              "priority": 1,
+              "source": "lorebook 0",
+              "inject": null
+            },
+            {
+              "depth": 0,
+              "pos": "",
+              "prompt": "Second entry of the harbor lore.",
+              "role": "system",
+              "order": 2,
+              "tokens": 8,
+              "priority": 2,
+              "source": "lorebook 1",
+              "inject": null
+            },
+            {
+              "depth": 0,
+              "pos": "depth",
+              "prompt": "Module of {{char}}.",
+              "role": "system",
+              "order": 100,
+              "tokens": 4,
+              "priority": 100,
+              "source": "lorebook 2",
+              "inject": null
+            }
+          ],
+          "matchLog": [
             {
               "prompt": "\u0001{{rin}}:how is the harbor?\u0001",
               "source": "message 2 by user",

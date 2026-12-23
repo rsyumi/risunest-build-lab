@@ -6,6 +6,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { probeCases } from './probe.cases.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/prompt')
 const out = process.argv.slice(2).find(value => !value.startsWith('--')) ?? defaultOut
@@ -423,6 +424,7 @@ function writeSend() {
             ['user', 'Next.'],
         ], { root: { ...high, supaModelType: 'distilbart' }, character: { supaMemory: true }, preset: { maxContext: 400 } }),
     )
+    if (process.env.PROBE) cases.splice(0, cases.length, ...probeCases())
     write('send', { schema: 1, base, cases })
     return cases.length
 }
@@ -471,6 +473,8 @@ function writeSettings() {
         { id: 'preset-values' },
         { id: 'preset-minimal', preset: { aiModel: null, currentPluginProvider: null, mainPrompt: null, jailbreak: null, globalNote: null,
             maxContext: null, maxResponse: null, temperature: null, promptTemplate: null, promptPreprocess: null, formatingOrder: null } },
+        { id: 'preset-without-models', root: { aiModel: 'root-model', subModel: 'root-sub-model', currentPluginProvider: 'root-provider',
+            repetition_penalty: 1.3, top_a: 0.4 }, preset: { aiModel: null, subModel: null, currentPluginProvider: null } },
         { id: 'preset-explicit-nulls', preset: { promptSettings: null, NAISettings: null, regex: null, reasonEffort: null, top_p: null,
             bias: null, customFlags: null, seperateModels: null, fallbackModels: null, modelTools: null, verbosity: null, thinkingTokens: null } },
         { id: 'preset-raw-fields', preset: { NAIadventure: true, NAIappendName: false, localStopStrings: ['stop'], repetition_penalty: 1.1,
