@@ -344,15 +344,16 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     /// The run holds message edits its owner has not taken.
     pub fn edits_messages(&self) -> bool { self.effects.writes.iter().any(|effect| matches!(effect, Effect::Message(_))) }
 
-    /// What another writer stored while the run waited for its host: a chat variable, or the whole message list, which only
-    /// a run without message edits takes over. The run reads it from then on and hands none of it over, as TypeScript reads the
-    /// conversation of the page after each wait.
+    /// What another writer stored while the run waited for its host: a chat variable, the global variables, or the whole
+    /// message list, which only a run without message edits takes over. The run reads it from then on and hands none of it
+    /// over, as TypeScript reads the conversation of the page after each wait.
     pub fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.phase, Phase::Host { .. }) { return Err(invalid("trigger-observe")); }
         let Some(state) = self.running.as_mut().and_then(|running| running.state.as_mut()) else { return Ok(()) };
         match effect {
             Effect::ChatVariable { name, value } => state.vars.observe(&units(name), copy_value(value, budget)?),
             Effect::Message(edit @ MessageEdit::Replace { .. }) => edit_chat(&mut state.chat, &mut state.vars, edit, budget)?,
+            Effect::GlobalVariables { .. } => {}
             _ => return Err(invalid("trigger-observe")),
         }
         self.processor.apply(effect, budget)
@@ -1467,7 +1468,11 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     let pattern = self.pattern(&source, &literal("i", budget)?)?;
                     for (at, comment) in comments {
                         let input = string_of(Var { value: comment, id: 0 }, budget)?;
-                        if pattern.exec(&input, 0, budget)?.is_some() { found.push(Value::Number(at as f64)); }
+                        match pattern.exec(&input, 0, budget) {
+                            // A stopped test keeps the earlier results and leaves out the rest.
+                            Err(error) if stopped_search(&error) => break,
+                            matched => if matched?.is_some() { found.push(Value::Number(at as f64)); },
+                        }
                     }
                 }
                 let json = stringify(&array(found, budget)?, budget)?;
@@ -2022,9 +2027,17 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         compiled
     }
 
+    /// [`Self::search_with`], where a search that a limit stopped has no match, as `unmatchedRegexOperation` gives none.
+    fn exec(&mut self, source: Var, flags: Var, input: Var) -> Result<Option<Vec<Option<Vec<u16>>>>, StageError> {
+        match self.search_with(source, flags, input) {
+            Err(error) if stopped_search(&error) => Ok(None),
+            found => found,
+        }
+    }
+
     /// `regexOperation('exec', source, flags, input)`, which converts each argument to a string; `None` for no match.
     /// A pattern JS rejects is `Invalid`.
-    fn exec(&mut self, source: Var, flags: Var, input: Var) -> Result<Option<Vec<Option<Vec<u16>>>>, StageError> {
+    fn search_with(&mut self, source: Var, flags: Var, input: Var) -> Result<Option<Vec<Option<Vec<u16>>>>, StageError> {
         let source = string_of(source, self.budget)?;
         let flags = string_of(flags, self.budget)?;
         let pattern = self.pattern(&source, &flags)?;
@@ -2034,7 +2047,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         Ok(Some(found.groups.into_iter().map(|range| range.map(|range| input[range].to_vec())).collect()))
     }
 
-    /// `replaceRegexMatches(source, matches, callback)` over the matches `input.replace(regex, ...)` visits.
+    /// `replaceRegexMatches(source, matches, callback)` over the matches `input.replace(regex, ...)` visits. A search that
+    /// a limit stopped leaves the source as it is.
     fn replace(&mut self, source: Var, regex: Var, flags: Var, format: &Var, replacement: &Var) -> Result<Text, StageError> {
         let budget = self.budget;
         let regex = string_of(regex, budget)?;
@@ -2049,7 +2063,12 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let source = units(&input);
         let mut parts = Vec::new();
         let (mut end, mut last) = (0, 0);
-        while let Some(found) = pattern.exec(&input, last, budget)? {
+        loop {
+            let found = match pattern.exec_units(&source, last, budget) {
+                Err(error) if stopped_search(&error) => return Ok(input),
+                found => found?,
+            };
+            let Some(found) = found else { break };
             budget.work(1)?;
             let range = found.groups.first().cloned().flatten().ok_or(Error::Invariant("pattern-match"))?;
             // `lastIndex` steps past an empty match.
@@ -2069,8 +2088,16 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         join(&parts, &empty, budget)?.ok_or_else(|| type_error("trigger-join"))
     }
 
-    /// `regexOperation('split', pattern, flags, source)`, where a group that took no part is `undefined`.
+    /// `regexOperation('split', pattern, flags, source)`, where a group that took no part is `undefined`. A search that a
+    /// limit stopped gives the source alone.
     fn split_regex(&mut self, source: &Var, delimiter: &Text) -> Result<Vec<Value>, StageError> {
+        match self.split_with(source, delimiter) {
+            Err(error) if stopped_search(&error) => Ok(vec![copy_value(&source.value, self.budget)?]),
+            parts => parts,
+        }
+    }
+
+    fn split_with(&mut self, source: &Var, delimiter: &Text) -> Result<Vec<Value>, StageError> {
         let budget = self.budget;
         let (regex, mut flags) = split_pattern(delimiter, budget)?;
         // `exec` starts at an index only for a global pattern.
@@ -2087,7 +2114,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let (mut end, mut from) = (0, 0);
         while from < source.len() {
             budget.work(1)?;
-            let Some(found) = pattern.exec(input, from, budget)? else { break };
+            let Some(found) = pattern.exec_units(&source, from, budget)? else { break };
             let range = found.groups.first().cloned().flatten().ok_or(Error::Invariant("pattern-match"))?;
             if range.start >= source.len() { break; }
             if range.end == end {
@@ -2576,7 +2603,11 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             }
             Op::LegacyExtract { value, regex, flags, result, output } => {
                 let value = self.parse(frame, value)?;
-                let found = self.exec(Var::text(regex.copy(budget)?), Var::text(flags.copy(budget)?), Var::text(value))?;
+                let found = match self.search_with(Var::text(regex.copy(budget)?), Var::text(flags.copy(budget)?), Var::text(value)) {
+                    // `if (regexExecutor.lastOperationSkipped) break`.
+                    Err(error) if stopped_search(&error) => return Ok(here),
+                    found => found?,
+                };
                 // `regexResult[0]` of a failed match throws, and a missing group is the text `undefined`.
                 if found.is_none() { return Err(type_error("trigger-extract-null")); }
                 let undefined: Vec<u16> = "undefined".encode_utf16().collect();
@@ -3503,6 +3534,9 @@ fn set_entry(entry: &mut Value, key: &str, value: Value, budget: &Budget) -> Res
     }
     Ok(())
 }
+
+/// Whether a limit of the pattern engine stopped a search, as the regex timeout stops one in TS.
+fn stopped_search(error: &StageError) -> bool { matches!(error, StageError::Limit(name) if name.starts_with("regex-")) }
 
 /// `value.replace(/{{slot}}/g, replacement)`: every `{{slot}}`, the replacement's `$` patterns expanded.
 fn slot(value: &Text, replacement: &Text, budget: &Budget) -> Result<Text, StageError> {

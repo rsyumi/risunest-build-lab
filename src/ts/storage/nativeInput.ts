@@ -16,7 +16,7 @@ import { noticeRegexTimeout, noticeScriptTimeout } from '../process/scriptTimeou
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
-import { stalledRecoveryMessage, type NativeGenerationHost, type NativeLuaNotice, type NativePluginParticipation } from './nativeGeneration'
+import type { NativeGenerationHost, NativeLuaNotice, NativePluginParticipation } from './nativeGeneration'
 import { prepareNativePersistenceValue } from './nativePersistenceValue'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
@@ -139,11 +139,8 @@ const ended = (message: string | null): NativeInputOutcome => ({ kind: 'ended', 
 
 /** Waits until the input can be stored, or ends the submit. A native generation holds the conversation until its reply is stored. */
 async function untilWritable(runtime: PersistentDataRuntime, submit: NativeInputSubmit): Promise<NativeInputOutcome | null> {
-    const held = await untilStopped(Promise.race([
-        runtime.waitForNativeGenerationTarget(submit.target), runtime.waitForStalledNativeRecovery(submit.target),
-    ]), submit.generation?.signal)
+    const held = await untilStopped(runtime.waitForNativeGenerationTarget(submit.target), submit.generation?.signal)
     if (stopped(submit)) return ended(null)
-    if (held === 'stalled') return ended(stalledRecoveryMessage())
     if (held === 'fenced') return ended(language.chatConversationActionFailed)
     return await runtime.receiveInterrupted() ? ended(language.risuNest.nativeGeneration.receiveInterrupted) : null
 }

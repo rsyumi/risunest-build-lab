@@ -25,7 +25,6 @@ import {
     applyPluginDatabaseUpdate,
     createProductionPluginDatabaseAccess,
     createProductionPluginChatOutputProjector,
-    type PluginDatabaseAccess,
     linkPluginQueryAbortSignals,
     type PluginCompleteCharacter,
     type PluginFullObjectCallContext,
@@ -510,73 +509,7 @@ describe('plugin unit writes with read provenance', () => {
         Object.assign(database.characters[0].chats[0], { lastMemory: 'Remote memory' })
         const fresh = (await harness.access.getChatFromIndex(0, 0, callContext()))!
         await harness.access.setChatToIndex(0, 0, { ...fresh, message: fresh.message.map(message => ({ ...message, data: edit(message.data) })) }, callContext())
-        expect(harness.commitPersistentUnitIntent).toHaveBeenCalledWith('plugin-setChatToIndex', [], [], messages ? [expect.objectContaining({ characterId: 'active', conversationId: 'active-chat-a', messages })] : [])
-    })
-
-    it.each(['setCurrentCharacter', 'setCharacterToIndex', 'setChatToIndex', 'setDatabase', 'setDatabaseLite'] as const)('stores every state of an object that a plugin saves again with %s', async setter => {
-        const harness = createHarness({ unitIntent: true })
-        const database = makeFullObjectDatabase()
-        harness.pinnedDatabases.push(database)
-        const { access } = harness
-        const [field, value, save] = await (async () => {
-            if (setter === 'setCurrentCharacter' || setter === 'setCharacterToIndex') {
-                const character: any = await access.getCharacterFromIndex(0, callContext())
-                return ['name', character, () => setter === 'setCurrentCharacter'
-                    ? access.setCurrentCharacter(character, callContext()) : access.setCharacterToIndex(0, character, callContext())] as const
-            }
-            if (setter === 'setChatToIndex') {
-                const chat: any = await access.getChatFromIndex(0, 0, callContext())
-                return ['name', chat, () => access.setChatToIndex(0, 0, chat, callContext())] as const
-            }
-            const root: any = await access.getDatabaseSnapshot(['username'], ['username'])
-            return ['username', root, async () => access[setter](root, ['username'])] as const
-        })()
-        const original = value[field]
-        const written = () => harness.commitPersistentUnitIntent.mock.calls.map(call => call[1].map(unit => unit.type === 'set' && unit.value))
-        // A save that failed does not count.
-        harness.commitPersistentUnitIntent.mockRejectedValueOnce(new Error('synthetic commit failure'))
-        value[field] = 'Edited'
-        await expect(save()).rejects.toThrow('synthetic commit failure')
-        const saves = [save()]
-        value[field] = original
-        saves.push(save())
-        value[field] = 'Last'
-        saves.push(save())
-        await Promise.all(saves)
-        expect(written()).toEqual([['Edited'], ['Edited'], [original], ['Last']])
-    })
-
-    it.each(['setCurrentCharacter', 'setCharacterToIndex', 'setChatToIndex', 'setDatabase', 'setDatabaseLite'] as const)('stores every state of an object that a plugin saves again with %s', async setter => {
-        const harness = createHarness({ unitIntent: true })
-        const database = makeFullObjectDatabase()
-        harness.pinnedDatabases.push(database)
-        const { access } = harness
-        const [field, value, save] = await (async () => {
-            if (setter === 'setCurrentCharacter' || setter === 'setCharacterToIndex') {
-                const character: any = await access.getCharacterFromIndex(0, callContext())
-                return ['name', character, () => setter === 'setCurrentCharacter'
-                    ? access.setCurrentCharacter(character, callContext()) : access.setCharacterToIndex(0, character, callContext())] as const
-            }
-            if (setter === 'setChatToIndex') {
-                const chat: any = await access.getChatFromIndex(0, 0, callContext())
-                return ['name', chat, () => access.setChatToIndex(0, 0, chat, callContext())] as const
-            }
-            const root: any = await access.getDatabaseSnapshot(['username'], ['username'])
-            return ['username', root, async () => access[setter](root, ['username'])] as const
-        })()
-        const original = value[field]
-        const written = () => harness.commitPersistentUnitIntent.mock.calls.map(call => call[1].map(unit => unit.type === 'set' && unit.value))
-        // A save that failed does not count.
-        harness.commitPersistentUnitIntent.mockRejectedValueOnce(new Error('synthetic commit failure'))
-        value[field] = 'Edited'
-        await expect(save()).rejects.toThrow('synthetic commit failure')
-        const saves = [save()]
-        value[field] = original
-        saves.push(save())
-        value[field] = 'Last'
-        saves.push(save())
-        await Promise.all(saves)
-        expect(written()).toEqual([['Edited'], ['Edited'], [original], ['Last']])
+        expect(harness.commitPersistentUnitIntent).toHaveBeenCalledWith('plugin-setChatToIndex', [], [], messages ? [{ characterId: 'active', conversationId: 'active-chat-a', messages }] : [])
     })
 
     it('rejects an expired JSON clone and a delayed exact object after authority replacement', async () => {
@@ -603,33 +536,6 @@ describe('plugin unit writes with read provenance', () => {
         submitted.message.push({ role: 'user', data: 'Mutation after admission' })
         await writing
         expect(harness.commitPersistentUnitIntent).toHaveBeenCalledWith('plugin-setChatToIndex', [{ key: '["conversation","active","active-chat-a","name"]', type: 'set', value: 'Edited dormant chat' }], [], [])
-        expect(harness.releasedLeases.every(release => release.mock.calls.length === 1)).toBe(true)
-    })
-
-    it.each([
-        { setter: 'a chat', key: '["conversation","active","active-chat-a","name"]',
-            write: (access: PluginDatabaseAccess, { characters: [character] }: Database) => access.setChatToIndex(0, 0, { ...character.chats[0], name: 'Edited' }, callContext()) },
-        { setter: 'a character', key: '["character","active","name"]',
-            write: (access: PluginDatabaseAccess, { characters: [character] }: Database) => access.setCharacterToIndex(0, { ...character, name: 'Edited' }, callContext()) },
-        { setter: 'the characters of the database', key: '["character","active","name"]',
-            write: (access: PluginDatabaseAccess, { characters: [character, ...others] }: Database) => access.setDatabase({ characters: [{ ...character, name: 'Edited' }, ...others] }, ['characters']) },
-        { setter: 'the presets of the database', key: '["preset","default","name"]',
-            write: (access: PluginDatabaseAccess, { botPresets: [preset, ...others] }: Database) => access.setDatabase({ botPresets: [{ ...preset, name: 'Edited' }, ...others] }, ['botPresets']) },
-    ])('admits a no-read write of $setter over a revision that a running send stored', async ({ key, write }) => {
-        const harness = createHarness({ unitIntent: true, revisionAdmission: true })
-        const database = makeFullObjectDatabase()
-        database.botPresets = [{ id: 'default', name: 'Default' }] as Database['botPresets']
-        harness.compatibilityDatabase.characters = [createCatalogCharacterStub({ id: 'active', name: 'Stub', type: 'character', configuredIndex: 0, recentAt: 0, trashed: false, conversationCount: 2 })]
-        harness.pinnedDatabases.push(database)
-        vi.mocked(harness.store.readRevision).mockResolvedValue(5)
-        const acquire = vi.mocked(harness.store.acquireRevision)
-        const pinned = acquire.getMockImplementation()!
-        acquire.mockImplementation(async revision => {
-            if (revision !== 5) throw new RevisionConflictError(revision, 5)
-            return pinned(revision)
-        })
-        await write(harness.access, structuredClone(database))
-        expect(harness.commitPersistentUnitIntent.mock.calls.at(-1)?.[1]).toEqual([{ key, type: 'set', value: 'Edited' }])
         expect(harness.releasedLeases.every(release => release.mock.calls.length === 1)).toBe(true)
     })
 

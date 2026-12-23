@@ -1110,6 +1110,8 @@ async function applyScriptRegex(
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
                 conversationOperationCommitted = true
+            } else if (conversationAccess === 'read-only' && conversationOwner) {
+                requireScriptConversationOwner(conversationOwner)
             }
         } catch (cleanupError) {
             console.error(cleanupError)

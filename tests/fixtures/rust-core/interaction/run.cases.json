@@ -3391,6 +3391,240 @@
       }
     },
     {
+      "id": "input-toggle-wait-loop",
+      "action": {
+        "kind": "input",
+        "text": "Hello {{getvar::seen}}"
+      },
+      "during": "toggle",
+      "later": true,
+      "root": {
+        "globalChatVariables": {
+          "toggle_go": "0"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "on",
+                "value": "1"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2LoopNTimes",
+                "value": "100",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.05",
+                "valueType": "value",
+                "indent": 1
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "on",
+                "sourceType": "value",
+                "source": "{{getglobalvar::toggle_go}}",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'seen', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-toggle-own-loop",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "during": "toggle",
+      "later": true,
+      "root": {
+        "globalChatVariables": {
+          "toggle_go": "shared"
+        }
+      },
+      "conversation": {
+        "useLocallySetGlobalVariables": true,
+        "GLGlobalVariables": {
+          "toggle_go": "0"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "on",
+                "value": "1"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2LoopNTimes",
+                "value": "200000",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "on",
+                "sourceType": "value",
+                "source": "{{getglobalvar::toggle_go}}",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{getglobalvar::toggle_go}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-toggle-sleep-loop",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "during": "toggle",
+      "later": true,
+      "root": {
+        "globalChatVariables": {
+          "toggle_go": "0"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    for _ = 1, 100 do\n        if getGlobalVar(id, 'toggle_go') == '1' then break end\n        sleep(id, 50):await()\n    end\n    setChatVar(id, 'seen', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))\nend)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    setChatVar(id, 'again', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-append-wait-script",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "append",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'last', getChat(id, -1).data .. ' ' .. cbs('{{lastmessage}}'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "trigger-lore-loop",
       "action": {
         "kind": "trigger",
