@@ -106,14 +106,6 @@ export function withShownConversationDefaults<T extends Pick<Partial<Chat>, 'fmI
     return { ...conversation, fmIndex: conversation.fmIndex ?? shown.greeting, localLore: conversation.localLore ?? [] }
 }
 
-/** A stored chat with the defaults that `live`, the page's copy of it, shows for fields the stored one lacks. */
-export function withDefaultsShownBy(live: Chat, stored: Chat): Chat {
-    const filled = { ...stored }
-    if (stored.fmIndex === undefined && isShownDefault(['conversation', live.id ?? ''], 'fmIndex', live.fmIndex)) filled.fmIndex = live.fmIndex
-    if (stored.localLore === undefined && isShownDefault(['conversation', live.id ?? ''], 'localLore', live.localLore)) filled.localLore = []
-    return filled
-}
-
 const createFirstChat = (id: string): Chat => ({ message: [], note: '', name: 'Chat 1', localLore: [], id })
 
 type ChatReader = Pick<PersistentRevisionReader, 'readCharacter' | 'readCharacterSummary' | 'queryConversations' | 'readConversationWindow'>

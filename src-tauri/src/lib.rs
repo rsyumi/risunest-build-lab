@@ -53,15 +53,9 @@ pub mod native_file_jobs;
 pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
-mod native_generation;
-mod asset_lists;
-mod cbs_records;
-mod native_script;
-mod native_services;
 mod network_log;
 mod native_media;
 mod native_tokenizer;
-mod native_mcp;
 #[cfg(desktop)]
 mod opened_files;
 #[cfg(any(windows, target_os = "linux", target_os = "ios", target_os = "macos", target_os = "android"))]
@@ -82,10 +76,6 @@ mod publication_upload;
     target_os = "macos"
 ))]
 mod regex_shadow;
-mod render_display;
-mod render_display_cbs;
-mod render_display_context;
-mod render_display_regex;
 #[cfg(not(target_os = "android"))]
 mod renderer_recovery;
 mod server_sync;
@@ -93,7 +83,6 @@ mod screen_capture;
 mod async_worker;
 mod slow_log;
 mod sqlite_open;
-mod text_service;
 mod trust_boundary;
 #[cfg(test)]
 mod command_future_size;
@@ -109,7 +98,6 @@ mod windows_appearance;
 mod windows_webview;
 mod webview_navigation;
 mod webview_navigation_policy;
-mod script_records;
 
 use risunest_network_log::reqwest::RequestBuilderExt;
 use base64::{engine::general_purpose, Engine as _};
@@ -341,17 +329,6 @@ fn window_state_plugin(directory: &std::path::Path) -> tauri::plugin::TauriPlugi
         .build()
 }
 
-#[tauri::command(async)]
-fn lua_request<R: tauri::Runtime>(
-    webview: tauri::Webview<R>,
-    url: Option<String>,
-) -> impl std::future::Future<Output = Result<String, &'static str>> + Send + 'static {
-    // Tauri enforces the local origin. Only the main document's bridge may use this command.
-    let request = (webview.label() == "main" && webview.window().label() == "main")
-        .then(|| native_services::lua_request::request(webview.app_handle(), url));
-    async move { Ok(request.ok_or("main webview required")?.await) }
-}
-
 /// Keeps IPC responses on the custom protocol after a failed body read.
 fn ipc_read_guard_script() -> String {
     include_str!("ipc_read_guard.js").replace(
@@ -365,12 +342,6 @@ fn ipc_read_guard_script() -> String {
 /// outgoing document's operations elsewhere and holds new ones until then.
 fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use persistent_store::commands::RendererReset;
-    if let Some(state) = app.try_state::<native_services::translation::TranslationState>() {
-        state.reset();
-    }
-    if let Some(state) = app.try_state::<native_services::image::ImageState>() {
-        state.reset();
-    }
     let persistent_reset = app
         .try_state::<persistent_store::PersistentStoreState>()
         .and_then(|state| match state.begin_renderer_reset() {
@@ -391,13 +362,6 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             );
         }
     }
-    if let Some(owner) = app.try_state::<native_mcp::McpOwner>() {
-        owner.reset();
-    }
-    native_script::input_host::reset();
-    native_generation::interaction::reset();
-    native_generation::commands::reset_previews();
-    native_generation::embedding_search::reset();
     let reset = match persistent_reset {
         // The earlier start's reset clears these sessions once its document's operations end.
         Some(RendererReset::Pending) => return,
@@ -547,9 +511,6 @@ fn builder_with_main_window(
                     && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
                 {
                     generation_diagnostics::document_started();
-                    if let Some(state) = webview.try_state::<render_display::RenderDisplaySessions>() {
-                        state.reset_renderer_session();
-                    }
                     reset_renderer_sessions(webview.app_handle());
                     webview
                         .state::<android_commit_transport::AndroidCommitState>()
@@ -564,9 +525,6 @@ fn builder_with_main_window(
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 generation_diagnostics::document_started();
-                if let Some(state) = webview.try_state::<render_display::RenderDisplaySessions>() {
-                    state.reset_renderer_session();
-                }
                 renderer_recovery::document_started(webview.app_handle());
                 reset_renderer_sessions(webview.app_handle());
                 let _ = webview.with_webview(|_| persistent_commit_transport::reset());
@@ -581,9 +539,6 @@ fn builder_with_main_window(
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 generation_diagnostics::document_started();
-                if let Some(state) = webview.try_state::<render_display::RenderDisplaySessions>() {
-                    state.reset_renderer_session();
-                }
                 #[cfg(target_os = "ios")]
                 ios_lifecycle::main_document_started(webview.app_handle());
                 #[cfg(target_os = "macos")]
@@ -633,12 +588,8 @@ fn builder_with_main_window(
             setup_native_log_state
                 .configure_file_path_for_run(&app_data_dir, &app.package_info().version.to_string());
             app.manage(setup_native_log_state.clone());
-            app.manage(native_services::speech::SpeechState::new(
-                app.handle(), &app.state::<native_services::translation::TranslationState>(),
-            ));
             slow_log::start_stall_watch();
             app.manage(app_cleanup::CleanupState::initialize(app.handle())?);
-            app.manage(native_services::image::ImageState::new(app.handle()));
             app.manage(native_file_jobs::NativeFileJobState::initialize(
                 app_data_dir.join("native-file-jobs"),
             ));
@@ -819,11 +770,8 @@ fn builder_with_main_window(
         .manage(persistent_store::PersistentStoreState::default())
         .manage(persistent_store::commands::data_health::DataHealthState::default())
         .manage(server_sync::commands::ServerSyncCommandState::default())
-        .manage(render_display::RenderDisplaySessions::default())
-        .manage(native_services::translation::TranslationState::default())
         .manage(external_storage::connection_commands::ConnectionCommandState::default())
         .manage(external_storage::job_store::JobCommandState::default())
-        .manage(native_mcp::McpOwner::default())
         .plugin(tauri_plugin_http::init_with_client_builder(platform_tls::apply))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_process::init())
@@ -922,7 +870,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         server_sync::commands::server_sync_configure,
         server_sync::commands::server_sync_lww_push,
         server_sync::commands::server_sync_lww_pull,
-        server_sync::commands::server_sync_lww_stage_receive,
         server_sync::commands::server_sync_lww_ack,
         server_sync::commands::server_sync_lww_fence,
         server_sync::commands::server_sync_lww_activate,
@@ -987,57 +934,11 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         diagnostics::diagnostic_device_info,
         native_log::native_log_error,
         generation_diagnostics::native_generation_diagnostic,
-        native_generation::commands::native_generation_host_init,
-        native_generation::commands::native_generation_preset_chain,
-        native_generation::commands::native_generation_reserve_ollama,
-        native_generation::commands::native_generation_execute,
-        native_generation::commands::native_generation_emotion,
-        native_generation::commands::native_generation_cancel,
-        native_generation::commands::native_generation_status,
-        native_generation::commands::native_generation_stream,
-        native_generation::commands::native_generation_host_exchange,
-        native_generation::commands::native_generation_request_patch,
-        native_generation::commands::native_generation_active,
-        native_generation::commands::native_generation_finish_reroll,
-        native_generation::commands::native_generation_capture_witness,
-        native_generation::commands::native_generation_proof,
-        native_generation::commands::native_generation_preview,
-        native_generation::commands::native_generation_aux_request,
-        native_generation::commands::native_generation_aux_host_exchange,
-        native_generation::commands::native_generation_aux_cancel,
-        native_generation::commands::native_generation_preview_host_exchange,
-        native_generation::embedding_search::native_embedding_search,
-        native_generation::embedding_search::native_embedding_host_exchange,
         native_log::native_log_file_path,
         native_log::file_page::native_log_file_read,
         native_log::file_export::native_log_file_export,
         native_log::native_log_set_file_enabled,
         native_tokenizer::tokenize_batch,
-        render_display::render_display_epoch,
-        render_display::render_display_prepare,
-        render_display::render_display_start,
-        render_display::render_display_resume,
-        render_display::render_display_styles,
-        render_display::render_display_cancel,
-        text_service::text_cbs,
-        text_service::text_scripts,
-        text_service::text_display,
-        text_service::text_display_resume,
-        text_service::text_lore,
-        text_service::text_chat_template,
-        text_service::text_markdown,
-        native_services::translation::translation_start,
-        native_services::translation::translation_resume,
-        native_services::translation::translation_cancel,
-        native_services::image::native_image_start,
-        native_services::image::native_image_resume,
-        native_services::image::native_image_resume_raw,
-        native_services::image::native_image_cancel,
-        native_services::speech::speech_start,
-        native_services::speech::speech_resume,
-        native_services::speech::speech_resume_raw,
-        native_services::speech::speech_take,
-        native_services::speech::speech_cancel,
         native_media::native_media_encode_inlay_image,
         native_media::ipc::native_media_encode_canvas_webp,
         native_media::ipc::native_media_encode_canvas_webp_finish,
@@ -1048,7 +949,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_media::ipc::native_media_encode_inlay_finish,
         native_media::ipc::native_media_inlay_output_read,
         native_media::ipc::native_media_inlay_output_cancel,
-        native_media::provider_image::native_media_provider_image,
         asset_repository::commands::asset_cas_read_bytes,
         asset_repository::commands::asset_cas_stat_object,
             asset_repository::commands::asset_cas_stat_objects,
@@ -1057,7 +957,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         asset_repository::commands::asset_remote_hydrate_object,
         asset_repository::commands::asset_cas_job_begin,
         asset_repository::commands::asset_cas_job_prepare,
-        asset_repository::commands::selected::asset_cas_job_prepare_selected,
         asset_repository::commands::asset_cas_job_upload_open,
         asset_repository::commands::asset_cas_job_upload_chunk,
         asset_repository::commands::asset_cas_job_upload_chunk_raw,
@@ -1075,13 +974,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_file_jobs::native_content_source_metadata,
         native_file_jobs::native_content_update_base_read,
         native_file_jobs::native_file_job_status,
-        native_file_jobs::native_file_job_chat_html_page,
         native_file_jobs::native_file_job_prepared_content,
-        native_file_jobs::native_file_job_prepared_preset,
-        native_file_jobs::native_file_job_translator_preset,
-        native_file_jobs::native_file_job_preset_source,
-        native_file_jobs::all_chats_import::native_file_job_all_chats_source,
-        native_file_jobs::native_preset_handoff_cleanup,
         native_file_jobs::native_file_job_stage_inline_asset,
         native_file_jobs::native_file_job_list,
         native_file_jobs::native_file_job_finalize,
@@ -1109,7 +1002,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_file_jobs::native_character_card_handoff_cleanup,
         native_file_jobs::native_risu_module_handoff_cleanup,
         native_file_jobs::native_dataset_export_handoff_cleanup,
-        native_file_jobs::native_all_chats_export_handoff_cleanup,
         native_file_jobs::download_handoff::native_download_handoff_create,
         native_file_jobs::download_handoff::native_download_handoff_append,
         native_file_jobs::download_handoff::native_download_handoff_cleanup,
@@ -1139,7 +1031,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_read_conversation_selection,
         persistent_store::commands::pds_read_conversation_metadata,
         persistent_store::commands::pds_read_conversation_window,
-        persistent_store::commands::pds_rebase_conversation_history,
         persistent_store::commands::pds_read_conversation_message_metadata_window,
         persistent_store::commands::pds_query_plugin_storage,
         persistent_store::commands::pds_list_plugin_storage,
@@ -1167,7 +1058,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_commit_asset_alias,
         persistent_store::commands::pds_delete_asset_alias,
         persistent_store::commands::pds_commit,
-        persistent_store::commands::pds_duplicate_chat,
         #[cfg(target_os = "android")]
         android_commit_transport::pds_commit_android_open,
         #[cfg(target_os = "android")]
@@ -1187,7 +1077,9 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::lww_commands::pds_lww_read_outbox,
         persistent_store::lww_commands::pds_lww_finish_initial_publication,
         persistent_store::lww_commands::pds_lww_stage_receive,
+        persistent_store::lww_commands::pds_lww_apply_receive,
         persistent_store::lww_commands::pds_lww_finish_receive,
+        persistent_store::lww_commands::pds_lww_drain_deferred,
         persistent_store::lww_commands::pds_lww_commit_replacement,
         persistent_store::lww_commands::pds_lww_replace_target_as_new_device,
         #[cfg(windows)]
@@ -1201,23 +1093,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_archive_preview,
         persistent_store::commands::pds_archive_character,
         persistent_store::commands::pds_restore_character,
-        persistent_store::commands::pds_read_conflict_copy_source,
-        persistent_store::commands::pds_verify_conflict_copy_target,
-        persistent_store::commands::pds_hydrate_conflict_copy,
-        persistent_store::commands::pds_copy_conflicted_conversation,
-        persistent_store::commands::pds_hydrate_archive_reconcile,
-        persistent_store::commands::pds_reconcile_archived_character,
-        persistent_store::commands::pds_archive_reconcile_histories,
-        persistent_store::commands::pds_read_native_receive_evidence,
-        persistent_store::commands::pds_native_receive_recover,
-        persistent_store::commands::pds_native_receive_prepare,
-        persistent_store::commands::pds_native_receive_begin,
-        persistent_store::commands::pds_native_receive_advance,
-        persistent_store::commands::pds_native_receive_read_page,
-        persistent_store::commands::pds_native_receive_acknowledge_delivery,
-        persistent_store::commands::pds_native_receive_release,
-        persistent_store::commands::pds_native_receive_retire,
-        persistent_store::commands::pds_native_receive_cleanup,
         persistent_store::commands::pds_cancel_character_archive_operation,
         persistent_store::commands::pds_replace_begin,
         persistent_store::commands::pds_replace_put_root,
@@ -1311,45 +1186,12 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_working_set_change_page,
         persistent_store::commands::pds_working_set_root_changes,
         persistent_store::commands::pds_commit_working_set_change_cursor,
-        native_script::input::native_script_input,
-        native_generation::interaction::native_script_interaction,
-        native_generation::interaction::native_script_interaction_status,
-        lua_request,
-        native_mcp::native_mcp_open,
-        native_mcp::native_mcp_connect,
-        native_mcp::native_mcp_list_tools,
-        native_mcp::native_mcp_call_tool,
-        native_mcp::native_mcp_close,
-        native_mcp::native_mcp_order,
-        native_mcp::native_mcp_page_next,
-        native_mcp::native_mcp_page_answer,
-        native_media::copy_rendition::native_media_copy_rendition,
-        native_media::ipc::native_media_reencode_png,
-        native_media::ipc::native_media_reencode_png_finish,
-        native_media::ipc::native_media_persona_png,
-        native_media::ipc::native_media_persona_png_finish,
-        native_script::input_host::native_script_input_host_exchange,
-        native_script::lua_syntax::native_script_check_syntax,
     ]);
-    #[cfg(all(test, target_os = "windows"))]
-    let verification_handler = ollama_ui_verification::controller::handler();
     move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
         if app_cleanup::pending(invoke.message.webview_ref().app_handle())
             && !invoke.message.command().starts_with("app_cleanup_") {
             invoke.resolver.reject("cleanup-pending");
             return true;
-        }
-        // Tauri rejects remote origins before dispatch. MCP IPC belongs only to the main document.
-        if invoke.message.command().starts_with("native_mcp_") {
-            let webview = invoke.message.webview_ref();
-            if webview.label() != "main" || webview.window().label() != "main" {
-                invoke.resolver.reject("mcp-main-document-required");
-                return true;
-            }
-        }
-        #[cfg(all(test, target_os = "windows"))]
-        if invoke.message.command().starts_with("ollama_ui_") {
-            return verification_handler(invoke);
         }
         handler(invoke)
     }
@@ -1357,10 +1199,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
 
 pub fn handle_run_event(_app: &tauri::AppHandle, _event: tauri::RunEvent) {
     if matches!(&_event, tauri::RunEvent::Exit) {
-        #[cfg(desktop)]
-        if let Some(owner) = _app.try_state::<native_mcp::McpOwner>() { owner.reset(); }
         if let Some(recorder) = risunest_network_log::global() { recorder.shutdown(); }
-        native_generation::lua_admission::shutdown();
     }
     if app_cleanup::closing(_app) { return; }
     #[cfg(desktop)]
@@ -1398,27 +1237,6 @@ fn cancel_incomplete_boot(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(desktop)]
-    let arguments = std::env::args_os().skip(1);
-    #[cfg(not(desktop))]
-    let arguments = std::iter::empty();
-    run_with_arguments(
-        arguments,
-        #[cfg(all(test, target_os = "windows"))]
-        false,
-    );
-}
-
-#[cfg(all(test, target_os = "windows"))]
-#[path = "../../tests/native/ollama-route/native/entry.rs"]
-mod ollama_ui_verification;
-
-fn run_with_arguments(
-    arguments: impl IntoIterator<Item = std::ffi::OsString>,
-    #[cfg(all(test, target_os = "windows"))] verification: bool,
-) {
-    #[cfg(not(desktop))]
-    let _ = arguments;
     native_log::install_panic_hook();
     let mut context = tauri::generate_context!();
     // The installer's data folder commands take no launch profile and run
@@ -1430,7 +1248,7 @@ fn run_with_arguments(
     // The profile decides every root and identity, so it is settled before any
     // of them is resolved. A malformed option never falls back to the default.
     #[cfg(desktop)]
-    let (profile, arguments) = match launch_profile::split(arguments) {
+    let (profile, arguments) = match launch_profile::split(std::env::args_os().skip(1)) {
         Ok(selection) => selection,
         Err(error) => {
             launch_profile::report_rejected_option(&error);
@@ -1439,11 +1257,6 @@ fn run_with_arguments(
     };
     #[cfg(desktop)]
     let profiles = app_paths::DesktopProfiles::new(context.config());
-    #[cfg(all(test, target_os = "windows"))]
-    if verification {
-        ollama_ui_verification::validate_startup(&profiles, profile.as_ref(), cfg!(feature = "custom-protocol"))
-            .expect("native UI verification startup refused");
-    }
     #[cfg(desktop)]
     if let Some(window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {
         window.visible = false;
@@ -1501,10 +1314,6 @@ fn run_with_arguments(
             .manage(paths)
             .manage(launch_profile::LaunchProfile(profile))
             .manage(startup_notice::Enabled);
-    }
-    #[cfg(all(test, target_os = "windows"))]
-    if verification {
-        builder = builder.any_thread().manage(ollama_ui_verification::controller::Controller::default());
     }
     match builder.build(context) {
         Ok(app) => app.run(handle_run_event),
