@@ -4,7 +4,6 @@ use crate::native_generation::ollama_transport_tests::generation::loopback;
 use crate::native_generation::operation::{Owner, Start, Target as GenerationTarget};
 use crate::native_script::input::{input_in, InputHost, InputPhase, InputPlugins, InputReply, InputRequest, Zone};
 use crate::native_script::input_host::{exchange, shared, HostEnd};
-use crate::persistent_store::generation::test_rows::{add_unread, as_read, take_unread};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
 
@@ -56,7 +55,6 @@ fn change(store: &mut PersistentStore, during: &str) {
         "insert-before" => (splice(0, 0, vec![row("Inserted meanwhile.")]), Vec::new()),
         "remove-edited" => (splice(1, 1, Vec::new()), Vec::new()),
         "variable" => (Vec::new(), vec![("shared".into(), ScriptVariable::Value(json!("theirs"))), ("other".into(), ScriptVariable::Value(json!("1")))]),
-        "variable-again" => (Vec::new(), vec![("shared".into(), ScriptVariable::Value(json!("again")))]),
         other => panic!("unknown change {other}"),
     };
     let attempt = store.script_prepare(&target, &existence, Some(&fence), &BTreeMap::new(), &splices, &variables).unwrap().attempt.unwrap();
@@ -81,8 +79,6 @@ struct Page {
     operation: String,
     answers: Arc<Mutex<VecDeque<String>>>,
     during: Arc<Mutex<Option<String>>>,
-    /// `during` comes a moment after the run stored the variable `waiting`, not at its first dialog.
-    later: bool,
     events: Arc<Mutex<Vec<Value>>>,
     left: Arc<AtomicBool>,
     replies: Arc<Mutex<Vec<InteractionReply>>>,
@@ -99,7 +95,7 @@ struct Page {
 impl Page {
     fn new(store: &Store) -> Self {
         crate::native_generation::commands::host_init(AGENT).unwrap();
-        Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(), later: false,
+        Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(),
             events: Arc::default(), left: Arc::default(), replies: Arc::default(), twice: false, behind: Arc::default(), sending: Arc::default(), requests: None }
     }
 
@@ -109,12 +105,10 @@ impl Page {
         let behind = matches!(step, InteractionStep::Commit { .. }) && self.behind.swap(false, Ordering::AcqRel);
         let request = InteractionRequest { operation: self.operation.clone(), character_id: target.character_id, conversation_id: target.conversation_id,
             expected_revision: store.revision().unwrap() - i64::from(behind), library_identity: target.library_identity, binding_authority: target.binding_authority, step };
-        let reader = Mutex::new(store.open_native_job_store()?);
-        let reads: StoreReads = Arc::new(move |read| { read(&reader.lock().unwrap_or_else(PoisonError::into_inner)); Ok(()) });
         let mut ask = |request| interaction_in(&mut store, request, |agent| {
             let mut host = OwnerHost::new(agent)?;
             host.lua_request = self.requests.clone();
-            Ok(Resources { host, cache: None, draws: Draws::Fresh, reads: Arc::clone(&reads) })
+            Ok(Resources { host, cache: None, draws: Draws::Fresh })
         });
         let reply = ask(request.clone())?;
         if self.twice { assert_eq!(ask(request)?, reply); }
@@ -142,7 +136,6 @@ impl Page {
     /// Starts the run and answers each of its replies as the client does.
     async fn follow(&self, action: &Action, host: HostCapture) -> InteractionReply {
         let pump = tokio::spawn(self.clone().serve());
-        if self.later { tokio::spawn(self.clone().disturb_later()); }
         let this = self.clone();
         let action = action.clone();
         let mut reply = tokio::task::spawn_blocking(move || this.start(&action, host)).await.unwrap();
@@ -161,21 +154,6 @@ impl Page {
                 }
                 reply => { pump.await.unwrap(); return reply; }
             };
-        }
-    }
-
-    async fn disturb_later(self) {
-        while conversation(&lock(&self.store))["scriptstate"]["$waiting"] != "1" { tokio::time::sleep(Duration::from_millis(5)).await; }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let during = self.during.lock().unwrap().take().unwrap();
-        match during.as_str() {
-            "stop" => { self.status(Some(Halt::Stop), Duration::ZERO).await; }
-            "variable-twice" => {
-                change(&mut lock(&self.store), "variable");
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                change(&mut lock(&self.store), "variable-again");
-            }
-            during => change(&mut lock(&self.store), during),
         }
     }
 
@@ -225,7 +203,7 @@ impl Page {
         }
         let mut store = lock(&self.store);
         self.events.lock().unwrap().push(json!({ "kind": "dialog", "type": shown, "msg": msg, "stored": seen(&store) }));
-        match self.during.lock().unwrap().take_if(|_| !self.later).as_deref() {
+        match self.during.lock().unwrap().take().as_deref() {
             None => {}
             Some("leave") => self.left.store(true, Ordering::Release),
             Some("reload") => reset(),
@@ -336,8 +314,7 @@ impl Oracle {
 
 /// A case's press on a page that answers its dialogs.
 fn page(store: &Store, case: &Value) -> (Page, Action, HostCapture) {
-    let mut page = Page::new(store);
-    page.later = case["later"] == true;
+    let page = Page::new(store);
     *page.answers.lock().unwrap() = case["answers"].as_array().into_iter().flatten().map(|answer| answer.as_str().unwrap().to_owned()).collect();
     *page.during.lock().unwrap() = case["during"].as_str().map(str::to_owned);
     let mut capture = host();
@@ -382,7 +359,6 @@ async fn every_press_does_what_the_typescript_press_did() {
             root["subModel"] = json!("ollama-hosted");
             root["botPresets"][0]["subModel"] = json!("ollama-hosted");
         }
-        if !prepare::cbs_stored_rows(&root.to_string()) { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let (_directory, store) = stored_database(root);
         let read = |store: &PersistentStore| (store.read_character("character", None).unwrap().unwrap().value, conversation(store));
         let (character_before, before) = read(&lock(&store));
@@ -394,8 +370,7 @@ async fn every_press_does_what_the_typescript_press_did() {
                 assert!(matches!(send_input(&mut store, text), InputReply::Committed { .. }), "{id}");
             }
         }
-        let (character, mut saved) = read(&store);
-        if before["message"][0].get("imported").is_some() { take_unread(&mut saved["message"], &before["message"]); }
+        let (character, saved) = read(&store);
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
         let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
         assert_eq!(others(&saved, &chat), others(&before, &chat), "{id}");
@@ -422,8 +397,8 @@ async fn every_press_does_what_the_typescript_press_did() {
         let actual = json!({ "redraw": redrawn(end), "outcome": outcome(end), "events": events, "rows": rows(&saved, &before), "scriptstate": saved["scriptstate"], "note": saved["note"],
             "notePreset": saved["authorNotePreset"], "localLore": saved["localLore"], "records": records });
         let mut result = result.clone();
-        if case["action"]["kind"] == "input" && matches!(case["during"].as_str(), Some("append" | "edit-other")) {
-            // TypeScript drops the send when another writer changed the messages meanwhile. The native one goes on.
+        if id == "input-during-append" {
+            // TypeScript drops the send when another writer changed the conversation meanwhile. The native one goes on.
             let sent = json!({ "role": "user", "data": "Hello", "time": 1_765_000_000_123_i64, "name": null, "chatId": { "new": true } });
             result["rows"].as_array_mut().unwrap().push(sent);
         }
@@ -436,26 +411,6 @@ async fn every_press_does_what_the_typescript_press_did() {
         }
     }
     assert!(different.is_empty(), "{} differences\n{}", different.len(), different.join("\n"));
-}
-
-/// A chat that a run can start on stays within the limit after a wait.
-#[test]
-fn messages_that_others_changed_are_read_like_those_of_the_start() {
-    let oracle = Oracle::read();
-    let mut root = oracle.database(&oracle.expected["cases"][0]["result"]);
-    add_unread(&mut root["characters"][0]["chats"][0]["message"]);
-    let (_directory, store) = stored_database(root);
-    let mut store = lock(&store);
-    let target = target(&store);
-    let started = store.script_read_view(&target).unwrap();
-    let (revision, fence) = (started.revision, started.messages.clone());
-    started.close().unwrap();
-    change(&mut store, "append");
-    let stored = conversation(&store)["message"].as_array().unwrap().clone();
-    for (whole, expected) in [(false, as_read(&stored, 0)), (true, stored.clone())] {
-        let fresh = stored_since(&store, &target, revision, Some(&(fence.clone(), whole))).unwrap().unwrap();
-        assert_eq!(fresh.messages.unwrap().rows, expected, "whole: {whole}");
-    }
 }
 
 /// Presses `id` and checks that the store ends as TypeScript left it.
@@ -570,6 +525,24 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
     assert_eq!((end.text.as_deref(), end.listener_error.as_deref(), end.timed_out, end.stopped),
         (Some("Hello [next]"), Some("[string \"...\"]:2: edit boom"), false, false));
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trigger_search_past_a_limit_is_reported_and_the_trigger_goes_on() {
+    let _documents = DOCUMENTS.read().await;
+    let oracle = Oracle::read();
+    let (case, result) = oracle.find("input-dialogs");
+    let mut database = oracle.database(result);
+    database["characters"][0]["triggerscript"] = json!([{ "comment": "", "type": "input", "conditions": [], "effect": [
+        { "type": "v2RegexTest", "valueType": "value", "value": format!("{}!", "a".repeat(3000)), "regexType": "value",
+            "regex": crate::native_generation::stuck_pattern(), "flagsType": "value", "flags": "", "outputVar": "found", "indent": 0 },
+    ] }]);
+    let (_directory, store) = stored_database(database);
+    let (page, _, capture) = page(&store, case);
+    let reply = page.press(&Action::Input { text: "Hello".into() }, capture).await;
+    let end = ended(&reply);
+    assert_eq!((end.text.as_deref(), end.regex_timed_out, &end.error, &end.failed), (Some("Hello"), true, &None, &None));
+    assert_eq!(conversation(&lock(&store))["scriptstate"]["$found"], "0");
 }
 
 /// Stop during a dialog of a script lets it go on until its next call that can cost money, which is not made.
