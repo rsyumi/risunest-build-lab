@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 type Refresh = { url: string, clientId: string, clientSecret: string, refreshToken: string, tokenUrl: string }
 const mocks = vi.hoisted(() => ({
@@ -139,6 +139,9 @@ async function timed<T>(work: Promise<T>) {
     while (!result && Date.now() - start < 1_000_000) await vi.advanceTimersByTimeAsync(100)
     return { ...result, seconds: Math.round((Date.now() - start) / 1000) }
 }
+
+// The first load of the modules takes seconds, which the first test would have to spend.
+beforeAll(() => import('./mcp'), 60_000)
 
 beforeEach(() => {
     vi.resetModules()
