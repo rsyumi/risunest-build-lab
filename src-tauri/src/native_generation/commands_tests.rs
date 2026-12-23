@@ -575,23 +575,7 @@ fn minilm_answer(step: &Value) -> Value {
 }
 
 #[derive(Debug, PartialEq)]
-enum SummaryRun { Success, Failure, Stop, StopContinue, Lost, Silent, SilentLost }
-
-/// Lets every timer of the last ten minutes run out while the page is quiet. It needs the current-thread runtime.
-async fn silent_page() {
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(600)).await;
-    tokio::time::resume();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-}
-
-// The page computes a summary on its own thread, so it cannot poll until the summary is done.
-#[tokio::test]
-async fn a_send_waits_for_a_summary_that_keeps_the_page_silent_until_the_page_is_replaced() {
-    for case_id in ["supa-summary-success", "hypav2-remote-embedding"] {
-        for run in [SummaryRun::Silent, SummaryRun::SilentLost] { compare_local_summary(case_id, run).await; }
-    }
-}
+enum SummaryRun { Success, Failure, Stop, StopContinue, Lost }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_distilbart_matches_supa_send_and_preserves_owned_stops() {
@@ -677,12 +661,6 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
         assert_eq!(serde_json::to_value(&offered).unwrap()["call"], expected, "{case_id} {run:?}");
         assert_eq!(server.requests(), 0);
         let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer.to_string()})).unwrap();
-        if matches!(run, SummaryRun::Silent | SummaryRun::SilentLost) { silent_page().await; }
-        if run == SummaryRun::SilentLost {
-            harness.state().reset_renderer_session().unwrap();
-            assert_eq!(bounded(harness.settled(&ticket)).await.cancel_decision, Some(CancelReason::Authority));
-            break;
-        }
         if run == SummaryRun::Lost {
             harness.state().reset_renderer_session().unwrap();
             assert!(matches!(exchange(Some(id), Some(part), None).await.unwrap(), HostExchange::Closed));
@@ -699,7 +677,7 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
     let status = harness.settled(&ticket).await;
     let reopened = PersistentStore::open(harness._directory.path()).unwrap();
     let saved = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-    if matches!(run, SummaryRun::Success | SummaryRun::Silent) {
+    if run == SummaryRun::Success {
         assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
         assert_eq!(server.bodies(), [trace.last().unwrap()["body"].as_str().unwrap().as_bytes().to_vec()]);
         for field in ["supaMemoryData", "hypaV2Data", "lastMemory"] {
@@ -2653,7 +2631,7 @@ async fn request_hooks_use_the_claimed_ticket_and_keep_the_provider_attempt_coun
         ("replacer-before", "replacerBeforeRequest", "replacerBeforeRequest", 0),
         ("replacer-after", "replacerAfterRequest", "replacerAfterRequest", 1),
     ] {
-        for outcome in ["unchanged", "thrown", "lost", "released", "result", "stop"] {
+        for outcome in ["unchanged", "thrown", "lost", "result", "stop"] {
             assert_request_hook_outcome(stage, capture_field, kind, paid, outcome).await;
         }
         if paid != 0 {
@@ -2848,18 +2826,7 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
             let replacement = uuid::Uuid::new_v4().to_string();
             let _ = commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
         }
-        // The page is still there but can no longer serve, so the same reply must not wait for it.
-        "released" => {
-            for answer in ["idle", "closed"] {
-                let released = commands::release_host(harness.handle(), ticket.clone()).await.unwrap();
-                assert_eq!(serde_json::to_value(&released).unwrap()["state"], answer, "{stage}");
-            }
-        }
-        "stop" => {
-            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
-            let released = commands::release_host(harness.handle(), ticket.clone()).await.unwrap();
-            assert!(matches!(released, super::host_port::HostExchange::Closed), "{stage}: a stopped reply lost nothing");
-        }
+        "stop" => { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
         "ban-change" => {
             // The pending replacer can still leave a banned reply and trigger another paid attempt.
             let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap();
@@ -2886,8 +2853,7 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
     } else {
         let mut messages = harness.messages();
         // The provider was paid, so a page that goes away with its handlers leaves the reply as it came.
-        let lost = matches!(outcome, "lost" | "released");
-        if lost && paid == 1 {
+        if (outcome, paid) == ("lost", 1) {
             let reply = messages.pop().unwrap();
             assert_eq!((&reply["role"], &reply["data"]), (&json!("char"), &json!("Synthetic response.")));
         }
@@ -2900,10 +2866,10 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
             assert_eq!(status.phase, Phase::Failed);
             let failure = status.failure.unwrap();
             assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()),
-                ("plugin", Some(if lost { "lost" } else { outcome }), Some(stage)));
+                ("plugin", Some(outcome), Some(stage)));
             assert_eq!(failure.sdk_message.as_deref(), match outcome {
                 "thrown" => Some("Synthetic failure verbatim."),
-                _ if lost => Some("Plugin sandbox terminated"),
+                "lost" => Some("Plugin sandbox terminated"),
                 _ => None,
             });
         }
@@ -4076,17 +4042,8 @@ async fn send_inlay_preview_serves_canvas_and_legacy_asset_without_a_ticket() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_inlay_generated_during_start_is_captioned_once_and_cancellable() {
-    caption_a_start_image(&["success", "failure", "cancel", "stop"]).await;
-}
-
-#[tokio::test]
-async fn a_send_waits_for_a_caption_that_keeps_the_page_silent_until_the_page_is_replaced() {
-    caption_a_start_image(&["silent", "silent-lost", "silent-stop"]).await;
-}
-
-async fn caption_a_start_image(modes: &[&str]) {
     use super::host_port::HostExchange;
-    for &mode in modes {
+    for mode in ["success", "failure", "cancel", "stop"] {
         let server = serve("200 OK", &reply(json!("A lake.")), false).await;
         let mut character = start_trigger(json!([
             {"type":"v2ImgGen","value":"sky","valueType":"value","negValue":"clouds","negValueType":"value","outputVar":"pic","indent":0},
@@ -4116,13 +4073,8 @@ async fn caption_a_start_image(modes: &[&str]) {
                     crate::native_media::provider_image_for_test(&app, "photo")
                 })).await.unwrap().unwrap();
                 assert!(matches!(converted, crate::native_media::provider_image::ProviderImage::Stored { .. }));
-                if mode.starts_with("silent") { silent_page().await; }
-                if mode == "silent-lost" {
-                    harness.state().reset_renderer_session().unwrap();
-                    break;
-                }
-                if matches!(mode, "cancel" | "stop" | "silent-stop") {
-                    let reason = if mode == "cancel" { CancelReason::Edit } else { CancelReason::User };
+                if matches!(mode, "cancel" | "stop") {
+                    let reason = if mode == "stop" { CancelReason::User } else { CancelReason::Edit };
                     commands::cancel(harness.handle(), ticket.clone(), reason).await.unwrap();
                     break;
                 }
@@ -4134,7 +4086,7 @@ async fn caption_a_start_image(modes: &[&str]) {
         bounded(task).await.unwrap();
         let status = harness.settled(&ticket).await;
         match mode {
-            "success" | "silent" => {
+            "success" => {
                 assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
                 assert_eq!(server.requests(), 1);
                 assert!(String::from_utf8_lossy(&server.bodies()[0]).contains("[blue sky]"));

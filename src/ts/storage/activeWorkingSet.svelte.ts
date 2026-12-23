@@ -151,6 +151,8 @@ export interface ActiveWorkingSetDependencies {
     canUseWindowedSelectedConversation?(): boolean
     isConversationOperationActive?(): boolean
     subscribeConversationOperationActive?(listener: (active: boolean) => void): () => void
+    /** Whether a generation that left navigation open still has to place its reply in this conversation. */
+    isConversationAwaitingReply?(characterId: string, conversationId: string): boolean
     onConversationOwnerChange?(): void
     conversationViewportRowBudget?: number
     conversationPageSize?: number
@@ -245,6 +247,8 @@ export interface WindowedConversationMutationController {
     ): WindowFollowResult | null | Promise<WindowFollowResult | null>
     readonly chat: Chat
     readonly absoluteStartIndex: number
+    /** The completely loaded conversation of the window, also when the window no longer has a place in it. */
+    loadedConversation?(): Chat | null
     isCurrent(): boolean
     applyRange(
         localStart: number,
@@ -528,6 +532,13 @@ export class ActiveWorkingSet {
         const normalizedMessages = (at: number, submitted: readonly Message[]) =>
             overlay.intervals(at, submitted.length).flatMap(interval => 'messages' in interval
                 ? interval.messages : submitted.slice(interval.start - at, interval.start - at + interval.length))
+        /** The record that the reply writes. Only the live one holds the independent rows that a plugin added beside the reply. */
+        const replyRecovery = () => {
+            const own = safeStructuredClone(chat.rerollRecovery)!
+            const live = state.conversation.rerollRecovery
+            return live?.followingIds && live.attemptId === own.attemptId
+                ? { ...own, followingIds: [...live.followingIds] } : own
+        }
         const apply = (
             edits: readonly WindowedConversationRowEdit[],
             command: Parameters<WindowedConversationMutationController['applyRange']>[3],
@@ -589,7 +600,9 @@ export class ActiveWorkingSet {
                             }
                         })
                         owned[key] = updated
-                    } else if (Object.hasOwn(fields, key)) shell[key] = owned[key] = safeStructuredClone(fields[key])
+                    } else if (Object.hasOwn(fields, key)) {
+                        shell[key] = owned[key] = metadataKeys && key === 'rerollRecovery' ? replyRecovery() : safeStructuredClone(fields[key])
+                    }
                     else delete shell[key]
                 }
                 state.authority = { ...authority, sessionVersion: version, totalMessages: overlay.count }
@@ -1909,7 +1922,8 @@ export class ActiveWorkingSet {
                 this.dependencies.getSelectedCharacterId()
         )
             return Promise.resolve(true)
-        if (this.canDirectlyActivateWindowed()) {
+        const characterId = this.dependencies.getSelectedCharacterId()
+        if (this.canDirectlyActivateWindowed() && !(characterId && this.awaitsReply(characterId, id))) {
             return this.startWindowedConversationActivation(id, options)
         }
         const preparation = this.prepareCompleteNavigation(
@@ -2164,8 +2178,8 @@ export class ActiveWorkingSet {
                       conversationIndex,
                       metadata.totalMessages,
                       currentTarget.lastDate ??
-                          currentTarget.message.at(-1)?.time ??
-                          0,
+                          (isMetadataOnlySelectedConversation(currentTarget)
+                              ? 0 : currentTarget.message.at(-1)?.time ?? 0),
                   ))
         const shell = createMetadataOnlySelectedConversation(
             metadata.conversation,
@@ -2236,14 +2250,20 @@ export class ActiveWorkingSet {
         })
     }
 
+    /** A conversation opened while its reply runs is opened whole, since the takeover of the reply rebases what the opening changed. */
+    private awaitsReply(characterId: string, conversationId: string): boolean {
+        return this.dependencies.isConversationOperationActive?.() === true &&
+            this.dependencies.isConversationAwaitingReply?.(characterId, conversationId) === true
+    }
+
     private canDirectlyActivateWindowed(
         options: CharacterActivationOptions = {},
     ): boolean {
         return (
             options.prepare === undefined &&
+            // A generation that needs the open chat whole closes navigation, so one that leaves it open reads its own history.
             this.dependencies.canActivateWorkingSet?.() !== false &&
             this.dependencies.canUseWindowedSelectedConversation?.() === true &&
-            this.dependencies.isConversationOperationActive?.() !== true &&
             this.dependencies.coordinator.runSelectedConversationTransition !==
                 undefined &&
             this.dependencies.coordinator.adoptWindowedSelectedConversation !==
@@ -2474,6 +2494,7 @@ export class ActiveWorkingSet {
         } while (cursor !== undefined)
         if (summaries.length === 0) return 'complete-fallback'
         selectedSummary ??= summaries[0]
+        if (this.awaitsReply(id, selectedSummary.id)) return 'complete-fallback'
         const selectedIndex = summaries.indexOf(selectedSummary)
         const metadataVersion =
             await this.dependencies.store.readConversationMetadata(

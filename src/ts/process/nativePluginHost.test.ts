@@ -282,32 +282,23 @@ describe('native MCP page entries', () => {
         expect(active.replies[2]).toEqual({ ok: false, limit: true })
     })
 
-    it.each([
-        { name: 'reports the lost reply', shown: true },
-        { name: 'reports nothing after Stop', stopped: true },
-        { name: 'reports nothing on a closing page', closing: true },
-    ])('rejects MCP on a restored ticket before the first tool poll and $name', async ({ shown, stopped, closing }) => {
+    it('rejects MCP on a restored ticket before the first tool poll', async () => {
         await register(entry)
         loadedStore.set(true)
         pluginStartupGate.state.set({ phase: 'released', since: 0 })
         const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!
         window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { type: 'SCRIPT_SETTLED' } }))
-        let releases = 0
-        const settled = new AbortController()
-        boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs & { releasePlugins?: true }) => {
-            if (args.releasePlugins) {
-                releases++
-                settled.abort()
-                return { state: stopped ? 'closed' : 'idle' }
+        const cancellations: string[] = []
+        boundary.invoke.mockImplementation(async (command: string, args: ExchangeArgs & { reason: string }) => {
+            if (command === 'native_generation_cancel') {
+                cancellations.push(args.reason)
+                return
             }
             if (!args.serve) return args.holding ? observation.promise : { state: 'idle' }
-            if (closing) window.dispatchEvent(new Event('pagehide'))
             return args.answer ? closed : { state: 'call', id: '1', call: initialize }
         })
-        const following = expect(handoffNativePluginHost(ticket, settled.signal))
-        if (shown) await following.rejects.toThrow('Native generation interrupted: Unexpected native MCP call')
-        else await following.resolves.toBeUndefined()
-        expect(releases).toBe(closing ? 0 : 1)
+        await expect(handoffNativePluginHost(ticket, new AbortController().signal)).rejects.toThrow('Unexpected native MCP call')
+        expect(cancellations).toEqual(['authority'])
     })
 
     it.each(['input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
@@ -1284,26 +1275,6 @@ describe('native plugin host exchange', () => {
                 expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: 'Synthetic reply. edited' })
                 expect(seen).toEqual(['editoutput Synthetic reply.'])
             }, 'editoutput'))
-    })
-
-    it.each([
-        { name: 'reports it', released: async () => ({ state: 'idle' }), shown: true },
-        { name: 'reports nothing for a reply that needs no page', released: async () => closed },
-        { name: 'reports it when the core cannot be told either', released: async () => { throw new Error('Synthetic lost release') }, shown: true },
-        { name: 'reports nothing for a reply the core has forgotten', released: async () => {
-            throw { code: 'validation', message: 'native-generation:unknown-ticket' }
-        } },
-    ])('releases a restored reply whose first exchange is refused and $name', async ({ released, shown }) => {
-        const sent: ExchangeArgs[] = []
-        boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs & { releasePlugins?: true }) => {
-            sent.push(args)
-            if (args.releasePlugins) return released()
-            throw { code: 'validation', message: 'native-generation:host-consumer-limit' }
-        })
-        const following = expect(handoffNativePluginHost(ticket, new AbortController().signal))
-        if (shown) await following.rejects.toThrow('Native generation interrupted: native-generation:host-consumer-limit')
-        else await following.resolves.toBeUndefined()
-        expect(sent.at(-1)).toMatchObject({ ticket, serve: false, releasePlugins: true })
     })
 
     it('hands off a restored ticket once with an empty slot and does not serve it', async () => {
