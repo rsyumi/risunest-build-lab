@@ -4,7 +4,6 @@
     import PromptDataItem from "src/lib/UI/PromptDataItem.svelte";
     import { tokenizePreset, type PromptItem, type PromptType } from "src/ts/process/prompt";
     import { newPromptBlock, promptBlockTypeName, promptBlockTypes } from "src/ts/process/promptBlockTypes";
-    import { countTogether } from "src/ts/tokenizer";
     import { templateCheck } from "src/ts/process/templates/templateCheck";
     
     import { presetEditorDBState as DBState } from 'src/ts/storage/presetEditor.svelte';
@@ -32,9 +31,8 @@
     import { isCompositionKey, shortcutModifier } from "src/ts/hotkeyModifier";
 
     const warns = $derived(templateCheck(DBState.db, language))
-    // Null for blocks the tokenizer cannot read.
-    let tokens = $state<number | null>(0)
-    let extokens = $state<number | null>(0)
+    let tokens = $state(0)
+    let extokens = $state(0)
     let draggedIndex = $state(-1)
     let dragOverIndex = $state(-1)
     let openedItems = $state(new Set<PromptItem>())
@@ -57,11 +55,8 @@
             while (tokenizeQueued) {
                 const template = tokenizeQueued
                 tokenizeQueued = null
-                const db = DBState.db
-                const [fixed, exact] = await countTogether(db,
-                    () => tokenizePreset(template, true, db),
-                    () => tokenizePreset(template, false, db),
-                ).catch(() => [null, null])
+                const fixed = await tokenizePreset(template, true, DBState.db)
+                const exact = await tokenizePreset(template, false, DBState.db)
                 if (!tokenizeQueued) {
                     tokens = fixed
                     extokens = exact
@@ -493,8 +488,8 @@
     </div>
     {/if}
 
-    <span class="text-textcolor2 text-sm mt-2">{tokens ?? '?'} {language.fixedTokens}</span>
-    <span class="text-textcolor2 mb-6 text-sm mt-2">{extokens ?? '?'} {language.exactTokens}</span>
+    <span class="text-textcolor2 text-sm mt-2">{tokens} {language.fixedTokens}</span>
+    <span class="text-textcolor2 mb-6 text-sm mt-2">{extokens} {language.exactTokens}</span>
 {:else}
     <h3 class="{mode === 'independent' ? 'mt-4' : 'mt-1'} pb-1 font-semibold text-textcolor border-b border-darkborderc">{language.risuNest.promptOptions.messages}</h3>
     <Check bind:check={DBState.db.promptSettings.sendChatAsSystem} name={language.sendChatAsSystem} className="mt-4"/>
