@@ -58,7 +58,7 @@ export class Session {
     answer(record) {
         const prompt = JSON.stringify(record.body?.messages ?? record.body?.contents ?? [])
         const last = record.body?.messages?.at(-1)?.content ?? ''
-        if (prompt.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
+        if (prompt.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return this.translation ?? { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
         if (prompt.includes('SUMMARY-PROMPT')) { record.kind = 'summary'; return { parts: [`Synthetic summary ${++this.summaries || (this.summaries = 1)}.`] } }
         if (prompt.includes('EMOTION-PROMPT')) { record.kind = 'emotion'; return { parts: ['glad'], delayMs: 300 } }
         if (prompt.includes('IMAGE-PROMPT')) { record.kind = 'image prompt'; return { parts: ['a plain harbour'], delayMs: 300 } }
@@ -82,12 +82,11 @@ export class Session {
     /** Accepts the terms and the plugin of the library, and presses what `answers` names. */
     async clear(answers = []) {
         await delay(500)
+        await this.app.evaluate(() => {
+            const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))
+            for (const button of own[0]?.querySelectorAll('button') ?? []) if (__appRun.text(button) === 'Accept') button.click()
+        })
         await until(async () => {
-            // The terms can come after the question of a plugin.
-            await this.app.evaluate(() => {
-                const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))
-                for (const button of own[0]?.querySelectorAll('button') ?? []) if (__appRun.text(button) === 'Accept') button.click()
-            })
             // The plugin of the library asks for its hooks once.
             if (await this.app.evaluate(value => __appRun.modals().some(modal => __appRun.text(modal).includes(value)), hookConsent)) {
                 this.consents = (this.consents ?? 0) + 1

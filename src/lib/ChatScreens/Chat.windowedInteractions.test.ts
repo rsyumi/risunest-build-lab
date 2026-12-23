@@ -1387,6 +1387,17 @@ async function mountMovingChat(withoutId?: number) {
     }
 }
 
+/** As in the app, where a row reads a chat held whole without keeping it whole. */
+function drawRowsNatively() {
+    vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke: async (command: string, args?: { request: { text: string } }) => {
+        if (command === 'render_display_epoch') return 1
+        if (command === 'render_display_cancel') return null
+        if (command !== 'render_display_start') throw new Error(`Unexpected command ${command}`)
+        return { session: null, step: { kind: 'done', html: args!.request.text, registrations: [], trim: true, styleHistory: false } }
+    } }))
+}
+
 /** What a sandboxed plugin's database calls reach. */
 async function pluginAccess(runtime: Awaited<ReturnType<typeof mountMovingChat>>['runtime']) {
     const { createProductionPluginDatabaseAccess } = await import('src/ts/plugins/pluginDatabaseAccess')
@@ -1414,14 +1425,7 @@ it('keeps the row of each message that a command or a plugin leaves in its place
             return html
         },
     }))
-    // As in the app, where a row reads a chat held whole without keeping it whole.
-    vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke: async (command: string, args?: { request: { text: string } }) => {
-        if (command === 'render_display_epoch') return 1
-        if (command === 'render_display_cancel') return null
-        if (command !== 'render_display_start') throw new Error(`Unexpected command ${command}`)
-        return { session: null, step: { kind: 'done', html: args!.request.text, registrations: [], trim: true, styleHistory: false } }
-    } }))
+    drawRowsNatively()
     const { runtime, rowAt, storesMessages, messages } = await mountMovingChat()
     const { processMultiCommand } = await import('src/ts/process/command')
     const { DBState } = await import('src/ts/stores.svelte')
@@ -1495,6 +1499,61 @@ it('keeps the row of each message that a command or a plugin leaves in its place
             expect(translations.filter((text) => !asked.includes(text))).toEqual([])
         }
         before = after
+    }
+}, 60_000)
+
+it('lets go of a chat that was loaded whole although its rows stay on the screen', async () => {
+    drawRowsNatively()
+    const { runtime, rowAt, storesMessages, messages } = await mountMovingChat()
+    const { processMultiCommand } = await import('src/ts/process/command')
+    const { ReloadGUIPointer } = await import('src/ts/stores.svelte')
+    const plugin = await pluginAccess(runtime)
+    const context = { pluginName: 'synthetic-plugin', signal: new AbortController().signal }
+    const settled = (stored: readonly string[]) => vi.waitFor(() => {
+        expect(rowAt(stored.length)).toBeUndefined()
+        expect(stored.map((_, index) => rowAt(index)?.querySelector('.chattext')?.textContent?.trim())).toEqual(stored)
+    }, { timeout: 5000 })
+    const texts = messages.map((message) => message.data)
+    await settled(texts)
+
+    for (const [action, stored] of [
+        ['draw', texts],
+        ['greeting', texts],
+        ['/send added', [...texts, 'added']],
+        // Every row is drawn again while the chat is whole, and stays when it is paged out.
+        ['/cut 1-11', [...texts.slice(1), 'added']],
+        ['plugin', [...texts.slice(1), 'added', 'from the plugin']],
+    ] as const) {
+        const loadedWhole = async () => {
+            const lease = await runtime.acquireCompleteConversation('synthetic-command')
+            if (action === 'draw') {
+                await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('complete'))
+                ReloadGUIPointer.update((pointer) => pointer + 1)
+            } else if (action === 'greeting') {
+                await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('complete'))
+                app!.selected().firstMessage = 'another greeting'
+                await vi.waitFor(() => expect(rowAt(-1)?.querySelector('.chattext')?.textContent?.trim()).toBe('another greeting'), { timeout: 5000 })
+            } else if (action === 'plugin') {
+                const chat = (await plugin.getChatFromIndex(0, 0, context))!
+                chat.message.push({ role: 'char', data: 'from the plugin', chatId: 'from-the-plugin' })
+                await plugin.setChatToIndex(0, 0, chat, context)
+            } else await processMultiCommand(action)
+            await settled(stored)
+            await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('complete'))
+            const whole = new WeakRef(app!.selected().chats[0].message)
+            lease.release()
+            return whole
+        }
+        const whole = await loadedWhole()
+        await storesMessages([...stored])
+        await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
+        await settled(stored)
+        await vi.waitFor(() => {
+            vi.clearAllMocks()
+            // Collects garbage first.
+            queryObjects(Object, { format: 'count' })
+            expect(whole.deref() === undefined, action).toBe(true)
+        }, { timeout: 5000, interval: 200 })
     }
 }, 60_000)
 

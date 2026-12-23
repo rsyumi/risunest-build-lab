@@ -266,18 +266,18 @@ const inline = [
     }],
     ['9.11 a picture in the reply to a translation', async s => {
         await s.at('second', 'second-c')
-        const from = s.main().length
-        s.plans.push({ parts: ['PICTURETRANSLATION of a harbour.'], picture: true })
+        const asked = () => s.provider.requests.filter(({ kind }) => kind === 'translate')
+        s.translation = { parts: ['PICTURETRANSLATION of a harbour.'], picture: true }
         const { message } = await s.conversation('second', 'second-c')
         await s.press(message.length - 1, '.button-icon-translate')
-        const request = await s.request(from)
         await s.shown('PICTURETRANSLATION')
         await s.idle()
-        assert.equal(s.main().length, from + 1, 'one paid request')
+        await delay(1_000)
+        assert.equal(asked().length, 1, 'one paid request')
         // A translation is shown as it came, so its picture stays the name of the stored file.
         const { text } = (await s.rows()).find(({ text }) => text.includes('PICTURETRANSLATION'))
         assert.match(text, /\{\{inlayeddata::[^{}]+\}\}/)
-        return { path: request.path, text: text.replace(/::[^}]+/g, '::id') }
+        return { path: asked()[0].path, text: text.replace(/::[^}]+/g, '::id') }
     }],
 ]
 
