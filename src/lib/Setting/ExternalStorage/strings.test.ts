@@ -1,11 +1,6 @@
-import { loadLanguage } from 'src/lang'
 import { describe, expect, it } from 'vitest'
 import { externalConnectionFolder, externalConnectionPlace, externalConnectionTitle, externalErrorMessage, externalFolderErrorKind, externalStorageStrings } from './strings'
-import { languageEnglish } from 'src/lang/en'
-import { languageKorean } from 'src/lang/ko'
-import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
 
-await loadLanguage('ko')
 const strings = externalStorageStrings('en')
 
 describe('the connection title and place', () => {
@@ -40,7 +35,7 @@ describe('the connection title and place', () => {
 describe('the storage usage copy', () => {
     it('names the repository data this device knows of without calling it a lower bound', () => {
         expect(externalStorageStrings('ko')).toMatchObject({ uploadedLowerBound: '이 기기에서 확인한 저장소 데이터', files: '파일 {0}개' })
-        expect(strings).toMatchObject({ uploadedLowerBound: 'Repository data known to this device', files: 'Files ({0})' })
+        expect(strings).toMatchObject({ uploadedLowerBound: 'Repository data known to this device', files: '{0} files' })
     })
 
     it('says only what cleanup removes under the retention settings', () => {
@@ -70,12 +65,6 @@ describe('externalErrorMessage', () => {
                 .toBe([copy.endpointRejected, 'HTTP 502', detail].join('\n'))
         }
     })
-
-    it('explains a refusal while sync is paused with the backup copy in both languages', () => {
-        expect(externalErrorMessage(externalStorageStrings('en'), new SyncPausedError())).toBe(languageEnglish.risuNest.backup.syncPaused)
-        expect(externalErrorMessage(externalStorageStrings('ko'), new SyncPausedError())).toBe(languageKorean.risuNest.backup.syncPaused)
-    })
-
     it('reads the kind of a rejected command and the code of a job error', () => {
         expect(externalErrorMessage(strings, { kind: 'storageFull', httpStatus: null, retryAtMs: null }))
             .toBe(strings.freeSpace)

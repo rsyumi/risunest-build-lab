@@ -6,6 +6,7 @@ const OWNER = 'test-plugin'
 import { describe, expect, it, vi } from 'vitest'
 import {
     RevisionConflictError,
+    type PersistentRoot,
     type PluginStorageMutation,
     type PluginStorageValueQuery,
 } from '../storage/persistentDataStore'
@@ -48,7 +49,7 @@ function harness(entries: Record<string, { byteSize: number; value: unknown }>, 
     })
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
-        readRevision: vi.fn(async () => revision),
+        readRoot: vi.fn(async () => ({ revision, value: {} as PersistentRoot })),
         queryPluginStorage: vi.fn(async () => ({
             revision,
             items: Object.entries(entries)
@@ -465,6 +466,7 @@ describe('plugin storage V3 residency', () => {
             zero: 0,
         })
         expect(store.acquireRevision).toHaveBeenCalledWith(4)
+        expect(store.readRoot).not.toHaveBeenCalled()
     })
 
     it('retries a transient pinned snapshot release without duplicating successful cleanup', async () => {
@@ -525,9 +527,15 @@ describe('plugin storage V3 residency', () => {
         const { storage, store } = harness({
             zero: { byteSize: 1, value: 0 },
         }, 1)
-        vi.mocked(store.readRevision)
-            .mockResolvedValueOnce(4)
-            .mockResolvedValueOnce(5)
+        vi.mocked(store.readRoot)
+            .mockResolvedValueOnce({
+                revision: 4,
+                value: {} as any,
+            })
+            .mockResolvedValueOnce({
+                revision: 5,
+                value: {} as any,
+            })
         vi.mocked(store.acquireRevision)
             .mockRejectedValueOnce(new RevisionConflictError(4, 5))
 

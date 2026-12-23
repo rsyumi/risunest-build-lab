@@ -38,7 +38,6 @@
     import { createDataHealthModel } from 'src/ts/storage/dataHealthModel'
     import { formatRisuNestStorageBytes } from 'src/ts/storage/risuNestStorageDashboard'
     import { downloadFile } from 'src/ts/globalApi.svelte'
-    import { storeUpgradePendingCode } from 'src/ts/bootFailureClassification'
 
     interface Props {
         /** Scrolls to the unused image cleanup, which is the only place files are deleted. */
@@ -59,7 +58,7 @@
         resolveNames,
     }: Props = $props()
 
-    const strings = $derived(language.risuNest.dataHealth)
+    const strings = language.risuNest.dataHealth
     const model = createDataHealthModel({
         getResult: getNativeDataHealthResult,
         scan: scanNativeDataHealth,
@@ -97,17 +96,17 @@
     let keepSnapshot = $state(false)
     let namesGeneration = 0
 
-    const severityLabels: Record<DataHealthSeverity, string> = $derived({
+    const severityLabels: Record<DataHealthSeverity, string> = {
         blocking: strings.severityBlocking,
         degraded: strings.severityDegraded,
         informational: strings.severityInformational,
-    })
-    const severityHelp: Record<DataHealthSeverity, string> = $derived({
+    }
+    const severityHelp: Record<DataHealthSeverity, string> = {
         blocking: strings.severityBlockingHelp,
         degraded: strings.severityDegradedHelp,
         informational: strings.severityInformationalHelp,
-    })
-    const codeLabels: Record<string, string> = $derived({
+    }
+    const codeLabels: Record<string, string> = {
         'reference-missing': strings.codeReferenceMissing,
         'reference-invalid': strings.codeReferenceInvalid,
         'alias-object-absent': strings.codeAliasObjectAbsent,
@@ -118,11 +117,11 @@
         'object-unreferenced': strings.codeObjectUnreferenced,
         unclassified: strings.codeUnclassified,
         'intent-quarantined': strings.codeIntentQuarantined,
-    })
-    const codeHelp: Record<string, string> = $derived({
+    }
+    const codeHelp: Record<string, string> = {
         'intent-quarantined': strings.codeIntentQuarantinedHelp,
         'owner-manifest-too-large': strings.codeOwnerManifestTooLargeHelp,
-    })
+    }
     const severityColors: Record<DataHealthSeverity, string> = {
         blocking: 'bg-danger-400',
         degraded: 'bg-primary-300',
@@ -262,7 +261,7 @@
         }
     }
 
-    const actionLabels: Record<RepairCandidate['action']['action'], string> = $derived({
+    const actionLabels: Record<RepairCandidate['action']['action'], string> = {
         'drop-reference': strings.actionDropReference,
         'drop-alias': strings.actionDropAlias,
         'adopt-stored-payload': strings.actionAdoptStoredPayload,
@@ -273,7 +272,7 @@
         'assign-embedded-module-id': strings.actionAssignEmbeddedModuleId,
         'keep-single-record': strings.actionKeepSingleRecord,
         'recover-orphans': strings.actionRecoverOrphans,
-    })
+    }
     let choices = $derived(repairChoicesByFinding(view.candidates))
     // Select all is checked once every finding has an answer chosen.
     let answeredFindings = $derived(
@@ -343,7 +342,7 @@
             void refreshNames(next.result?.items ?? [])
         }
     })
-    let preparation = $state<'pending' | 'ready' | 'failed' | 'upgrade-pending'>('pending')
+    let preparation = $state<'pending' | 'ready' | 'failed'>('pending')
     async function initialize(): Promise<void> {
         preparation = 'pending'
         try {
@@ -351,17 +350,14 @@
             preparation = 'ready'
             await model.load()
             await model.loadRepairs()
-        } catch (error) {
-            const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
-            preparation = code === storeUpgradePendingCode ? 'upgrade-pending' : 'failed'
-        }
+        } catch { preparation = 'failed' }
     }
-    const failureMessages = $derived({
+    const failureMessages = {
         discard: strings.discardIntentFailed,
         complete: strings.completeIntentFailed,
         load: strings.loadFailed, scan: strings.scanFailed, repair: strings.repairFailed,
         undo: strings.undoFailed, refresh: strings.refreshFailed, preview: strings.previewFailed,
-    })
+    }
     onMount(() => { void initialize() })
     onDestroy(() => {
         namesGeneration++
@@ -377,11 +373,7 @@
 >
     <div data-data-health-summary class="px-4 py-3">
         <div role="status" aria-live="polite">
-            {#if preparation === 'upgrade-pending'}
-                <p class="text-[15px]">{strings.upgradePending}</p>
-            {:else}
-                <p class="text-sm text-subtext">{summaryLines.join(' · ')}</p>
-            {/if}
+            <p class="text-sm text-subtext">{summaryLines.join(' · ')}</p>
             {#if view.result}
                 {#if view.result.items.length === 0}
                     <p class="mt-1 text-[15px]">{strings.healthy}</p>
@@ -429,27 +421,25 @@
         {/if}
     </div>
 
-    {#if preparation !== 'upgrade-pending'}
-        <SettingRow data-data-health-actions label={strings.quickScan} help={strings.quickScanHelp}>
-            <SettingButton
-                variant="secondary"
-                busy={view.running === 'quick'}
-                disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading}
-                onclick={() => run(() => model.quickScan())}
-            >{strings.quickScan}</SettingButton>
-        </SettingRow>
-        <SettingRow data-data-health-deep label={strings.deepScan} help={strings.deepScanHelp}>
-            <!-- Stopping a running check is offered once, beside the progress bar above. -->
-            {#if view.resumable}
-                <SettingButton variant="secondary" disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading} onclick={() => run(() => model.deepScan(true))}>{strings.resume}</SettingButton>
-            {/if}
-            <SettingButton
-                busy={view.running === 'deep'}
-                disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading}
-                onclick={() => run(() => model.deepScan(false))}
-            >{view.resumable ? strings.restart : strings.deepScan}</SettingButton>
-        </SettingRow>
-    {/if}
+    <SettingRow data-data-health-actions label={strings.quickScan} help={strings.quickScanHelp}>
+        <SettingButton
+            variant="secondary"
+            busy={view.running === 'quick'}
+            disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading}
+            onclick={() => run(() => model.quickScan())}
+        >{strings.quickScan}</SettingButton>
+    </SettingRow>
+    <SettingRow data-data-health-deep label={strings.deepScan} help={strings.deepScanHelp}>
+        <!-- Stopping a running check is offered once, beside the progress bar above. -->
+        {#if view.resumable}
+            <SettingButton variant="secondary" disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading} onclick={() => run(() => model.deepScan(true))}>{strings.resume}</SettingButton>
+        {/if}
+        <SettingButton
+            busy={view.running === 'deep'}
+            disabled={preparation !== 'ready' || Boolean(view.activity) || view.loading}
+            onclick={() => run(() => model.deepScan(false))}
+        >{view.resumable ? strings.restart : strings.deepScan}</SettingButton>
+    </SettingRow>
 
     {#each view.groups as group (group.severity + group.code)}
         <details data-data-health-group class="group">

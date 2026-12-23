@@ -96,14 +96,11 @@ afterEach(() => {
     selectedCharID.set(0)
 })
 
-it.each([
-    ['its recorded start', 99, [98]],
-    ['an earlier place after messages before it were deleted', 160, [100, 84]],
-])('recovers an interrupted reroll at %s without loading the conversation', async (_name, startIndex, expectedStarts) => {
+it('recovers an interrupted reroll over the tail without loading the conversation', async () => {
     const { stored, shell } = interruptedConversation()
-    shell().rerollRecovery!.startIndex = startIndex
     const starts: number[] = []
-    const released = vi.fn()
+    let released!: () => void
+    const done = new Promise<void>((resolve) => { released = resolve })
     mocks.acquireComplete.mockImplementation(async () => ({ session: null, release: released }))
     mocks.openWindow.mockImplementation(async ({ tailStart }: { tailStart: (total: number) => number }) => {
         const start = tailStart(stored.length)
@@ -131,16 +128,16 @@ it.each([
     })
 
     instance = mount(ChatBindingLifecycle, { target: document.body })
-    await vi.waitFor(() => expect(mocks.flush).toHaveBeenCalledWith('recover-reroll'))
-    await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(expectedStarts.length))
+    await done
 
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
-    expect(starts).toEqual(expectedStarts)
+    expect(starts).toEqual([98])
     expect(stored.map((entry) => entry.data)).toEqual([
         ...Array.from({ length: 99 }, (_, index) => `m${index}`),
         'original',
     ])
     expect(shell().rerollRecovery).toBeUndefined()
+    expect(mocks.flush).toHaveBeenCalledWith('recover-reroll')
     expect(mocks.error).not.toHaveBeenCalled()
 })
 

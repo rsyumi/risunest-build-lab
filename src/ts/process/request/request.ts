@@ -231,13 +231,7 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
     const beforePlugin = arg.pluginDispatch?.beforePlugin
     const db = getDatabase()
     const fallBackModels:string[] = safeStructuredClone(db?.fallbackModels?.[model] ?? [])
-    let tools = arg.tools
-    try {
-        tools ??= await getTools(arg.pluginDispatch, abortSignal ?? undefined)
-    } catch (error) {
-        if(beforePlugin || !abortSignal?.aborted) throw error
-        return { type: 'fail', result: 'Aborted' }
-    }
+    const tools = arg.tools ?? (await getTools(arg.pluginDispatch))
     fallBackModels.push('')
     let da:requestDataResponse
 
@@ -296,14 +290,12 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
                     throw new Error('The conversation changed during the request trigger')
                 }
 
-                if (d) {
-                    const got = JSON.parse(d.displayData)
-                    if (!Array.isArray(got)) {
-                        throw new Error('Invalid return')
-                    }
-                    arg.formated = got
-                    console.log('Trigger time', performance.now() - perf)
+                const got = JSON.parse(d.displayData)
+                if(!got || !Array.isArray(got)){
+                    throw new Error('Invalid return')
                 }
+                arg.formated = got
+                console.log('Trigger time', performance.now() - perf)
             }
             catch(e){
                 console.error(e)
@@ -778,41 +770,29 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
         const close = () => {
             oobaboogaSocket.close()
         }
-        let ended = false
-        let fail:(error:unknown) => void
-        const stream = new ReadableStream<StreamResponseChunk>({
+        const stream = new ReadableStream({
             start(controller){
                 let readed = "";
-                fail = (error) => {
-                    close()
-                    if(ended) return
-                    ended = true
-                    controller.error(error)
-                }
                 oobaboogaSocket.onmessage = (event) => {
                     const json = JSON.parse(event.data);
-                    if (ended) return
                     if (json.event === "stream_end") {
-                        ended = true
                         close()
                         controller.close()
                         return
                     }
                     if (json.event !== "text_stream") return
                     readed += json.text
-                    controller.enqueue({ "0": readed })
+                    controller.enqueue(readed)
                 };
                 oobaboogaSocket.send(JSON.stringify(bodyTemplate));
             },
             cancel(){
-                ended = true
                 close()
             }
         })
-        const connectionLost = () => fail(new Error(`WebSocket connection to '${streamUrl}' closed before the reply ended`))
-        oobaboogaSocket.onerror = connectionLost
-        oobaboogaSocket.onclose = connectionLost
-        abortSignal?.addEventListener("abort", () => fail(abortSignal.reason))
+        oobaboogaSocket.onerror = close
+        oobaboogaSocket.onclose = close
+        abortSignal?.addEventListener("abort", close)
 
         return {
             type: 'streaming',

@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { safeStructuredClone } from '../safeStructuredClone'
 
 const mocks = vi.hoisted(() => ({
     diagnosticEvents: [] as Record<string, unknown>[],
@@ -257,7 +256,7 @@ function installWindowed(stored: Message[], conversation: Partial<Chat> = {}) {
                 stored.splice(absoluteStartIndex + localStart, deleteCount, ...structuredClone(replacement))
                 chat.message.splice(localStart, deleteCount, ...structuredClone(replacement))
                 const { message: _message, ...metadata } = chat
-                Object.assign(owner.chats[0], safeStructuredClone(metadata))
+                Object.assign(owner.chats[0], structuredClone(metadata))
                 mutations.push({ start: absoluteStartIndex + localStart, deleteCount, messages: structuredClone(replacement) })
                 return true
             },
@@ -738,7 +737,7 @@ describe('sendChat with the history window', () => {
         expect(mocks.alertError).not.toHaveBeenCalled()
     })
 
-    it('adds the response to a promoted conversation that no longer holds the window', async () => {
+    it('refuses to write the response when the promoted conversation no longer holds the window', async () => {
         const stored = messages(1000)
         const { windowed } = installWindowed(stored)
         mocks.onModelRequest = () => {
@@ -755,12 +754,10 @@ describe('sendChat with the history window', () => {
             })
         }
 
-        await expect(sendChat({ historyLimit: true })).resolves.toBe(true)
+        await expect(sendChat({ historyLimit: true })).resolves.toBe(false)
 
-        const written = DBState.db.characters[0].chats[0].message
-        expect(written.slice(-2).map((message) => message.data)).toEqual(['m999', 'answer'])
-        expect(written).toHaveLength(1000)
-        expect(mocks.alertError).not.toHaveBeenCalled()
+        expect((mocks.session as ActiveConversationSession).totalMessages).toBe(999)
+        expect(mocks.alertError).toHaveBeenCalledWith(language.generationConversationChanged)
     })
 })
 

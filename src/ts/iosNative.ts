@@ -1,5 +1,3 @@
-import { currentLocale } from "../lang";
-import { earlyStrings } from "../lang/early";
 import { invoke } from "@tauri-apps/api/core";
 import { generationDiagnostics } from "./generationDiagnostics";
 import { holdPageAudio } from "./iosPageAudio";
@@ -40,11 +38,11 @@ export const requestIOSNotifications = () =>
   invoke<{ granted: boolean }>("plugin:ios-native|request_notifications");
 export const openIOSSettings = () =>
   invoke<{ opened: boolean }>("plugin:ios-native|open_settings");
-/** Returns to the Home Screen and ends the app once it is in the background. */
-export const leaveIOSApp = () => invoke<void>("plugin:ios-native|leave_app");
 export const notifyIOSGenerationComplete = () =>
   invoke("plugin:ios-native|notify", {
-    body: earlyStrings[currentLocale()].response,
+    body: navigator.language.startsWith("ko")
+      ? "응답 생성이 완료되었습니다."
+      : "Your response is ready.",
   });
 
 interface IOSGenerationDependencies {

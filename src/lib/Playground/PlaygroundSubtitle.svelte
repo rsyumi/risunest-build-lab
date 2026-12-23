@@ -10,7 +10,6 @@
     import { asBuffer, selectFileByDom, selectSingleFile, sleep } from "src/ts/util";
     import { alertError, alertSelect } from "src/ts/alert";
     import { risuChatParser } from "src/ts/parser/parser.svelte";
-    import { uiLanguageFor } from "src/lang/uiLanguages";
     import { AppendableBuffer, downloadFile, getLanguageCodes } from "src/ts/globalApi.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
@@ -22,7 +21,7 @@
     let LLMModePrompt ="Transcribe and create a caption and timestamp of it, according to the user's audio or video input. inside a markdown code block. (prefix ```webvtt / postfix ```)\n\nFormat\n```\n[TIME] CONTENT\n```\n\nExample\n```\n[00:00] Hildy!\n[00:01] How are you?\n[00:03] Tell me, is the lord of the universe in?\n[00:07] Somebody must've stolen the crown jewels\n```\n\nStep 2. Generate another subtitle, this time, as a translation to {{slot}}, with same format with Step 1., using step 1 as ref.\n\n The translation must be in natural {{slot}}.\n\n Now, start (Hint: media length is {{slot::time}})"
     let WhisperModePrompt = "```\n{{slot::data}}\n``` Translate the following WEBVTT to natural {{slot}}, with keeping the timestamp and header, inside a markdown code block. (prefix ``` / postfix ```)"
 
-    let selLang = $state<string>(uiLanguageFor(DBState.db.language))
+    let selLang = $state(DBState.db.language)
     let prompt = $state(LLMModePrompt)
     let modelInfo = $derived(getModelInfo(DBState.db.aiModel))
     let outputText = $state('')
@@ -32,18 +31,8 @@
     let mode = $state('llm')
     let sourceLang:string|null = $state(null)    
 
-    // The run button returns once the output is empty.
-    async function start(run: () => Promise<void>) {
-        try {
-            await run()
-        } catch (error) {
-            alertError(error as Error)
-            outputText = ''
-        }
-    }
-
     async function runLLMMode() {
-        outputText = language.loading + '\n\n'
+        outputText = 'Loading...\n\n'
 
         const file = await selectSingleFile([
             'mp3', 'ogg', 'wav', 'flac',
@@ -96,19 +85,16 @@
                 multimodals: [media]
             }],
             bias: {},
-            noMultiGen: true,
             useStreaming: true
         }, 'model')
 
         if(v.type === 'multiline'){
             alertError(v.result[0][1])
-            outputText = ''
             return
         }
 
         if(v.type !== 'streaming'){
             alertError(v.result)
-            outputText = ''
             return
         }
 
@@ -140,7 +126,7 @@
     }
 
     async function runWhisperMode() {
-        outputText = language.loading + '\n\n'
+        outputText = 'Loading...\n\n'
 
         const files = await selectFileByDom([
             'mp3', 'ogg', 'wav', 'flac',
@@ -180,12 +166,11 @@
                 }
             })
             if(isNaN(duration)){
-                alertError(language.editorText.duration)
-                outputText = ''
+                alertError('This video does not have a duration')
                 return
             }
 
-            outputText = language.editorText.converting + '\n\n'
+            outputText = 'Converting video to audio...\n\n'
             const audioContext = new AudioContext()
             const audioBuffer = await audioContext.decodeAudioData(await file.arrayBuffer())
 
@@ -206,7 +191,7 @@
             for(let pointer = 0; pointer < leftInt16.length; pointer += 1152){
                 enc.append(mp3encoder.encodeBuffer(leftInt16.subarray(pointer, pointer + 1152), rightInt16.subarray(pointer, pointer + 1152)))
                 if(pointer % 115200 === 0){
-                    outputText = `${language.editorText.converting} ${(pointer / leftInt16.length * 100).toFixed(2)}%\n`
+                    outputText = `Converting  video to audio... ${(pointer / leftInt16.length * 100).toFixed(2)}%\n`
                     await sleep(1)
                 }
             }
@@ -216,7 +201,7 @@
                 type: 'audio/mp3'
             })
 
-            outputText = language.editorText.transcribing + '\n\n'
+            outputText = 'Transcribing audio...\n\n'
             requestFile = file2
         }
         else{
@@ -269,9 +254,9 @@
                     }
                 }
                 
-                outputText = language.editorText.transcribing + ' ' + language.editorText.keepTab
+                outputText = ('Transcribing... (This may take a while. Do not close the tab.)')
                 if(device !== 'webgpu'){
-                    outputText += `\n${language.editorText.slow}`
+                    outputText += `\nYour browser or OS do not support WebGPU, so the transcription may be slower.`
                 }
                 await sleep(10)
                 const res1 = await transcriber(combined, {
@@ -290,7 +275,7 @@
                 console.log(outputText)
 
             } catch (error) {
-                alertError(error as Error)
+                alertError(JSON.stringify(error))
                 outputText = ''
                 return
             }
@@ -310,11 +295,6 @@
                 body: formData
 
             })
-            if(!d.ok){
-                alertError(await d.text())
-                outputText = ''
-                return
-            }
             outputText = await d.text()
         }
 
@@ -325,20 +305,17 @@
                 content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
             }],
             bias: {},
-            noMultiGen: true,
             useStreaming: true
         }, 'model')
 
 
         if(v.type === 'multiline'){
             alertError(v.result[0][1])
-            outputText = ''
             return
         }
 
         if(v.type !== 'streaming'){
             alertError(v.result)
-            outputText = ''
             return
         }
 
@@ -457,10 +434,8 @@
 
 {#if mode === 'whisperLocal'}
     <span class="text-textcolor text-lg mt-4">{language.sourceLanguage}</span>
-    <SelectInput value={sourceLang ?? 'auto'} onchange={(e) => {
-        sourceLang = e.currentTarget.value === 'auto' ? null : e.currentTarget.value
-    }}>
-        <OptionInput value="auto">{language.editorText.auto}</OptionInput>
+    <SelectInput value={sourceLang === null ? 'auto' : sourceLang}>
+        <OptionInput value="auto">Auto</OptionInput>
         {#each getLanguageCodes() as lang}
             <OptionInput value={lang.code}>{lang.name}</OptionInput>
         {/each}
@@ -485,7 +460,7 @@
 }}>
     <OptionInput value="llm">LLM</OptionInput>
     <OptionInput value="whisper">Whisper</OptionInput>
-    <OptionInput value="whisperLocal">Whisper ({language.editorText.local})</OptionInput>
+    <OptionInput value="whisperLocal">Whisper Local</OptionInput>
 </SelectInput>
 
 {#if !(modelInfo.flags.includes(LLMFlags.hasAudioInput) && modelInfo.flags.includes(LLMFlags.hasVideoInput)) && mode === 'llm'}
@@ -501,10 +476,10 @@
 {#if !outputText}
     <Button className="mt-4" onclick={() => {
         if(mode === 'llm'){
-            start(runLLMMode)
+            runLLMMode()
         }
         if(mode === 'whisper' || mode === 'whisperLocal'){
-            start(runWhisperMode)
+            runWhisperMode()
         }
     }}>
         {language.run}

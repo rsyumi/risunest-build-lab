@@ -24,8 +24,6 @@ mod boot_marker;
 mod windows_session;
 mod cold_payload_codec;
 mod data_health;
-#[cfg(windows)]
-mod data_location;
 #[cfg(any(windows, target_os = "linux"))]
 mod desktop_session;
 pub(crate) mod device_backup;
@@ -33,8 +31,6 @@ mod external_storage;
 pub mod import_export_jobs;
 #[cfg(target_os = "ios")]
 mod ios_lifecycle;
-#[cfg(any(target_os = "ios", test))]
-mod ios_viewport;
 #[cfg_attr(not(desktop), allow(dead_code))]
 mod launch_profile;
 #[cfg(target_os = "linux")]
@@ -595,14 +591,6 @@ fn builder_with_main_window(
             ));
             // Before the WebView exists, so no renderer call can precede it.
             let renderer_access = app_paths::permit_renderer_access(app.handle());
-            // Android plugin registration waits for the UI thread while holding the
-            // plugin lock. The first WebView navigation needs that lock on the UI thread.
-            #[cfg(target_os = "android")]
-            let renderer_access = renderer_access.and_then(|()| {
-                app.handle()
-                    .plugin(tauri_plugin_barcode_scanner::init())
-                    .map_err(|error| format!("barcode scanner initialization failed: {error}"))
-            });
             if let Err(error) = &renderer_access {
                 let native_file_gate = app.state::<native_file_jobs::NativeFileJobState>().admission.file(true).ok();
                 let persistent_gate = app.state::<persistent_store::PersistentStoreState>().acquire_device_maintenance().ok();
@@ -619,8 +607,6 @@ fn builder_with_main_window(
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let window_builder = startup_appearance::configure(app.handle(), &main_window.config, window_builder);
-                #[cfg(target_os = "ios")]
-                let window_builder = ios_viewport::configure(&app_data_dir, window_builder);
                 window_builder.build()?;
             }
             let setup_result = (|| -> Result<(), String> {
@@ -631,7 +617,7 @@ fn builder_with_main_window(
                 linux_session::install(app.handle());
                 #[cfg(target_os = "macos")]
                 macos_lifecycle::install_native_quit(app.handle())?;
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "android", target_os = "ios"))]
                 app.handle()
                     .plugin(tauri_plugin_barcode_scanner::init())
                     .map_err(|error| format!("barcode scanner initialization failed: {error}"))?;
@@ -666,16 +652,6 @@ fn builder_with_main_window(
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 app.manage(app_update::AppUpdateState::initialize(agent_build));
-                // Listed before any command of this run can update or export.
-                #[cfg(desktop)]
-                trust_boundary::remove_owned_entries_later(
-                    app.state::<app_update::AppUpdateState>().leftovers(app.handle()),
-                    "Update",
-                );
-                #[cfg(desktop)]
-                persistent_store::export::destination::remove_abandoned_temporaries(
-                    app_data_dir.join("native-file-jobs").join("destination-temporaries"),
-                );
                 let device_backup = device_backup::DeviceBackupState::initialize(
                     app_data_dir.join("device-backup"),
                 );
@@ -710,20 +686,6 @@ fn builder_with_main_window(
                         app.handle(),
                         app_data_dir.join("external-storage"),
                     );
-                    // What a process that ended left mid-transfer or mid-import, listed
-                    // before any command of this run can create one.
-                    let mut leftovers = Vec::new();
-                    for listed in [
-                        asset_repository::abandoned_staging(&app_data_dir),
-                        server_sync::residency::abandoned_spools(&app_data_dir),
-                        native_file_jobs::abandoned_inbox_copies(&app_data_dir),
-                    ] {
-                        match listed {
-                            Ok(found) => leftovers.extend(found),
-                            Err(error) => crate::nlog!("warn", "Data folder leftovers were not listed: {error}"),
-                        }
-                    }
-                    trust_boundary::remove_owned_entries_later(leftovers, "Data folder");
                 }
                 app.state::<native_media::ipc::NativeMediaIpcState>()
                     .configure(app_data_dir.join("native-media-ipc"))?;
@@ -817,7 +779,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         external_storage::lww_commands::external_lww_receive,
         external_storage::lww_commands::external_lww_maintenance,
         external_storage::lww_commands::external_lww_fence,
-        external_storage::lww_commands::external_lww_cancel,
         external_storage::lww_commands::external_lww_resume,
         external_storage::lww_commands::external_lww_prepare_new_device,
         external_storage::connection_commands::external_storage_set_retention_policy,
@@ -907,10 +868,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         #[cfg(desktop)]
         appimage_integration::appimage_integration_register,
         persistent_store::commands::pds_storage_stats,
-        persistent_store::commands::pds_preserved_sources_usage,
-        persistent_store::commands::pds_preserved_sources_delete,
         persistent_store::commands::pds_store_compaction_at_start,
-        persistent_store::commands::pds_store_upgrade_at_start,
         persistent_store::commands::pds_store_compaction_request,
         persistent_store::commands::pds_store_compaction_offer,
         persistent_store::commands::pds_snapshot_delete,
@@ -1017,8 +975,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_open,
         persistent_store::commands::pds_asset_gc_maintenance,
         persistent_store::commands::pds_message_object_sweep,
-        persistent_store::commands::pds_read_root_page,
-        persistent_store::commands::pds_read_root_selection,
+        persistent_store::commands::pds_read_root,
         persistent_store::commands::pds_read_revision,
             persistent_store::commands::pds_read_library_identity,
         persistent_store::commands::pds_query_presets,
@@ -1028,7 +985,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_query_conversations,
         persistent_store::commands::pds_query_author_note_preset_usage,
         persistent_store::commands::pds_read_conversation,
-        persistent_store::commands::pds_read_conversation_selection,
         persistent_store::commands::pds_read_conversation_metadata,
         persistent_store::commands::pds_read_conversation_window,
         persistent_store::commands::pds_read_conversation_message_metadata_window,
@@ -1184,7 +1140,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_read_character_summary,
         persistent_store::commands::pds_working_set_change_window,
         persistent_store::commands::pds_working_set_change_page,
-        persistent_store::commands::pds_working_set_root_changes,
         persistent_store::commands::pds_commit_working_set_change_cursor,
     ]);
     move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
@@ -1238,13 +1193,6 @@ fn cancel_incomplete_boot(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     native_log::install_panic_hook();
-    let mut context = tauri::generate_context!();
-    // The installer's data folder commands take no launch profile and run
-    // before any root is resolved or created.
-    #[cfg(windows)]
-    if let Some(code) = data_location::run_cli(std::env::args_os().skip(1), context.config()) {
-        std::process::exit(code);
-    }
     // The profile decides every root and identity, so it is settled before any
     // of them is resolved. A malformed option never falls back to the default.
     #[cfg(desktop)]
@@ -1255,6 +1203,7 @@ pub fn run() {
             std::process::exit(2);
         }
     };
+    let mut context = tauri::generate_context!();
     #[cfg(desktop)]
     let profiles = app_paths::DesktopProfiles::new(context.config());
     #[cfg(desktop)]
@@ -1291,12 +1240,9 @@ pub fn run() {
     #[cfg(all(desktop, not(target_os = "macos")))]
     let data_store = None;
     #[cfg(desktop)]
-    let main_window = app_paths::take_main_window(&mut context, paths.webview.clone(), data_store)
+    let main_window = app_paths::take_main_window(&mut context, &paths, data_store)
         .expect("desktop WebView data directory unavailable");
-    #[cfg(target_os = "ios")]
-    let main_window = app_paths::take_main_window(&mut context, None, None)
-        .expect("iOS main window unavailable");
-    #[cfg(target_os = "android")]
+    #[cfg(not(desktop))]
     let main_window = None;
     #[cfg(desktop)]
     let instance_id = launch_profile::instance_id(profiles.identifier(), profiles.agent(), profile.as_ref());

@@ -186,7 +186,7 @@ describe('committed working-set refresh fence', () => {
         fence.release()
     })
 
-    it.each(['root', 'presets', 'plugin storage'] as const)('rejects %s mutation during projection and preserves the pending local baseline', async (area) => {
+    it('rejects mutation during projection and preserves the pending local baseline', async () => {
         const { runtime, state, store } = await makeRuntime(
             `committed-refresh-projection-${crypto.randomUUID()}`,
         )
@@ -211,9 +211,7 @@ describe('committed working-set refresh fence', () => {
         const fence = await runtime.acquireCommittedWorkingSetRefreshFence()
         const refresh = fence.refreshCommittedWorkingSet(2)
         await projectionStarted
-        if (area === 'root') state.current().username = 'Mutation during projection'
-        else if (area === 'presets') state.current().botPresets.push({ id: 'preset', name: 'Mutation during projection' } as Database['botPresets'][number])
-        else state.current().pluginCustomStorage.note = 'Mutation during projection'
+        state.current().username = 'Mutation during projection'
         expect(() => runtime.markPersistentDataDirty(10)).toThrow(PersistentMutationFencedError)
         resumeProjection()
         await expect(refresh).resolves.toEqual({
@@ -224,9 +222,7 @@ describe('committed working-set refresh fence', () => {
         const commit = vi.spyOn(store, 'commit')
         expect(() => runtime.flushPendingData('preserved-after-failed-refresh'))
             .toThrow(PersistentMutationFencedError)
-        if (area === 'root') expect(state.current().username).toBe('Mutation during projection')
-        else if (area === 'presets') expect(state.current().botPresets.map((value) => value.name)).toEqual(['Mutation during projection'])
-        else expect(state.current().pluginCustomStorage.note).toBe('Mutation during projection')
+        expect(state.current().username).toBe('Mutation during projection')
         expect(runtime.revision).toBe(2)
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(2)
         expect(commit).not.toHaveBeenCalled()

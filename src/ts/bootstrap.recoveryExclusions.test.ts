@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BootstrapTestState } from './bootstrap.testSupport'
 
-const startupMocks = vi.hoisted(() => ({
-    checkNativeStartupStatus: vi.fn(), storeUpgradeText: vi.fn(), upgradeStoreAtStart: vi.fn(async () => false),
-}))
+const startupMocks = vi.hoisted(() => ({ checkNativeStartupStatus: vi.fn() }))
 const defaultPlugins = vi.hoisted(() => ({ startDefaultPluginBootstrap: vi.fn() }))
 vi.mock('./plugins/defaultPluginBootstrap.svelte', () => defaultPlugins)
 const startup = vi.hoisted((): BootstrapTestState => ({
@@ -116,11 +114,9 @@ import { alertError, alertNormal, alertToast, alertTOS, waitAlert } from './aler
 import { invoke } from '@tauri-apps/api/core'
 import { initializePersistentStorage } from './storage/persistentStorageRuntime'
 import { compactRequestedStoreAtStart, showStoreCompactionNotice } from './storage/storeCompaction'
-import { upgradeStoreAtStart } from './nativeStartup'
 import { bootFailure, LoadingStatusState } from './stores.svelte'
 import { loadRisuAccountData } from './drive/accounter'
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'
-import { initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
 import { initializeNativeSyncBindings, installServerSyncProduction } from './storage/sync/serverSyncProduction'
 import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
@@ -216,7 +212,6 @@ describe('bootstrap recovery exclusions', () => {
             stage: 'ui-state', message: startup.stop.message,
         }))
         expect(initializeOfficialAccountBootstrap).not.toHaveBeenCalled()
-        expect(initializeActiveWorkingSet).toHaveBeenCalledOnce()
         expect(loadRisuAccountData).not.toHaveBeenCalled()
         expect(startup.reconcile).not.toHaveBeenCalled()
         expect(startup.external).not.toHaveBeenCalled()
@@ -372,14 +367,6 @@ describe('exit sync target', () => {
         expect(drain).toBeNull()
     })
 
-    it.each(['server', 'external'] as const)('leaves a %s target the user paused alone at exit, also while its work still stops', async kind => {
-        startup.serverPaused = false
-        startup.lwwRunning = true
-        const { target, drain } = await exitTarget({ ...selection(kind, 'target-1'), paused: true }, false, false)
-        expect(target.selectionId).toBe('none:2')
-        expect(drain).toBeNull()
-    })
-
     it('does not start sync at exit when the exclusion was cleared during the session', async () => {
         const { target, drain } = await exitTarget(selection('external', 'connection-1'), true)
         expect(target.selectionId).toBe('none:2')
@@ -456,51 +443,11 @@ describe('store compaction at start', () => {
         let answerTerms!: (accepted: boolean) => void
         vi.mocked(alertTOS).mockReturnValueOnce(new Promise((resolve) => { answerTerms = resolve }))
         await loadData()
-        expect(vi.mocked(upgradeStoreAtStart).mock.invocationCallOrder[0])
-            .toBeLessThan(vi.mocked(compactRequestedStoreAtStart).mock.invocationCallOrder[0])
         expect(vi.mocked(compactRequestedStoreAtStart).mock.invocationCallOrder[0])
             .toBeLessThan(vi.mocked(initializePersistentStorage).mock.invocationCallOrder[0])
         expect(showStoreCompactionNotice).not.toHaveBeenCalled()
         answerTerms(true)
         await vi.waitFor(() => expect(showStoreCompactionNotice).toHaveBeenCalledExactlyOnceWith(result))
-    })
-
-    // A refusal before the first progress report leaves the stage at opening storage.
-    it.each([
-        ['lacked space', true, { code: 'upgrade-no-space', shortfallBytes: 4096 },
-            { kind: 'upgrade-no-space', stage: 'store-upgrade', shortfallBytes: 4096 }],
-        ['another window kept out', false, { code: 'upgrade-busy' }, { kind: 'store-open', stage: 'persistent-storage' }],
-        ['failed', false, { code: 'upgrade-failed' }, { kind: 'upgrade-failed', stage: 'persistent-storage' }],
-    ] as const)('opens nothing after an upgrade that %s and ends the start', async (_case, reported, code, expected) => {
-        const { finishBoot } = await import('./storage/recoveryMode.svelte')
-        vi.mocked(finishBoot).mockClear()
-        vi.mocked(upgradeStoreAtStart).mockImplementationOnce(async (show) => {
-            if (reported) show({ phase: 'preflight', done: 0, total: 0 })
-            throw Object.assign(new Error('refused'), code)
-        })
-        await loadData()
-        expect(compactRequestedStoreAtStart).not.toHaveBeenCalled()
-        expect(initializePersistentStorage).not.toHaveBeenCalled()
-        expect(bootFailure.set).toHaveBeenLastCalledWith({ message: 'refused', ...expected })
-        expect(finishBoot).toHaveBeenCalledOnce()
-        expect(startup.stages.mock.calls.flat().at(-1)).toBe(expected.stage)
-        expect(alertError).not.toHaveBeenCalled()
-    })
-
-    it('names opening storage again once the format switch is done', async () => {
-        vi.mocked(upgradeStoreAtStart).mockImplementationOnce(async (show) => {
-            show({ phase: 'converting', done: 1, total: 2 })
-            show({ phase: 'committed', done: 0, total: 0 })
-            return true
-        })
-        vi.mocked(initializePersistentStorage).mockRejectedValueOnce(new Error('synthetic open'))
-        const { finishBoot } = await import('./storage/recoveryMode.svelte')
-        vi.mocked(finishBoot).mockClear()
-        await loadData()
-        expect(startup.stages.mock.calls.flat()).toEqual(['app-data-directories', 'persistent-storage', 'store-upgrade', 'persistent-storage'])
-        expect(bootFailure.set).toHaveBeenLastCalledWith({ kind: 'store-open', message: 'synthetic open', stage: 'persistent-storage' })
-        // A store that would not open still counts as a start that stopped.
-        expect(finishBoot).not.toHaveBeenCalled()
     })
 })
 
@@ -593,7 +540,7 @@ describe('startup language', () => {
             shown.push(LoadingStatusState.text)
             return { database: startup.database, revision: 1 }
         })
-        await changeLanguage('ko')
+        changeLanguage('ko')
 
         await loadData()
 

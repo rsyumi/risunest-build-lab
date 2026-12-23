@@ -1,4 +1,3 @@
-import { v4 } from 'uuid'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import { generatingConversations } from './generatingConversationRegistry'
 import type { LwwStageReceive, LwwApplyResult } from './persistentDataStore'
@@ -7,7 +6,6 @@ import { applyReceivedDisplaySettings } from '../gui/receivedDisplaySettings'
 import { isConversationStreaming } from './streamingConversationRegistry'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import { isTauri } from '../platform'
-import { generationDiagnostics } from '../generationDiagnostics'
 import { restoreStreamingConversationState } from './streamingConversationRegistry'
 import { fillLorebookText } from './lorebookText'
 import { derived, get, readonly, writable } from 'svelte/store'
@@ -25,7 +23,7 @@ import type {
 } from './activeWorkingSet.svelte'
 import type { ConversationViewportSource } from '../conversationViewportSource'
 import type { Chat, Database, character, loreBook } from './database.svelte'
-import { carryPresetBinding, carryPresetOverride, deriveEffectivePersonaMirrors, deriveEffectivePresetMirrors, fillRootFieldDefaults, getDatabase, restoreSelectedConversationPresetBinding, setDatabase, type PresetSource } from './database.svelte'
+import { carryPresetBinding, carryPresetOverride, deriveEffectivePresetMirrors, fillRootFieldDefaults, getDatabase, restoreSelectedConversationPresetBinding, setDatabase, type PresetSource } from './database.svelte'
 import { getEffectivePresetBinding, getEffectivePresetOverride, isLoadedPresetRecord } from './effectiveIdentityState'
 import { prepareDatabaseForPersistence, preparePersistentRootForWorkingSet } from './databasePreparation'
 import { getPersistentDataStore, getPersistentStorageAuthority } from './persistentDataStoreFactory'
@@ -39,7 +37,6 @@ import type {
     CharacterAdditionRequest,
     CharacterDetailFieldsMutation,
     PersistentCharacterDetailMutation,
-    PersistentCharacterDetailOptions,
     PersistentCompleteCharacterMutation,
     PersistentCompleteCharacterUpsert,
     PersistentCompleteCharacterUpsertOptions,
@@ -74,8 +71,7 @@ import type { PersistentPresetMutation } from './saveCoordinator'
 import type { PresetBodyScope } from './presetMutationScope'
 import type { PersistentReplacementOptions } from './saveCoordinator'
 import { workingSetResidency } from './workingSetResidency'
-import { restoreShownDefaults } from './shownDefaults'
-import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
+import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, patchWorkingSetRoot, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
 import {
     notifyPluginStorageAuthorityReplacement,
     notifyPluginStorageCompatibilityMutation,
@@ -105,9 +101,8 @@ export { createPersistentDataRuntime } from './persistentDataRuntime'
 type CompleteCharacter = character
 
 /// Every character the runtime installs takes its streaming state from this
-/// document's generations, and defaults and lorebook text in the shape its readers expect.
-function prepareResidentCharacter(character: CompleteCharacter): void {
-    if (!isWorkingSetCharacterStub(character)) restoreShownDefaults(character)
+/// document's generations, and lorebook text in the shape its readers expect.
+function prepareResidentCharacter(character: { globalLore?: loreBook[], chats: Chat[] }): void {
     fillLorebookText(character.globalLore)
     for (const chat of character.chats) {
         restoreStreamingConversationState(chat)
@@ -143,22 +138,10 @@ export function createProductionStateAdapter(options: {
         presets: () => capturePersistentPresets(getDatabase()),
         character: readSelectedCharacter,
     })
-    const restoreResidentDefaults = (id: string) => {
-        const resident = getDatabase().characters.find((candidate) => candidate.chaId === id)
-        if (resident && !isWorkingSetCharacterStub(resident)) restoreShownDefaults(resident)
-    }
     return {
         canonicalCapture,
         beforeCapture: flushPersistentIdentityEdits,
         afterRemoteApply: derivePersistentIdentityMirrors,
-        ensureDefaultPersona() {
-            const db = getDatabase()
-            if (db.personas?.length !== 0) return false
-            db.personas = [{ id: v4(), name: 'New Persona', icon: '', personaPrompt: '', note: '', largePortrait: false }]
-            db.selectedPersona = 0
-            deriveEffectivePersonaMirrors(db)
-            return true
-        },
         fillRootFieldDefaults(fields) {
             fillRootFieldDefaults(getDatabase(), fields)
         },
@@ -259,22 +242,20 @@ export function createProductionStateAdapter(options: {
                 if (!(error instanceof PersistentMutationFencedError)) productionConfiguration.onBackgroundError?.(error)
             })
         },
-        publishPresetWorkingSet({ revision, rootMutations, presets }) {
+        publishPresetWorkingSet({ revision, root, presets }) {
             const database = getDatabase()
-            const record = database as unknown as Record<string, unknown>
-            // The selection is kept by ID, so it names the same preset in the published list.
-            let selection: string | number | undefined = database.botPresets?.[database.botPresetsId]?.id ?? database.botPresetsId
-            for (const mutation of rootMutations) {
-                if (mutation.key === 'botPresetsId') selection = mutation.type === 'set' ? mutation.value as string | number : undefined
-                else if (mutation.type === 'delete') delete record[mutation.key]
-                else record[mutation.key] = mutation.value
+            if (!isCatalogPresetWorkingSet(database.botPresets)) {
+                database.botPresets = presets
+                patchWorkingSetRoot(database, root)
+                derivePersistentIdentityMirrors()
+                return
             }
-            database.botPresets = isCatalogPresetWorkingSet(database.botPresets)
-                ? createPresetCatalogWorkingSetFromValues(presets, revision, selection)
-                : presets
-            if (selection === undefined) delete record.botPresetsId
-            else database.botPresetsId = typeof selection === 'string' ? Math.max(0, database.botPresets.findIndex((preset) => preset?.['id'] === selection)) : selection
+            database.botPresets = createPresetCatalogWorkingSetFromValues(presets, revision, root.botPresetsId)
+            patchWorkingSetRoot(database, root)
             derivePersistentIdentityMirrors()
+        },
+        publishRootWorkingSet(root) {
+            patchWorkingSetRoot(getDatabase(), root)
         },
         publishCharacterMutation(state) {
             const target = productionRuntime?.captureSelectedConversationTarget()
@@ -296,7 +277,6 @@ export function createProductionStateAdapter(options: {
             const target = productionRuntime?.captureSelectedConversationTarget()
             const session = productionRuntime?.getActiveConversationSession()
             publishPersistentConversationReplacementToWorkingSet(getDatabase(), result)
-            restoreResidentDefaults(result.characterId)
             if (target && session)
                 productionRuntime?.refreshSelectedConversationAfterReplacement(target, session)
         },
@@ -513,16 +493,11 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
             onDestructiveReplacementFenceChanged: (active) => destructiveReplacementActive.set(active),
             prepareDatabase: prepareDatabaseForPersistence,
             prepareRoot: (root) => preparePersistentRootForWorkingSet(root),
-            diagnostics: generationDiagnostics,
             deletedCharacterAssets: {
                 collectConversationKeys: collectCharacterConversationAssetKeys,
                 cleanup: (keys, startedAtMs) =>
                     scheduleDeletedOwnerAssetCleanup(keys, startedAtMs, 'deleted-owner-assets', assetAliasCleanupTarget),
             },
-            // The tokenizer imports the request and plugin modules, which import this one.
-            forgetStrongBans: (texts) => void import('../tokenizer')
-                .then(({ forgetStrongBan }) => { for (const text of texts) forgetStrongBan(text) })
-                .catch((error) => console.error('Strong ban cleanup failed', error)),
         })
     }
     return productionRuntime
@@ -555,8 +530,8 @@ export const flushPendingData = (reason: string): Promise<void> =>
     getPersistentDataRuntime().flushPendingData(reason)
 export const flushPendingDataLocally = (reason: string): Promise<void> =>
     getPersistentDataRuntime().flushPendingDataLocally(reason)
-export const flushPendingDataLocallyForCheckpoint = (reason: string, untilSettled?: boolean): Promise<boolean> =>
-    getPersistentDataRuntime().flushPendingDataLocallyForCheckpoint(reason, untilSettled)
+export const flushPendingDataLocallyForCheckpoint = (reason: string): Promise<boolean> =>
+    getPersistentDataRuntime().flushPendingDataLocallyForCheckpoint(reason)
 export const capturesImmutableCharacters = (): boolean =>
     getPersistentDataRuntime().capturesImmutableCharacters()
 export const pendingConversationMutationDiagnostics = (): { pendingEvents: number; unacknowledgedMs?: number } =>
@@ -683,16 +658,14 @@ export const appendPersistentRootModule = (
     input,
     signal,
 )
-export const mutatePersistentCharacterDetail = <Order extends boolean = false>(
+export const mutatePersistentCharacterDetail = (
     characterId: string,
     reason: string,
-    mutate: PersistentCharacterDetailMutation<Order>,
-    options?: PersistentCharacterDetailOptions<Order>,
+    mutate: PersistentCharacterDetailMutation,
 ): Promise<boolean> => getPersistentDataRuntime().mutatePersistentCharacterDetail(
     characterId,
     reason,
     mutate,
-    options,
 )
 /**
  * Edits fields of a character's own record (outside its chats) without reading any of its

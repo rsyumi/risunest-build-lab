@@ -137,7 +137,7 @@ async function bootProductionApp(indexedDB: IDBFactory, seed?: Database) {
     if (seed) {
         const raw = factory.getRawPersistentDataStore()
         await raw.open()
-        const database = await preparation.prepareDatabaseForBootstrap(seed)
+        const { database } = await preparation.prepareDatabaseForBootstrap(seed)
         await raw.replaceFromDatabase(database, 0)
     }
     // Mirrors bootstrap's local-only persistent working-set installation.
@@ -177,7 +177,6 @@ async function bootProductionApp(indexedDB: IDBFactory, seed?: Database) {
     await globalApi.saveDb()
     return {
         svelte, stores, runtime, characters, generation, mutations, residency, Harness, chatListRows,
-        getCatalogConversationCount: catalog.getCatalogConversationCount,
         getDatabase: databaseModule.getDatabase,
         localSaveFailure: runtimeModule.persistentLocalSaveFailure,
         appendDefaultChatInput, saveCapturedChatMessage, createSelectedConversationOperations,
@@ -622,57 +621,6 @@ describe('windowed navigation integration', () => {
         },
     )
 
-    it.each(['lorebook entry without text fields', 'saved streaming flag'] as const)(
-        'opens a character whose selected chat has no first message index and a %s', async (state) => {
-            await withWindowedWriters(async ({ app, reopen, saveFailures }) => {
-                const { runtime, characters } = app
-                const { chaId } = app.getDatabase().characters[1]
-                const chatId = (await runtime.store.queryConversations({ characterId: chaId, order: 'configured', limit: 1 })).items[0].id
-                const field = (name: string) => JSON.stringify(['conversation', chaId, chatId, name])
-                const entry = { key: 'word', content: 'Lore', mode: 'normal' }
-                await runtime.commitPersistentUnitIntent('plugin-setCharacter', [
-                    { key: field('fmIndex'), type: 'delete' },
-                    state === 'saved streaming flag'
-                        ? { key: field('isStreaming'), type: 'set', value: true }
-                        : { key: field('localLore'), type: 'set', value: [entry] },
-                ], [], [])
-
-                expect(await characters.changeChar(1)).toBe(true)
-                expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: chaId, conversationId: chatId })
-                expect(runtime.getSelectedConversationMode()).toBe('windowed')
-                expect(app.getDatabase().characters[1].chats[0].isStreaming ?? false).toBe(false)
-                expect(app.getDatabase().characters[1].chats[0].fmIndex).toBe(-1)
-                await runtime.flushPendingDataLocally('opened-incomplete-chat')
-                expect(saveFailures).toEqual([])
-                const stored = (await (await reopen()).readConversationMetadata(chaId, chatId))!.value.conversation
-                // The shown index is only a default, while the entry was changed to be readable.
-                expect(stored).not.toHaveProperty('fmIndex')
-                expect(stored).toMatchObject(state === 'saved streaming flag'
-                    ? { isStreaming: true }
-                    : { localLore: [{ ...entry, secondkey: '', comment: '' }] })
-            })
-        },
-    )
-
-    it('starts a chat after a lorebook entry without text fields reached the open character', async () => {
-        await withWindowedWriters(async ({ app, reopen, saveFailures }) => {
-            const { runtime, characters } = app
-            const entry = { key: 'word', content: 'Lore', mode: 'normal' }
-            await runtime.commitPersistentUnitIntent('plugin-setCharacter', [
-                { key: JSON.stringify(['character', ownerId, 'globalLore']), type: 'set', value: [entry] },
-            ], [], [])
-            const owner = app.getDatabase().characters[0]
-            const chats = owner.chats.length
-
-            expect(await characters.addNewChat(owner)).toBe(true)
-            await runtime.flushPendingDataLocally('new-chat-after-bare-lore')
-            expect(saveFailures).toEqual([])
-            const reader = await reopen()
-            expect((await reader.queryConversations({ characterId: ownerId, order: 'configured', limit: 10 })).items).toHaveLength(chats + 1)
-            expect((await reader.readCharacter(ownerId))!.value.globalLore).toEqual([{ ...entry, secondkey: '', comment: '' }])
-        })
-    })
-
     it.each([null, {invalid: true}])('rejects a non-array folder projection without defaulting it (%j)', async (folders) => {
         const database = syntheticLibrary('character')
         database.characters[0].chatFolders = folders as unknown as character['chatFolders']
@@ -826,12 +774,11 @@ describe('windowed navigation integration', () => {
                 revision: imported.revision + 1,
                 value: {
                     note: 'Original note\nMigrated instruction',
+                    fmIndex: 7,
+                    localLore: [],
                     scriptstate: { arbitrary: ['metadata', 7] },
                 },
             })
-            expect(persisted?.value).not.toHaveProperty('localLore')
-            // The character still holds the greeting the chat shows.
-            expect(persisted?.value).not.toHaveProperty('fmIndex')
             expect(persisted?.value.message).toEqual(messages)
             expect(
                 persisted?.value.note.match(/Migrated instruction/g),
@@ -1055,7 +1002,6 @@ describe('selected chat list edits', () => {
             expect(await characters.removeChat(selected(), second)).toBe(true)
             expect(chatIds()).toEqual([originalId, first])
             expect(selectedChatId()).toBe(originalId)
-            expect(app.getCatalogConversationCount(selected())).toBe(2)
 
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
             expect(consoleError.mock.calls.map((args) => args.map((value) =>
@@ -1198,11 +1144,6 @@ describe('selected chat list edits', () => {
             expect((await reader.readConversation(ownerId, added))?.value.message
                 .map((message) => message.saying ?? null))
                 .toEqual([])
-
-            expect(await characters.removeChat(selected(), selectedId)).toBe(true)
-            expect(await runtime.deactivateActiveWorkingSet()).toBe(true)
-            const released = stores.DBState.db.characters.find((candidate) => candidate.chaId === ownerId)!
-            expect(app.getCatalogConversationCount(released)).toBe(2)
         } finally {
             consoleError.mockRestore()
             Object.assign(globalThis, previousGlobals)
@@ -1276,12 +1217,12 @@ describe('selected chat list edits', () => {
             })
 
             // The sidebar's 새 캐릭터 생성 and 캐릭터 가져오기 add the character, then select it.
-            const imported = syntheticCharacter('imported-character', importedHistory)
             const addedId = route === 'create'
                 ? await characters.createNewCharacter()
-                : await characters.commitDetachedCharacter(imported, 'import-character-card')
-            // An update of an installed character is merged from the card as it was read.
-            expect(imported).toEqual(syntheticCharacter('imported-character', importedHistory))
+                : await characters.commitDetachedCharacter(
+                    syntheticCharacter('imported-character', importedHistory),
+                    'import-character-card',
+                )
             expect(selected().chaId).toBe(ownerId)
             expect(runtime.getSelectedConversationMode()).toBe('windowed')
             expect(get(app.localSaveFailure)).toBeNull()
@@ -1294,10 +1235,6 @@ describe('selected chat list edits', () => {
             for (const messages of historiesAfterCommit) expect([history, savedHistory]).toContainEqual(messages)
             await reader.open()
             expect((await reader.readRoot()).value.characterOrder).toContain(addedId)
-            // Opening it later has nothing left to fill in.
-            const added = (await reader.readCharacter(addedId))!.value
-            const complete = { ...added, chats: [(await reader.readConversation(addedId, (await reader.queryConversations({ characterId: addedId, order: 'configured', limit: 1 })).items[0].id))!.value] }
-            expect(characters.characterFormatUpdate(structuredClone(complete))).toEqual({ ...complete, lastInteraction: expect.any(Number) })
             if (unsaved === 'a reply streamed during the addition') expect(replyRowBeforeItsSave).toEqual(reply)
             if (unsaved !== 'nothing') {
                 await runtime.flushPendingData('unsaved')
@@ -1693,46 +1630,6 @@ describe('selected chat list edits', () => {
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
             expect(get(app.localSaveFailure)).toBeNull()
             controller.release()
-        })
-    })
-
-    it.each([
-        ['the character', ['character', ownerId, 'name']],
-        ['the other chat', ['conversation', ownerId, 'sibling-chat', 'name']],
-    ] as const)('saves a chat-list change made while a new name of %s is received, and what follows it', async (_, key) => {
-        await withWindowedWriters(async ({ app, other, reopen, saveFailures }) => {
-            const { runtime, stores } = app
-            runtime.store.lwwStageReceive = async () => {}
-            runtime.store.lwwFinishReceive = async () => {}
-            // IndexedDB has no native LWW transport. Apply the received name on the second connection.
-            runtime.store.lwwApplyReceive = async () => {
-                const unit = { key: JSON.stringify(key), type: 'set', value: 'Renamed elsewhere' } as const
-                const { revision } = await other.commit({ expectedRevision: (await other.readRoot()).revision, unitMutations: [unit] })
-                expect(runtime.editWindowedChatList(runtime.captureSelectedConversationTarget()!, (candidate) => {
-                    candidate.chats[0].name = 'Renamed in the list'
-                    return null
-                }).kind).toBe('applied')
-                return { revision, affectedKeys: [unit.key], heldKeys: [], deferredKeys: [] }
-            }
-            await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: 'synthetic', changes: [],
-                progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
-            await runtime.flushPendingData('list-edit')
-
-            stores.DBState.db.username = 'Changed afterwards'
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingData('later-change')
-            expect(saveFailures).toEqual([])
-            const reader = await reopen()
-            const expected = { character: `Synthetic ${ownerId}`, sibling: 'Synthetic chat',
-                [key[0] === 'character' ? 'character' : 'sibling']: 'Renamed elsewhere' }
-            expect((await reader.readRoot()).value.username).toBe('Changed afterwards')
-            expect((await reader.readCharacter(ownerId))?.value.name).toBe(expected.character)
-            expect((await reader.readConversation(ownerId, selectedId))?.value.name).toBe('Renamed in the list')
-            expect((await reader.readConversation(ownerId, 'sibling-chat'))?.value.name).toBe(expected.sibling)
-            const live = stores.DBState.db.characters[0]
-            expect([live.name, live.chats[0].name, live.chats[1].name])
-                .toEqual([expected.character, 'Renamed in the list', expected.sibling])
-            expect(await runtime.activateConversation('sibling-chat')).toBe(true)
         })
     })
 
@@ -2231,76 +2128,6 @@ describe('playground chat activation', () => {
             expect(await navigation.clearCharacterSelection()).toBe(true)
             expect(get(rebooted.localSaveFailure)).toBeNull()
             expect(rebooted.stores.DBState.db.characterOrder).toEqual(listed)
-        })
-    })
-})
-
-describe('defaults shown for a character whose record lacks fields', () => {
-    function incompleteLibrary(chats: number): Database {
-        const library = syntheticLibrary('character')
-        library.characters[1] = {
-            type: 'character', chaId: 'incomplete', name: 'Synthetic incomplete',
-            chats: Array.from({ length: chats }, (_, index) => ({ id: `chat-${index}`, name: `Chat ${index}`, message: [{ role: 'char', data: 'Synthetic', chatId: `row-${index}` }] })),
-        } as unknown as character
-        return library
-    }
-    const stored = async (reader: IndexedDbPersistentDataStore) => ({
-        detail: (await reader.readCharacter('incomplete'))!.value,
-        chats: (await reader.queryConversations({ characterId: 'incomplete', order: 'configured', limit: 9 })).items,
-    })
-
-    it('stores the first chat with its first message and not when the character is opened', async () => {
-        await withProductionApp(incompleteLibrary(0), async (app, reader) => {
-            expect(await app.characters.changeChar(1)).toBe(true)
-            const shown = app.getDatabase().characters[1].chats[0]
-            expect(shown).toMatchObject({ name: 'Chat 1', message: [] })
-            await app.runtime.flushPendingData('opened')
-            await reader.open()
-            expect((await stored(reader)).chats).toEqual([])
-            expect((await stored(reader)).detail).not.toHaveProperty('personality')
-
-            await sendUserTurnWithFailedProvider(app, 'Synthetic first message')
-            await app.runtime.flushPendingData('sent')
-            expect(get(app.localSaveFailure)).toBeNull()
-            expect((await stored(reader)).chats.map((chat) => chat.id)).toEqual([shown.id])
-            expect((await reader.readConversation('incomplete', shown.id!))!.value.message).toMatchObject([{ role: 'user', data: 'Synthetic first message' }])
-            expect((await stored(reader)).detail).not.toHaveProperty('personality')
-        })
-    })
-
-    it('duplicates the first chat while nothing is in it', async () => {
-        await withProductionApp(incompleteLibrary(0), async (app, reader) => {
-            expect(await app.characters.changeChar(1)).toBe(true)
-            await app.runtime.flushPendingData('opened')
-            const { id } = app.getDatabase().characters[1].chats[0]
-            expect(await app.characters.duplicateChat('incomplete', id!)).toBe(true)
-            await app.runtime.flushPendingData('duplicated')
-            expect(get(app.localSaveFailure)).toBeNull()
-            await reader.open()
-            const { chats } = await stored(reader)
-            expect(chats).toHaveLength(2)
-            expect(chats.map((chat) => chat.id)).toContain(id)
-        })
-    })
-
-    it('shows the defaults on every chat it opens and stores none with a chat list edit', async () => {
-        await withProductionApp(incompleteLibrary(2), async (app, reader) => {
-            expect(await app.characters.changeChar(1)).toBe(true)
-            const { changeChatTo } = await import('../globalApi.svelte')
-            const open = () => app.getDatabase().characters[1]
-            for (const page of [1, 0]) {
-                expect(await changeChatTo(page)).toBe(true)
-                expect(open()).toMatchObject({ chatPage: page, personality: '', alternateGreetings: [] })
-                expect(open().chats[page]).toMatchObject({ id: `chat-${page}`, fmIndex: -1, localLore: [] })
-            }
-            expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
-            expect(await app.characters.addNewChat(open())).toBe(true)
-            await app.runtime.flushPendingData('added-chat')
-            expect(get(app.localSaveFailure)).toBeNull()
-            await reader.open()
-            const { detail, chats } = await stored(reader)
-            expect(chats).toHaveLength(3)
-            for (const field of ['personality', 'alternateGreetings', 'creation_date']) expect(detail).not.toHaveProperty(field)
         })
     })
 })

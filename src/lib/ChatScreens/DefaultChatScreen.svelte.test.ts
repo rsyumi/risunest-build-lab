@@ -1,5 +1,4 @@
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
-import { trackPluginReload } from 'src/ts/plugins/pluginReloadActivity'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { get, writable } from 'svelte/store'
@@ -107,7 +106,6 @@ beforeEach(async () => {
     mocks.trigger.mockImplementation(() => new Promise(resolve => { finishTrigger = () => resolve(null) }))
     mocks.process.mockImplementation(async (_character, value) => value)
     mocks.generate.mockResolvedValue(true)
-    mocks.flush.mockReset().mockResolvedValue(undefined)
     DBState.db = {
         characters: [{ type: 'character', chaId: 'character', name: 'Synthetic', chatPage: 0, chats: [{ id: 'chat', message: [] }] }],
         sendWithEnter: true, username: 'User', userIcon: '', personas: [{ name: 'User', icon: '' }], selectedPersona: 0,
@@ -187,69 +185,6 @@ it('admits only one send while input processing is pending', async () => {
     expect(DBState.db.characters[0].chats[0].message.map(message => message.data)).toEqual(['Submitted'])
 })
 
-it('holds a send until the plugin reload its input started has loaded, then sends it once', async () => {
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        type('Submitted')
-        send()
-        send()
-        await domSettled()
-        expect(DBState.db.characters[0].chats[0].message).toEqual([])
-        expect(get(doingChat)).toBe(false)
-        finishReload()
-        await vi.waitFor(() => expect(mocks.trigger).toHaveBeenCalledTimes(1))
-        send()
-        finishTrigger()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-        expect(DBState.db.characters[0].chats[0].message.map(message => message.data)).toEqual(['Submitted'])
-    } finally { finishReload() }
-})
-
-it('drops a held send when another conversation opens before the plugins reload', async () => {
-    DBState.db.characters[0].chats.push({ id: 'other', message: [] } as any)
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        type('Submitted')
-        send()
-        await domSettled()
-        DBState.db.characters[0].chatPage = 1
-        await domSettled()
-        finishReload()
-        await reload
-        await domSettled()
-        expect(mocks.trigger).not.toHaveBeenCalled()
-        // The dropped send released its guard, so the next one goes ahead.
-        DBState.db.characters[0].chatPage = 0
-        await domSettled()
-        type('Again')
-        send()
-        await vi.waitFor(() => expect(mocks.trigger).toHaveBeenCalledTimes(1))
-        finishTrigger()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-        expect(DBState.db.characters[0].chats.map(chat => chat.message.map(message => message.data))).toEqual([['Again'], []])
-    } finally { finishReload() }
-})
-
-it('holds a reroll until the plugin reload its input started has loaded', async () => {
-    DBState.db.characters[0].chats[0].message = [{ role: 'user', data: 'Question' }, { role: 'char', data: 'Answer' }] as any
-    await domSettled()
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        document.querySelector('textarea.input-text')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
-        await domSettled()
-        expect(get(doingChat)).toBe(false)
-        expect(mocks.generate).not.toHaveBeenCalled()
-        finishReload()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-    } finally { finishReload() }
-})
-
 it('sends the submitted text and preserves the next draft typed during input processing', async () => {
     type('Submitted')
     send()
@@ -289,59 +224,19 @@ it('holds the reroll shortcut until the submitted input has finished', async () 
     expect(mocks.error).not.toHaveBeenCalled()
 })
 
-it.each(['picker', 'paste'])('keeps a pending file with its original draft after switching chats (%s)', async (source) => {
-    const character = DBState.db.characters[0]
-    character.chats.push({ id: 'other', message: [] } as any)
-    let finish!: (items: unknown[]) => void
-    mocks.postFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const first = type('First')
-    if (source === 'paste') {
-        const clipboardData = new DataTransfer()
-        clipboardData.items.add(new File(['image'], 'photo.png', { type: 'image/png' }))
-        first.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }))
-    } else {
-        document.querySelector<HTMLButtonElement>('.button-icon-send + button')!.click()
-        await domSettled()
-        const fileItem = [...document.querySelectorAll('span')].find(span => span.textContent === language.postFile)
-        fileItem!.parentElement!.click()
-    }
-    character.chatPage = 1
-    await domSettled()
-    const second = type('Second')
-    await vi.waitFor(() => expect(finish).toBeDefined())
-    const image = { type: 'asset', data: 'image-a' }
-    finish(source === 'paste' ? [image] : [image, { type: 'text', name: 'note.txt', data: 'test' }])
-    await domSettled()
-    expect(second.value).toBe('Second')
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
-    character.chatPage = 0
-    await domSettled()
-    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value)
-        .toBe(source === 'paste' ? 'First' : 'First{{file::note.txt::test}}')
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
-})
-
-it('keeps attachments with their draft across chat switches, failed input and the next send', async () => {
+it('retains attachments on input failure and preserves files added for the next send', async () => {
     async function attach(id: string) {
         mocks.postFile.mockResolvedValueOnce([{ type: 'asset', data: id }])
         const fileItem = () => [...document.querySelectorAll('span')].find(span => span.textContent === language.postFile)
         if (!fileItem()) {
-            const menu = document.querySelector<HTMLButtonElement>('.button-icon-send + button, button[aria-labelledby="cancel"] + button')
-            menu!.click()
+            const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
+            menu.click()
             await domSettled()
         }
         fileItem()!.parentElement!.click()
         await domSettled()
     }
     await attach('file-a')
-    const character = DBState.db.characters[0]
-    character.chats.push({ id: 'other', message: [] } as any)
-    character.chatPage = 1
-    await domSettled()
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
-    character.chatPage = 0
-    await domSettled()
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
     mocks.trigger.mockRejectedValueOnce(new Error('Synthetic input failure'))
     type('Submitted')
     send()
@@ -483,103 +378,6 @@ it.each([
     expect(mocks.error).toHaveBeenCalledWith(language.chatConversationActionFailed)
     expect(mocks.error).toHaveBeenCalledOnce()
     expect(mocks.confirm).not.toHaveBeenCalled()
-})
-
-// Opening and saving a window take a while, and a window over a conversation that changed meanwhile does not open.
-function replyChoices(selected: number) {
-    mocks.historyLimit = true
-    const choice = (index: number) => ({ role: 'char', data: `choice ${index}`, chatId: `choice-${index}` })
-    const store: any[] = [...stored(3), { ...choice(selected), responseVariants: {
-        groupId: `choice-${selected}`, selectedId: `${selected}`,
-        candidates: Array.from({ length: 8 }, (_, index) => ({ id: `${index}`, messages: [choice(index)] })),
-    } }]
-    const wait = () => new Promise<void>(resolve => { setTimeout(resolve) })
-    let version = 0
-    mocks.openWindow.mockImplementation(async ({ tailStart }) => {
-        const opened = version
-        await wait()
-        if (version !== opened) return null
-        const window = windowOver(store, tailStart ? tailStart(store.length) : 0)
-        const applyRange = window.controller.applyRange
-        window.controller.applyRange = (...edit) => { version++; return applyRange(...edit) }
-        return window
-    })
-    mocks.flush.mockImplementation(wait)
-    mocks.trigger.mockResolvedValue(null)
-    return store
-}
-
-it.each(['send', 'reroll'])('steps once for every quick press of a reply arrow before a %s', async (action) => {
-    const store = replyChoices(7)
-    mocks.generate.mockImplementation(async () => { store.push({ role: 'char', data: 'new', chatId: 'new' }); return true })
-    type('Hello')
-    const presses = [1, 2, 3].map(() => mocks.chatsProps.unReroll())
-    if (action === 'send') send()
-    else mocks.chatsProps.onReroll()
-    await Promise.all(presses)
-    expect(store.at(-1).data).toBe('choice 4')
-    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
-    await vi.waitFor(() => expect(store.at(-1).data).toBe('new'))
-    expect(store.slice(3).map(message => message.data)).toEqual(action === 'send' ? ['choice 4', 'Hello', 'new'] : ['new'])
-    expect(mocks.generate).toHaveBeenCalledOnce()
-    expect(mocks.error).not.toHaveBeenCalled()
-})
-
-it('asks for a new response only for a press that did not wait for another one', async () => {
-    const store = replyChoices(6)
-    await Promise.all([1, 2, 3].map(() => mocks.chatsProps.onNextReroll()))
-    expect(store.at(-1).data).toBe('choice 7')
-    expect(mocks.confirm).not.toHaveBeenCalled()
-    await Promise.all([1, 2].map(() => mocks.chatsProps.onNextReroll()))
-    expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(language.confirmNewResponseCandidate)
-    expect(mocks.error).not.toHaveBeenCalled()
-})
-
-const saveFailure = new Error('Synthetic save failure')
-it.each([
-    ['a failed save', 'choice 6', [[saveFailure]], 'choice 4'],
-    ['a refused write', 'choice 7', [[language.chatConversationActionFailed]], 'choice 5'],
-    ['another chat', 'choice 6', [], 'choice 4'],
-])('drops the presses and the send that wait after %s', async (reason, reached, messages, later) => {
-    const store = replyChoices(7)
-    const save = mocks.flush.getMockImplementation()!
-    const open = mocks.openWindow.getMockImplementation()!
-    if (reason === 'a refused write') mocks.openWindow.mockImplementationOnce(async (options) => {
-        const window = await open(options)
-        window.controller.applyRange = () => false
-        return window
-    })
-    else mocks.flush.mockImplementationOnce(async () => {
-        await save()
-        if (reason === 'a failed save') throw saveFailure
-        mocks.target = { ...mocks.target, navigationGeneration: 2 }
-    })
-    const input = type('Hello')
-    const presses = [1, 2, 3].map(() => mocks.chatsProps.unReroll())
-    send()
-    await Promise.all(presses)
-    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')!.disabled).toBe(false))
-    expect(store.at(-1).data).toBe(reached)
-    expect(mocks.error.mock.calls).toEqual(messages)
-    expect(mocks.generate).not.toHaveBeenCalled()
-    expect(input.value).toBe('Hello')
-    await Promise.all([1, 2].map(() => mocks.chatsProps.unReroll()))
-    expect(store.at(-1).data).toBe(later)
-})
-
-it('steps in the next chat while the presses of the former one still wait', async () => {
-    const store = replyChoices(7)
-    const save = mocks.flush.getMockImplementation()!
-    const later: Promise<void>[] = []
-    mocks.flush.mockImplementationOnce(async () => {
-        mocks.target = { ...mocks.target, navigationGeneration: 2 }
-        later.push(mocks.chatsProps.unReroll(), mocks.chatsProps.unReroll())
-        await save()
-    })
-    await Promise.all([1, 2, 3].map(() => mocks.chatsProps.unReroll()))
-    await Promise.all(later)
-    expect(store.at(-1).data).toBe('choice 4')
-    expect(mocks.error).not.toHaveBeenCalled()
 })
 
 it('creates the next response candidate when a chat variable commits while the user confirms', async () => {
@@ -743,8 +541,6 @@ it('does not start generation when input processing finishes after Stop', async 
     finishTrigger()
     await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
     expect(mocks.generate).not.toHaveBeenCalled()
-    expect(DBState.db.characters[0].chats[0].message).toEqual([])
-    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('Cancelled input')
 })
 
 it.each([false, true])('uses the current raw input on translation failure (reverse: %s) and alerts once per streak', async (reverse) => {

@@ -32,23 +32,6 @@ fn receive_rows(store: &PersistentStore) -> (i64, i64) {
     let sql = "SELECT count(*) FROM lww_receive_rows";
     (library_count(store, sql), device_count(store, sql))
 }
-/// The database work of both stores, in units of eight steps.
-fn database_work(store: &mut PersistentStore, work: impl FnOnce(&mut PersistentStore)) -> usize {
-    use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
-    let counted = Arc::new(AtomicUsize::new(0));
-    for db in [&store.connection, store.device_store().unwrap().connection()] {
-        let counter = counted.clone();
-        db.progress_handler(8, Some(move || {
-            counter.fetch_add(1, Ordering::Relaxed);
-            false
-        })).unwrap();
-    }
-    work(store);
-    for db in [&store.connection, store.device_store().unwrap().connection()] {
-        db.progress_handler(8, None::<fn() -> bool>).unwrap();
-    }
-    counted.load(Ordering::Relaxed)
-}
 fn next_time(store: &PersistentStore) -> u64 {
     store.lww_clock_state().unwrap().issued.unwrap().physical_ms.0 + 1
 }
@@ -149,6 +132,7 @@ fn only_external_pages_that_repeat_the_cursor_stay_until_a_later_page_moves_it()
 
 #[test]
 fn finishing_a_page_of_an_external_group_costs_in_proportion_to_the_group() {
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
     let (_dir, mut store) = store();
     let mut steps = Vec::new();
     for index in 0..48u64 {
@@ -156,7 +140,15 @@ fn finishing_a_page_of_an_external_group_costs_in_proportion_to_the_group() {
             vec![change(&["root", "language"], index + 1, serde_json::json!(format!("part-{index}")))]);
         store.lww_stage_receive(&part).unwrap();
         store.lww_apply_receive(&ApplyReceive { header: part.header.clone(), generating: vec![] }).unwrap();
-        steps.push(database_work(&mut store, |store| store.lww_finish_receive(&part.header).unwrap()));
+        let counted = Arc::new(AtomicUsize::new(0));
+        let counter = counted.clone();
+        store.device_store().unwrap().connection().progress_handler(8, Some(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            false
+        })).unwrap();
+        store.lww_finish_receive(&part.header).unwrap();
+        store.device_store().unwrap().connection().progress_handler(8, None::<fn() -> bool>).unwrap();
+        steps.push(counted.load(Ordering::Relaxed));
     }
     assert_eq!(finished_receives(&store).len(), 48);
     // Comparing every retained page with every later one would cost the square of the group.
@@ -199,159 +191,6 @@ fn held_and_deferred_rows_keep_their_page_until_the_drain_releases_them() {
         vec![change(&["exists", "character", "waiting"], time, serde_json::json!({"type":"character"}))]);
     assert!(deliver(&mut store, &parent, vec![]).affected_keys.contains(&held.key));
     assert_eq!(finished_receives(&store), ["parent"]);
-    assert_eq!(receive_rows(&store), (0, 0));
-}
-
-#[test]
-fn a_page_costs_the_same_however_many_rows_wait_for_their_records() {
-    const FIELDS: [&str; 8] = ["name", "desc", "notes", "personality", "scenario", "creatorNotes", "systemPrompt", "creator"];
-    let fields = |ids: &[String]| ids.iter().flat_map(|id| FIELDS.map(|field|
-        change(&["character", id, field], 2, serde_json::json!(format!("{field} of {id}"))))).collect::<Vec<_>>();
-    // Looking at every waiting row again would cost the square of a first receive.
-    let work = [16, 32].map(|count| {
-        let (_dir, mut store) = store();
-        let ids: Vec<String> = (0..=count).map(|index| format!("waiting-{index:02}")).collect();
-        let first = page(&store, "first", "server", None, 1, fields(&ids[..count]));
-        deliver(&mut store, &first, vec![]);
-        let next = page(&store, "next", "server", None, 2, fields(&ids[count..]));
-        let work = database_work(&mut store, |store| { deliver(store, &next, vec![]); });
-        assert_eq!(receive_rows(&store), ((ids.len() * FIELDS.len()) as i64, 0));
-
-        let records = ids.iter().map(|id| change(&["exists", "character", id], 2, serde_json::json!({"type":"character"}))).collect();
-        let records = page(&store, "records", "server", None, 3, records);
-        deliver(&mut store, &records, vec![]);
-        assert_eq!(receive_rows(&store), (0, 0));
-        for id in &ids {
-            let character = store.read_character(id, None).unwrap().unwrap().value;
-            for field in FIELDS { assert_eq!(character[field], format!("{field} of {id}")); }
-        }
-        work
-    });
-    assert!(work[1] * 10 <= work[0] * 11, "{work:?}");
-}
-
-#[test]
-fn a_record_that_arrives_releases_every_kind_of_row_that_waits_for_it_and_no_other() {
-    let (_dir, mut store) = store();
-    let id = "waiting \"가\", 1";
-    let records = [
-        change(&["exists", "character", id], 2, serde_json::json!({"type":"character"})),
-        change(&["exists", "preset", id], 2, serde_json::json!(true)),
-        change(&["exists", "persona", id], 2, serde_json::json!(true)),
-        change(&["exists", "modules", id], 2, serde_json::json!(true)),
-    ];
-    let waiting = vec![
-        Change { key: unit_key(&["archive", id]).unwrap(), stamp: stamp(2), value: UnitValue::Deleted },
-        change(&["character", id, "name"], 2, serde_json::json!("held-name")),
-        change(&["conversation", id, "chat", "name"], 2, serde_json::json!("held-chat")),
-        change(&["exists", "conversation", id, "chat"], 2, serde_json::json!(true)),
-        Change { key: unit_key(&["messages", id, "chat"]).unwrap(), stamp: stamp(2), value: incoming_message_value(&store, id, "chat", "held-message") },
-        change(&["order", "conversations", id], 2, serde_json::json!({"ids":["chat"],"folders":[]})),
-        change(&["persona", id, "name"], 2, serde_json::json!("held-persona")),
-        change(&["preset", id, "name"], 2, serde_json::json!("held-preset")),
-        change(&["record", "modules", id], 2, serde_json::json!({"id":id,"name":"held-module"})),
-    ];
-    let other = change(&["character", "waiting", "name"], 2, serde_json::json!("other-name"));
-    let keys: BTreeSet<UnitKey> = waiting.iter().map(|change| change.key.clone()).collect();
-    let first = page(&store, "waiting", "server", None, 1, waiting.iter().cloned().chain([other.clone()]).collect());
-    assert_eq!(deliver(&mut store, &first, vec![]).held_keys.len(), waiting.len() + 1);
-    let parents = page(&store, "records", "server", None, 2, records.to_vec());
-    let applied: BTreeSet<UnitKey> = deliver(&mut store, &parents, vec![]).affected_keys.into_iter().collect();
-    assert!(keys.is_subset(&applied), "{:?}", keys.difference(&applied).collect::<Vec<_>>());
-    assert_eq!(receive_rows(&store), (1, 0));
-    let character = store.read_character(id, None).unwrap().unwrap().value;
-    assert_eq!(character["name"], "held-name");
-    for change in &waiting { assert_eq!(read_unit(&store.connection, &change.key).unwrap().unwrap().1, change.value); }
-
-    let parent = page(&store, "other", "server", None, 3,
-        vec![change(&["exists", "character", "waiting"], 2, serde_json::json!({"type":"character"}))]);
-    assert!(deliver(&mut store, &parent, vec![]).affected_keys.contains(&other.key));
-    assert_eq!(receive_rows(&store), (0, 0));
-}
-
-/// An archive that a newer restore replaced, in every order in which the two can meet the records of their character.
-#[test]
-fn a_restored_character_arrives_with_its_chats_in_whatever_order_its_older_archive_comes() {
-    let (_source_dir, mut source) = store();
-    create_conversation(&mut source, "char", "older chat");
-    source.archive_character("char", source.revision().unwrap(), 10).unwrap();
-    let archive = unit_key(&["archive", "char"]).unwrap();
-    let archived = vec![Change { key: archive.clone(), stamp: stamp(3), value: read_unit(&source.connection, &archive).unwrap().unwrap().1 }];
-    let restored = vec![Change { key: archive, stamp: stamp(4), value: UnitValue::Deleted }];
-    let records = vec![change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"})),
-        change(&["exists", "conversation", "char", "chat"], 5, serde_json::json!(true))];
-    let fields = vec![change(&["character", "char", "name"], 5, serde_json::json!("received-name")),
-        change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat")),
-        Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5), value: incoming_message_value(&source, "char", "chat", "received-text") }];
-    let join = |parts: &[&Vec<Change>]| parts.iter().flat_map(|part| part.iter().cloned()).collect::<Vec<Change>>();
-    // The request ids decide in which order waiting rows of one key are read.
-    let orders = [
-        vec![("a", archived.clone()), ("b", join(&[&restored, &fields])), ("c", records.clone())],
-        vec![("a", archived.clone()), ("b", restored.clone()), ("c", records.clone()), ("d", fields.clone())],
-        vec![("a", restored.clone()), ("b", join(&[&records, &archived])), ("c", fields.clone())],
-        vec![("a", restored.clone()), ("b", join(&[&records, &archived, &fields]))],
-        vec![("b", restored.clone()), ("a", archived.clone()), ("c", records.clone()), ("d", fields.clone())],
-        vec![("a", archived.clone()), ("b", join(&[&records, &restored])), ("c", fields.clone())],
-    ];
-    for (order, pages) in orders.into_iter().enumerate() {
-        let (_dir, mut store) = store();
-        copy_objects(&source, &store);
-        for (cursor, (id, changes)) in pages.into_iter().enumerate() {
-            let next = page(&store, id, "server", None, cursor as u64 + 1, changes);
-            store.lww_stage_receive(&next).unwrap();
-            store.lww_apply_receive(&ApplyReceive { header: next.header.clone(), generating: vec![] })
-                .unwrap_or_else(|error| panic!("order {}, page {id}: {error:?}", order + 1));
-            store.lww_finish_receive(&next.header).unwrap();
-        }
-        assert_received_chat(&store);
-    }
-}
-fn assert_received_chat(store: &PersistentStore) {
-    let library = store.materialize(None).unwrap();
-    let (character, chat) = (&library["characters"][0], &library["characters"][0]["chats"][0]);
-    assert_eq!([&character["name"], &chat["id"], &chat["name"], &chat["message"][0]["data"]], ["received-name", "chat", "received-chat", "received-text"]);
-    assert_eq!(receive_rows(store), (0, 0));
-}
-
-/// The state that an older archive left behind when it was applied after the chat and before the restore.
-#[test]
-fn a_page_with_rows_of_a_chat_that_the_library_lost_makes_the_chat_again() {
-    let (_dir, mut store) = store();
-    let records = page(&store, "records", "server", None, 1, vec![change(&["exists", "character", "char"], 2, serde_json::json!({"type":"character"})),
-        change(&["exists", "conversation", "char", "chat"], 5, serde_json::json!(true)), change(&["character", "char", "name"], 5, serde_json::json!("received-name"))]);
-    deliver(&mut store, &records, vec![]);
-    let tx = store.connection.transaction().unwrap();
-    let generation = active_generation(&tx).unwrap();
-    commit::delete_character_contents(&tx, &generation, "char").unwrap();
-    tx.commit().unwrap();
-    let message = incoming_message_value(&store, "char", "chat", "received-text");
-    let fields = page(&store, "fields", "server", None, 2, vec![change(&["conversation", "char", "chat", "name"], 5, serde_json::json!("received-chat")),
-        Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(5), value: message }]);
-    let affected = deliver(&mut store, &fields, vec![]).affected_keys;
-    assert!(affected.contains(&unit_key(&["exists", "conversation", "char", "chat"]).unwrap()), "{affected:?}");
-    assert_received_chat(&store);
-}
-
-#[test]
-fn a_change_on_this_device_releases_waiting_rows_with_the_next_page() {
-    let (_dir, mut store) = store();
-    create_conversation(&mut store, "archived", "chat");
-    store.archive_character("archived", store.revision().unwrap(), 10).unwrap();
-    let time = next_time(&store);
-    let held = change(&["character", "archived", "name"], time, serde_json::json!("archived-name"));
-    let mut cursor = 0;
-    let mut deliver_next = |store: &mut PersistentStore, changes: Vec<Change>| {
-        cursor += 1;
-        let next = page(store, &format!("page-{cursor}"), "server", None, cursor, changes);
-        deliver(store, &next, vec![]).affected_keys
-    };
-    deliver_next(&mut store, vec![held.clone()]);
-    assert_eq!(deliver_next(&mut store, vec![]), vec![]);
-    assert_eq!(receive_rows(&store), (1, 0));
-
-    store.restore_character("archived", store.revision().unwrap()).unwrap();
-    assert_eq!(deliver_next(&mut store, vec![]), vec![held.key.clone()]);
-    assert_eq!(store.read_character("archived", None).unwrap().unwrap().value["name"], "archived-name");
     assert_eq!(receive_rows(&store), (0, 0));
 }
 
@@ -532,7 +371,7 @@ fn discarding_quarantine_is_atomic_identity_checked_and_preserves_committed_reco
 
 #[test]
 fn discarded_intent_roots_expire_only_after_grace_and_shared_bodies_remain() {
-    use crate::persistent_store::{message_pages, MessageObjectStore, SUPERSEDED_OBJECT_GRACE_MS};
+    use crate::persistent_store::{message_pages, MessageObjectStore, ASSET_GC_PRODUCT_MINIMUM_GRACE_MS};
     let (_dir, mut store) = store();
     let unique = risunest_sync_wire::hash(b"synthetic-only-quarantine");
     let shared = risunest_sync_wire::hash(b"synthetic-shared-quarantine");
@@ -559,7 +398,7 @@ fn discarded_intent_roots_expire_only_after_grace_and_shared_bodies_remain() {
         assert!(message_pages::object_body(db, &unique).unwrap().is_some());
     }
     for target in [MessageObjectStore::Library, MessageObjectStore::Device] {
-        store.sweep_message_page_objects(target, now + SUPERSEDED_OBJECT_GRACE_MS, 256).unwrap();
+        store.sweep_message_page_objects(target, now + ASSET_GC_PRODUCT_MINIMUM_GRACE_MS, 256).unwrap();
     }
     for db in [&store.connection, store.device_store().unwrap().connection()] {
         assert!(message_pages::object_body(db, &unique).unwrap().is_none());
@@ -689,229 +528,10 @@ fn quarantine_classification_checks_repair_versions_in_both_stores() {
     }
 }
 
-fn interrupted_database(root: &std::path::Path, name: &str) -> rusqlite::Connection {
-    crate::sqlite_open::open(root.join("persistent").join(name)).unwrap()
-}
-
-fn replacement_issued(root: &std::path::Path, request: &str) -> bool {
-    let device = interrupted_database(root, device_store::DEVICE_DATABASE_FILE);
-    device.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [request], |r| r.get(0)).unwrap()
-}
-
-// Run the same opening, file recovery and bounded generation purge after every
-// cut. No stage or unfinished intent in these fixtures has another owner.
-fn finish_start(root: &std::path::Path) -> PersistentStore {
-    let mut store = PersistentStore::open(root).unwrap();
-    crate::external_storage::leftovers::remove_at_startup(root);
-    assert!(!root.join("external-storage").join("scratch").exists());
-    crate::test_process::kill_point();
-    for entry in store.start_leftovers() {
-        entry.remove().unwrap();
-        crate::test_process::kill_point();
-    }
-    while store.purge_retired_batch(8).unwrap() {}
-    let active = active_generation(&store.connection).unwrap();
-    assert_eq!(library_count(&store, "SELECT count(*) FROM generations"), 1);
-    assert_eq!(store.connection.query_row("SELECT state FROM generations WHERE id=?1", [&active], |r| r.get::<_, String>(0)).unwrap(), "active");
-    for table in ["lww_binding_stages", "lww_binding_sources", "lww_binding_source_units",
-        "replacement_source_units", "snapshot_restore_payloads", "snapshot_restore_body_jobs"] {
-        assert_eq!(library_count(&store, &format!("SELECT count(*) FROM {table}")), 0, "{table}");
-    }
-    assert_eq!(library_count(&store, "SELECT count(*) FROM snapshot_restore_stages WHERE state!='committed'"), 0);
-    assert!(store.snapshot_restore_leftovers().unwrap().1.is_empty());
-    assert_eq!(device_count(&store, "SELECT count(*) FROM lww_intents WHERE complete=0"), 0);
-    assert_eq!(device_count(&store, "SELECT count(*) FROM lww_intent_rows"), 0);
-    store
-}
-
-fn seed_language(root: &std::path::Path) {
-    let mut store = PersistentStore::open(root).unwrap();
-    save(&mut store, vec![mutation(&["root", "language"], serde_json::json!("ko"))]);
-}
-
-#[test]
-fn process_kill_during_switch_and_binding_preserves_the_issued_replacement() {
-    kill_binding(concat!(module_path!(), "::process_kill_during_switch_and_binding_preserves_the_issued_replacement"), false);
-}
-
-#[test]
-fn process_kill_during_new_device_binding_keeps_the_reserved_writer() {
-    kill_binding(concat!(module_path!(), "::process_kill_during_new_device_binding_keeps_the_reserved_writer"), true);
-}
-
-fn kill_binding(test: &str, new_device: bool) {
-    crate::test_process::kill_after_each_commit(
-        test,
-        seed_language,
-        |root| {
-            let mut store = PersistentStore::open(root).unwrap();
-            let (header, stage, changes, authorization) = prepare_binding(&mut store, new_device);
-            std::fs::write(root.join("request"), &header.request_id).unwrap();
-            if let Some(id) = authorization {
-                store.lww_replace_target_as_new_device(&header, &stage, &id).unwrap();
-            } else {
-                store.lww_replace_target(&header, &stage, &changes).unwrap();
-            }
-        },
-        |root, killed| {
-            let request = std::fs::read_to_string(root.join("request")).unwrap_or_default();
-            let issued = replacement_issued(root, &request);
-            assert!(killed || issued);
-            // A registration can own a stage before the replacement intent exists.
-            if new_device && !issued {
-                let registration: Option<(String, String, String, String)> = interrupted_database(root, device_store::DEVICE_DATABASE_FILE)
-                    .query_row("SELECT authorization_id,request_id,staging_id,writer_id FROM lww_new_device_authorizations",
-                        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().unwrap();
-                if let Some((id, request_id, stage, writer)) = registration {
-                    let mut store = PersistentStore::open(root).unwrap();
-                    assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
-                    let header = Header { binding_authority: 0.into(), request_id };
-                    assert_eq!(store.authorize_lww_new_device(&id).unwrap().writer_id, writer);
-                    store.lww_replace_target_as_new_device(&header, &stage, &id).unwrap();
-                    drop(store);
-                    assert_eq!(finish_start(root).lww_clock_state().unwrap().writer_id, writer);
-                    return;
-                }
-            }
-            let store = finish_start(root);
-            assert_eq!(store.read_root(None).unwrap().value["language"], if issued { "en" } else { "ko" });
-            if issued {
-                assert_eq!(store.lww_activated_receipt(&request).unwrap().unwrap().1, active_generation(&store.connection).unwrap());
-            }
-        },
-    );
-}
-
-#[test]
-fn process_kill_during_device_replacement_keeps_library_and_device_together() {
-    let request = "synthetic-device-restore";
-    crate::test_process::kill_after_each_commit(
-        concat!(module_path!(), "::process_kill_during_device_replacement_keeps_library_and_device_together"),
-        |root| {
-            seed_language(root);
-            let mut store = PersistentStore::open(root).unwrap();
-            store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
-            write_restore_device_fixture(&mut store, "before");
-        },
-        |root| {
-            let mut store = PersistentStore::open(root).unwrap();
-            let stage = restore_stage(&mut store, "restored");
-            let sections = full_device_backup(Some("restored"));
-            let header = Header { binding_authority: 0.into(), request_id: request.into() };
-            store.lww_commit_replacement_with_device_sections(&header, &stage, None, &sections.iter().collect::<Vec<_>>()).unwrap();
-        },
-        |root, killed| {
-            let issued = replacement_issued(root, request);
-            assert!(killed || issued);
-            let store = finish_start(root);
-            assert_device_restore_label(&store, if issued { "restored" } else { "before" });
-            assert_eq!(store.read_root(None).unwrap().value["language"], if issued { "restored" } else { "ko" });
-        },
-    );
-}
-
-fn seed_snapshot(root: &std::path::Path) {
-    seed_language(root);
-    let mut store = PersistentStore::open(root).unwrap();
-    store.snapshot_create("synthetic").unwrap();
-    save(&mut store, vec![mutation(&["root", "language"], serde_json::json!("en"))]);
-}
-
-#[test]
-fn process_kill_during_snapshot_activation_closes_the_stage_on_restart() {
-    let request = "synthetic-restore";
-    let mut saw_unclosed = false;
-    crate::test_process::kill_after_each_commit(
-        concat!(module_path!(), "::process_kill_during_snapshot_activation_closes_the_stage_on_restart"),
-        seed_snapshot,
-        |root| {
-            let mut store = PersistentStore::open(root).unwrap();
-            let snapshot = store.snapshot_list().unwrap().remove(0);
-            let stage = store.snapshot_restore_stage(&snapshot.id, request).unwrap();
-            store.snapshot_restore_activate(&stage.staging_id, store.revision().unwrap(), store.lww_binding_authority().unwrap()).unwrap();
-        },
-        |root, killed| {
-            let issued = replacement_issued(root, request);
-            saw_unclosed |= killed && interrupted_database(root, crate::persistent_store::DATABASE_FILE).query_row(
-                "SELECT EXISTS(SELECT 1 FROM snapshot_restore_stages s JOIN generations g ON g.id=s.stage_id
-                 WHERE s.state='staged' AND g.state='active')", [], |r| r.get::<_, bool>(0)).unwrap();
-            if !killed {
-                assert!(saw_unclosed && issued);
-            }
-            let store = finish_start(root);
-            assert_eq!(store.read_root(None).unwrap().value["language"], if issued { "ko" } else { "en" });
-            assert_eq!(store.snapshot_list().unwrap().len(), 1);
-            let active = active_generation(&store.connection).unwrap();
-            assert_eq!(store.lww_activated_receipt(request).unwrap(), issued.then_some((store.revision().unwrap(), active)));
-        },
-    );
-}
-
-#[test]
-fn process_kill_during_start_cleanup_resumes_both_abandoned_stages() {
-    crate::test_process::kill_after_each_commit(
-        concat!(module_path!(), "::process_kill_during_start_cleanup_resumes_both_abandoned_stages"),
-        |root| {
-            seed_snapshot(root);
-            let mut store = PersistentStore::open(root).unwrap();
-            let snapshot = store.snapshot_list().unwrap().remove(0);
-            store.snapshot_restore_stage(&snapshot.id, "abandoned").unwrap();
-            new_device_stage(&mut store);
-        },
-        |root| { finish_start(root); },
-        |root, _| {
-            let store = finish_start(root);
-            assert_eq!(store.read_root(None).unwrap().value["language"], "en");
-            assert_eq!(library_count(&store, "SELECT count(*) FROM lww_binding_inspections"), 0);
-            assert_eq!(store.snapshot_list().unwrap().len(), 1);
-        },
-    );
-}
-
-#[test]
-fn process_kill_during_object_sweep_preserves_quarantined_bodies_in_both_stores() {
-    use crate::persistent_store::{message_pages, MessageObjectStore};
-    let kept = b"pending-intent";
-    let orphan = b"abandoned-download";
-    let keep_hash = risunest_sync_wire::hash(kept);
-    let orphan_hash = risunest_sync_wire::hash(orphan);
-    let sweep = |root: &std::path::Path| {
-        let mut store = PersistentStore::open(root).unwrap();
-        for now in [1_900_000_000_000, 1_901_000_000_000] {
-            for target in [MessageObjectStore::Library, MessageObjectStore::Device] {
-                store.sweep_message_page_objects(target, now, 256).unwrap();
-            }
-        }
-        store
-    };
-    crate::test_process::kill_after_each_commit(
-        concat!(module_path!(), "::process_kill_during_object_sweep_preserves_quarantined_bodies_in_both_stores"),
-        |root| {
-            seed_language(root);
-            let mut store = PersistentStore::open(root).unwrap();
-            for db in [&store.connection, store.device_store().unwrap().connection()] {
-                message_pages::put_object(db, &keep_hash, kept).unwrap();
-                message_pages::put_object(db, &orphan_hash, orphan).unwrap();
-            }
-            let value = UnitValue::object(risunest_sync_wire::descriptor::RecordDescriptor::content(keep_hash.clone())).unwrap();
-            quarantine_fixture(&mut store, "keep", &value);
-        },
-        |root| { sweep(root); },
-        |root, _| {
-            let store = sweep(root);
-            assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
-            assert_eq!(store.lww_quarantined_intents().unwrap().len(), 1);
-            for db in [&store.connection, store.device_store().unwrap().connection()] {
-                assert_eq!(message_pages::object_body(db, &keep_hash).unwrap().as_deref(), Some(kept.as_slice()));
-                assert!(message_pages::object_body(db, &orphan_hash).unwrap().is_none());
-            }
-        },
-    );
-}
-
-fn prepare_binding(store: &mut PersistentStore, new_device: bool) -> (Header, String, Vec<Change>, Option<String>) {
+fn interrupted_binding(new_device: bool) -> (tempfile::TempDir, PersistentStore, Header, String) {
     use crate::persistent_store::sync_selection::{SwitchBindingRequest, SyncTarget};
-    let (mut header, stage, changes) = new_device_stage(store);
+    let (dir, mut store) = store();
+    let (mut header, stage, changes) = new_device_stage(&mut store);
     let authorization = if new_device {
         let prepared = store.prepare_lww_new_device(&header, &stage).unwrap();
         store.authorize_lww_new_device(&prepared.authorization_id).unwrap();
@@ -927,12 +547,6 @@ fn prepare_binding(store: &mut PersistentStore, new_device: bool) -> (Header, St
         header.binding_authority = switched.target_authority;
         None
     };
-    (header, stage, changes, authorization)
-}
-
-fn interrupted_binding(new_device: bool) -> (tempfile::TempDir, PersistentStore, Header, String) {
-    let (dir, mut store) = store();
-    let (header, stage, changes, authorization) = prepare_binding(&mut store, new_device);
     store.device_store().unwrap().connection().execute_batch("CREATE TEMP TRIGGER fail_device_completion BEFORE UPDATE OF complete ON lww_intents BEGIN SELECT RAISE(ABORT,'synthetic-device-completion'); END").unwrap();
     let failed = if let Some(authorization) = authorization {
         store.lww_replace_target_as_new_device(&header, &stage, &authorization).map(|_| ())

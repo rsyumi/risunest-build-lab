@@ -41,15 +41,13 @@ import {
     getChatVar,
     setChatVarOnConversation,
 } from "../parser/chatVar.svelte";
-import { findActiveHistoryWindow, getHistoryMessage, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
-import { recordAmbientChatVariableReads, recordChatVariableReads, type DisplayReadRecord } from "./scriptVariableReads";
+import { findActiveHistoryWindow, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
+import { recordAmbientChatVariableReads, recordChatVariableReads, DisplayReadRecord } from "./scriptVariableReads";
 import { findCharacterById } from "./scriptCharacterLookup";
 import { beginDisplayScriptRun, getDisplayRegexTimeoutScope, noticeRegexTimeout } from "./scriptTimeoutNotice";
 import { nextDisplayListenerOrder } from "./luaDisplayTimeouts";
 import { displayRecoveryTarget, isDisplayRecoveryMarked } from "../displayRecovery.svelte";
 import { openHistoryWindowCopy, writeHistoryWindowMessage, type HistoryWindowCopy } from "./historyWindowWrite";
-import { admitDisplayEdit } from "./displayRowEdits";
-import { sharedDisplayHistory } from "./sharedHistory";
 import type { GenerationScriptPosition } from "./generationOutputPhase";
 import { isConversationStop } from "./conversationStop";
 
@@ -67,11 +65,7 @@ export interface ProcessScriptOptions {
     captureContext?: ProcessScriptCaptureContext
     invocationContext?: ProcessScriptInvocationContext
     projectedChatID?: number
-    /** The text is one of several at this index: a part of a translation, or the background beside the greeting. */
-    rowPart?: boolean
     promptOperationScope?: PromptScriptOperationScope
-    /** Full history gives scripts a filtered ordinal, but inject writes the source row. */
-    promptInjectIndex?: number
     /** Collects the chat variables a display row's pipeline reads. */
     variableReads?: DisplayReadRecord
     /** When the view asked for this display, from `nextDisplayListenerOrder`. */
@@ -125,14 +119,15 @@ export async function processScript(
     return (await processScriptFull(char, data, mode, -1, cbsConditions, options)).data
 }
 
-export async function exportRegex(s?:customscript[]){
+export function exportRegex(s?:customscript[]){
     let db = getDatabase()
     const script = s ?? db.globalscript
     const data = Buffer.from(JSON.stringify({
         type: 'regex',
         data: script
     }), 'utf-8')
-    if(await downloadFile(`regexscript_export.json`,data)) alertNormal(language.successExport)
+    downloadFile(`regexscript_export.json`,data)
+    alertNormal(language.successExport)
 }
 
 export async function importRegex(o?:customscript[]):Promise<customscript[]>{
@@ -165,15 +160,21 @@ export async function importRegex(o?:customscript[]):Promise<customscript[]>{
 let bestMatchCache = new Map<string, string>()
 let processScriptCache = createScriptCache()
 
-/**
- * Script results by text, rules and position. Null marks a pass that ran but has to run again, because the rules
- * read or wrote something the key does not hold.
- */
+interface CachedScriptResult {
+    data: string
+    /** Chat variables the cached regex work read, replayed into the row that reuses it. */
+    reads: readonly string[]
+    untrackedReads: boolean
+}
+
 function createScriptCache() {
     const budgets = getRuntimePerformanceBudgets()
-    return new ByteBudgetLru<string, string | null>(
+    return new ByteBudgetLru<string, CachedScriptResult>(
         budgets.scriptResultCacheBytes,
-        (key, result) => 2 * (key.length + (result?.length ?? 0)),
+        (key, result) => 2 * (
+            key.length + result.data.length +
+            result.reads.reduce((total, read) => total + read.length, 0)
+        ),
         budgets.scriptResultCacheEntries,
     )
 }
@@ -200,8 +201,8 @@ function generateScriptCacheKey(
     return hash;
 }
 
-function cacheScript(hash:string, data:string | null){
-    processScriptCache.set(hash, data)
+function cacheScript(hash:string, data:string, reads:DisplayReadRecord){
+    processScriptCache.set(hash, { data, reads: [...reads.keys], untrackedReads: reads.untracked })
 }
 
 function getScriptCache(hash:string){
@@ -214,17 +215,18 @@ export function resetScriptCache(){
 
 const HISTORY_SENSITIVE_CBS_NAMES = new Set([
     'previouscharchat', 'lastcharmessage', 'previoususerchat', 'lastusermessage',
-    'lorebook', 'worldinfo', 'userhistory', 'usermessages',
-    'charhistory', 'charmessages', 'authornote',
-    'firstmsgindex', 'firstmessageindex', 'messagetime',
-    'messagedate', 'messageunixtimearray', 'messageidleduration',
-    'idleduration', 'role', 'lastmessage', 'lastmessageid',
-    'lastmessageindex', 'previouschatlog', 'history',
+    'lorebook', 'worldinfo', 'userhistory', 'usermessages', 'user_history',
+    'charhistory', 'charmessages', 'char_history', 'authornote', 'author_note',
+    'firstmsgindex', 'firstmessageindex', 'first_msg_index', 'messagetime',
+    'message_time', 'messagedate', 'message_date', 'messageunixtimearray',
+    'message_unixtime_array', 'messageidleduration', 'message_idle_duration',
+    'idleduration', 'idle_duration', 'role', 'lastmessage', 'lastmessageid',
+    'lastmessageindex', 'previouschatlog', 'previous_chat_log', 'history',
     'messages', 'pick', 'rollp', 'rollpick', 'getvar', 'addvar', 'setvar',
     'setdefaultvar',
-    'personality', 'charpersona', 'description', 'chardesc', 'scenario', 'exampledialogue',
-    'examplemessage', 'persona', 'userpersona', 'mainprompt', 'systemprompt',
-    'jb', 'jailbreak', 'globalnote', 'systemnote', 'ujb',
+    'personality', 'description', 'scenario', 'exampledialogue', 'examplemessage',
+    'example_dialogue', 'persona', 'userpersona', 'mainprompt', 'systemprompt',
+    'main_prompt', 'jb', 'jailbreak', 'globalnote', 'systemnote', 'ujb',
 ])
 
 export interface ScriptConversationOwner {
@@ -322,11 +324,8 @@ function requireScriptConversationOwner(owner: ScriptConversationOwner): void {
 }
 
 function containsCbs(value: string, names: ReadonlySet<string>): boolean {
-    for (const match of value.matchAll(/(?:{{|<)\s*#?\/?\s*([^{}:|>]+)/g)) {
-        // The name as the parser looks it up.
-        const name = match[1].toLowerCase().replace(/[\s_-]/g, '')
-        // A name the match completes, such as `{{last$1}}`, can be any of them.
-        if (names.has(name) || (match[0].startsWith('{{') && /^[a-z0-9]*\$[\d&<]/.test(name))) return true
+    for (const match of value.matchAll(/(?:{{|<)\s*#?\/?\s*([^}:|>\s]+)/gi)) {
+        if (names.has(match[1].toLowerCase())) return true
     }
     return false
 }
@@ -831,14 +830,14 @@ async function applyScriptRegex(
             : character) }
         : db)
     const operationChat = invocation?.chat ?? conversationOperation?.chat ?? conversationOwner?.chat ?? null
-    let readsVariables = false
+    const parsedReads = new DisplayReadRecord()
     const parseReads = {
         note(key: string) {
-            readsVariables = true
+            parsedReads.note(key)
             options.variableReads?.note(key)
         },
         markUntracked() {
-            readsVariables = true
+            parsedReads.markUntracked()
             options.variableReads?.markUntracked()
         },
     }
@@ -868,9 +867,6 @@ async function applyScriptRegex(
             chatID,
             cbsConditions,
             db: operationDatabase,
-            sharedHistory: mode === 'editdisplay' && !conversationOperation && conversationOwner?.session
-                ? sharedDisplayHistory(conversationOwner.session)
-                : undefined,
             selectedCharacterId: conversationOwner?.selectedCharacterId,
             getChatVar: conversationAccess !== 'none' && operationChat && conversationOwner
                 ? (key: string) => getChatVarFromConversation(
@@ -887,18 +883,16 @@ async function applyScriptRegex(
                 : undefined,
         }))
     let conversationOperationCommitted = false
-    const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner
+    const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner?.session
     let pendingEmotions: [string, string, number][] | undefined
-    const useResultCache = options.cache !== 'bypass' && !retryableRead
-    // The key does not hold a captured context, so such a display runs again each time it is drawn.
-    const capturedDisplay = !!captureContext && mode === 'editdisplay'
-    const source = data
-    const finish = <T extends { data: string }>(result: T, cacheKey?: string): T | null => {
+    const finish = <T>(result: T): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
         preparedHistory?.assertComplete()
         if (windowCopy) {
-            if (!windowCopy.commit() && options.outputPosition?.index() == null) throw new ConversationSessionInactiveError()
+            if (!windowCopy.commit() && options.outputPosition?.index() == null) {
+                throw new ConversationSessionInactiveError()
+            }
             windowCopy = null
         }
         if (conversationOperation && ownsConversationOperation) {
@@ -907,10 +901,7 @@ async function applyScriptRegex(
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
             } catch (error) {
-                // A display hides what its rules match even when the write fails. A chat that changed or was left
-                // ends the pass, which the screen repeats.
-                if (mode === 'editdisplay' && !isConversationStop(error)) console.error(error)
-                else if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
+                if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
             }
             conversationOperationCommitted = true
         }
@@ -918,16 +909,11 @@ async function applyScriptRegex(
             try {
                 requireScriptConversationOwner(conversationOwner)
             } catch (error) {
-                if (isConversationStop(error) && options.outputPosition?.index() != null) return null
+                if (error instanceof ConversationSessionStaleError && options.outputPosition?.index() != null) return null
                 throw error
             }
         }
-        if (capturedDisplay && char.emotionImages?.length) {
-            const { character: { chats, chatPage }, historyAccess } = captureContext.parserContext
-            recordDisplayEmotions(char.chaId, chats?.[chatPage]?.id, chatID, source, pendingEmotions, options.rowPart, historyAccess?.length)
-        }
-        else if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
-        if (cacheKey !== undefined) cacheScript(cacheKey, conversationAccess === 'none' && !readsVariables ? result.data : null)
+        if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
         return result
     }
 
@@ -936,6 +922,8 @@ async function applyScriptRegex(
         ...scripts.filter((script) => script.type === mode && script.flag?.includes('<cbs>')).map((script) => script.in),
     ].join('\n'))
     data = parseCbs(data)
+    // A history-dependent replacement can change with the session even for the same input and index.
+    const useResultCache = options.cache !== 'bypass' && !retryableRead
     const hash = useResultCache
         ? generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, parseCbs)
         : undefined
@@ -946,17 +934,23 @@ async function applyScriptRegex(
             }
         }
     }
-    // The key holds what the text and the patterns read.
-    readsVariables = false
-    /** The same text at the same place again. Its emotions were recorded then. */
-    let repeated = false
     if(hash !== undefined){
         const cached = getScriptCache(hash)
-        repeated = cached !== undefined
-        if(typeof cached === 'string') return finish({data: cached, emoChanged: false})
+        if(cached !== undefined){
+            for(const key of cached.reads){
+                options.variableReads?.note(key)
+            }
+            if (cached.untrackedReads) options.variableReads?.markUntracked()
+            return finish({data: cached.data, emoChanged: false})
+        }
     }
     
-    if(scripts.length === 0) return finish({data, emoChanged}, hash)
+    if(scripts.length === 0){
+        if(hash !== undefined){
+            cacheScript(hash, data, parsedReads)
+        }
+        return finish({data, emoChanged})
+    }
 
     const parse = parseCbs
     const parseReplacement = (value: string) => {
@@ -990,13 +984,7 @@ async function applyScriptRegex(
 
         const outScript = entry.replacement
         const flag = entry.flags
-        let pattern = entry.pattern
-        if (entry.dynamicPattern) {
-            // The key holds what the pattern reads.
-            const read = readsVariables
-            pattern = parse(pattern)
-            readsVariables = read
-        }
+        const pattern = entry.dynamicPattern ? parse(entry.pattern) : entry.pattern
         const key = regexRuleKey(entry)
         const regex = <K extends keyof RegexOperationResults>(kind: K, input = data, replacement?: string) =>
             executor.scriptOperation({ kind, input, pattern, flags: flag, replacement }, key)
@@ -1005,11 +993,11 @@ async function applyScriptRegex(
                 if(await regex('test')){
                     if(outScript.startsWith('@@emo ')){
                         const emoName = script.out.substring(6).trim()
-                        if(char.type !== 'simple' && !repeated){
+                        if(char.type !== 'simple'){
                             for(const emo of char.emotionImages){
                                 if(emo[0] === emoName){
                                     const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
-                                    if (retryableRead || capturedDisplay) (pendingEmotions ??= []).push(emos)
+                                    if (retryableRead) (pendingEmotions ??= []).push(emos)
                                     else recordScriptEmotion(char.chaId, emos)
                                     emoChanged = true
                                     break
@@ -1018,13 +1006,9 @@ async function applyScriptRegex(
                         }
                     }
                     else if((outScript.startsWith('@@inject') || entry.actions.includes('inject')) && chatID !== -1){
-                        const text = data
-                        const replaced = await regex('replace', text, '')
-                        // A display hides the match even when the write fails. The other modes store or send
-                        // their result, so a text that reaches no message stays in it.
-                        if (mode === 'editdisplay') data = replaced
+                        const replaced = await regex('replace', data, '')
                         if (invocation) {
-                            invocation.inject(chatID, text)
+                            invocation.inject(chatID, data)
                         } else if (!captureContext) {
                             const selchar = operationDatabase.characters.find(
                                 (candidate) => candidate.chaId === conversationOwner?.selectedCharacterId,
@@ -1034,15 +1018,12 @@ async function applyScriptRegex(
                             const historyWindow = conversationOperation || windowCopy
                                 ? null
                                 : findActiveHistoryWindow(selchar.chaId, chat.id)
-                            const shown = mode === 'editdisplay' ? getHistoryMessage(historyWindow?.chat ?? chat, chatID) : undefined
-                            const admitted = !shown || admitDisplayEdit(selchar.chaId, chat.id, chatID, shown, text)
                             if (windowCopy) {
-                                chat.message[toWindowIndex(chat, chatID)].data = text
+                                const index = toWindowIndex(chat, chatID)
+                                if (chat.message[index]) chat.message[index].data = data
                             }
-                            else if (!historyWindow) {
-                                if (admitted) chat.message[options.promptInjectIndex ?? chatID].data = text
-                            }
-                            else if (admitted && !writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data: text }))) {
+                            else if (!historyWindow) chat.message[chatID].data = data
+                            else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
                                 throw new ConversationSessionInactiveError()
                             }
                         }
@@ -1177,7 +1158,10 @@ async function applyScriptRegex(
     if(dynamicAssets && (char.type === 'simple' || char.type === 'character') && char.additionalAssets && char.additionalAssets.length > 0){
         if((!dynamicAssetsEditDisplay && mode === 'editdisplay')
             || mode === 'editinput' || mode === 'editprocess'){
-            return finish({data, emoChanged}, hash)
+            if(hash !== undefined){
+                cacheScript(hash, data, parsedReads)
+            }
+            return finish({data, emoChanged})
         }
         const assetNames = char.additionalAssets.map((v) => v[0])
 
@@ -1214,7 +1198,11 @@ async function applyScriptRegex(
         }
     }
 
-    return finish({data, emoChanged}, hash)
+    if(hash !== undefined){
+        cacheScript(hash, data, parsedReads)
+    }
+
+    return finish({data, emoChanged})
     } catch (error) {
         try {
             if (!options.signal?.aborted && windowCopy) {
@@ -1230,6 +1218,8 @@ async function applyScriptRegex(
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
                 conversationOperationCommitted = true
+            } else if (conversationAccess === 'read-only' && conversationOwner) {
+                requireScriptConversationOwner(conversationOwner)
             }
         } catch (cleanupError) {
             console.error(cleanupError)
@@ -1243,35 +1233,7 @@ async function applyScriptRegex(
     }
 }
 
-/** What the rows up to `last` showed, while the same chat is open and its pictures are not cleared. */
-let recordedDisplays: { pictures: object, conversation: string | undefined, rows: ReturnType<typeof createScriptCache>, last: number } | null = null
-
-/**
- * Records the emotions of a display that can run again for the same text, once until its row shows another text.
- * Then the parts of the row are new too. `end` is the number of messages, and a row at or past it is new when it comes back.
- */
-function recordDisplayEmotions(
-    characterId: string, conversation: string | undefined, index: number, text: string, emotions: [string, string, number][] = [], part = false, end?: number,
-) {
-    const pictures = get(CharEmotion)
-    if (recordedDisplays?.pictures !== pictures || recordedDisplays.conversation !== conversation) {
-        recordedDisplays = { pictures, conversation, rows: createScriptCache(), last: index }
-    }
-    const { rows } = recordedDisplays
-    for (; end !== undefined && recordedDisplays.last >= end; recordedDisplays.last--) rows.delete(String(recordedDisplays.last))
-    const shown = JSON.stringify([text, emotions.map(([name]) => name)]) + '\n'
-    // The line of the row, empty until it is shown, and a line for each part.
-    const known = rows.get(String(index)) ?? '\n'
-    if (part ? emotions.length === 0 || known.includes('\n' + shown) : known.startsWith(shown)) return
-    const first = known.startsWith('\n')
-    rows.set(String(index), part ? known + shown : first ? shown + known.slice(1) : shown)
-    recordedDisplays.last = Math.max(recordedDisplays.last, index)
-    for (const emotion of emotions) recordScriptEmotion(characterId, emotion)
-}
-
 function recordScriptEmotion(characterId: string, emotion: [string, string, number]) {
-    // After the picture of another chat, the rows of the recorded one are new again.
-    if (recordedDisplays?.conversation !== getCurrentChat()?.id) recordedDisplays = null
     const emotions = get(CharEmotion)
     const history = emotions[characterId] ??= []
     if (history.length > 4) history.shift()

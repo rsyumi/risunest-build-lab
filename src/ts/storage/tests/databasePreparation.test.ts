@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../saveCoordinatorHelpers', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('../saveCoordinatorHelpers')>()
-    return { ...actual, canonicalJson: vi.fn(actual.canonicalJson), canonicalClone: vi.fn(actual.canonicalClone) }
+vi.mock('../saveCoordinator', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../saveCoordinator')>()
+    return { ...actual, canonicalJson: vi.fn(actual.canonicalJson) }
 })
 
 vi.mock('../../util', () => ({
@@ -62,7 +62,7 @@ import {
 } from '../databasePreparation'
 import type { PersistentRoot } from '../persistentDataStore'
 import { fixtureDatabase } from './persistentDataFixtures'
-import { canonicalClone, canonicalJson } from '../saveCoordinatorHelpers'
+import { canonicalJson } from '../saveCoordinator'
 
 function deterministicIds(...ids: string[]): () => string {
     let index = 0
@@ -70,7 +70,7 @@ function deterministicIds(...ids: string[]): () => string {
 }
 
 describe('prepareDatabaseForPersistence', () => {
-    it('detaches nested replacement input synchronously without an encoded copy', async () => {
+    it('detaches nested replacement input synchronously with one existing canonical capture', async () => {
         const options = { now: 1_700_000_000_000 }
         const input = await prepareDatabaseForPersistence(fixtureDatabase, options)
         const expected = structuredClone(input)
@@ -81,18 +81,19 @@ describe('prepareDatabaseForPersistence', () => {
         const prepared = await preparing
 
         expect(prepared).toEqual(expected)
-        expect(canonicalJson).not.toHaveBeenCalled()
+        expect(canonicalJson).toHaveBeenCalledOnce()
         expect(prepared).not.toBe(input)
         expect(prepared.characters[0]).not.toBe(input.characters[0])
     })
 
-    it('prepares a database handed over at startup in place, as a kept one is prepared', async () => {
+    it('reports real normalization changes and becomes unchanged after preparation', async () => {
         const input = await prepareDatabaseForPersistence(fixtureDatabase, {
             now: 1_700_000_000_000,
         })
         input.formatversion = 4
         input.loreBookToken = 400
         input.characters[0].chaId = ''
+        const original = structuredClone(input)
         const options = {
             now: 1_700_000_000_000,
             createId: () => 'synthetic-prepared-id',
@@ -100,12 +101,35 @@ describe('prepareDatabaseForPersistence', () => {
 
         const expected = await prepareDatabaseForPersistence(input, options)
         vi.mocked(canonicalJson).mockClear()
-        vi.mocked(canonicalClone).mockClear()
         const prepared = await prepareDatabaseForBootstrap(input, options)
         expect(canonicalJson).not.toHaveBeenCalled()
-        expect(canonicalClone).not.toHaveBeenCalled()
-        expect(prepared).toBe(input)
-        expect(prepared).toEqual(expected)
+        expect(prepared.database).toEqual(expected)
+        expect(prepared.changed).toBe(true)
+        expect(input).toEqual(original)
+        expect(prepared.database).not.toBe(input)
+
+        const stable = await prepareDatabaseForBootstrap(prepared.database, options)
+        expect(stable.changed).toBe(false)
+        expect(stable.database).toEqual(prepared.database)
+        expect(stable.database).not.toBe(prepared.database)
+        vi.mocked(canonicalJson).mockClear()
+        await prepareDatabaseForPersistence(stable.database, options)
+        expect(canonicalJson).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the bootstrap input intact when detached normalization fails', async () => {
+        const input = structuredClone(fixtureDatabase)
+        input.characters[0].chaId = ''
+        const original = structuredClone(input)
+        await expect(
+            prepareDatabaseForBootstrap(input, {
+                createId: () => {
+                    throw new Error('Synthetic preparation failed')
+                },
+                now: 0,
+            }),
+        ).rejects.toThrow('Synthetic preparation failed')
+        expect(input).toEqual(original)
     })
 
     it('normalizes root data without treating the catalog order as missing characters', async () => {
@@ -127,15 +151,12 @@ describe('prepareDatabaseForPersistence', () => {
         }
         delete (root as Partial<PersistentRoot>).language
         const original = structuredClone(root)
-        vi.mocked(canonicalJson).mockClear()
-        vi.mocked(canonicalClone).mockClear()
 
         const prepared = await preparePersistentRootForWorkingSet(root, {
             now: 1_700_000_000_000,
         })
 
-        expect(canonicalJson).not.toHaveBeenCalled()
-        expect(canonicalClone).not.toHaveBeenCalled()
+        expect(root).toEqual(original)
         expect(prepared).not.toHaveProperty('characters')
         expect(prepared).not.toHaveProperty('botPresets')
         expect(prepared).not.toHaveProperty('pluginStorageMeta')
@@ -290,25 +311,6 @@ describe('prepareDatabaseForPersistence', () => {
         expect(database.characterOrder[0]).toBe(folder)
         expect(folder.data).toEqual(['char-a'])
         expect(database.characterOrder).not.toContain('§playground')
-    })
-
-    it('keeps the first place of a repeated character and both folders of a repeated folder ID, in a database and in a stored root', async () => {
-        const database = structuredClone(fixtureDatabase)
-        database.characters = ['a', 'b', 'c', 'd'].map((chaId) => ({ ...structuredClone(database.characters[0]), chaId, chats: [] }))
-        const folder = (id: string, name: string, ...data: string[]) => ({ id, name, color: '', data })
-        const repeated = () => ['a', folder('f', 'First', 'b', 'a', 'b'), folder('f', 'Second', 'c'), folder('g', 'Third', 'c'), 'a', 'd']
-        const repaired = ['a', folder('f', 'First', 'b'), folder('f-2', 'Second', 'c'), 'd']
-
-        database.characterOrder = repeated()
-        checkCharOrder(database)
-        expect(database.characterOrder).toEqual(repaired)
-
-        const { characters: _characters, botPresets: _botPresets, ...root } = structuredClone(fixtureDatabase)
-        const prepareOrder = async (characterOrder: unknown) =>
-            (await preparePersistentRootForWorkingSet({ ...root, characterOrder } as PersistentRoot, { now: 0 })).characterOrder
-        expect(await prepareOrder(repeated())).toEqual(repaired)
-        // A damaged folder must not keep the app from starting.
-        expect(await prepareOrder(['a', { id: 'f', name: 'No list', color: '' }])).toEqual(['a', folder('f', 'No list')])
     })
 
     it('retains a folder emptied by invalid-ID repair until the next call', () => {

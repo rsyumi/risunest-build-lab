@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { get } from 'svelte/store'
 
 vi.mock('../storage/persistentDataRuntime.svelte', async (original) => ({
     ...(await original<object>()),
@@ -25,7 +24,6 @@ import * as alertModule from '../alert'
 import { loadV3Plugins } from './apiV3/v3.svelte'
 import { setDatabaseLite, type Database } from '../storage/database.svelte'
 import { keepPluginsOffForThisStart, loadPlugins, loadPluginsAfterAuthoritativeRestore, requestPluginReloadAfterSync, type RisuPlugin } from './plugins.svelte'
-import { pluginReloadWaiting, recordUserInput } from './pluginReloadActivity'
 
 function makePlugin(name: string, version: RisuPlugin['version']): RisuPlugin {
     return { name, version, enabled: true, script: '', realArg: {}, arguments: {}, customLink: [], argMeta: {} }
@@ -57,17 +55,10 @@ describe('plugins left off for this start', () => {
         expect(alertModule.alertError).not.toHaveBeenCalled()
     })
 
-    it('keeps plugins off and shows no reload notice when a received plugin change asks for a reload', async () => {
+    it('keeps plugins off when a received plugin change asks for a reload', async () => {
         keepPluginsOffForThisStart()
-        vi.useFakeTimers({ toFake: ['Date'] })
-        try {
-            vi.setSystemTime(Date.now() + 30 * 60_000)
-            requestPluginReloadAfterSync()
-            for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
-            expect(get(pluginReloadWaiting)).toBeNull()
-            recordUserInput()
-            for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
-        } finally { vi.useRealTimers() }
+        requestPluginReloadAfterSync()
+        for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
 
         expect(loadV3Plugins).not.toHaveBeenCalled()
     })

@@ -1,5 +1,5 @@
 import { initializeAppLock } from './appLock/appLock.svelte'
-import { classifyBootFailure, isStoreUpgradeRefusal, type BootStage } from './bootFailureClassification'
+import { classifyBootFailure, type BootStage } from './bootFailureClassification'
 import {
     writeFile,
     readFile,
@@ -15,7 +15,7 @@ import { get } from "svelte/store";
 import { setDatabase, getDatabase, type Database } from "./storage/database.svelte";
 import { getStartupExclusions, loadDeviceSettings } from "./storage/deviceSettings";
 import { recordNativeLogError, setNativeLogFileEnabled } from "./nativeLog";
-import { generationDiagnostics, type StoreOperationTrace } from './generationDiagnostics'
+import { generationDiagnostics } from './generationDiagnostics'
 import { registerRuntimeErrorHandlers } from "./runtimeErrors";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, LoadingStatusState, bootFailure } from "./stores.svelte";
@@ -152,7 +152,7 @@ import {
     createNativeOfficialPublicationRecovery,
     type NativeOfficialPublicationRecovery,
 } from "./storage/sync/nativeOfficialPublicationRecovery";
-import { checkNativeStartupStatus, storeUpgradeText, upgradeStoreAtStart } from './nativeStartup'
+import { checkNativeStartupStatus } from './nativeStartup'
 import {
     createSyncExitCoordinator,
     type SyncExitDrainAdapter,
@@ -238,22 +238,6 @@ export async function loadData() {
         }
 
         await transition('persistent-storage', language.risuNest.startup.storage)
-        if (isTauri) {
-            let upgrading = false
-            await upgradeStoreAtStart((progress) => {
-                // A start that stops while the format switches names the switch.
-                if (!upgrading) {
-                    upgrading = true
-                    stage = 'store-upgrade'
-                    markBootStage(stage)
-                }
-                LoadingStatusState.text = storeUpgradeText(language.risuNest.startup, progress)
-            })
-            if (upgrading) {
-                stage = 'persistent-storage'
-                markBootStage(stage)
-            }
-        }
         const storeCompaction = isTauri
             ? await compactRequestedStoreAtStart((text) => { LoadingStatusState.text = text })
             : null
@@ -313,11 +297,10 @@ export async function loadData() {
             releaseIdleTransformerModels,
             suspendDisplayWork,
         })
-        const resolvePersistentWorkingSet = (trace?: StoreOperationTrace) => bootstrapPersistentDatabase({
+        const resolvePersistentWorkingSet = () => bootstrapPersistentDatabase({
             store: runtime.store,
-            trace,
             onPhase: async (phase, locale) => {
-                if (locale) await changeLanguage(locale)
+                if (locale) changeLanguage(locale)
                 await transition(
                     phase === 'storage' ? 'persistent-storage' : phase === 'compatibility'
                         ? 'plugin-compatibility-data' : 'persistent-database',
@@ -333,11 +316,7 @@ export async function loadData() {
             ),
         })
         stage = 'persistent-database'
-        const startup = generationDiagnostics.storeOperation('startup')
-        const local = await resolvePersistentWorkingSet(startup).catch((error: unknown) => {
-            startup.failed(error)
-            throw error
-        })
+        const local = await resolvePersistentWorkingSet()
         // The web build has no OS vault, so it keeps the account token in
         // localStorage. A native install holds it in the vault alone.
         const nativeCredentialVault = isTauri ? createNativeAccountCredentialVault() : null
@@ -387,7 +366,6 @@ export async function loadData() {
             },
         })
         installPersistentWorkingSet(local.database)
-        startup.phase('settled', local.revision)
         performance.mark('boot:local-data-ready')
         const uncachedNativeAccountStorage: AccountStorageCache = {
             getItem: async () => null,
@@ -539,8 +517,6 @@ export async function loadData() {
         })
         let officialReconcilePublish = false
         if (!excluded('account')) await transition('account-bootstrap', language.risuNest.startup.account)
-        // Account startup initializes the working set, so a start without it must do so itself.
-        if (excluded('account')) await initializeActiveWorkingSet(local.database)
         const accountBootstrap = excluded('account') ? { officialEnabled: false } : await initializeOfficialAccountBootstrap({
             isTauri,
             local,
@@ -549,7 +525,7 @@ export async function loadData() {
             readRemoteDatabase: () => accountStorage.readItem('database/database.bin', {
                 progress: (value) => {
                     LoadingStatusState.text =
-                        language.loadingRemoteSave.replace('{0}', (value * 100).toFixed(2))
+                        `Loading Remote Save File ${(value * 100).toFixed(2)}%`
                 },
             }),
             markers: localStorage,
@@ -1017,8 +993,6 @@ export async function loadData() {
     } catch (error) {
         console.error('RisuNest startup failed', error)
         const failure = classifyBootFailure(error, stage)
-        // A refused or rolled-back upgrade can be retried without crash recovery.
-        if (isStoreUpgradeRefusal(error)) await finishBoot()
         bootFailure.set(failure)
         // The classified store failures are explained by the startup panel, so
         // an extra error modal on top of it would only get in the way. Anything

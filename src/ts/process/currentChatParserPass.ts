@@ -1,5 +1,4 @@
 import {
-    captureConversationMetadata,
     cloneConversationMetadata,
     ConversationSessionInactiveError,
     ConversationSessionStaleError,
@@ -12,8 +11,8 @@ import type {
     Message,
     character,
 } from '../storage/database.svelte'
-import { withOwnRerollWrites } from '../responseVariants'
 import { getChatVarFromConversation, setChatVarOnConversation } from '../parser/chatVar.svelte'
+import { safeStructuredClone } from '../safeStructuredClone'
 
 const CURRENT_CHAT_PARSE_PAGE_SIZE = 128
 
@@ -61,10 +60,10 @@ export function runCurrentChatParserPass(
     const pin = session.acquirePin('compatibility')
     try {
         const expectedVersion = session.version
-        const expectedMetadata = captureConversationMetadata(chat)
+        const expectedMetadata = cloneConversationMetadata(chat)
         const projectedMessages = chat.message.slice()
         const projectedChat = {
-            ...cloneConversationMetadata(chat),
+            ...safeStructuredClone(expectedMetadata),
             message: projectedMessages,
         } as unknown as Chat
         const operationDatabase = createConversationDatabaseView(
@@ -140,11 +139,7 @@ export function runCurrentChatParserPass(
         session.applyOperation({
             expectedVersion,
             expectedMetadata,
-            metadata: withOwnRerollWrites(
-                cloneConversationMetadata(projectedChat),
-                ranges.flatMap((range) => range.expectedMessages ?? []),
-                ranges.flatMap((range) => range.messages),
-            ),
+            metadata: cloneConversationMetadata(projectedChat),
             ranges,
         })
         return chat

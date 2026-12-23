@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
     realTriggers: false,
     authorityEpoch: 0,
     diagnosticAuthorityError: null as Error | null,
-    completionRequest: null as null | (() => Promise<{ type: 'success' | 'fail', result: string }>),
+    completionRequest: null as null | (() => Promise<string>),
     modelRequests: [] as any[],
     presetActivationCount: 0,
     presetActivation: null as null | (() => Promise<void> | void),
@@ -100,9 +100,7 @@ vi.mock('../util', async () => (await import('./tests/sendChatTestHarness')).uti
 vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarness')).requestModule(vi.fn(async (request: unknown, purpose: string) => {
     if (purpose === 'emotion') {
         mocks.events.push('igp-request')
-        // The provider answers with a list of choices unless the caller asks for one reply.
-        if (!(request as { noMultiGen?: boolean }).noMultiGen) return { type: 'multiline', result: [['char', '|igp'], ['char', '|other']] }
-        return mocks.completionRequest ? await mocks.completionRequest() : { type: 'success', result: '|igp' }
+        return mocks.completionRequest ? await mocks.completionRequest() : '|igp'
     }
     mocks.modelRequestCount += 1
     mocks.modelRequests.push(request)
@@ -221,7 +219,6 @@ import { SelectedConversationPromotionStaleError } from '../storage/activeWorkin
 import { createLeaseStub } from '../storage/persistentDataStore.testSupport'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { DBState, selectedCharID } from '../stores.svelte'
-import { activeRerollConversations } from '../durableReroll'
 import { doingChat, sendChat } from './index.svelte'
 import { isGenerationReserved } from './generationState'
 import type { triggerscript } from './triggers'
@@ -451,7 +448,6 @@ describe('sendChat generation session integration', () => {
             const { chat, session } = installDatabase(makeChat([{ role: 'char', data: canary, chatId: 'PRIVATE_MESSAGE_ID' }]))
             mocks.outputTriggerReturnsNull = true
             if (kind === 'reroll') chat.rerollRecovery = { original: [] } as Chat['rerollRecovery']
-            activeRerollConversations.set(kind === 'reroll' ? [chat.id!] : [])
             DBState.db.streamingDisplayOptimizationMode = 'balanced'
             DBState.db.ttsAutoSpeech = true
             mocks.modelResponse = kind === 'streaming'
@@ -547,7 +543,7 @@ describe('sendChat generation session integration', () => {
         expect(get(doingChat)).toBe(false)
     })
 
-    it.each(['success', 'refusal', 'failure'] as const)('records auxiliary completion work and preserves output and cleanup on %s', async (outcome) => {
+    it.each(['success', 'failure'] as const)('records auxiliary completion work and preserves output and cleanup on %s', async (outcome) => {
         const { session } = installDatabase()
         mocks.selectedTarget = { characterId: 'character-a', conversationId: 'chat-a' }
         mocks.outputTriggerReturnsNull = true
@@ -559,7 +555,7 @@ describe('sendChat generation session integration', () => {
             entered.resolve()
             await finish.promise
             if (outcome === 'failure') throw failure
-            return { type: outcome === 'refusal' ? 'fail' : 'success', result: '|auxiliary' }
+            return '|auxiliary'
         }
         const sending = sendChat()
         await entered.promise
@@ -580,7 +576,7 @@ describe('sendChat generation session integration', () => {
         expect(mocks.diagnosticEvents).toContainEqual(expect.objectContaining({
             phase: 'completion-processing', edge: 'exit', outcome: outcome === 'failure' ? 'failed' : 'ok',
         }))
-        expect(DBState.db.characters[0].chats[0].message.at(-1)?.data).toBe(outcome === 'success' ? 'answer|auxiliary' : 'answer')
+        expect(DBState.db.characters[0].chats[0].message.at(-1)?.data).toBe(outcome === 'failure' ? 'answer' : 'answer|auxiliary')
         expect(mocks.acknowledge).toHaveBeenCalledOnce()
         expect(session.pinCount('compatibility')).toBe(0)
         expect(mocks.activeCompleteLeases).toBe(0)

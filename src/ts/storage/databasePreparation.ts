@@ -1,9 +1,13 @@
 import { v4 as uuidv4 } from 'uuid'
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from './defaultPrompts'
 import { defaultSdDataFunc, normalizeDatabaseDefaults, type Database } from './database.svelte'
-import { uniqueCharacterOrder } from './characterOrderMutation'
-import { canonicalClone } from './saveCoordinatorHelpers'
+import { canonicalJson } from './saveCoordinator'
 import type { PersistentRoot } from './persistentDataStore'
+import {
+    bootstrapJsonSnapshot,
+    cloneBootstrapSnapshot,
+    equalBootstrapSnapshots,
+} from './bootstrapJsonSnapshot'
 import { isPlaygroundCharacter, PLAYGROUND_CHARACTER_ID } from '../playgroundCharacter'
 
 export interface DatabasePreparationOptions {
@@ -203,31 +207,32 @@ export function checkCharOrder(database: Database): Database {
             }
         }
     }
-    const unique = uniqueCharacterOrder(database.characterOrder)
-    if (unique !== database.characterOrder) database.characterOrder = unique
     return database
 }
 
-/** Prepares a copy of a database the caller keeps, leaving the input unchanged. */
 export async function prepareDatabaseForPersistence(
     input: Database,
     options: DatabasePreparationOptions = {},
 ): Promise<Database> {
-    const database = canonicalClone(input)
+    const database = JSON.parse(canonicalJson(input)) as Database
     await prepareDetachedDatabase(database, options)
     return database
 }
 
-/**
- * Prepares a database the caller hands over, such as one just read from the store, in place.
- * The caller does not use the input again, so a failure leaves nothing to restore.
- */
+export interface PreparedBootstrapDatabase {
+    database: Database
+    changed: boolean
+}
+
+/** Keep a detached comparison snapshot without allocating whole-database JSON strings. */
 export async function prepareDatabaseForBootstrap(
-    database: Database,
+    input: Database,
     options: DatabasePreparationOptions = {},
-): Promise<Database> {
+): Promise<PreparedBootstrapDatabase> {
+    const before = bootstrapJsonSnapshot(input)
+    const database = cloneBootstrapSnapshot<Database>(before)
     await prepareDetachedDatabase(database, options)
-    return database
+    return { database, changed: !equalBootstrapSnapshots(before, bootstrapJsonSnapshot(database)) }
 }
 
 async function prepareDetachedDatabase(
@@ -240,20 +245,17 @@ async function prepareDetachedDatabase(
     checkCharOrder(database)
 }
 
-/**
- * Prepares a root the caller hands over, such as one just read from the store, for the working
- * set. Its values are normalized in place and become the prepared root's.
- */
 export async function preparePersistentRootForWorkingSet(
     input: PersistentRoot,
     options: Pick<DatabasePreparationOptions, 'now'> = {},
 ): Promise<PersistentRoot> {
-    const initialFormatVersion = input.formatversion
+    const detachedRoot = JSON.parse(canonicalJson(input)) as PersistentRoot
+    const initialFormatVersion = detachedRoot.formatversion
     const hasPendingCharacterMigration = !initialFormatVersion || initialFormatVersion < 3
     // An order saved by an earlier version can list the playground character,
     // which the sidebar leaves out.
     const characterOrder: NonNullable<PersistentRoot['characterOrder']> = []
-    for (const entry of input.characterOrder ?? []) {
+    for (const entry of detachedRoot.characterOrder ?? []) {
         if (typeof entry === 'string') {
             if (entry !== PLAYGROUND_CHARACTER_ID) characterOrder.push(entry)
         } else if (entry?.data?.includes(PLAYGROUND_CHARACTER_ID)) {
@@ -263,7 +265,7 @@ export async function preparePersistentRootForWorkingSet(
         }
     }
     const candidate = {
-        ...input,
+        ...detachedRoot,
         botPresets: [],
         characters: [],
     } as Database
@@ -277,7 +279,7 @@ export async function preparePersistentRootForWorkingSet(
             candidate.formatversion = initialFormatVersion
         }
     }
-    candidate.characterOrder = uniqueCharacterOrder(characterOrder)
+    candidate.characterOrder = characterOrder
 
     const {
         characters: _characters,

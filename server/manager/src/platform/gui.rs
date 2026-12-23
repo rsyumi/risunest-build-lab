@@ -1,4 +1,3 @@
-use crate::data_dir::DataDir;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::platform;
 use crate::Result;
@@ -32,17 +31,16 @@ fn setting_at(root: &Path, enabled: Option<bool>, current: &Path) -> Result<bool
     Ok(path.exists())
 }
 #[cfg(any(windows, target_os = "macos"))]
-pub fn setting(data: &DataDir, enabled: Option<bool>) -> Result<bool> {
+pub fn setting(root: &Path, enabled: Option<bool>) -> Result<bool> {
     setting_at(
-        data.entry(),
+        root,
         enabled,
         &std::env::current_exe().map_err(|_| "executable-unavailable")?,
     )
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub(crate) fn reconcile(data: &DataDir, gui: &Path) -> Result<()> {
-    let root = data.entry();
+pub(crate) fn reconcile(root: &Path, gui: &Path) -> Result<()> {
     if setting_at(root, None, gui)? {
         if !gui.is_file() {
             return Err("gui-startup-unavailable".into());
@@ -53,12 +51,11 @@ pub(crate) fn reconcile(data: &DataDir, gui: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn setting(_: &DataDir, _: Option<bool>) -> Result<bool> {
+pub fn setting(_: &Path, _: Option<bool>) -> Result<bool> {
     Err("gui-platform-not-supported".into())
 }
 
-pub fn relaunch(data: &DataDir, gui: &Path, tray: bool) -> Result<()> {
-    let root = data.entry();
+pub fn relaunch(root: &Path, gui: &Path, tray: bool) -> Result<()> {
     #[cfg(windows)]
     {
         platform::windows::gui::relaunch(root, gui, tray)?;
@@ -96,15 +93,15 @@ pub fn relaunch(data: &DataDir, gui: &Path, tray: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn remove(data: &DataDir) -> Result<()> {
+pub fn remove(root: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let service = format!(
             "{}/io.github.rsyumi.{}-gui",
             platform::launchd_user_domain()?,
-            platform::instance_name(data.entry())
+            platform::instance_name(root)
         );
         platform::unix::unload_launchd(&service)?;
     }
-    setting(data, Some(false)).map(|_| ())
+    setting(root, Some(false)).map(|_| ())
 }

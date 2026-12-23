@@ -2,8 +2,6 @@ import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusa
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { openGenerationRequestPhase } from './generationRequestPhase'
-import { activeRerollConversations, openRerollTail, recoverInterruptedReroll } from '../durableReroll'
-import { rerollRows, withOwnRerollWrites } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
@@ -12,7 +10,6 @@ import { type character, type MessageGenerationInfo, type Chat, type MessagePres
 import { DBState } from '../stores.svelte';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { ChatTokenizer, encodeWithTokenizer, tokenize, tokenizeNum } from "../tokenizer";
-import { unescapeBiasText } from "../parser/cbsSyntax";
 import { language } from "../../lang";
 import { alertError, alertToast, alertNormal } from "../alert";
 import { parseChatML } from "../parser/chatML";
@@ -75,7 +72,6 @@ import {
 } from '../storage/persistentDataRuntime.svelte'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
 import { ensureCurrentConversationMessageIds, writeConversationMetadata } from '../conversationMutations'
-import { reportConversationWrite, type ConversationCommitObserver } from './conversationOperationContext'
 import { RevisionConflictError } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { requireCurrentConversationSession } from '../storage/activeConversationSession'
@@ -385,9 +381,6 @@ function sameConversationTarget(
         && left.navigationGeneration === right.navigationGeneration
 }
 
-/** Sends whose answer is not in the chat yet. It joins the chat as it is then, or reports itself that it has no place. */
-const waitingAnswers = new WeakSet<AbortSignal>()
-
 /**
  * Loads the newest part of the selected conversation for one generation and
  * returns a controller that writes it back by absolute position, whether the
@@ -410,12 +403,6 @@ function createGenerationHistoryController(
             ? { owner: currentOwner, conversation: current }
             : null
     }
-    const loadedConversation = () => {
-        const current = isTargetCurrent() ? currentConversation() : null
-        return current && getActiveConversationSession()?.matchesConversation(current.owner.chaId, current.conversation)
-            ? current.conversation
-            : null
-    }
     const environment: HistoryWindowControllerEnvironment = {
         captureWindowed: (windowChat, absoluteStartIndex) => {
             const current = captureSelectedConversationTarget()
@@ -423,17 +410,18 @@ function createGenerationHistoryController(
             return captureWindowedConversationMutationController(current, windowChat, absoluteStartIndex)
         },
         captureSession: () => {
-            const conversation = loadedConversation()
-            if (!conversation) return null
-            if (requireUnchangedContent) {
+            const current = isTargetCurrent() ? currentConversation() : null
+            const session = getActiveConversationSession()
+            if (requireUnchangedContent && current && session?.matchesConversation(current.owner.chaId, current.conversation)) {
                 const fields = ['role', 'data', 'saying', 'chatId', 'name', 'disabled', 'isComment'] as const
-                if (conversation.message.length !== start + chat.message.length
+                if (current.conversation.message.length !== start + chat.message.length
                     || chat.message.some((message, index) => fields.some((field) =>
-                        !Object.is(message[field], conversation.message[start + index]?.[field])))) return null
+                        !Object.is(message[field], current.conversation.message[start + index]?.[field])))) return null
             }
-            return { session: getActiveConversationSession()!, conversation }
+            return current && session?.matchesConversation(current.owner.chaId, current.conversation)
+                ? { session, conversation: current.conversation }
+                : null
         },
-        loadedConversation,
         getCurrentSession: getActiveConversationSession,
         readLiveMetadata: () => {
             const current = currentConversation()
@@ -443,7 +431,7 @@ function createGenerationHistoryController(
             if (!isTargetCurrent() || signal.aborted) return
             const output = getGenerationOutputPhase(target)
             if (output) output.loseOutput()
-            else if (!waitingAnswers.has(signal)) alertError(language.generationConversationChanged)
+            else alertError(language.generationConversationChanged)
         },
     }
     return createHistoryWindowController(environment, chat, start, initial)
@@ -660,90 +648,22 @@ export async function openSelectedHistoryWindow(options: {
         window = null
     }
     if (!window) return null
-    const { chat, controller } = window
-    const register = (shell: Chat | null) => options.register
+    const unregister = options.register
         ? registerActiveHistoryWindow({
-            characterId: target.characterId,
-            conversationId: target.conversationId,
-            shell,
-            controller,
+            characterId: window.characterId,
+            conversationId: window.conversationId,
+            shell: window.shell,
+            controller: window.controller,
         })
         : null
-    let unregister = register(window.shell)
-    controller.runOnStoredConversation = async (step) => {
-        const failure = (error?: unknown) => {
-            if (error && !(error instanceof SelectedConversationPromotionStaleError
-                || error instanceof PersistentMutationFencedError)) return error
-            return isTargetCurrent() ? new Error(language.chatConversationActionFailed) : new PersistentMutationFencedError()
-        }
-        // Scripts of the step read the conversation itself.
-        unregister?.()
-        unregister = null
-        const lease = await acquireCompleteConversation('history-window-command', captureSelectedConversationTarget())
-            .catch((error) => { throw failure(error) })
-        try {
-            if (!isTargetCurrent()) throw failure()
-            const result = await step()
-            const current = isTargetCurrent() ? captureSelectedConversationTarget() : null
-            // Stop ends the step, but it must not turn the reload into an error.
-            const next = current && await prepareGenerationHistoryWindow(
-                current, 'none', isTargetCurrent, new AbortController().signal, options.tailStart,
-            ).catch((error) => { throw failure(error) })
-            if (!next) throw failure()
-            next.controller.release()
-            // The controller reports a conversation it cannot hold.
-            if (!controller.reload!(next.chat, next.start)) throw new PersistentMutationFencedError()
-            unregister = register(next.shell)
-            return result
-        } finally {
-            lease.release()
-        }
-    }
     return {
-        chat,
-        controller,
+        chat: window.chat,
+        controller: window.controller,
         release() {
             unregister?.()
-            controller.release()
+            window.controller.release()
         },
     }
-}
-
-/**
- * A reroll that no longer runs ends before a send as it does when its chat opens.
- * Returns false when the conversation could not be written.
- */
-async function settleInterruptedReroll(
-    signal: AbortSignal | undefined, onCommitted: ConversationCommitObserver | undefined,
-): Promise<boolean> {
-    const selected = () => {
-        const character = DBState.db.characters[get(selectedCharID)]
-        return character?.chats[character.chatPage]
-    }
-    const recovery = selected()?.rerollRecovery
-    if (!recovery) return true
-    const target = captureSelectedConversationTarget()
-    if (target && getHistoryWindowMemoryMode(true) !== null) {
-        const window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart, signal }), recovery)
-        if (!window) return false
-        try {
-            if (window.chat.id !== target.conversationId) return false
-            recoverInterruptedReroll(window.chat, window.controller)
-        } finally {
-            window.release()
-        }
-    } else {
-        const lease = target && await acquireCompleteConversation('recover-reroll', target)
-        try {
-            const chat = selected()
-            const session = lease?.session ?? null
-            if (chat) reportConversationWrite(session, onCommitted, () => recoverInterruptedReroll(chat, session))
-        } finally {
-            lease?.release()
-        }
-    }
-    await flushPendingData('recover-reroll')
-    return true
 }
 
 function hasObservableHistoryTokenizer(): boolean {
@@ -819,8 +739,6 @@ export async function sendChat(arg:{
     previewPrompt?:boolean
     /** A chat-screen send, which may load only recent messages when the device option is on. */
     historyLimit?:boolean
-    /** Receives what the send itself writes to the complete conversation. */
-    onConversationCommit?:ConversationCommitObserver
 } = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
     if (refuseGenerationWhilePluginsWait()) return false
     const authorityEpoch = getPersistentStorageAuthorityEpoch()
@@ -919,13 +837,6 @@ export async function sendChat(arg:{
     let generationSignal: ReturnType<typeof joinGenerationSignal> | undefined
     try {
         lifecycle.enterDiagnosticPhase('history-materialization')
-        if (lifecycle.reroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
-            if (!await settleInterruptedReroll(arg.signal, arg.onConversationCommit)) {
-                if (lifecycle.isTargetCurrent() && !arg.signal?.aborted) alertError(language.chatConversationActionFailed)
-                return false
-            }
-            lifecycle.reroll = false
-        }
         const initialTarget = captureSelectedConversationTarget()
         const mayUseBoundedHistory = (DBState.db.hypaV3 || getHistoryWindowMemoryMode(arg.historyLimit) !== null)
             && initialTarget !== null
@@ -1029,15 +940,12 @@ async function sendChatInternal(arg:{
     preview?:boolean
     previewPrompt?:boolean
     historyLimit?:boolean
-    onConversationCommit?:ConversationCommitObserver
 }, lifecycle: GenerationCompletionLifecycle, reservation: GenerationReservation,
 conversationResources: GenerationConversationResources):Promise<boolean> {
 
     if (!lifecycle.isTargetCurrent()) return false
     chatProcessStage.set(0)
     const abortSignal = arg.signal ?? (new AbortController()).signal
-    const ownWrite = <T>(write: () => T) =>
-        reportConversationWrite(getActiveConversationSession(), arg.onConversationCommit, write)
     
     // NOTE: `throwError()` can be called before these are populated (e.g. HypaV3 early validation errors).
     // Keep them declared up-front to avoid TDZ ReferenceErrors in production builds.
@@ -1079,14 +987,14 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         if (!lifecycle.isTargetCurrent()) throw new PersistentMutationFencedError()
         const controller = conversationResources.windowedController
         if (controller?.chat !== chat) {
-            return ownWrite(() => runCurrentChatParserPass({
+            return runCurrentChatParserPass({
                 chat,
                 database: DBState.db,
                 ownerCharacterId: nowChatroom.chaId,
                 parserCharacter: currentChar,
                 session: controller ? null : getActiveConversationSession(),
                 parser: risuChatParser,
-            }))
+            })
         }
         // The window is parsed in order without copying it, and the rows the parser changed are
         // written as one range, so a stale controller publishes none of them.
@@ -1099,8 +1007,6 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         if (start === -1) return chat
         let end = parsed.length
         while (parsed[end - 1] === messages[end - 1]) end--
-        const { rerollRecovery } = chat
-        if (rerollRecovery) Object.assign(chat, withOwnRerollWrites({ rerollRecovery }, messages, parsed))
         if (!controller.applyRange(start, end - start, parsed.slice(start, end), end - start === 1 ? 'edit' : 'replace-range')) {
             throw new PersistentMutationFencedError()
         }
@@ -1148,7 +1054,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 m.generationInfo = generationInfo
             }
             const session = getActiveConversationSession()
-            const applied = ownWrite(() => applyGenerationErrorResponse({
+            const applied = applyGenerationErrorResponse({
                 windowedController: boundedChat ? conversationResources.windowedController : null,
                 session,
                 getCurrentSession: getActiveConversationSession,
@@ -1168,7 +1074,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 isOwnerCurrent: () => get(selectedCharID) === sc,
                 suffix,
                 appendMessage: m,
-            }))
+            })
             if (applied) noteGenerationMessage(lifecycle.generationTarget, chatRoom.message.at(-1)?.chatId)
             else alertError(error)
             return
@@ -1375,12 +1281,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         )
     ) return preparationFailed(lifecycle, 'conversation-changed')
     if (!boundedChat) {
-        ownWrite(() => ensureCurrentConversationMessageIds(
+        ensureCurrentConversationMessageIds(
             nowChatroom,
             selectedConversation,
             activeSession,
             v4,
-        ))
+        )
     }
     
     let promptInfo: MessagePresetInfo = {}
@@ -1938,7 +1844,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     const greetingOutsideWindow = historyWindow !== null
         && historyWindow.start > 0
         && !historyWindow.endedAtAllBefore
-    const addGreeting = async () => {
+    if(!greetingHistorySelection.resetByAllBefore && !greetingOutsideWindow){
         const firstMsg = currentChat.fmIndex === -1 ? nowChatroom.firstMessage : nowChatroom.alternateGreetings[currentChat.fmIndex]
 
         const chat:OpenAIChat = {
@@ -1955,10 +1861,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         chats.push(chat)
         currentTokens += await tokenizer.tokenizeChat(chat)
     }
-    if(!greetingHistorySelection.resetByAllBefore && !greetingOutsideWindow){
-        await addGreeting()
-    }
-
+    
     const triggerSession = getActiveConversationSession()
     const triggerSessionSnapshot = triggerSession?.matchesConversation(nowChatroom.chaId, currentChat) === true
         ? {
@@ -1972,7 +1875,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     }
     bindGenerationRegexOwner(reservation, nowChatroom.chaId, currentChat.id)
     const triggerWindowCurrent = historyWindow && captureHistoryWindowSource(historyWindow.controller)
-    const triggerResult = await runTrigger(currentChar, 'start', {chat: currentChat, regexScope: reservation.regexScope, regexGeneration: abortSignal, onConversationCommit: arg.onConversationCommit})
+    const triggerResult = await runTrigger(currentChar, 'start', {chat: currentChat, regexScope: reservation.regexScope, regexGeneration: abortSignal})
     if(triggerResult){
         if (historyWindow) {
             if (!triggerWindowCurrent?.() || !writeHistoryWindowChat(historyWindow.controller, triggerResult.chat)) {
@@ -1997,8 +1900,6 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         if(triggerResult.stopSending){
             return preparationFailed(lifecycle, 'trigger-stop')
         }
-        // The trigger removed every loaded message, so nothing stands in for the greeting.
-        if (greetingOutsideWindow && !currentChat.message.length) await addGreeting()
     }
 
     const requiresLivePromptCompatibility = (pluginV2.editprocess?.size ?? 0) > 0
@@ -2081,7 +1982,6 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             chatRole: msg.role,
         }, {
             promptOperationScope: promptScriptOperationScope ?? undefined,
-            promptInjectIndex: historyWindow ? undefined : entry.absoluteIndex,
             regexGeneration: abortSignal,
             regexScope: reservation.regexScope,
         })).data
@@ -2243,7 +2143,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         chats.push(chat)
         currentTokens += await tokenizer.tokenizeChat(chat)
     }
-    ownWrite(() => promptScriptOperationScope?.finish())
+    promptScriptOperationScope?.finish()
     promptScriptOperationScope = null
     } catch (error) {
         promptScriptOperationScope?.finishAfterError()
@@ -2278,7 +2178,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     
     // A session-owned chat records memory state through its session, so the save covers it.
     const writeChatMetadata = (chat: Chat, values: Partial<Omit<Chat, 'message'>>) =>
-        ownWrite(() => writeConversationMetadata(nowChatroom, chat, getActiveConversationSession(), values))
+        writeConversationMetadata(nowChatroom, chat, getActiveConversationSession(), values)
     const writeMemoryMetadata = (values: Partial<Omit<Chat, 'message'>>) => {
         writeChatMetadata(currentChat, values)
         writeChatMetadata(DBState.db.characters[selectedChar].chats[selectedChat], values)
@@ -2399,7 +2299,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     }
 
     let biases:[string,number][] = DBState.db.bias.concat(currentChar.bias).map((v) => {
-        return [risuChatParser(unescapeBiasText(v[0]), {chara: currentChar}),v[1]]
+        return [risuChatParser(v[0].replaceAll("\\n","\n").replaceAll("\\r","\r").replaceAll("\\\\","\\"), {chara: currentChar}),v[1]]
     })
 
     let memories:OpenAIChat[] = []
@@ -2735,10 +2635,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         })
     }
 
-    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated, undefined, undefined, arg.onConversationCommit)
+    formated = await runLuaEditTrigger(currentChar, 'editRequest', formated)
 
     if(DBState.db.promptInfoInsideChat && DBState.db.promptTextInfoInsideChat){
-        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore, undefined, undefined, arg.onConversationCommit)
+        promptBodyformatedForChatStore = await runLuaEditTrigger(currentChar, 'editRequest', promptBodyformatedForChatStore)
         promptInfo.promptText = promptBodyformatedForChatStore
     }
 
@@ -2808,11 +2708,6 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         noteGenerationMessage(lifecycle.generationTarget, generationId)
         if (arg.continue) noteGenerationMessage(lifecycle.generationTarget, requestSourceMessages.at(-1)?.chatId)
     }
-    const continuedMessageId = arg.continue ? requestSourceMessages.at(-1)?.chatId : undefined
-    const holdsContinuedMessage = (chat: Chat) => continuedMessageId !== undefined
-        && chat.message.filter(message => message.chatId === continuedMessageId).length === 1
-    const requestWindowIds = new Set(boundedChat?.message.map(message => message.chatId))
-    const requestRerollRows = JSON.stringify(rerollRows(requestSourceConversation))
     let requestSourceSession = getActiveConversationSession()
     let requestSourceSessionVersion = requestSourceSession?.version
     let requestSourceLost = false
@@ -2835,77 +2730,6 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                   requestSourceSession.canContinueGenerationFrom(requestSourceSessionVersion!) &&
                   requestSourceSession.materializeCompatibilityArray() ===
                       requestSourceConversation.message))
-    const bindRequestSource = (lease: CompleteConversationLease, target: NonNullable<ReturnType<typeof captureSelectedConversationTarget>>) => {
-        conversationResources.unbindWindowedController?.()
-        conversationResources.unbindWindowedController = null
-        conversationResources.windowedController?.release()
-        conversationResources.windowedController = null
-        conversationResources.completeLease?.release()
-        conversationResources.completeLease = lease
-        nowChatroom = DBState.db.characters[selectedChar]
-        currentChar = nowChatroom
-        currentChat = nowChatroom.chats[selectedChat]
-        if (historyWindow) {
-            // Another writer promotes storage, but output scripts keep the admitted window, also when rows before it came or went.
-            const first = currentChat.message.findIndex(message => message.chatId && requestWindowIds.has(message.chatId))
-            const start = first >= 0 ? first : Math.min(historyWindow.start, currentChat.message.length)
-            const chat = { ...cloneConversationMetadata(currentChat), message: safeStructuredClone(currentChat.message.slice(start)) } as Chat
-            attachHistoryWindow(chat, start)
-            const initial = captureSessionHistoryWindowController(
-                { session: lease.session, conversation: currentChat }, getActiveConversationSession, chat, start,
-            )
-            if (!initial) return
-            const controller = createGenerationHistoryController(target, chat, start, initial, lifecycle.isTargetCurrent, abortSignal)
-            historyWindow = { ...historyWindow, start, chat, controller, shell: null }
-            boundedChat = chat
-            conversationResources.windowedController = controller
-            const unbind = bindWindowedGenerationController(chat, controller)
-            const unregister = registerActiveHistoryWindow({
-                characterId: target.characterId, conversationId: target.conversationId, shell: null, controller,
-            })
-            conversationResources.unbindWindowedController = () => { unregister(); unbind() }
-        } else {
-            boundedChat = null
-        }
-        requestSourceConversation = boundedChat ?? currentChat
-        requestSourceShell = currentChat
-        requestSourceMessages = currentChat.message
-        requestSourceSession = lease.session
-        requestSourceSessionVersion = lease.session.version
-    }
-    const isRequestSourceReady = () => getActiveConversationSession() === requestSourceSession && isRequestSourceCurrent()
-    /** Takes the conversation as another writer left it, so that a waiting answer joins it. */
-    const followRequestSource = async (): Promise<boolean> => {
-        const target = captureSelectedConversationTarget()
-        const isTargetCurrent = () => !abortSignal.aborted && lifecycle.isTargetCurrent()
-        if (!isTargetCurrent() || target?.characterId !== requestSourceCharacterId
-            || target.conversationId !== requestSourceConversation.id) return false
-        requestSourceLost = false
-        const controller = conversationResources.windowedController
-        if (getActiveConversationSession() || !controller?.isOwnerCurrent?.() || !await controller.refreshWindow?.() || !hasAnswerPlace()) {
-            let lease: CompleteConversationLease
-            try {
-                lease = await acquireCompleteConversation('generation-answer', target)
-            } catch (error) {
-                if (error instanceof SelectedConversationPromotionStaleError) return false
-                throw error
-            }
-            if (!isTargetCurrent()) {
-                lease.release()
-                return false
-            }
-            bindRequestSource(lease, target)
-        }
-        return isRequestSourceCurrent()
-    }
-    const hasAnswerPlace = () => {
-        const chat = boundedChat ?? currentChat
-        // A reroll replaces everything after its anchor, so a message added there must not join the candidate.
-        // Without one row that marks its start, nothing tells which messages belong to it.
-        const rows = rerollRows(chat)
-        if (rows === null || JSON.stringify(rows) !== requestRerollRows) return false
-        return !arg.continue || holdsContinuedMessage(chat)
-    }
     const closeRequestPhase = openGenerationRequestPhase({
         characterId: requestSourceCharacterId,
         conversationId: requestSourceConversation.id ?? '',
@@ -2967,12 +2791,45 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 lease.release()
                 return
             }
-            bindRequestSource(lease, target)
+            conversationResources.unbindWindowedController?.()
+            conversationResources.unbindWindowedController = null
+            conversationResources.windowedController?.release()
+            conversationResources.windowedController = null
+            conversationResources.completeLease?.release()
+            conversationResources.completeLease = lease
+            nowChatroom = DBState.db.characters[selectedChar]
+            currentChar = nowChatroom
+            currentChat = nowChatroom.chats[selectedChat]
+            if (historyWindow) {
+                // The public write promotes storage, but output scripts keep the admitted absolute window.
+                const start = Math.min(historyWindow.start, currentChat.message.length)
+                const chat = { ...cloneConversationMetadata(currentChat), message: safeStructuredClone(currentChat.message.slice(start)) } as Chat
+                attachHistoryWindow(chat, start)
+                const initial = captureSessionHistoryWindowController(
+                    { session: lease.session, conversation: currentChat }, getActiveConversationSession, chat, start,
+                )
+                if (!initial) return
+                const controller = createGenerationHistoryController(target, chat, start, initial, lifecycle.isTargetCurrent, abortSignal)
+                historyWindow = { ...historyWindow, start, chat, controller, shell: null }
+                boundedChat = chat
+                conversationResources.windowedController = controller
+                const unbind = bindWindowedGenerationController(chat, controller)
+                const unregister = registerActiveHistoryWindow({
+                    characterId: target.characterId, conversationId: target.conversationId, shell: null, controller,
+                })
+                conversationResources.unbindWindowedController = () => { unregister(); unbind() }
+            } else {
+                boundedChat = null
+            }
+            requestSourceConversation = boundedChat ?? currentChat
+            requestSourceShell = currentChat
+            requestSourceMessages = currentChat.message
+            requestSourceSession = lease.session
+            requestSourceSessionVersion = lease.session.version
         },
     })
     let req: Awaited<ReturnType<typeof requestChatData>>
     lifecycle.enterDiagnosticPhase('awaiting-provider')
-    waitingAnswers.add(abortSignal)
     try {
         req = await requestChatData({
             formated: formated,
@@ -2993,16 +2850,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     } finally {
         await closeRequestPhase()
     }
-    const requestSourceCurrent = isRequestSourceReady()
-        || !arg.previewPrompt && await followRequestSource() && hasAnswerPlace()
+    const requestSourceCurrent = isRequestSourceCurrent()
     lifecycle.finishDiagnosticPhase(abortSignal.aborted ? 'aborted'
         : !requestSourceCurrent ? 'stale' : req.type === 'fail' ? 'failed' : 'ok')
     if(!requestSourceCurrent){
         lifecycle.diagnosticOutcome = 'stale'
-        if (!abortSignal.aborted && !arg.previewPrompt) {
-            if (req.type === 'fail') throwError(req.result)
-            else alertError(language.generationConversationChanged)
-        }
         return false
     }
 
@@ -3038,19 +2890,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         lifecycle.onProgress?.(3)
     }
     
-    // The next send opens its own window. A change of the chat during that send is no loss of this answer.
-    const releaseHistoryWindow = () => {
-        conversationResources.unbindWindowedController?.()
-        conversationResources.windowedController?.release()
-    }
-
     const responseApplication = await applyGenerationResponse({
         diagnostics: lifecycle.diagnostics,
         response: req,
         abortSignal,
         continueGeneration: arg.continue === true,
-        continueMessageId: continuedMessageId !== (boundedChat ?? currentChat).message.at(-1)?.chatId
-            && holdsContinuedMessage(boundedChat ?? currentChat) ? continuedMessageId : undefined,
         sayingCharacterId: currentChar.chaId,
         ownerCharacterId: requestSourceCharacterId,
         generationId,
@@ -3062,18 +2906,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         ttsAutoSpeech: () => DBState.db.ttsAutoSpeech,
         operation: {
             getCurrentSession: getActiveConversationSession,
-            // The window can be another one after prepareAppend.
-            prepareOutputPosition: historyWindow?.controller.refreshWindow
-                && ((absoluteIndex) => historyWindow!.controller.refreshWindow!(absoluteIndex)),
+            prepareOutputPosition: historyWindow?.controller.refreshWindow,
             onLostOutput: () => alertError(language.generationConversationChanged),
-            prepareAppend: async () => isRequestSourceReady() || await followRequestSource() && hasAnswerPlace(),
-            onConversationCommit: (commit) => {
-                // What the response's own scripts write is no change of another writer.
-                if (requestSourceSession && commit.follows(requestSourceSession, requestSourceSessionVersion!, requestSourceConversation)) {
-                    requestSourceSessionVersion = requestSourceSession.version
-                }
-                arg.onConversationCommit?.(commit)
-            },
             getTargetChat: () => boundedChat
                 ?? DBState.db.characters[selectedChar]?.chats[selectedChat],
             isOwnerCurrent: () =>
@@ -3153,10 +2987,9 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         checkpoint: {
             savePath: () => lifecycle.savePath(),
             capturesImmutableCharacters,
-            flush: (untilSettled) => flushPendingDataLocallyForCheckpoint('generation-checkpoint', untilSettled),
+            flush: () => flushPendingDataLocallyForCheckpoint('generation-checkpoint'),
         },
     })
-    waitingAnswers.delete(abortSignal)
     if (!responseApplication) {
         lifecycle.diagnosticOutcome = abortSignal.aborted ? 'aborted' : req.type === 'fail' ? 'failed' : 'stale'
         return false
@@ -3191,14 +3024,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     if(needsAutoContinue){
         await acknowledgeCompletedGeneration()
         await responseApplication.release()
-        releaseHistoryWindow()
         return await sendChat({
             chatAdditonalTokens: arg.chatAdditonalTokens,
             continue: true,
             signal: abortSignal,
             usedContinueTokens: resultTokens,
             historyLimit: arg.historyLimit,
-            onConversationCommit: arg.onConversationCommit,
         }, reservation)
     }
 
@@ -3208,17 +3039,13 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         const igpFormated = parseChatML(igp)
         const rq = await requestChatData({
             formated: igpFormated,
-            bias: {},
-            noMultiGen: true,
+            bias: {}
         },'emotion', abortSignal)
 
-        const applied = rq.type === 'success'
-            ? responseApplication.updateOutput((message) => ({
-                ...message,
-                data: message.data + rq.result,
-            }))
-            : responseApplication.hasOutputOwnership()
-        if(!applied){
+        if(!responseApplication.updateOutput((message) => ({
+            ...message,
+            data: message.data + rq,
+        }))){
             lifecycle.diagnosticOutcome = 'stale'
             return false
         }
@@ -3261,11 +3088,9 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
 
         await acknowledgeCompletedGeneration()
         await responseApplication.release()
-        releaseHistoryWindow()
         return await sendChat({
             signal: abortSignal,
             historyLimit: arg.historyLimit,
-            onConversationCommit: arg.onConversationCommit,
         }, reservation)
     }
 
@@ -3412,7 +3237,6 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 bias: emobias,
                 currentChar: currentChar,
                 maxTokens: 30,
-                noMultiGen: true,
             }, 'emotion', abortSignal)
 
             if(rq.type === 'fail'){
@@ -3434,11 +3258,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     return a[0]
                 })
                 try {
-                    const comparable = (text:string) => text.replace(/ |\n/g,'').trim().toLocaleLowerCase()
-                    const emotion = comparable(rq.result)
+                    const emotion:string = rq.result.replace(/ |\n/g,'').trim().toLocaleLowerCase()
                     let emotionSelected = false
                     for(const emo of currentEmotion){
-                        if(comparable(emo[0]) === emotion){
+                        if(emo[0] === emotion){
                             const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                             tempEmotion.push(emos)
                             charemotions[currentChar.chaId] = tempEmotion
@@ -3449,8 +3272,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     }
                     if(!emotionSelected){
                         for(const emo of currentEmotion){
-                            const name = comparable(emo[0])
-                            if(name && emotion.includes(name)){
+                            if(emotion.includes(emo[0])){
                                 const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                                 tempEmotion.push(emos)
                                 charemotions[currentChar.chaId] = tempEmotion

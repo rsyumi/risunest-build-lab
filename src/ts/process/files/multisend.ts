@@ -3,12 +3,11 @@ import { DBState, selectedCharID } from 'src/ts/stores.svelte';
 import { get } from 'svelte/store';
 import { sendChat } from '../index.svelte';
 import { reserveGeneration } from '../generationState';
-import { reserveUserGeneration } from '../userGeneration';
 import { HypaProcesser } from '../memory/hypamemory';
 import { BufferToText as BufferToText, selectMultipleFile } from 'src/ts/util';
 import { InlayInputTooLargeError, postInlayAsset } from './inlays';
-import { openPoSaveTarget, type PoSaveTarget } from './poSaveTarget';
-import { alertError, alertNormal } from 'src/ts/alert';
+import { openPoSaveTarget } from './poSaveTarget';
+import { alertError } from 'src/ts/alert';
 import { language } from 'src/lang';
 import {
     acquireCompleteConversation,
@@ -29,12 +28,9 @@ type sendFileArg = {
 }
 
 async function sendPofile(arg:sendFileArg){
-    const controller = new AbortController()
-    const attempt = reserveUserGeneration(() => reserveGeneration(() => controller.abort()))
-    const reservation = attempt instanceof Promise ? await attempt : attempt
+    const reservation = reserveGeneration()
     if (!reservation) return
     let completeLease: CompleteConversationLease | null = null
-    let saveTarget: PoSaveTarget | null = null
     try {
     const target = captureSelectedConversationTarget()
     if (target) completeLease = await acquireCompleteConversation('po-multisend', target)
@@ -76,10 +72,9 @@ async function sendPofile(arg:sendFileArg){
         mutationTarget = refreshedTarget
         return true
     }
-    saveTarget = await openPoSaveTarget('translated.po')
+    const saveTarget = await openPoSaveTarget('translated.po')
     if (!saveTarget) return
     const lines = arg.file.split('\n')
-    let linesDone = 0
     for(let i=0;i<lines.length;i++){
         console.log(i)
         const line = lines[i]
@@ -95,16 +90,15 @@ async function sendPofile(arg:sendFileArg){
             if(note !== ''){
                 text = `Note: ${note}\n${text}`
             }
-            if (controller.signal.aborted || !mutationTargetIsCurrent()) return
+            if (!mutationTargetIsCurrent()) return
             appendConversationMessage(mutationTarget, {
                 role: 'user',
                 data: text
             })
             if (!refreshMutationTarget()) return
-            const completed = await sendChat({ signal: controller.signal }, reservation);
-            if (!completed || controller.signal.aborted || !refreshMutationTarget()) return
+            await sendChat({}, reservation);
+            if (!refreshMutationTarget()) return
             const res = currentConversation.message[currentConversation.message.length-1]
-            if (res?.role !== 'char') return
             const msgStr = res.data.split('\n').filter((a) => {
                 return a !== ''
             }).map((str) => {
@@ -118,7 +112,7 @@ async function sendPofile(arg:sendFileArg){
             continue
         }
         if(line.startsWith('#. Note =')){
-            note = line.replace('#. Note =', '').trim()
+            note = line.replace('#. Notes =', '').trim()
             continue
         }
         if(line.startsWith('#. Speaker =')){
@@ -155,17 +149,14 @@ async function sendPofile(arg:sendFileArg){
         result += line + '\n'
 
         if(i > 100){
-            if(lines.slice(i + 1).some(line => line.trim())) linesDone = i + 1
             break //prevent too long message in testing
         }
 
     }
     await saveTarget.finish(result)
-    if(linesDone) alertNormal(language.fileMessages.poLinesTranslated(linesDone, arg.file.trimEnd().split('\n').length))
     } finally {
         completeLease?.release()
         reservation.release()
-        await saveTarget?.close()
     }
 }
 
@@ -185,7 +176,7 @@ async function sendPDFFile(arg:sendFileArg) {
     }
     console.log(texts)
     const hypa = new HypaProcesser()
-    await hypa.addText(texts)
+    hypa.addText(texts)
     const result = await hypa.similaritySearch(arg.query)
     let message = ''
     for(let i = 0; i<result.length; i++){
@@ -203,7 +194,7 @@ async function sendTxtFile(arg:sendFileArg) {
         return a !== ''
     })
     const hypa = new HypaProcesser()
-    await hypa.addText(lines)
+    hypa.addText(lines)
     const result = await hypa.similaritySearch(arg.query)
     let message = ''
     for(let i = 0; i<result.length; i++){
@@ -225,7 +216,7 @@ async function sendXMLFile(arg:sendFileArg) {
     for(const node of nodes){
         nodeTexts.push(node.textContent)
     }
-    await hypa.addText(nodeTexts)
+    hypa.addText(nodeTexts)
     const result = await hypa.similaritySearch(arg.query)
     let message = ''
     for(let i = 0; i<result.length; i++){

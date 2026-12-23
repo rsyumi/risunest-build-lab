@@ -12,8 +12,6 @@ const leaseMembers = {
     messageMetadataReadMode: 'optional',
     revision: 'value',
     readRoot: 'method',
-    readRootSelection: 'method',
-    readConversationSelection: 'method',
     queryPresets: 'method',
     readPreset: 'method',
     queryCharacters: 'method',
@@ -33,7 +31,6 @@ const leaseMembers = {
     readAssetOwnerHead: 'method',
     readWorkingSetChangeWindow: 'optional',
     readWorkingSetChangePage: 'optional',
-    readWorkingSetRootChanges: 'optional',
     release: 'method',
 } satisfies MemberKind<PersistentRevisionLease>
 
@@ -49,8 +46,7 @@ const storeMembers = {
     lwwDrainDeferred: 'optional',
     open: 'method',
     readRoot: 'method',
-    readRootSelection: 'method',
-    readRevision: 'method',
+    readRevision: 'optional',
     readLibraryIdentity: 'optional',
     queryPresets: 'method',
     readPreset: 'method',

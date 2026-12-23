@@ -41,14 +41,8 @@ export function patchWorkingSetRoot(target: Database, root: PersistentRoot): voi
         if (isTauri && key === 'account') continue
         let value = rootRecord[key]
         if (key === 'botPresetsId' && typeof value === 'string') value = Math.max(0, target.botPresets.findIndex((preset) => preset?.['id'] === value))
-        if (key === 'selectedPersona' && typeof value === 'string') value = Math.max(0, root.personas?.findIndex((persona) => persona.id === value) ?? 0)
-        const current = targetRecord[key]
-        if (current === value) continue
-        // A map's key order is part of the projection, even when all its values are unchanged.
-        const orderedMap = key === 'explicitGlobalChatVariables' || key === 'protectedPresetValues'
-        if (!isEqual(current, value) || (orderedMap && !isEqual(Object.keys(current as object), Object.keys(value as object)))) {
-            targetRecord[key] = value
-        }
+        if (key === 'selectedPersona' && typeof value === 'string') value = Math.max(0, target.personas?.findIndex((persona) => persona.id === value) ?? 0)
+        if (!isEqual(targetRecord[key], value)) targetRecord[key] = value
     }
 }
 
@@ -60,7 +54,6 @@ const catalogPresetMetadata = Symbol('catalogPresetMetadata')
 export interface CatalogCharacterMetadata {
     configuredIndex: number
     conversationCount: number
-    conversationListLoaded?: boolean
     residency: 'catalog' | 'detail' | 'archived'
     archivedAt?: number
     archivedMessageCount?: number
@@ -113,8 +106,7 @@ export function createCatalogCharacterStub(summary: CharacterSummary): CompleteC
                       archivedMessageCount: summary.archived.messageCount,
                   }),
         } satisfies CatalogCharacterMetadata,
-        // Svelte tracks a received count change only through a writable property.
-        writable: true,
+        writable: false,
     })
     return stub
 }
@@ -130,12 +122,7 @@ export function carryCatalogCharacterMetadata(previous: CompleteCharacter, repla
     if (metadata && !getCatalogCharacterMetadata(replacement)) {
         Object.defineProperty(replacement, catalogCharacterMetadata, {
             enumerable: false,
-            value: {
-                ...metadata,
-                residency: 'detail',
-                conversationCount: replacement.chats.length,
-                conversationListLoaded: true,
-            } satisfies CatalogCharacterMetadata,
+            value: { ...metadata, residency: 'detail', conversationCount: replacement.chats.length },
         })
     }
     return replacement
@@ -156,14 +143,8 @@ export function isWorkingSetCharacterStub(value: CompleteCharacter): boolean {
     return residency === 'catalog' || residency === 'archived'
 }
 
-/** A character can have its detail loaded while the catalog still supplies its conversation count. */
-export function getCatalogCountMetadata(value: CompleteCharacter): CatalogCharacterMetadata | undefined {
-    const metadata = getCatalogCharacterMetadata(value)
-    return metadata?.conversationListLoaded ? undefined : metadata
-}
-
 export function getCatalogConversationCount(value: CompleteCharacter): number {
-    return getCatalogCountMetadata(value)?.conversationCount ?? value.chats.length
+    return getCatalogCharacterMetadata(value)?.conversationCount ?? value.chats.length
 }
 
 const catalogCharacterFields = [
@@ -231,7 +212,7 @@ export function hydrateWorkingSetCharacterDetail(
                 ...metadata,
                 residency: 'detail',
             } satisfies CatalogCharacterMetadata,
-            writable: true,
+            writable: false,
         })
     }
     database.characters[index] = hydrated
@@ -535,11 +516,10 @@ export async function createPinnedResidentCharacter(
             chats[selectedIndex] = value.value
         }
     }
-    return carryCatalogCharacterMetadata(createCatalogCharacterStub(summary), {
-        ...detail,
-        chats,
-        chatPage: selectedIndex < 0 ? 0 : selectedIndex,
-    } as CompleteCharacter)
+    const character = createPinnedDetailOnlyCharacter(summary, detail)
+    character.chats = chats
+    character.chatPage = selectedIndex < 0 ? 0 : selectedIndex
+    return character
 }
 
 export function createPinnedDetailOnlyCharacter(

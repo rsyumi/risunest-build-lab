@@ -11,7 +11,6 @@ export const protocolManifests = [
   'crates/external-storage-format/Cargo.toml',
   'crates/release-update/Cargo.toml',
   'crates/small-object-store/Cargo.toml',
-  'crates/data-location/Cargo.toml',
 ]
 export const hostManifests = [
   'src-tauri/Cargo.toml',

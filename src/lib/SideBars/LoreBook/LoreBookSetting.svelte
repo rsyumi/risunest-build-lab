@@ -149,7 +149,7 @@
             {:else}
                 <LinkIcon />
             {/if}
-            <span class="text-xs">{language.character}</span>
+            <span class="text-xs">CHAR</span>
         </button>
         <button onclick={() => {
             toggleChatLoreAlwaysActive()
@@ -159,7 +159,7 @@
             {:else}
                 <LinkIcon />
             {/if}
-            <span class="text-xs">{language.Chat}</span>
+            <span class="text-xs">CHAT</span>
         </button>
     {/if}
 </div>

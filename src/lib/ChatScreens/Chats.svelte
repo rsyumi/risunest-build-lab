@@ -64,12 +64,10 @@
         takeEditorDraft,
         type ChatEditorDraft,
     } from 'src/ts/chatEditorDrafts'
-    import { holdsShownText } from 'src/ts/shownMessage'
     import cloneDeep from 'lodash/cloneDeep'
     import isEqual from 'lodash/isEqual'
     import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
     import { reconcileChatViewportChildren } from 'src/ts/chatViewportDom'
-    import { hasSkippedAutoContent } from 'src/ts/chatContentVisibility'
 
     let {
         messages,
@@ -229,41 +227,6 @@
     const USER_SCROLL_INTENT_MS = 1000
     let userScrollIntentAt = Number.NEGATIVE_INFINITY
     let scrollPointerHeld = false
-    const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab']
-    const EDITABLE_TARGET = 'input, textarea, [contenteditable]:not([contenteditable="false"])'
-    // While the browser drives a scroll (wheel and key animations, flings, scrollbar drags), it keeps its
-    // own position across a row height change, which moves the view by that change.
-    const SCROLL_QUIET_MS = 200
-    const SCROLL_END_FALLBACK_MS = 1000
-    const SCROLL_SHIFT_FRAMES = 3
-    const SCROLL_SHIFT_MIN_PX = 48
-    // Longest gap between the scroll events of one running scroll animation.
-    const SCROLL_ANIMATION_GAP_MS = 100
-    // How long a fling may run after the last touch move.
-    const TOUCH_FLING_MS = 3000
-    let rowReleaseHold: 'pointer' | 'key' | null = null
-    let rowReleaseHoldInputAt = 0
-    let rowReleaseHoldScrolled = false
-    let rowReleaseHoldTimer: ReturnType<typeof setTimeout> | null = null
-    let browserScrollAnchoringOff = false
-    let lastPointerInChat = false
-    let lastScrollEventAt = Number.NEGATIVE_INFINITY
-    let lastScrollEventTop = 0
-    let lastScrollEventStep = 0
-    let lastWheelAt = Number.NEGATIVE_INFINITY
-    // Wheel delta since the last scroll event, and whether the engine animates wheel scrolls.
-    let wheelDeltaSinceScroll = 0
-    let wheelAnimated = false
-    // The last touch move on the chat, until other input takes over.
-    let lastTouchAt = Number.NEGATIVE_INFINITY
-    const heldRowReleases = new Set<string>()
-    let scrollShiftWatch: {
-        key: string
-        offset: number
-        expectedStep: number
-        changes: { change: number; frames: number }[]
-    } | null = null
-    let scrollShiftFrame: number | null = null
     let sourceHandoffRuntimeKeys = new Set<string>()
     let sourceUnsubscribe: (() => void) | null = null
     let activeViewportSource: ConversationViewportSource | null = null
@@ -952,7 +915,7 @@
         preserveAnchor?: boolean
         anchor?: ChatViewportAnchor | null
     } = {}): ChatViewportResult | null {
-        if (destroyed || !chatBody || !currentCharacter) return null
+        if (!chatBody) return null
         if (projectionReconcileQueued) {
             projectionReconcileQueued = false
             projectionReconcileGeneration += 1
@@ -1412,9 +1375,7 @@
                 })
             } else {
                 pendingRowMounts.delete(key)
-                // A held row keeps its reservation until the hold releases it.
-                if (!activeRowPreparations.has(key) && !(rowReleaseHold && heldRowReleases.has(key)))
-                    clearQueuedRowHeight(element)
+                if (!activeRowPreparations.has(key)) clearQueuedRowHeight(element)
                 const instance = mountInstances.get(key)
                 let refreshedDisplay = false
                 if ((sourceHandoff || preserveMountedRuntime) && viewportRow && activeViewportSource && sourceSnapshot) {
@@ -1531,8 +1492,6 @@
         if (!mountInstances.has(key)) {
             const height = measuredHeights.get(key) ?? ESTIMATED_MESSAGE_HEIGHT
             element.dataset.chatHeightPending = 'true'
-            // Lays out content-visibility: auto content until the settled row is measured.
-            element.dataset.chatMeasuringContent = 'true'
             element.style.minHeight = `${height}px`
             element.style.flexBasis = `${height}px`
         }
@@ -1543,11 +1502,6 @@
         element.style.removeProperty('flex-basis')
         delete element.dataset.chatMountPending
         delete element.dataset.chatHeightPending
-        if (element.dataset.chatMeasuringContent) {
-            // Report the settled size even when it equals the reservation.
-            resizeObserver?.unobserve(element)
-            resizeObserver?.observe(element, { box: 'border-box' })
-        }
     }
 
     function nextPendingRowMount(): PendingRowMount | undefined {
@@ -1578,215 +1532,15 @@
         })
     }
 
-    function isOutsideViewport(rect: DOMRect, containerRect: DOMRect): boolean {
-        return rect.bottom <= containerRect.top || rect.top >= containerRect.bottom
-    }
-
-    function releaseRowReservations(elements: HTMLElement[], watch = true): void {
-        if (elements.length === 0) return
-        const anchor = initialLatestFollow || currentPendingJump() ? null : captureDomAnchor()
-        const containerRect = scrollContainer?.getBoundingClientRect()
-        const reserved = elements.map((element) => {
-            const rect = element.getBoundingClientRect()
-            return { height: rect.height, outside: !!containerRect && isOutsideViewport(rect, containerRect) }
-        })
-        beginViewportLayoutChange()
-        for (const element of elements) clearQueuedRowHeight(element)
-        correctDomAnchor(anchor)
-        keepInitialLatestPosition()
-        if (!watch) return
-        let change = 0
-        elements.forEach((element, index) => {
-            if (reserved[index].outside) change += element.getBoundingClientRect().height - reserved[index].height
-        })
-        watchScrollShift(change)
-    }
-
-    function readingPointTop(anchor = captureDomAnchor()): number {
-        const element = anchor ? mountedElements.get(anchor.key) : undefined
-        if (element?.isConnected) return element.getBoundingClientRect().top
-        return scrollContainer?.getBoundingClientRect().top ?? 0
-    }
-
-    function shouldHoldRowRelease(element: HTMLElement): boolean {
-        if (!rowReleaseHold || element.dataset.chatHeightPending !== 'true') return false
-        if (initialLatestFollow || currentPendingJump()) return false
-        // A drag follows rows the app corrects; only growth above the reading point moves it.
-        return rowReleaseHold === 'key' || element.getBoundingClientRect().top < readingPointTop()
-    }
-
-    function releaseHeldRows(fromTop?: number): boolean {
-        const elements: HTMLElement[] = []
-        for (const key of [...heldRowReleases]) {
-            const element = mountedElements.get(key)
-            if (!element || element.dataset.chatMountPending !== 'true') {
-                heldRowReleases.delete(key)
-                continue
-            }
-            // A row being prepared again is released, or held again, by its own settle.
-            if (activeRowPreparations.has(key)) {
-                heldRowReleases.delete(key)
-                continue
-            }
-            if (fromTop !== undefined && element.getBoundingClientRect().top < fromTop) continue
-            heldRowReleases.delete(key)
-            elements.push(element)
-        }
-        // No browser scroll animation runs when a hold ends, and none moves rows during one.
-        releaseRowReservations(elements, false)
-        return elements.length > 0
-    }
-
-    function setBrowserScrollAnchoring(enabled: boolean): void {
-        if (enabled === !browserScrollAnchoringOff) return
-        browserScrollAnchoringOff = !enabled
-        if (!scrollContainer) return
-        if (enabled) delete scrollContainer.dataset.chatScrollAnchoring
-        else scrollContainer.dataset.chatScrollAnchoring = 'off'
-    }
-
-    function startRowReleaseHold(kind: 'pointer' | 'key'): void {
-        if (kind === 'key' && rowReleaseHold === 'pointer' && scrollPointerHeld) return
-        rowReleaseHold = kind
-        rowReleaseHoldInputAt = performance.now()
-        rowReleaseHoldScrolled = false
-        scrollShiftWatch = null
-        // Native anchoring double-counts its adjustment during a drag; the app corrects instead.
-        setBrowserScrollAnchoring(kind !== 'pointer')
-        if (kind === 'key') scheduleRowReleaseHoldCheck()
-        else if (rowReleaseHoldTimer) {
-            clearTimeout(rowReleaseHoldTimer)
-            rowReleaseHoldTimer = null
-        }
-    }
-
-    function scheduleRowReleaseHoldCheck(delay = SCROLL_QUIET_MS): void {
-        if (rowReleaseHoldTimer) clearTimeout(rowReleaseHoldTimer)
-        rowReleaseHoldTimer = setTimeout(checkRowReleaseHold, delay)
-    }
-
-    function checkRowReleaseHold(): void {
-        rowReleaseHoldTimer = null
-        // A held pointer schedules the next check when it is released.
-        if (!rowReleaseHold || scrollPointerHeld || destroyed) return
-        // Once the input scrolled, scrollend ends the hold where the engine has it.
-        const quietMs = rowReleaseHoldScrolled && scrollContainer && 'onscrollend' in scrollContainer
-            ? SCROLL_END_FALLBACK_MS
-            : SCROLL_QUIET_MS
-        const quietFor = performance.now() - Math.max(lastScrollEventAt, rowReleaseHoldInputAt)
-        if (quietFor >= quietMs) endRowReleaseHold()
-        else scheduleRowReleaseHoldCheck(quietMs - quietFor)
-    }
-
-    function endRowReleaseHold(): void {
-        if (rowReleaseHoldTimer) clearTimeout(rowReleaseHoldTimer)
-        rowReleaseHoldTimer = null
-        if (!rowReleaseHold && heldRowReleases.size === 0) return
-        rowReleaseHold = null
-        setBrowserScrollAnchoring(true)
-        releaseHeldRows()
-    }
-
-    function cancelRowReleaseHold(): void {
-        if (rowReleaseHoldTimer) clearTimeout(rowReleaseHoldTimer)
-        rowReleaseHoldTimer = null
-        rowReleaseHold = null
-        heldRowReleases.clear()
-        scrollShiftWatch = null
-        scrollShiftFrame = null
-        setBrowserScrollAnchoring(true)
-    }
-
-    function rowOffset(element: HTMLElement): number {
-        return element.getBoundingClientRect().top - (scrollContainer?.getBoundingClientRect().top ?? 0)
-    }
-
-    /** Watches for a running wheel animation or touch scroll to re-apply its position after rows outside the viewport changed height. */
-    function watchScrollShift(change: number): void {
-        if (Math.abs(change) < 0.5 || !scrollContainer || rowReleaseHold) return
-        if (initialLatestFollow || currentPendingJump()) return
-        const now = performance.now()
-        if (now - lastScrollEventAt > SCROLL_ANIMATION_GAP_MS) return
-        // Android also re-applies its position while a finger drags, not only during the fling after it.
-        const touchScrolling = now - lastTouchAt <= TOUCH_FLING_MS
-        if (!touchScrolling && (!wheelAnimated || now - lastWheelAt > USER_SCROLL_INTENT_MS)) return
-        const anchor = captureDomAnchor()
-        const element = anchor ? mountedElements.get(anchor.key) : undefined
-        if (!anchor || !element?.isConnected) {
-            scrollShiftWatch = null
-            return
-        }
-        const changes = scrollShiftWatch?.changes ?? []
-        changes.push({ change, frames: SCROLL_SHIFT_FRAMES })
-        scrollShiftWatch = {
-            key: anchor.key,
-            offset: rowOffset(element),
-            expectedStep: scrollShiftWatch?.expectedStep ?? lastScrollEventStep,
-            changes,
-        }
-        scrollShiftFrame ??= scheduleFrame(ageScrollShift)
-    }
-
-    function ageScrollShift(): void {
-        scrollShiftFrame = null
-        const watch = scrollShiftWatch
-        if (!watch) return
-        watch.changes = watch.changes.filter((entry) => --entry.frames > 0)
-        if (watch.changes.length === 0) scrollShiftWatch = null
-        else scrollShiftFrame = scheduleFrame(ageScrollShift)
-    }
-
-    /** Undoes the step a wheel animation or touch scroll took past its own motion after a height change. */
-    function restoreScrollShift(): void {
-        const watch = scrollShiftWatch
-        if (!watch || !scrollContainer) return
-        const element = mountedElements.get(watch.key)
-        if (!element?.isConnected || rowReleaseHold || initialLatestFollow || currentPendingJump()) {
-            scrollShiftWatch = null
-            return
-        }
-        const offset = rowOffset(element)
-        const step = offset - watch.offset
-        watch.offset = offset
-        const change = watch.changes.reduce((sum, entry) => sum + entry.change, 0)
-        const extra = step - watch.expectedStep
-        if (Math.abs(change) < SCROLL_SHIFT_MIN_PX || Math.abs(extra - change) > Math.max(8, Math.abs(change) / 4)) {
-            watch.expectedStep = step
-            return
-        }
-        scrollShiftWatch = null
-        if (typeof scrollContainer.scrollBy === 'function')
-            scrollContainer.scrollBy({ top: change, behavior: 'instant' })
-    }
-
-    function handleScrollEvent(): void {
-        if (!scrollContainer) return
-        const now = performance.now()
-        // The content's move since the previous scroll event, without the app's own corrections.
-        const own = suppressScroll || !!finishViewportLayoutChange
-        const moved = lastScrollEventTop - scrollContainer.scrollTop
-        lastScrollEventStep = !own && now - lastScrollEventAt <= SCROLL_ANIMATION_GAP_MS ? moved : 0
-        if (wheelDeltaSinceScroll !== 0 && !own) {
-            // Without animation the first scroll after a wheel event covers the whole delta at
-            // once, and nothing re-applies an old position.
-            const delta = Math.abs(wheelDeltaSinceScroll)
-            if (!Number.isFinite(delta) || Math.abs(moved) >= delta * 0.8) wheelAnimated = false
-            else if (Math.abs(moved) <= delta * 0.6) wheelAnimated = true
-        }
-        wheelDeltaSinceScroll = 0
-        lastScrollEventAt = now
-        if (rowReleaseHold) rowReleaseHoldScrolled = true
-        restoreScrollShift()
-        lastScrollEventTop = scrollContainer.scrollTop
-        handleScroll()
-    }
-
     function settlePreparedRow(key: string, token: object): void {
-        if (destroyed || activeRowPreparations.get(key) !== token) return
+        if (activeRowPreparations.get(key) !== token) return
         const element = mountedElements.get(key)
         if (element?.dataset.chatMountPending === 'true') {
-            if (shouldHoldRowRelease(element)) heldRowReleases.add(key)
-            else releaseRowReservations([element])
+            const anchor = initialLatestFollow || currentPendingJump() ? null : captureDomAnchor()
+            beginViewportLayoutChange()
+            clearQueuedRowHeight(element)
+            correctDomAnchor(anchor)
+            keepInitialLatestPosition()
         }
         if (element && !element.dataset.chatConversationStartSignature) {
             hasMountedUsableRow = true
@@ -2136,14 +1890,7 @@
                     void draft.intent.windowedEditor.controller.then(settled, settled)
                     continue
                 }
-                if (position === null) {
-                    // The editor has no row to follow any more. The message can still be there under its ID.
-                    draft.soleId = draft.intent.windowedEditor.soleId()
-                    draft.intent.windowedEditor.release()
-                    draft.intent = undefined
-                    relocateEditorDraft(conversationId, draft)
-                    continue
-                }
+                if (position === null) { discardEditorDraft(currentCharacter.chaId, conversationId, draft); continue }
                 draft.index = position
             }
             const key = currentMessageKey(draft.index, sourceSnapshot)
@@ -2157,7 +1904,7 @@
             blurredEditorPins.add(key)
             const message = sourceSnapshot ? sourceSnapshot.rowAt(draft.index)?.message : messages?.[draft.index]
             if (!message) continue
-            if (!draft.intent?.windowedEditor && !holdsShownText(message, draft.evidence)) {
+            if (!draft.intent?.windowedEditor && !isEqual(message, draft.evidence)) {
                 relocateEditorDraft(conversationId, draft)
                 continue
             }
@@ -2176,8 +1923,7 @@
     }
 
     // A draft whose index no longer holds its message follows the message only
-    // when exactly one message carries its id. Its text has to be the edited one too, unless the
-    // id was known to be the message's own.
+    // when exactly one message carries its id and still equals what was edited.
     function relocateEditorDraft(conversationId: string, draft: ChatEditorDraft): void {
         const ownerId = currentCharacter.chaId
         const messageId = draft.evidence.chatId
@@ -2191,12 +1937,11 @@
             relocatingDrafts.delete(draft)
             if (destroyed || generation !== navigationGeneration) return
             if (!pendingEditorDrafts(ownerId, conversationId).includes(draft)) return
-            if (!found || !(draft.soleId || holdsShownText(found.message, draft.evidence))) {
+            if (!found || !isEqual(found.message, draft.evidence)) {
                 discardEditorDraft(ownerId, conversationId, draft)
                 return
             }
             draft.index = found.absoluteIndex
-            draft.evidence = found.message
             reconcileViewport()
         }
         let lookup: Promise<{ absoluteIndex: number; message: Readonly<Message> } | null>
@@ -2206,14 +1951,8 @@
             const indices = (messages ?? []).flatMap((message, index) => message.chatId === messageId ? [index] : [])
             lookup = Promise.resolve(indices.length === 1 ? { absoluteIndex: indices[0], message: messages![indices[0]] } : null)
         }
-        const before = activeViewportSource?.snapshot()
         // Settles after the current reconcile, which is still running.
-        void lookup.then(settle, () => {
-            relocatingDrafts.delete(draft)
-            const after = activeViewportSource?.snapshot()
-            // The rows moved during the lookup. Otherwise the draft waits for the next change of the rows.
-            if (!destroyed && (after?.version !== before?.version || after?.storeRevision !== before?.storeRevision)) reconcileViewport()
-        })
+        void lookup.then(settle, () => settle(null))
     }
 
     function retainScreenAnchor(): void {
@@ -2290,7 +2029,6 @@
         const preparation = activeRowPreparations.get(key)
         if (preparation) finishRowPreparation(key, preparation)
         pendingRowMounts.delete(key)
-        heldRowReleases.delete(key)
         settleRowMountWaiters(key, false)
         releaseRowRuntimeState(key)
         unmountInstance(key)
@@ -2411,8 +2149,6 @@
             if (projection.kind === 'complete') state.dependencies.all = true
             if (!isRowParserProjectionCurrent(key, state)) {
                 if (projection.kind === 'complete') projection.release()
-                finishRowPreparation(key, state)
-                queueReplacedRowParserProjection(key, state)
                 return
             }
             state.projection = projection
@@ -2437,11 +2173,6 @@
         })
     }
 
-    // The row changed under a preparation that the last reconcile still took for current.
-    function queueReplacedRowParserProjection(key: string, state: RowParserProjectionState): void {
-        if (rowParserProjections.get(key) === state && !state.controller.signal.aborted) queueProjectionReconcile()
-    }
-
     function handleRowParserProjectionFailure(
         key: string,
         state: RowParserProjectionState,
@@ -2449,7 +2180,7 @@
         finishRowPreparation(key, state)
         releaseResolvedRowParserProjection(state)
         if (!isRowParserProjectionCurrent(key, state)) {
-            queueReplacedRowParserProjection(key, state)
+            if (rowParserProjections.get(key) === state && !state.controller.signal.aborted) queueProjectionReconcile()
             return
         }
         if (
@@ -2666,7 +2397,6 @@
 
     function clearScheduledWork(): void {
         finishViewportLayoutChange?.()
-        cancelRowReleaseHold()
         projectionReconcileGeneration += 1
         projectionReconcileQueued = false
         clearPendingRowMounts()
@@ -2778,9 +2508,6 @@
 
     function handleResize(entries: ResizeObserverEntry[]): void {
         let changed = false
-        let heightChange = 0
-        let containerRect: DOMRect | undefined
-        let remeasuredRows: Set<HTMLElement> | undefined
         for (const entry of entries) {
             const element = entry.target as HTMLElement
             if (element === scrollContainer) {
@@ -2789,9 +2516,7 @@
                 if (width !== containerWidth || height !== containerHeight) changed = true
                 if (width !== containerWidth) {
                     // Retain old gap estimates while mounted rows report their new flow sizes.
-                    remeasuredRows = new Set(mountedElements.values())
-                    for (const row of remeasuredRows) {
-                        row.dataset.chatMeasuringContent = 'true'
+                    for (const row of mountedElements.values()) {
                         resizeObserver?.unobserve(row)
                         resizeObserver?.observe(row, { box: 'border-box' })
                     }
@@ -2800,8 +2525,6 @@
                 containerHeight = height
                 continue
             }
-            // Its entry here comes from a layout that did not lay out its content yet; the renewed observation reports it.
-            if (remeasuredRows?.has(element)) continue
             const key = element.dataset.chatRenderKey
             const box = entry.borderBoxSize?.[0]
             const vertical = box && /^(vertical|sideways)/.test(getComputedStyle(element).writingMode)
@@ -2811,20 +2534,7 @@
             if (!key || !Number.isFinite(height) || height < 0) continue
             const index = Number(element.dataset.chatViewportIndex)
             if (!Number.isInteger(index) || index < 0) continue
-            const measuringContent = element.dataset.chatMeasuringContent === 'true'
-            const unchanged = Math.abs((measuredHeights.get(key) ?? 0) - height) < 0.5
-            // Skipped content has a placeholder size, not the content's height. Authored important
-            // styles can keep content skipped while the row measures it. Checked before the
-            // measurement ends, since the browser skips far content again as soon as it does.
-            const skipped = !unchanged && hasSkippedAutoContent(element)
-            if (measuringContent && element.dataset.chatMountPending !== 'true')
-                delete element.dataset.chatMeasuringContent
-            if (unchanged || skipped) continue
-            const previousHeight = measuredHeights.get(key)
-            if (!measuringContent && previousHeight !== undefined && scrollContainer) {
-                containerRect ??= scrollContainer.getBoundingClientRect()
-                if (isOutsideViewport(element.getBoundingClientRect(), containerRect)) heightChange += height - previousHeight
-            }
+            if (Math.abs((measuredHeights.get(key) ?? 0) - height) < 0.5) continue
             const previousIndex = measuredHeightIndexByKey.get(key)
             if (previousIndex !== undefined && previousIndex !== index) {
                 measuredHeightIndices.delete(previousIndex)
@@ -2835,7 +2545,6 @@
             measuredHeightIndexByKey.set(key, index)
             changed = true
         }
-        watchScrollShift(heightChange)
         if (!changed) return
         pruneMeasuredHeights()
         if (scheduledReconcileFrame !== null) return
@@ -2856,29 +2565,31 @@
         if (event.type === 'pointerdown' && event.target !== scrollContainer) return
         if (event.type === 'keydown') {
             const keyboard = event as KeyboardEvent
-            if (!SCROLL_KEYS.includes(keyboard.key)) return
+            if (
+                ![
+                    'ArrowUp',
+                    'ArrowDown',
+                    'PageUp',
+                    'PageDown',
+                    'Home',
+                    'End',
+                    ' ',
+                    'Tab',
+                ].includes(keyboard.key)
+            )
+                return
             if (
                 keyboard.key !== 'Tab' &&
                 event.target instanceof Element &&
-                event.target.closest(EDITABLE_TARGET)
+                event.target.closest(
+                    'input, textarea, [contenteditable]:not([contenteditable="false"])',
+                )
             )
                 return
         }
         userScrollIntentAt = performance.now()
-        // Any other input takes over from a touch scroll.
-        lastTouchAt = event.type === 'touchmove' ? userScrollIntentAt : Number.NEGATIVE_INFINITY
-        if (event.type === 'wheel') {
-            lastWheelAt = userScrollIntentAt
-            const wheel = event as WheelEvent
-            wheelDeltaSinceScroll += wheel.deltaMode === 0 ? wheel.deltaY : Number.NaN
-        }
         finishViewportLayoutChange?.()
-        if (event.type === 'pointerdown') {
-            scrollPointerHeld = true
-            if ((event as PointerEvent).pointerType !== 'touch') startRowReleaseHold('pointer')
-        } else if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Tab') {
-            startRowReleaseHold('key')
-        }
+        if (event.type === 'pointerdown') scrollPointerHeld = true
         positionGeneration += 1
         initialLatestFollow = false
         if (currentPendingJump()) {
@@ -2894,40 +2605,11 @@
             clearTimeout(autoScrollTimer)
             autoScrollTimer = null
         }
-        // Wheel and touch input take over from a finished key or drag scroll.
-        if ((event.type === 'wheel' || event.type === 'touchmove') && !scrollPointerHeld) endRowReleaseHold()
         viewportAnchor = captureDomAnchor()
-    }
-
-    function notePointerTarget(event: PointerEvent): void {
-        lastPointerInChat = !!scrollContainer && event.target instanceof Node && scrollContainer.contains(event.target)
-    }
-
-    function handleScrollKey(event: KeyboardEvent): void {
-        const target = event.target
-        if (!scrollContainer || !(target instanceof Node)) return
-        if (!scrollContainer.contains(target)) {
-            // With no focused element, the keys scroll what the user last pressed on.
-            if (event.key === 'Tab' || !lastPointerInChat) return
-            if (target !== document.body && target !== document.documentElement) return
-        }
-        handleUserScrollIntent(event)
     }
 
     function releaseScrollPointer(): void {
         scrollPointerHeld = false
-        if (!rowReleaseHold) return
-        rowReleaseHoldInputAt = performance.now()
-        scheduleRowReleaseHoldCheck()
-    }
-
-    function handlePointerMove(event: PointerEvent): void {
-        // A scrollbar drag reports no moves; one without buttons means its release was missed.
-        if (scrollPointerHeld && event.buttons === 0) releaseScrollPointer()
-    }
-
-    function handleScrollEnd(): void {
-        if (rowReleaseHold && rowReleaseHoldScrolled && !scrollPointerHeld) endRowReleaseHold()
     }
 
     function handleScroll(): void {
@@ -2952,9 +2634,6 @@
         pendingMissingRowsAnchor = null
         pendingSourceWasAtBottom = null
         viewportAnchor = captureDomAnchor()
-        // The layout change's next frame handles this scroll against the released rows.
-        if (rowReleaseHold === 'pointer' && heldRowReleases.size > 0 && releaseHeldRows(readingPointTop(viewportAnchor)))
-            return
         const containerRect = scrollContainer.getBoundingClientRect()
         const gaps = [...chatBody.querySelectorAll<HTMLElement>('[data-chat-gap]')]
         const visibleGap = gaps.find((gap) => {
@@ -3059,7 +2738,6 @@
         const totalMessages = currentMessageCount()
         if (!Number.isInteger(index) || index < 0 || index >= totalMessages)
             return false
-        endRowReleaseHold()
         initialLatestFollow = false
         navigationGeneration += 1
         positionGeneration += 1
@@ -3196,7 +2874,6 @@
 
     export async function jumpToLatestMessage(): Promise<void> {
         hasNewUnreadMessage = false
-        endRowReleaseHold()
         const totalMessages = currentMessageCount()
         if (totalMessages > 0) {
             await jumpTo(totalMessages - 1)
@@ -3232,7 +2909,6 @@
     async function jumpToConversationStartRow(
         options: ChatViewportJumpOptions = {},
     ): Promise<boolean> {
-        endRowReleaseHold()
         if (!hasConversationStart()) return currentMessageCount() > 0 && jumpTo(0, options)
         // Loads and mounts the oldest window; the start row sits right above message 0.
         if (currentMessageCount() > 0 && !(await jumpTo(0))) return false
@@ -3285,7 +2961,6 @@
         bottomInset = 0,
     ): Promise<boolean> {
         if (!scrollContainer) return Promise.resolve(false)
-        endRowReleaseHold()
         const containerRect = scrollContainer.getBoundingClientRect()
         const rows: ChatViewportRowBounds[] = []
         for (const element of mountedElements.values()) {
@@ -3362,7 +3037,7 @@
         chatBody.addEventListener('play', handleMediaPlay, true)
         chatBody.addEventListener('pause', handleMediaStop, true)
         chatBody.addEventListener('ended', handleMediaStop, true)
-        scrollContainer?.addEventListener('scroll', handleScrollEvent)
+        scrollContainer?.addEventListener('scroll', handleScroll)
         scrollContainer?.addEventListener('wheel', handleUserScrollIntent, {
             passive: true,
         })
@@ -3370,11 +3045,7 @@
             passive: true,
         })
         scrollContainer?.addEventListener('pointerdown', handleUserScrollIntent)
-        scrollContainer?.addEventListener('scrollend', handleScrollEnd)
-        window.addEventListener('keydown', handleScrollKey, true)
-        window.addEventListener('pointerdown', notePointerTarget, true)
-        window.addEventListener('pointermove', handlePointerMove, { passive: true })
-        window.addEventListener('blur', releaseScrollPointer)
+        scrollContainer?.addEventListener('keydown', handleUserScrollIntent)
         window.addEventListener('pointerup', releaseScrollPointer)
         window.addEventListener('pointercancel', releaseScrollPointer)
         const unsubscribeProfile = subscribeRuntimePerformanceProfile(() => reconcileViewport())
@@ -3385,21 +3056,16 @@
             chatBody.removeEventListener('play', handleMediaPlay, true)
             chatBody.removeEventListener('pause', handleMediaStop, true)
             chatBody.removeEventListener('ended', handleMediaStop, true)
-            scrollContainer?.removeEventListener('scroll', handleScrollEvent)
+            scrollContainer?.removeEventListener('scroll', handleScroll)
             scrollContainer?.removeEventListener('wheel', handleUserScrollIntent)
             scrollContainer?.removeEventListener('touchmove', handleUserScrollIntent)
             scrollContainer?.removeEventListener('pointerdown', handleUserScrollIntent)
-            scrollContainer?.removeEventListener('scrollend', handleScrollEnd)
-            window.removeEventListener('keydown', handleScrollKey, true)
-            window.removeEventListener('pointerdown', notePointerTarget, true)
-            window.removeEventListener('pointermove', handlePointerMove)
-            window.removeEventListener('blur', releaseScrollPointer)
+            scrollContainer?.removeEventListener('keydown', handleUserScrollIntent)
             window.removeEventListener('pointerup', releaseScrollPointer)
             window.removeEventListener('pointercancel', releaseScrollPointer)
             resizeObserver?.disconnect()
             resizeObserver = null
             retainScreenAnchor()
-            cancelRowReleaseHold()
             scrollContainer = null
         }
     })

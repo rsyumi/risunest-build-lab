@@ -42,11 +42,11 @@
 <TextAreaInput value={output} />
 
 <CheckInput bind:check={bulk}>
-    {language.editorText.bulk}
+    Bulk
 </CheckInput>
 {#if bulk}
     <CheckInput bind:check={keepContext}>
-        {language.editorText.context}
+        Keep Context
     </CheckInput>
 {/if}
 
@@ -147,13 +147,13 @@
     }
 }}>
     {#if loading}
-        {language.loading} {bulkProgressText}
+        Loading... {bulkProgressText}
     {:else}
-        {language.translate}
+        Translate
     {/if}
 </Button>
 <Button className="mt-4" onclick={() => {
     LLMCacheStorage.clear()
 }}>
-    {language.editorText.clearCache}
+    Clear Cache
 </Button>

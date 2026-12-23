@@ -123,7 +123,7 @@ pub(crate) fn select(
 
 pub(crate) fn set_paused(tx: &Transaction<'_>, expected_epoch: &str, paused: bool) -> StoreResult<Selection> {
     let current = read(tx)?;
-    if current.epoch != expected_epoch || matches!(current.target, SyncTarget::None) {
+    if current.epoch != expected_epoch || !matches!(current.target, SyncTarget::External(_)) {
         return Err(invalid("Sync selection changed"));
     }
     tx.execute("UPDATE library_sync_selection SET paused=?1 WHERE singleton=1", [paused])?;
@@ -249,20 +249,9 @@ pub(crate) fn apply_binding_selection(tx: &Transaction<'_>, change: &BindingSele
     }
     if let Some(inspection) = &change.inspection_id {
         tx.execute("UPDATE lww_binding_stages SET activation_epoch=?1 WHERE inspection_id=?2", params![change.new_epoch, inspection])?;
-        forget_unused_inspection(tx, inspection)?;
     }
     tx.execute("UPDATE external_storage_jobs SET phase='stale' WHERE role IN ('sync','restore') AND phase IN ('preparing','ready')", [])?;
     read(tx)
-}
-
-pub(super) fn forget_unused_inspection(db: &Connection, inspection: &str) -> StoreResult<()> {
-    db.execute(
-        "DELETE FROM lww_binding_inspections WHERE inspection_id=?1
-         AND NOT EXISTS(SELECT 1 FROM lww_binding_stages WHERE inspection_id=?1)
-         AND NOT EXISTS(SELECT 1 FROM lww_binding_sources WHERE inspection_id=?1)",
-        [inspection],
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -447,10 +436,6 @@ mod binding_tests {
         let (staging,receive)=staged(&mut store,&inspection,&[]);let state=switch(&mut store,&inspection,&target);
         let request=replacement(&state,&staging,&receive);
         store.replace_lww_binding(&request).unwrap();
-        for table in ["lww_binding_stages","lww_binding_sources","lww_binding_source_units"] {
-            let rows:i64=store.connection.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE staging_id=?1"),[&staging],|r|r.get(0)).unwrap();
-            assert_eq!(rows,0,"{table}");
-        }
         let content=store.lww_binding_content().unwrap();
         assert_eq!(content.plugin_local_value_count.0,0);
         assert_eq!(content.hypa_value_count.0,0);
@@ -498,22 +483,6 @@ mod binding_tests {
     }
 
     #[test]
-    fn the_binding_state_reports_a_pause_until_a_switch_or_unbinding_clears_it() {
-        let dir=tempfile::tempdir().unwrap();let mut store=super::super::PersistentStore::open(dir.path()).unwrap();
-        let server=SyncTarget::Server("server".into());let inspection=inspect(&store,&server);let bound=switch(&mut store,&inspection,&server);
-        assert!(!bound.paused);
-        store.external_set_paused(&bound.selection_epoch,true).unwrap();
-        let paused=store.lww_binding_state().unwrap();
-        assert!(paused.paused);
-        assert_eq!((paused.selection_epoch.as_str(),paused.target_authority),(bound.selection_epoch.as_str(),bound.target_authority));
-        let other=SyncTarget::External("other".into());let inspection=inspect_as(&store,&other,"other-target","remote-library");
-        let switched=switch(&mut store,&inspection,&other);
-        assert!(!switched.paused);
-        store.external_set_paused(&switched.selection_epoch,true).unwrap();
-        assert!(!unbind(&mut store).paused);
-    }
-
-    #[test]
     fn binding_switch_fences_old_mutations_and_never_relays_pending_versions() {
         use super::super::device_store::plugin_values::PluginDeviceMutation;
         let dir=tempfile::tempdir().unwrap();let mut store=super::super::PersistentStore::open(dir.path()).unwrap();
@@ -526,38 +495,6 @@ mod binding_tests {
         assert!(store.lww_read_outbox(next.target_authority,100).unwrap().entries.is_empty());
         let device_value=store.device_store().unwrap().read_plugin_device_value("owner","string","pending").unwrap();
         assert_eq!(device_value,Some("local".into()));
-    }
-
-    #[test]
-    fn the_first_publication_queues_the_library_and_device_units_saved_before_binding() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = super::super::PersistentStore::open(dir.path()).unwrap();
-        store.device_store().unwrap().connection().execute("UPDATE device_sections SET participating=1 WHERE section='local-plugins'",[]).unwrap();
-        let mut worker = store.open_native_job_store().unwrap();
-        pending_root_value(&mut store, "before");
-        pending_plugin_value(&mut worker, "before");
-        let old = store.lww_binding_state().unwrap();
-        let header = super::super::lww::Header { binding_authority: old.target_authority, request_id: "first".into() };
-        let units = store.lww_queue_unit_state_page(&header, None, 100).unwrap().entries;
-        assert_eq!(units.len(), 2);
-        assert!(outbox_keys(&store, old.target_authority).is_empty());
-        let target = SyncTarget::Server("server".into());
-        let inspection = inspect(&store, &target);
-        let bound = store.switch_lww_binding(&SwitchBindingRequest {
-            header, expected_selection_epoch: old.selection_epoch, target,
-            inspection_id: Some(inspection), initial_publication: true,
-        }).unwrap();
-        let header = super::super::lww::Header { binding_authority: bound.target_authority, request_id: "publish".into() };
-        assert!(store.lww_finish_initial_publication(&header).unwrap());
-        let queued = store.lww_read_outbox(bound.target_authority, 100).unwrap().entries;
-        assert_eq!(queued.len(), units.len());
-        for unit in units {
-            let entry = queued.iter().find(|entry| entry.key == unit.key).unwrap();
-            assert_eq!((&entry.stamp, &entry.value), (&unit.stamp, &unit.value));
-        }
-        let unbound = unbind(&mut store);
-        pending_plugin_value(&mut worker, "after");
-        assert_eq!(outbox_keys(&store, unbound.target_authority).len(), 3);
     }
 
     #[test]
@@ -646,9 +583,6 @@ pub(crate) struct BindingState {
     pub selection_epoch: String,
     pub library_id: Option<String>,
     pub progress: serde_json::Value,
-    /// The user paused sync with this selection on this device.
-    #[serde(default)]
-    pub paused: bool,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -680,7 +614,7 @@ impl super::PersistentStore {
         let mut statement = self.device_store()?.connection().prepare("SELECT kind,writer_id,cursor FROM lww_progress WHERE authority=?1 ORDER BY kind,writer_id")?;
         let rows = statement.query_map([self.lww_binding_authority()?.0.to_string()], |r| Ok(serde_json::json!({"kind":r.get::<_,String>(0)?,"writerId":r.get::<_,String>(1)?,"cursor":r.get::<_,String>(2)?})))?;
         let progress = rows.collect::<Result<Vec<_>, _>>()?;
-        Ok(BindingState { target: selection.target, target_authority: self.lww_binding_authority()?, selection_epoch: selection.epoch, library_id, progress: serde_json::Value::Array(progress), paused: selection.paused })
+        Ok(BindingState { target: selection.target, target_authority: self.lww_binding_authority()?, selection_epoch: selection.epoch, library_id, progress: serde_json::Value::Array(progress) })
     }
 
     pub(crate) fn lww_previously_bound(&self, library_id: &str, target_id: &str) -> StoreResult<bool> {
@@ -776,14 +710,13 @@ impl super::PersistentStore {
     }
 
     pub(crate) fn replace_lww_binding(&mut self, request: &ReplaceBindingRequest) -> StoreResult<super::RevisionResult> {
-        if request.header.request_id != request.receive_id { return Err(invalid("Binding receive request identity changed")); }
         let state = self.lww_binding_state()?;
         if state.target_authority != request.header.binding_authority || state.selection_epoch != request.expected_selection_epoch || matches!(state.target,SyncTarget::None) { return Err(invalid("Sync binding changed")); }
         let (library,target):(Option<String>,Option<String>) = self.connection.query_row("SELECT library_id,target_id FROM lww_binding_identity WHERE singleton=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
         if library.as_deref() != Some(request.library_id.as_str()) || target.as_deref() != Some(request.target_id.as_str()) { return Err(invalid("Wrong replacement target")); }
-        if let Some(result) = self.lww_target_receipt(&request.header, &request.staging_id)? { return Ok(result); }
         let (receive,_encoded,epoch,stage_library,stage_target):(String,String,Option<String>,String,String) = self.connection.query_row("SELECT s.receive_id,s.changes,s.activation_epoch,i.library_id,i.target_id FROM lww_binding_stages s JOIN lww_binding_inspections i USING(inspection_id) WHERE s.staging_id=?1", [&request.staging_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
         if receive != request.receive_id || epoch.as_deref() != Some(request.expected_selection_epoch.as_str()) || stage_library != request.library_id || stage_target != request.target_id { return Err(invalid("Stale or wrong-target replacement stage")); }
+        if request.header.request_id != request.receive_id { return Err(invalid("Binding receive request identity changed")); }
         let library_committed:bool = self.connection.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [&request.header.request_id], |r| r.get(0))?;
         let changes = super::lww::binding_source_rows(&self.connection, &self.repository_root, &request.staging_id)?;
         // The stage catalog is proved once, inside the activation transaction.

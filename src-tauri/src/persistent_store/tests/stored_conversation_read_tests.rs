@@ -77,19 +77,13 @@ fn stored_conversation_reads_send_the_same_json_as_parsed_reads() {
 
 #[test]
 fn stored_conversation_reads_keep_the_detail_shape_without_messages() {
-    let (_directory, mut store, _) = open_fixture();
-    let owner = crate::persistent_store::query::conversation_owner("char-a", "conv-short");
+    let (_directory, store, _) = open_fixture();
     // A detail out of key order that still carries a `message` key from an older writer.
-    put_record_body(
-        &mut store,
-        owner,
-        r#"{"zeta":1,"id":"conv-short","message":[{"stale":true}],"alpha":{"b":2,"a":1},"name":"Short"}"#,
-    );
     store
         .connection
         .execute(
-            "UPDATE conversations SET message_count = 0 WHERE character_id = 'char-a' AND conversation_id = 'conv-short'",
-            [],
+            "UPDATE conversations SET detail = ?1, message_count = 0 WHERE character_id = 'char-a' AND conversation_id = 'conv-short'",
+            params![r#"{"zeta":1,"id":"conv-short","message":[{"stale":true}],"alpha":{"b":2,"a":1},"name":"Short"}"#],
         )
         .expect("store synthetic detail");
     store
@@ -105,7 +99,13 @@ fn stored_conversation_reads_keep_the_detail_shape_without_messages() {
     assert!(stored.contains(r#""messages":[]"#), "{stored}");
 
     // Without a `message` key the messages go last, as `read_conversation` inserts them.
-    put_record_body(&mut store, owner, r#"{"zeta":1,"id":"conv-short"}"#);
+    store
+        .connection
+        .execute(
+            "UPDATE conversations SET detail = ?1 WHERE character_id = 'char-a' AND conversation_id = 'conv-short'",
+            params![r#"{"zeta":1,"id":"conv-short"}"#],
+        )
+        .expect("store detail without messages");
     let (parsed, stored) = conversation_json(&store, "char-a", "conv-short");
     assert_eq!(stored, parsed);
     assert!(stored.contains(r#"{"zeta":1,"id":"conv-short","message":[]}"#), "{stored}");

@@ -12,13 +12,13 @@ import { tokenize } from "../tokenizer";
 import { getModuleTriggers } from "./modules";
 import { get } from "svelte/store";
 import { ReloadGUIPointer, CurrentTriggerIdStore, DBState } from "../stores.svelte";
-import { processMultiCommand, type CommandGeneration, type CommandWindowChat } from "./command";
+import { processMultiCommand, type CommandGeneration } from "./command";
 import { parseKeyValue, sleep } from "../util";
 import { alertError, alertInput, alertNormal, alertSelect } from "../alert";
 import type { OpenAIChat } from "./index.svelte";
 import { HypaProcesser } from "./memory/hypamemory";
 import { generateAIImage } from "./stableDiff";
-import { newInlayMetadata, writeInlayImage } from "./files/inlays";
+import { writeInlayImage } from "./files/inlays";
 import { runScripted } from "./scriptings";
 import { calcString } from "./infunctions";
 import {
@@ -31,8 +31,7 @@ import { noteChatVariableRead } from './scriptVariableReads';
 import { effectiveAuthorNote } from '../authorNotePresets';
 import { peekActiveConversationSession } from "../storage/persistentDataRuntime.svelte";
 import { runSerializedUserTrigger } from './conversationUserTrigger';
-import { PersistentMutationFencedError } from '../storage/saveCoordinator';
-import { getHistoryMessage, getHistoryWindowStart, historyLength, inheritHistoryWindow, sliceHistory } from './historyWindowIndex';
+import { getHistoryMessage, historyLength, inheritHistoryWindow, sliceHistory } from './historyWindowIndex';
 import type { HistoryWindowController } from './historyWindowController';
 import { OutputScriptConversation, ScriptHistoryWindow, requestScriptChatData } from './outputScriptConversation';
 import { getGenerationOutputScript } from './generationOutputPhase';
@@ -1125,8 +1124,6 @@ interface RunTriggerArguments {
     access?: ScriptConversationAccess
     onConversationCommit?: ConversationCommitObserver
     historyWindow?: HistoryWindowController
-    /** The draft of the history window, shared with a trigger this trigger runs. */
-    window?: ScriptHistoryWindow
     outputConversation?: OutputScriptConversation
     generation?: CommandGeneration
     regexGeneration?: object
@@ -1138,7 +1135,7 @@ export async function runTrigger(
     mode: triggerMode,
     arg: RunTriggerArguments,
 ) {
-    if (mode === 'manual' && !arg.displayMode && !arg.conversationOperation && !arg.access && !arg.window && !arg.outputConversation) {
+    if (mode === 'manual' && !arg.displayMode && !arg.conversationOperation && !arg.access && !arg.outputConversation) {
         return runSerializedUserTrigger(char.chaId, arg.chat, () =>
             runTriggerImpl(char, mode, arg),
         )
@@ -1161,7 +1158,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     if (char.triggerscript.length === 0 && moduleTriggers.length === 0) {
         return null
     }
-    const window = arg.outputConversation?.window ?? arg.window ?? (arg.historyWindow ? new ScriptHistoryWindow(arg.historyWindow, arg.onConversationCommit) : null)
+    const window = arg.outputConversation?.window ?? (arg.historyWindow ? new ScriptHistoryWindow(arg.historyWindow, arg.onConversationCommit) : null)
     let access = arg.outputConversation?.access ?? arg.access ?? null
     let ownsAccess = false
     if (!access && !window && !arg.displayMode && !arg.conversationOperation) {
@@ -1279,21 +1276,8 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         adoptChat(operation.chat)
         return operation
     }
-    const windowChat: CommandWindowChat = {
-        read: () => chat,
-        writeMessages: writableMessages,
-        adopt: adoptChat,
-        window: window ?? undefined,
-        async runOnStoredConversation(step) {
-            if (!window) throw new PersistentMutationFencedError()
-            const result = await window.runOnStoredConversation(step)
-            adoptChat(window.read())
-            return result
-        },
-    }
     const runCommand = async (value: string) => {
-        await processMultiCommand(value, commandOperation(), arg.generation, outputConversation,
-            getHistoryWindowStart(chat) === null ? undefined : windowChat)
+        await processMultiCommand(value, commandOperation(), arg.generation, outputConversation)
         if (access) adoptChat(access.currentChat())
     }
     let operationGetChatVar: ((key: string) => string) | undefined
@@ -1630,7 +1614,6 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                             manualName: effect.value,
                             conversationOperation,
                             access: access ?? undefined,
-                            window: window ?? undefined,
                             outputConversation,
                             generation: arg.generation,
                             regexScope: arg.regexScope,
@@ -1772,7 +1755,6 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     const effectValue = risuChatParser(effect.value,{chara:char})
                     const negValue = risuChatParser(effect.negValue,{chara:char})
                     access?.flushVariables()
-                    const metadata = newInlayMetadata()
                     const gen = await generateAIImage(effectValue, char, negValue, 'inlay')
                     if(!gen){
                         setVar(effect.inputVar, 'Error: Image generation failed')
@@ -1780,7 +1762,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     }
                     const imgHTML = new Image()
                     imgHTML.src = gen
-                    const inlay = await writeInlayImage(imgHTML, { metadata })
+                    const inlay = await writeInlayImage(imgHTML)
                     const res = `{{inlay::${inlay}}}`
                     setVar(effect.inputVar, res)
                     break
@@ -2046,7 +2028,6 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                             manualName: effect.target,
                             conversationOperation,
                             access: access ?? undefined,
-                            window: window ?? undefined,
                             outputConversation,
                             generation: arg.generation,
                             regexScope: arg.regexScope,
@@ -2124,7 +2105,6 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     let value = effect.valueType === 'value' ? risuChatParser(effect.value,{chara:char}) : getVar(risuChatParser(effect.value,{chara:char}))
                     let negValue = effect.negValueType === 'value' ? risuChatParser(effect.negValue,{chara:char}) : getVar(risuChatParser(effect.negValue,{chara:char}))
                     access?.flushVariables()
-                    const metadata = newInlayMetadata()
                     let gen = await generateAIImage(value, char, negValue, 'inlay')
                     if(!gen){
                         setVar(risuChatParser(effect.outputVar, {chara:char}), 'null')
@@ -2132,7 +2112,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     }
                     let imgHTML = new Image()
                     imgHTML.src = gen
-                    let inlay = await writeInlayImage(imgHTML, { metadata })
+                    let inlay = await writeInlayImage(imgHTML)
                     let res = `{{inlay::${inlay}}}`
                     setVar(risuChatParser(effect.outputVar, {chara:char}), res)
                     break

@@ -6,14 +6,14 @@ import { materializeAuthorNote } from './authorNotePresets'
 import DOMPurify from 'dompurify'
 import { get, writable } from "svelte/store";
 import { saveImage, type character, type Chat, defaultSdDataFunc, type loreBook, getDatabase, getCharacterByIndex, setCharacterByIndex } from "./storage/database.svelte";
-import { alertAddCharacter, alertCheckboxConfirm, alertClear, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
+import { alertAddCharacter, alertCheckboxConfirm, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
 import { language } from "../lang";
 import { isArchivedCharacter } from "./storage/workingSetCatalog";
 import { fillLorebookText } from "./storage/lorebookText";
 import { restoreArchivedCharacterWithConfirmation } from "./storage/characterArchive";
 import { checkNullish, findCharacterbyId, getUserName, selectMultipleFile, selectSingleFile, mapSelectedFiles, fileAccept } from "./util";
 import { v4 as uuidv4, v4 } from 'uuid';
-import { DBState, MobileGUIStack, MobileSideBar, OpenRealmStore, selectedCharID } from "./stores.svelte";
+import { DBState, MobileGUIStack, OpenRealmStore, selectedCharID } from "./stores.svelte";
 import { AppendableBuffer, changeChatTo, checkCharOrder, createChatCopyName, downloadFile, getFileSrc } from "./globalApi.svelte";
 import { updateInlayScreen } from "./process/inlayScreen";
 import { parseMarkdownSafe } from "./parser/parser.svelte";
@@ -39,7 +39,7 @@ import {
     readPersistentConversation,
     reconcilePersistentActiveCharacterIds,
 } from "./storage/persistentDataRuntime.svelte";
-import { activeCharacterIds, placeCharacter, repairCharacterOrder, trashCharacterFromOrder, removeCharacterIdFromOrder, type OrderPlacement, type OrderSlot } from './storage/characterOrderMutation'
+import { removeCharacterIdFromOrder } from './storage/characterOrderMutation'
 import { safeStructuredClone } from './polyfill'
 import { isConversationSummaryStub } from './storage/conversationResidency'
 import { isMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
@@ -65,51 +65,16 @@ export async function commitDetachedCharacter(
     character: character,
     reason: string,
 ): Promise<string> {
-    await installDetachedCharacter(character, reason)
-    return character.chaId
-}
-
-/** Adds the character at `to` in the sidebar, committed with the character. */
-export async function commitDetachedCharacterAt(
-    character: character,
-    reason: string,
-    to: OrderPlacement,
-): Promise<OrderSlot> {
-    return (await installDetachedCharacter(character, reason, to))!
-}
-
-/** A new record holds every field opening fills in, for the readers that meet it only in the store. */
-export function completeNewCharacter(character: character): character {
-    const { lastInteraction } = character
-    const complete = characterFormatUpdate(safeStructuredClone(character))
-    if (lastInteraction === undefined) delete complete.lastInteraction
-    else complete.lastInteraction = lastInteraction
-    return complete
-}
-
-async function installDetachedCharacter(
-    character: character,
-    reason: string,
-    to?: OrderPlacement,
-): Promise<OrderSlot | undefined> {
     const characterId = character.chaId
-    character = completeNewCharacter(character)
-    let at: OrderSlot | undefined
     await commitCharacterAddition({
         characterId,
         estimatedBytes: estimateCharacterBytes(character),
-        commitSidebarOrder: to !== undefined,
         install() {
-            const db = DBState.db
-            if (to) {
-                db.characterOrder = repairCharacterOrder(db.characterOrder ?? [], activeCharacterIds(db.characters))
-                at = placeCharacter(db.characterOrder, characterId, to)
-            }
-            db.characters.push(character)
-            if (!to) checkCharOrder()
+            DBState.db.characters.push(character)
+            checkCharOrder()
         },
     }, reason)
-    return at
+    return characterId
 }
 
 export async function createNewCharacter(): Promise<string> {
@@ -321,7 +286,6 @@ export async function exportChat(page:number){
         await task?.dispose()
     }
     try {
-        let saved = false
 
         const mode = await alertSelect(['Export as JSON', "Export as TXT", "Export as HTML File", "Export as HTML Embed"])
         const doTranslate = (mode === '2' || mode === '3') ? (await alertSelect([language.translateContent, language.doNotTranslate])) === '0' : false
@@ -334,7 +298,6 @@ export async function exportChat(page:number){
         const chat = await readPersistentConversation(char.chaId, chatId, 'export-chat')
         if (!chat) throw new Error('Chat was not found')
         const date = new Date().toJSON();
-        const greeting = char.alternateGreetings?.[chat.fmIndex ?? char.firstMsgIndex ?? -1] ?? char.firstMessage
         const htmlChatParse = async (v:string) => {
             v = parseMarkdownSafe(v)
 
@@ -363,7 +326,7 @@ export async function exportChat(page:number){
                 folders: folders
             }), 'utf-8')
     
-            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.json', stringl)
+            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.json', stringl)
     
         }
         else if(mode === '2'){
@@ -422,19 +385,21 @@ export async function exportChat(page:number){
                         <div class="container">
                             <div class="chat">
                                 <h2>${escapeHtmlText(char.name)}</h2>
-                                <div>${await htmlChatParse(greeting)}</div>
+                                <div>${await htmlChatParse(
+                                    chat.fmIndex === -1 ? char.firstMessage : char.alternateGreetings?.[chat.fmIndex ?? 0]
+                                )}</div>
                             </div>
                             ${chatContentHTML}
                         </div>
                         <div class="idat">${
-                            escapeHtmlText(JSON.stringify(chat))
+                            JSON.stringify(chat).replace(/</g, '&lt;').replace(/>/g, '&gt;')
                         }</div>
                     </body>
             `
 
 
             await endTranslation()
-            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', Buffer.from(doc, 'utf-8'))
+            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', Buffer.from(doc, 'utf-8'))
         }
         else if(mode === '3'){
             //create a html table
@@ -458,7 +423,7 @@ export async function exportChat(page:number){
                     </tr>
                     <tr>
                         <td>${escapeHtmlText(char.name)}</td>
-                        <td>${await htmlChatParse(greeting)}</td>
+                        <td>${await htmlChatParse(char.firstMessage)}</td>
                     </tr>
                     ${chatContentHTML}
                 </table>
@@ -487,13 +452,12 @@ export async function exportChat(page:number){
                 }
             }).join('\n\n')
 
-            stringl = `--${char.name}\n${greeting}\n\n` + stringl
+            stringl = `--${char.name}\n${char.firstMessage}\n\n` + stringl
 
-            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
+            await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
 
         }
-        if (saved) alertNormal(language.successExport)
-        else alertClear()
+        alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     } finally {
@@ -582,7 +546,6 @@ export async function importChat(){
                             chat.folderId = folderIdMap[chat.folderId]
                         }
                         chat.id = v4()
-                        chat.note ??= ''
                         // PocketRisu and RisuBard chats carry their preset binding and swipes in their own fields.
                         normalizePocketChat(chat, chat.id)
                     })
@@ -608,7 +571,6 @@ export async function importChat(){
                                 v.localLore = []
                             }
                             v.fmIndex ??= -1
-                            v.note ??= ''
                             return v
                         })))
                         return null
@@ -650,8 +612,7 @@ export async function importChat(){
             const doc = new DOMParser().parseFromString(Buffer.from(dat.data).toString('utf-8'), 'text/html')
             const chat = doc.querySelector('.idat').textContent
             const json = JSON.parse(chat)
-            if(Array.isArray(json?.message) && typeof json.note === 'string' &&
-                typeof json.name === 'string' && Array.isArray(json.localLore)){
+            if(json.message && json.note && json.name && json.localLore){
                 json.id = v4()
                 const imported = await editSelectedChatList(characterId, 'import-chat', (character) => {
                     character.chats.unshift(json)
@@ -688,8 +649,8 @@ export async function exportAllChats() {
             data: allChats,
             folders: allFolders
         }), 'utf-8')
-        const saved = await downloadFile(`${char.name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json', stringl)
-        if (saved) alertNormal(language.successExport)
+        await downloadFile(`${char.name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json', stringl)
+        alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     }
@@ -711,8 +672,7 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
     updateInteraction?:boolean,
 } = {}){
     let cha = typeof(indexOrCharacter) === 'number' ? getCharacterByIndex(indexOrCharacter) : indexOrCharacter
-    const firstChatCreated = cha.chats.length === 0
-    if(firstChatCreated){
+    if(cha.chats.length === 0){
         cha.chats = [{
             message: [],
             note: '',
@@ -764,9 +724,8 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
         INTONATION_SCALE: 1,
         VOLUME_SCALE: 1
     }
-    // When a stored character is opened, a synced chat or its note can still be missing, and a note written now would replace the one that arrives.
-    if(cha.postHistoryInstructions && !(arg.updateInteraction && (firstChatCreated || cha.chats[cha.chatPage].note === undefined))){
-        cha.chats[cha.chatPage].note = (cha.chats[cha.chatPage].note ?? '') + "\n" + cha.postHistoryInstructions
+    if(cha.postHistoryInstructions){
+        cha.chats[cha.chatPage].note += "\n" + cha.postHistoryInstructions
         cha.chats[cha.chatPage].note = cha.chats[cha.chatPage].note.trim()
         cha.postHistoryInstructions = null
     }
@@ -910,18 +869,12 @@ function dataURLtoBuffer(string:string){
     return Buffer.from(data, 'base64');
 }
 
-function blockedByGeneration(): boolean {
-    if (!get(doingChat)) return false
-    alertToast(language.navigationBlockedWhileGenerating)
-    return true
-}
-
 export async function removeChar(identifier:string|number,name:string, type:'normal'|'permanent'|'permanentForce' = 'normal'){
     const liveDatabase = getDatabase()
     const targetId = typeof identifier === 'string'
         ? identifier
         : liveDatabase.characters[identifier]?.chaId
-    if (!targetId || blockedByGeneration()) return
+    if (!targetId) return
     if(type !== 'permanentForce'){
         if (!(await alertCheckboxConfirm({
             title: language.removeConfirm + name,
@@ -934,8 +887,7 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
             requireChecked: true,
         })).confirmed) return
     }
-    const outcome = await removeConfirmedCharacter(targetId, type)
-    if (outcome === 'blocked') blockedByGeneration()
+    await removeConfirmedCharacter(targetId, type)
 }
 
 /**
@@ -946,7 +898,6 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
 export async function removeConfirmedCharacter(
     targetId: string,
     type: 'normal'|'permanent'|'permanentForce',
-    onTrash?: (from: OrderSlot) => void,
 ): Promise<'removed' | 'missing' | 'blocked'> {
     const liveDatabase = getDatabase()
     const selected = liveDatabase.characters[get(selectedCharID)]
@@ -954,7 +905,6 @@ export async function removeConfirmedCharacter(
         (character) => character.chaId === targetId,
     )?.trashTime
     const selectedCharacterId = selected?.chaId ?? null
-    const previousPanel = get(MobileSideBar)
     if (!await deactivateActiveWorkingSet()) return 'blocked'
     const deactivatedGeneration = getPersistentNavigationGeneration()
     // Releasing the selected character clears the selection, so an empty
@@ -973,14 +923,9 @@ export async function removeConfirmedCharacter(
         } catch {
             restored = false
         }
-        const selectedAfterFailure = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
-        if (restored) {
-            if (previousPanel > 0 && selectedAfterFailure === selectedCharacterId && get(MobileSideBar) === 0) {
-                MobileSideBar.set(previousPanel)
-            }
-            return
-        }
+        if (restored) return
         const afterActivationGeneration = getPersistentNavigationGeneration()
+        const selectedAfterFailure = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
         if (
             (selectedAfterFailure === selectedCharacterId || selectedAfterFailure === null) &&
             (
@@ -1012,21 +957,15 @@ export async function removeConfirmedCharacter(
         reconcilePersistentActiveCharacterIds(DBState.db, null)
     }
     let changed = false
-    let from: OrderSlot | undefined
     try {
         if (type === 'normal') {
             changed = await mutatePersistentCharacterDetail(
                 targetId,
                 'character-removal',
                 ({ root, character }) => {
-                    if (onTrash) {
-                        if (character.trashTime !== undefined) return
-                        from = trashCharacterFromOrder(root, targetId, DBState.db.characters)
-                        if (!from) return
-                    } else removeCharacterIdFromOrder(root, targetId)
+                    removeCharacterIdFromOrder(root, targetId)
                     character.trashTime = Date.now()
                 },
-                { characterOrder: true },
             )
         } else {
             changed = await deletePersistentCharacter(
@@ -1054,7 +993,7 @@ export async function removeConfirmedCharacter(
         }
         throw error
     }
-    if (!changed || (onTrash && !from)) {
+    if (!changed) {
         await restoreSelectionAfterFailedMutation()
         return 'missing'
     }
@@ -1064,7 +1003,6 @@ export async function removeConfirmedCharacter(
     } else {
         clearSelectionAfterCommittedDetail()
     }
-    if (from) onTrash?.(from)
     return 'removed'
 }
 
@@ -1137,7 +1075,10 @@ export async function changeChar(index: number, arg:{
         reseter()
         return true
     }
-    if (blockedByGeneration()) return false
+    if(get(doingChat)){
+      alertToast(language.navigationBlockedWhileGenerating)
+      return false
+    }
     if(!chaId) return false
     if(isArchivedCharacter(target)){
         await restoreArchivedCharacterWithConfirmation(chaId)
@@ -1204,6 +1145,11 @@ export async function editSelectedChatList(
     reason: string,
     edit: (character: character) => string | null | false,
 ): Promise<boolean> {
+    const blockedByGeneration = () => {
+        if (!get(doingChat)) return false
+        alertToast(language.navigationBlockedWhileGenerating)
+        return true
+    }
     const resolveCharacter = () => {
         const current = DBState.db.characters[get(selectedCharID)]
         return current?.chaId === characterId ? current : null

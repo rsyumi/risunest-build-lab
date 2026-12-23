@@ -874,7 +874,9 @@ export async function exportLoreBook(mode:'global'|'local'|'sglobal'){
             data: lore
         }), 'utf-8')
 
-        if (await downloadFile(`lorebook_export.json`, stringl)) alertNormal(language.successExport)
+        await downloadFile(`lorebook_export.json`, stringl)
+
+        alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     }

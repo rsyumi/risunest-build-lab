@@ -35,8 +35,7 @@ export function createMutationGatedPersistentDataStore(
         lwwDrainDeferred: store.lwwDrainDeferred ? (request) => gate.runWrite(() => store.lwwDrainDeferred!(request)) : undefined,
 
         readRoot: () => store.readRoot(),
-        readRootSelection: (selection) => store.readRootSelection(selection),
-        readRevision: () => store.readRevision(),
+        readRevision: store.readRevision ? () => store.readRevision!() : undefined,
         readLibraryIdentity: store.readLibraryIdentity ? () => store.readLibraryIdentity!() : undefined,
         queryPresets: () => store.queryPresets(),
         readPreset: (id: string) => store.readPreset(id),

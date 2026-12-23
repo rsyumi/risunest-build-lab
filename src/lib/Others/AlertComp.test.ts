@@ -87,21 +87,6 @@ describe('AlertComp branch view', () => {
         expect(JSON.parse(get(alertStore).msg)).toEqual({ type: '', type2: 'png' })
     })
 
-    it.each([
-        [language.createCopy, '0'],
-        [language.bindPersona, '1'],
-        [language.risuNest.chatList.rename, '2'],
-        [language.risuNest.chatList.export, '3'],
-    ])('returns the chat option the chat list acts on for %s', async (label, option) => {
-        alertStore.set({ type: 'chatOptions', msg: language.chatOptions })
-        const target = document.createElement('div')
-        document.body.append(target)
-        mounted = mount(AlertComp, { target })
-        await tick()
-        ;[...target.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!.click()
-        expect(get(alertStore)).toMatchObject({ type: 'none', msg: option })
-    })
-
     it('shows and copies diagnostics for an error without a stack', async () => {
         const writeText = vi.fn(async () => {})
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -110,7 +95,6 @@ describe('AlertComp branch view', () => {
         document.body.append(target)
         mounted = mount(AlertComp, { target })
         await tick()
-        expect([...target.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain(language.ok)
         ;[...target.querySelectorAll('button')].find(button => button.textContent?.includes(language.showErrorDetails))!.click()
         await tick()
         const report = target.querySelector('pre.stack-trace')!.textContent!
@@ -144,7 +128,7 @@ describe('AlertComp branch view', () => {
         alertStore.set({ type: 'ask', msg: 'Synthetic confirmation' })
         mounted = mount(AlertComp, { target })
         await tick()
-        const confirm = [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === language.dialogs.yes)!
+        const confirm = [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'YES')!
         confirm.focus()
         let settlements = 0
         const unsubscribe = alertStore.subscribe(value => { if (value.type === 'none') settlements++ })

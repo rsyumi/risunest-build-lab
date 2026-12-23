@@ -674,8 +674,7 @@ fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec<Value>, Na
             }));
         }
     }
-    // An absent or null list is an empty one, and the portrait icon does not depend on it.
-    if let Some(emotions) = character.get("emotionImages").filter(|value| !value.is_null()) {
+    if let Some(emotions) = character.get("emotionImages") {
         for tuple in emotions
             .as_array()
             .ok_or_else(|| invalid_input("pinned character emotionImages must be an array"))?
@@ -690,13 +689,13 @@ fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec<Value>, Na
                 "ext": "png",
             }));
         }
+        assets.push(json!({
+            "type": "icon",
+            "uri": "ccdefault:",
+            "name": "main",
+            "ext": "png",
+        }));
     }
-    assets.push(json!({
-        "type": "icon",
-        "uri": "ccdefault:",
-        "name": "main",
-        "ext": "png",
-    }));
     Ok(assets)
 }
 
@@ -1792,17 +1791,6 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(error, StoreError::RevisionConflict { .. }));
-    }
-
-    #[test]
-    fn card_assets_keep_the_portrait_icon_without_an_emotion_list() {
-        let icon = json!({"type": "icon", "uri": "ccdefault:", "name": "main", "ext": "png"});
-        for character in [json!({}), json!({"emotionImages": null})] {
-            assert_eq!(
-                expected_card_assets(character.as_object().unwrap()).unwrap(),
-                [icon.clone()]
-            );
-        }
     }
 
     #[test]

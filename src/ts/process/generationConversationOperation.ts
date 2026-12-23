@@ -1,13 +1,9 @@
 import { trackRerollOutput } from '../responseVariants'
 import { safeStructuredClone } from '../safeStructuredClone'
-import {
-    reportConversationWrite,
-    type ConversationCommitObserver,
-    type ConversationOperationCommit,
-} from './conversationOperationContext'
+import type { ConversationOperationCommit } from './conversationOperationContext'
 import type { Chat, Message } from '../storage/database.svelte'
 import {
-    captureConversationMetadata,
+    cloneConversationMetadata,
     type ActiveConversationSession,
     type MessageLocator,
 } from '../storage/activeConversationSession'
@@ -25,8 +21,6 @@ interface GenerationConversationOperationOptions {
     continueLast?: boolean
     messageId?: string
     onFallbackMutation?(): void
-    /** Receives what the operation itself writes to the session. */
-    onCommitted?: ConversationCommitObserver
     windowedController?: WindowedConversationMutationController | null
 }
 
@@ -71,7 +65,7 @@ function commitSessionMetadata(
         writeMetadata(options.chat, changes)
         return false
     }
-    const expectedMetadata = captureConversationMetadata(options.chat)
+    const expectedMetadata = cloneConversationMetadata(options.chat)
     try {
         session.applyOperation({
             expectedVersion: session.version,
@@ -142,8 +136,6 @@ function uniqueMessageIndex(messages: readonly Message[], id: string | undefined
     return first >= 0 && messages.findLastIndex(message => message.chatId === id) === first ? first : -1
 }
 
-const REPLY_FIELDS = ['role', 'data', 'saying', 'chatId', 'name', 'disabled', 'isComment'] as const
-
 function captureWindowedOperation(
     controller: WindowedConversationMutationController,
     options: GenerationConversationOperationOptions,
@@ -170,30 +162,11 @@ function captureWindowedOperation(
     let currentMessageId = chat.message[localIndex]?.chatId
     let target = chat.message[localIndex]
     let stable = controller.bindTarget?.(localIndex) ?? null
-    /**
-     * A complete load ends the handle of the windowed row; the reply is then the row with its ID in the loaded chat.
-     * The window keeps its own copy, so only the loaded row shows that another writer changed the reply.
-     */
-    const followLoad = () => {
-        if (released || !stable || stable.absoluteIndex !== null || !controller.isCurrent()) return
-        const index = uniqueMessageIndex(chat.message, currentMessageId)
-        const session = options.getCurrentSession()
-        if (index < 0 || !session) return
-        const loaded = session.readMessage(session.locate(controller.absoluteStartIndex + index))
-        if (!REPLY_FIELDS.every(field => Object.is(loaded[field], chat.message[index][field]))) return
-        stable = controller.bindTarget?.(index) ?? null
-        localIndex = index
-        target = chat.message[index]
-    }
     const operation: GenerationConversationOperation = {
-        get absoluteIndex() {
-            followLoad()
-            return stable ? stable.absoluteIndex ?? -1 : controller.absoluteStartIndex + localIndex
-        },
+        get absoluteIndex() { return stable ? stable.absoluteIndex ?? -1 : controller.absoluteStartIndex + localIndex },
         get messageId() { return currentMessageId },
         usesFullArrayFallback: false,
         isOwned() {
-            followLoad()
             if (stable) {
                 const index = stable.absoluteIndex
                 if (released || options.isOwnerCurrent?.() === false || index === null) return false
@@ -217,7 +190,7 @@ function captureWindowedOperation(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            trackRerollOutput(chat, message, operation.absoluteIndex, currentMessageId)
+            trackRerollOutput(chat, message, operation.absoluteIndex)
             if (stable) {
                 if (!stable.replace(message)) return false
                 currentMessageId = message.chatId
@@ -268,10 +241,7 @@ function captureWindowedOperation(
             if (changes.length === 0) return
             writeMetadata(chat, changes)
             // The window copies its chat's metadata to the selected conversation only in a recorded range.
-            if ((controller.isOwnerCurrent?.() ?? controller.isCurrent()) && controller.applyRange(0, 0, [], 'update-metadata')) return
-            // Another writer took the place of the window, but the values still belong to its conversation.
-            const loaded = controller.loadedConversation?.()
-            if (loaded) commitSessionMetadata({ chat: loaded, getCurrentSession: options.getCurrentSession }, values)
+            if (controller.isOwnerCurrent?.() ?? controller.isCurrent()) controller.applyRange(0, 0, [], 'update-metadata')
         },
         release() { released = true },
     }
@@ -315,7 +285,7 @@ function captureSessionOperation(
     try {
         if (options.append !== undefined) {
             trackRerollOutput(options.chat, options.append, session.totalMessages)
-            locator = reportConversationWrite(session, options.onCommitted, () => session.append(options.append!))
+            locator = session.append(options.append)
         } else if (options.continueLast) {
             if (session.totalMessages === 0) {
                 throw new RangeError('Cannot continue an empty conversation')
@@ -371,8 +341,8 @@ function captureSessionOperation(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            trackRerollOutput(options.chat, message, operation.absoluteIndex, currentMessageId)
-            locator = reportConversationWrite(session, options.onCommitted, () => session.edit(locator, message))
+            trackRerollOutput(options.chat, message, operation.absoluteIndex)
+            locator = session.edit(locator, message)
             currentMessageId = message.chatId
             return true
         },
@@ -399,7 +369,7 @@ function captureSessionOperation(
         commitMetadata(values) {
             const owned = operation.isOwned()
             // This commit moves no message, so the owned target keeps its position.
-            if (reportConversationWrite(session, options.onCommitted, () => commitSessionMetadata(options, values)) && owned) {
+            if (commitSessionMetadata(options, values) && owned) {
                 locator = session.locate(locator.absoluteIndex)
             }
         },
@@ -460,7 +430,7 @@ function captureFullArrayFallback(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            trackRerollOutput(chat, message, operation.absoluteIndex, currentMessageId)
+            trackRerollOutput(chat, message, operation.absoluteIndex)
             chat.message[absoluteIndex] = safeStructuredClone(message)
             target = chat.message[absoluteIndex]
             currentMessageId = target.chatId

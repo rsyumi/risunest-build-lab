@@ -12,17 +12,17 @@
                 consistantChar: true,
             })
         } catch (e) {
-            output = `${language.error}: ${e}`
+            output = `Error: ${e}`
         }
     }
 </script>
 
 <h2 class="text-4xl text-textcolor my-6 font-black relative">{language.syntax}</h2>
 
-<span class="text-textcolor text-lg">{language.input}</span>
+<span class="text-textcolor text-lg">Input</span>
 
 <TextAreaInput highlight onInput={onInput} bind:value={input} optimaizedInput={false} />
 
-<span class="text-textcolor text-lg">{language.editorText.result}</span>
+<span class="text-textcolor text-lg">Result</span>
 
 <TextAreaInput value={output} />

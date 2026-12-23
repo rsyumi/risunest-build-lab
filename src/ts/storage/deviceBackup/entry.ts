@@ -1,13 +1,5 @@
-import { earlyStrings } from "../../../lang/early";
-import { uiLanguageFor, type UiLocale } from "../../../lang/uiLanguages";
 import { invoke } from "@tauri-apps/api/core";
-import { bootFailureText, classifyBootFailure, isStoreUpgradeRefusal } from "../../bootFailureClassification";
-import {
-  checkNativeStartupStatus,
-  storeUpgradeText,
-  upgradeStoreAtStart,
-  type StoreUpgradeProgress,
-} from "../../nativeStartup";
+import { checkNativeStartupStatus } from "../../nativeStartup";
 
 interface NativeDeviceBackupSession {
   sessionId?: unknown;
@@ -30,13 +22,8 @@ export interface DeviceMaintenanceEntryDependencies {
 const STARTUP_BUTTON_CLASS =
   "rounded-md border border-darkborderc bg-darkbutton px-4 py-2 text-textcolor hover:bg-selected disabled:cursor-not-allowed disabled:opacity-50";
 
-interface StartupPanel {
-  panel: HTMLElement;
-  heading: HTMLElement;
-  message: HTMLElement;
-}
-
-function showStartupPanel(locale: UiLocale, onPanelShown?: () => void): StartupPanel {
+function showStartupFailure(retry: () => void, onPanelShown?: () => void): void {
+  const ko = navigator.language.startsWith("ko");
   const host = document.createElement("main");
   host.setAttribute("role", "status");
   // The body does not scroll and #app fills it, so the panel covers the viewport itself.
@@ -47,33 +34,24 @@ function showStartupPanel(locale: UiLocale, onPanelShown?: () => void): StartupP
     "font:16px system-ui;padding:2rem;max-width:42rem;margin:auto;line-height:1.6";
   const heading = document.createElement("h1");
   heading.className = "mb-2 text-2xl font-bold";
-  heading.textContent = earlyStrings[locale].backup;
+  heading.textContent = ko ? "RisuNest 백업 복원" : "RisuNest backup maintenance";
   const message = document.createElement("p");
   message.className = "mb-4";
-  panel.append(heading, message);
-  host.append(panel);
-  document.getElementById("preloading")?.remove();
-  document.body.append(host);
-  onPanelShown?.();
-  return { panel, heading, message };
-}
-
-function offerRetry(shown: StartupPanel, text: string, label: string, retry: () => void): void {
-  shown.message.textContent = text;
+  message.textContent = ko
+    ? "백업 복원을 완료하지 못해 앱을 시작할 수 없습니다. 다시 시도해주세요."
+    : "Device storage recovery could not finish. Normal app startup is blocked. Retry recovery to continue.";
   const action = document.createElement("button");
-  action.textContent = label;
+  action.textContent = ko ? "다시 시도" : "Retry recovery";
   action.className = STARTUP_BUTTON_CLASS;
   action.onclick = () => {
     action.disabled = true;
     retry();
   };
-  shown.panel.append(action);
-}
-
-/** The RisuNest copy of one language, loaded only when a panel shows it. */
-async function loadCopy(locale: UiLocale) {
-  const { loadLanguage } = await import("../../../lang");
-  return (await loadLanguage(locale)).risuNest;
+  panel.append(heading, message, action);
+  host.append(panel);
+  document.getElementById("preloading")?.remove();
+  document.body.append(host);
+  onPanelShown?.();
 }
 
 /** Minimal startup entry, intentionally independent of settings, DBState and plugins. */
@@ -92,28 +70,7 @@ export async function deviceMaintenanceBeforeBootstrap(
     return;
   }
   const reload = dependencies.reload ?? (() => location.reload());
-  const locale = uiLanguageFor(navigator.language);
-  let shown: StartupPanel | undefined;
-  const panel = () => (shown ??= showStartupPanel(locale, dependencies.onPanelShown));
-  let copy: ReturnType<typeof loadCopy> | undefined;
-  let latest: StoreUpgradeProgress | undefined;
-  const showUpgrade = (progress: StoreUpgradeProgress) => {
-    latest = progress;
-    panel();
-    void (copy ??= loadCopy(locale)).then((loaded) => {
-      if (latest) panel().message.textContent = storeUpgradeText(loaded.startup, latest);
-    }, () => {});
-  };
   try {
-    // Resuming a journaled restore opens the library before the app starts, so a library
-    // saved in an earlier format switches here first, where its progress shows. A page that
-    // took over another page's switch shows its progress too and then finds nothing to switch;
-    // either way the restore resumes from a fresh start, which this panel does not cover.
-    const switched = await upgradeStoreAtStart(showUpgrade, true);
-    if (switched || shown) {
-      reload();
-      await new Promise<never>(() => {});
-    }
     let bootstrap = await invoke<NativeDeviceBackupBootstrap>(
       "native_device_backup_bootstrap",
     );
@@ -133,27 +90,8 @@ export async function deviceMaintenanceBeforeBootstrap(
     );
     if (bootstrap.mode !== "normal")
       throw new Error("Native device restore completion is still pending");
-  } catch (error) {
-    latest = undefined;
-    const failure = classifyBootFailure(error);
-    try {
-      // This panel offers only a retry, so a failed switch keeps the recovery's own message.
-      if (!isStoreUpgradeRefusal(error) || failure.kind === "upgrade-failed") throw error;
-      const [{ boot }, { formatRisuNestStorageBytes }] = await Promise.all([
-        (copy ??= loadCopy(locale)),
-        import("../risuNestStorageDashboard"),
-      ]);
-      // Normal startup waits for the recovery, so this panel gives the boot failure panel's explanation.
-      panel().heading.textContent = boot.title;
-      offerRetry(panel(), bootFailureText(boot, failure, formatRisuNestStorageBytes), boot.restart, reload);
-    } catch {
-      offerRetry(
-        panel(),
-        earlyStrings[locale].recovery,
-        earlyStrings[locale].retryRecovery,
-        reload,
-      );
-    }
+  } catch {
+    showStartupFailure(reload, dependencies.onPanelShown);
     // Resolve only after a fresh native recovery decision, never import the app on failure.
     await new Promise<never>(() => {});
   }

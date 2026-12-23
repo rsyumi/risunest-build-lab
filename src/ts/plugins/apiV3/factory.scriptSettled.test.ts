@@ -9,12 +9,7 @@ vi.mock('../../platform', async () => (await import('../../platform.testSupport'
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
     ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(async () => {}),
 }))
-import { attachPluginReadProvenance, collectPluginReadProvenance, PluginReadBaselines } from '../pluginReadBaselines'
-import { createPluginDatabaseAccess } from '../pluginDatabaseAccess'
-import type { PluginUnitMutation } from '../pluginUnitIntents'
-import type { Database } from '../../storage/database.svelte'
-import { createLeaseStub, createStoreStub } from '../../storage/persistentDataStore.testSupport'
-import { projectRootSelection } from '../../storage/storeSelectors'
+import { collectPluginReadProvenance, PluginReadBaselines } from '../pluginReadBaselines'
 import type { fetchNative, GlobalFetchArgs } from '../../globalApi.svelte'
 
 /**
@@ -51,7 +46,7 @@ async function runGuest(host: SandboxHost, code: string, prepare?: (child: Windo
             ports: transfer as MessagePort[],
         }))
     })
-    const source = frame.srcdoc.match(/[\s\S]*<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
+    const source = frame.srcdoc.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
     if (!source) throw new Error('Sandbox guest script was not found')
     prepare?.(child)
     await childRealm.eval(source)
@@ -389,33 +384,15 @@ describe('sandbox script completion', () => {
             slowCall,
         })
         host.onScriptSettled(settled)
-        let started = false
-        void host.whenScriptSettled().then(() => { started = true })
 
         await runGuest(host, `window.answer = await risuai.slowCall()`)
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(slowCall).toHaveBeenCalledTimes(1)
         expect(settled).not.toHaveBeenCalled()
-        expect(started).toBe(false)
 
         release?.()
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(settled).toHaveBeenCalledTimes(1)
-        expect(started).toBe(true)
-        await host.whenScriptSettled()
-    })
-
-    it('stops waiting for a script that never settles once its sandbox ends', async () => {
-        const host = new SandboxHost(bridgeStubs())
-        let started = false
-        await runGuest(host, `await new Promise(() => {})`)
-        void host.whenScriptSettled().then(() => { started = true })
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(started).toBe(false)
-        host.terminate()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(started).toBe(true)
-        await host.whenScriptSettled()
     })
 
     it('reports completion once even when the script throws', async () => {
@@ -485,7 +462,6 @@ describe('sandbox script completion', () => {
                             entryKey: '__proto__',
                             value: 'prototype-value',
                         })
-                        controller.enqueue({ type: 'provenance', entries: [] })
                         controller.close()
                     },
                 }),
@@ -507,128 +483,6 @@ describe('sandbox script completion', () => {
         expect(snapshot.pluginCustomStorage.__proto__).toBe('prototype-value')
     })
 
-    it('assembles a whole-database read with its keys, order and presence and guards its writes', async () => {
-        // Values far over the frame target arrive in parts: a long string, a long list and own keys with special names.
-        const large = {
-            id: 'm4', name: 'large', notes: 'y'.repeat(300 * 1024),
-            lorebook: Array.from({ length: 3000 }, (_, index) => ({ key: `k${index}`, content: `entry ${index}` })),
-            special: Object.assign(JSON.parse('{"__proto__":"own","constructor":"value"}'), { filler: 'z'.repeat(300 * 1024) }),
-        }
-        const root = {
-            username: 'Stored user',
-            modules: [...['m1', 'm2', 'm3'].map(id => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] })), large],
-            personas: [{ id: 'p1', name: 'Persona' }],
-            customCSS: null,
-            unrequested: 'unrelated root body',
-        }
-        const styles = 'c'.repeat(200 * 1024)
-        const frameLengths: number[] = []
-        const keys = ['characters', 'modules', 'username', 'customCSS', 'personas', 'absent']
-        let authority = 0
-        const commits: PluginUnitMutation[][] = []
-        const unexpected = () => { throw new Error('unexpected dependency call') }
-        const access = createPluginDatabaseAccess({
-            owner: 'synthetic-plugin',
-            store: createStoreStub({
-                open: async () => undefined,
-                readRevision: async () => 4,
-                acquireRevision: async revision => createLeaseStub({
-                    revision,
-                    readRootSelection: async selection => projectRootSelection(root, revision, selection),
-                    queryCharacters: async () => ({ revision, items: [] }),
-                    release: async () => undefined,
-                }),
-            }),
-            getPersistentRevision: () => 4,
-            commitPersistentUnitIntent: async (_reason, units, _conversations, _messages, _observer, check) => {
-                check?.validate()
-                commits.push([...units])
-                check?.committed()
-            },
-            flushPendingData: async () => undefined,
-            // Settings come from the working copy; collections stream from the store.
-            getCompatibilityDatabase: () => ({ characters: [], plugins: [], username: 'Fixture', customCSS: styles }) as unknown as Database,
-            getSelectedCharacterId: () => null,
-            captureSelectedConversationTarget: () => null,
-            acquireCompleteConversation: unexpected,
-            refreshSelectedConversationAfterReplacement: unexpected,
-            reportIdentityReplacementRejected: unexpected,
-            getNavigationGeneration: () => 0,
-            getStorageAuthorityEpoch: () => authority,
-            assertPersistentMutationAllowed: () => undefined,
-            readPluginStorageSnapshot: async () => ({}),
-            snapshot: value => structuredClone(value),
-        })
-        const host = new SandboxHost({
-            ...bridgeStubs(),
-            getDatabase: async () => ({ __type: 'IFRAME_OBJECT_STREAM', value: (await access.getDatabaseSnapshotStream('all', keys)).pipeThrough(new TransformStream({
-                transform(frame, controller) {
-                    frameLengths.push(JSON.stringify(frame).length)
-                    controller.enqueue(frame)
-                },
-            })) }),
-            // happy-dom's postMessage shim does not clone into the receiving realm; the host's read tokens ride along.
-            setDatabase: (database: Record<string, unknown>) => {
-                const received = structuredClone(database)
-                attachPluginReadProvenance(received, collectPluginReadProvenance(database))
-                return access.setDatabase(received, keys)
-            },
-            replaceSyntheticLibrary: () => { authority++ },
-        })
-        const child = await runGuest(host, `
-            const database = await risuai.getDatabase();
-            window.keys = Object.keys(database);
-            window.absent = Object.hasOwn(database, 'absent') && database.absent === undefined;
-            window.read = JSON.parse(JSON.stringify(database));
-            const special = database.modules[3].special;
-            window.special = [Object.hasOwn(special, '__proto__'), Object.getPrototypeOf(special) === Object.prototype, special.constructor];
-            database.modules[1].name = 'Edited';
-            await risuai.setDatabase(database);
-            await risuai.replaceSyntheticLibrary();
-            database.modules[0].name = 'Late edit';
-            try { await risuai.setDatabase(database) } catch (error) { window.lateWrite = String(error) }
-        `)
-        await vi.waitFor(() => expect((child as any).lateWrite).toBeDefined())
-        expect((child as any).keys).toEqual(keys)
-        expect((child as any).absent).toBe(true)
-        expect((child as any).read).toEqual({ characters: [], modules: root.modules, username: 'Fixture', customCSS: styles, personas: root.personas })
-        expect((child as any).special).toEqual([true, true, 'value'])
-        expect(Math.max(...frameLengths)).toBeLessThan(256 * 1024)
-        expect(commits).toEqual([[
-            { key: '["exists","modules","m2"]', type: 'set', value: true },
-            { key: '["record","modules","m2"]', type: 'set', value: { ...root.modules[1], name: 'Edited' } },
-        ]])
-        expect((child as any).lateWrite).toContain('stale read baseline')
-        host.terminate()
-    })
-
-    it.each([
-        ['a missing fragment', [{ type: 'valueOpen', kind: 'string' }, { type: 'valueClose', index: 2 }], 'Invalid iframe object stream value part'],
-        ['a missing completion', [{ type: 'valuePut', value: 1 }], 'Incomplete iframe object stream'],
-        ['an unfinished value', [{ type: 'valueOpen', kind: 'string' }, { type: 'valueText', text: 'partial' }], 'Incomplete iframe object stream value'],
-        ['a chunk inside a value', [{ type: 'valueOpen', kind: 'object' }, { type: 'set', key: 'other', value: 1 }], 'Invalid iframe object stream value part'],
-        ['text outside a string', [{ type: 'valueOpen', kind: 'object' }, { type: 'valueText', text: 'stray' }], 'Invalid iframe object stream value part'],
-        ['a member without a name', [{ type: 'valueOpen', kind: 'object' }, { type: 'valuePut', value: 1 }], 'Invalid iframe object stream value part'],
-        ['a second value at the top', [{ type: 'valuePut', value: 1 }, { type: 'valuePut', value: 2 }], 'Invalid iframe object stream value part'],
-    ])('rejects %s and exposes nothing of it', async (_name, parts, message) => {
-        const host = new SandboxHost({
-            ...bridgeStubs(),
-            getDatabase: () => ({ __type: 'IFRAME_OBJECT_STREAM', value: new ReadableStream({
-                start(controller) {
-                    controller.enqueue({ type: 'set', key: 'username', value: 'Before' })
-                    controller.enqueue({ type: 'batch', chunks: [{ type: 'valueStart', chunk: { type: 'set', key: 'customCSS' } }, ...parts.map((part, index) => ({ index, ...part }))] })
-                    controller.close()
-                },
-            }) }),
-        })
-        const child = await runGuest(host, `
-            try { window.database = await risuai.getDatabase() } catch (error) { window.failure = String(error) }
-        `)
-        await vi.waitFor(() => expect((child as any).failure).toContain(message))
-        expect((child as any).database).toBeUndefined()
-        host.terminate()
-    })
-
     it('transports nested read tokens separately from product values in both directions', async () => {
         const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
         const value = registry.track({ characters: [{ chaId: 'a', name: 'Character', chats: [{ id: 'chat', name: 'Before', message: [] }] }] }, 'database', 'database', 1)
@@ -647,41 +501,6 @@ describe('sandbox script completion', () => {
         const sent = vi.mocked(child.parent.postMessage).mock.calls.map(call => call[0] as any).find(message => message.method === 'setChatToIndex')
         expect(sent.argProvenance[2]).toEqual([{ path: [], token: collectPluginReadProvenance(value.characters[0].chats[0])[0].token }])
         expect(sent.args[2]).not.toHaveProperty('token')
-        host.terminate()
-    })
-
-    it.each(['an object that was read', 'a copy'])('compares the next save of %s with what the last one stored', async source => {
-        const registry = new PluginReadBaselines('synthetic-plugin', () => 1)
-        const target = '["a","chat"]'
-        const read = registry.track({ id: 'chat', name: 'Before', message: [] as object[] }, 'conversation', target, 1)
-        const saves: string[][] = []
-        const host = new SandboxHost({
-            ...bridgeStubs(), getChatFromIndex: () => read,
-            setChatToIndex: (_characterIndex: number, _chatIndex: number, chat: { name: string }) => {
-                const intents = registry.intent(chat, 'conversation', target, {})
-                saves.push(intents.map(intent => String(intent.value)))
-                if (chat.name === 'Refused') throw new Error('Synthetic refusal')
-                registry.acceptSaved(chat, 'conversation', target, intents, 1)
-            },
-        })
-        const child = await runGuest(host, `
-            const read = await risuai.getChatFromIndex(0, 0);
-            const chat = ${source === 'a copy'} ? { ...read } : read;
-            for (const name of ['Edited', 'Before', 'Refused', 'Edited']) {
-                chat.name = name;
-                await risuai.setChatToIndex(0, 0, chat).catch(() => {});
-            }
-            window.finishedWrite = true;
-        `, child => {
-            // The host receives clones of the arguments, and only the reply can tell the guest about them.
-            const send = vi.mocked(child.parent.postMessage)
-            const deliver = send.getMockImplementation()!
-            send.mockImplementation(function (this: Window, data: any, ...rest: any[]) {
-                return (deliver as any).call(this, data.args ? { ...data, args: structuredClone(data.args) } : data, ...rest)
-            })
-        })
-        await vi.waitFor(() => expect((child as any).finishedWrite).toBe(true))
-        expect(saves).toEqual([['Edited'], ['Before'], ['Refused'], ['Edited']])
         host.terminate()
     })
 

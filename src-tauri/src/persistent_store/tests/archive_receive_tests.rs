@@ -12,7 +12,6 @@ use crate::external_storage::{
 use crate::persistent_store::archive::ArchivedObject;
 use crate::persistent_store::device_store;
 use crate::persistent_store::lww::{self, ApplyReceive, Change, StageReceive};
-use crate::persistent_store::RootMutation;
 use crate::server_sync::{
     lww_client::LwwClient,
     lww_tests::{drain_publications, header, local, receive_available, LocalServerFixture},
@@ -282,76 +281,6 @@ fn own_archive(f: &mut Server) -> ArchivedObject {
     own
 }
 
-/// A working set that still holds the character keeps writing to it after the archive arrived.
-#[test]
-fn a_received_archive_takes_the_chats_out_and_refuses_the_whole_commit_of_a_later_row() {
-    let mut f = Server::new();
-    own_archive(&mut f);
-    let summary = f.b.read_character_summary(CHARACTER, None).expect("read the summary").expect("the character stays listed");
-    assert_eq!(summary.archived.expect("the summary names the archive").conversation_count, 1);
-    assert_eq!(summary.conversation_count, 0);
-    assert!(f.b.read_conversation_metadata(CHARACTER, "receive-chat", None).expect("read the chat").is_none());
-    let message = |error: StoreError| match error {
-        StoreError::Validation { message } => message,
-        other => format!("{other:?}"),
-    };
-    let archived_message = format!("Character {CHARACTER} is archived");
-    assert_eq!(message(f.b.read_character(CHARACTER, None).expect_err("the detail is in the archive")), archived_message);
-
-    let row = |data: &str| json!({"role": "user", "data": data, "chatId": "synthetic-receive-message"});
-    let range = |conversation_id: &str, delete_count, conversation| WorkingSetCommit {
-        conversations: Some(vec![ConversationMutation::ReplaceRange {
-            character_id: CHARACTER.into(),
-            conversation_id: conversation_id.into(),
-            start: 0,
-            delete_count,
-            messages: vec![row("edited")],
-            conversation,
-            patch: None,
-            configured_index: None,
-        }]),
-        ..Default::default()
-    };
-    let unit = |parts: &[&str], value: Value| WorkingSetCommit {
-        unit_mutations: Some(vec![lww::UnitMutation::Set {
-            key: risunest_sync_wire::unit::UnitKey::new(parts).expect("a unit key"),
-            value,
-        }]),
-        ..Default::default()
-    };
-    let commits = [
-        ("row", range("receive-chat", 1, None)),
-        ("whole chat", range("new-chat", 0, Some(json!({"id": "new-chat", "name": "New"})))),
-        ("detail", WorkingSetCommit { character: Some(detail()), ..Default::default() }),
-        ("chat field", unit(&["conversation", CHARACTER, "receive-chat", "note"], json!("edited"))),
-        ("character field", unit(&["character", CHARACTER, "creatorNotes"], json!("edited"))),
-        ("chat without rows", unit(&["exists", "conversation", CHARACTER, "new-chat"], json!(true))),
-    ];
-    let outcomes: Vec<(&str, String, bool)> = commits
-        .into_iter()
-        .map(|(name, commit)| {
-            let outcome = f.b.commit(&WorkingSetCommit {
-                expected_revision: f.b.revision().expect("read revision"),
-                root_mutations: Some(vec![RootMutation::Set { key: "username".into(), value: json!(name) }]),
-                ..commit
-            });
-            let stored = f.b.read_root(None).expect("read the root").value["username"] == json!(name);
-            (name, outcome.map_or_else(message, |_| "stored".to_owned()), stored)
-        })
-        .collect();
-    assert_eq!(
-        outcomes,
-        [
-            ("row", archived_message.clone(), false),
-            ("whole chat", archived_message.clone(), false),
-            ("detail", archived_message, false),
-            ("chat field", "parent-missing".to_owned(), false),
-            ("character field", "stored".to_owned(), true),
-            ("chat without rows", "stored".to_owned(), true),
-        ]
-    );
-}
-
 #[test]
 fn a_server_receive_restores_an_archive_only_the_server_holds() {
     let mut f = Server::new();
@@ -448,83 +377,6 @@ fn a_server_receive_stops_before_anything_changes_when_no_storage_holds_the_mani
     let receiver = archived(&f.b).expect("the character is archived on B");
     assert!(receiver.asset_hashes.contains(&owned.asset));
     assert!(receiver.asset_hashes.contains(&owned.manifest));
-}
-
-fn owner_heads(store: &PersistentStore) -> Vec<AssetOwnerLocator> {
-    store.list_asset_owner_heads(None).expect("list owner heads").value.into_iter().map(|head| head.owner).collect()
-}
-
-/// Only the importing device holds the owner head, so what another device does to the character
-/// must not leave it a head that its backup refuses.
-#[test]
-fn a_server_receive_keeps_the_owner_head_only_while_the_character_lists_its_assets() {
-    for (case, archived_before, kept) in [
-        ("deleted", false, false),
-        ("deleted", true, false),
-        ("assets changed", false, false),
-        ("renamed", false, true),
-        ("archived and restored", false, true),
-        ("restored and renamed", true, true),
-        ("restored with other assets", true, false),
-        ("renamed and archived again", true, true),
-        ("archived again with other assets", true, false),
-    ] {
-        let mut f = Server::new();
-        add_owned_character(&mut f.a);
-        f.publish_a();
-        f.receive_b().expect("receive the character");
-        if archived_before {
-            archive(&mut f.a);
-            f.publish_a();
-            f.receive_b().expect("receive the archive");
-        }
-        let save = |store: &mut PersistentStore, field: &str, value: Value| {
-            crate::server_sync::lww_tests::save(store, &["character", CHARACTER, field], value);
-        };
-        match case {
-            "deleted" => {
-                let revision = f.b.revision().expect("read revision");
-                f.b.commit(&WorkingSetCommit {
-                    delete_character_ids: Some(vec![CHARACTER.into()]),
-                    ..empty_working_set_commit(revision)
-                })
-                .expect("delete the character on B");
-            }
-            "archived and restored" => {
-                archive(&mut f.b);
-                drain_publications(&f.cb, &mut f.b, &[]).expect("publish the archive from B");
-                receive_available(&f.ca, &mut f.a, &[]).expect("receive the archive on A");
-                assert_eq!(owner_heads(&f.a).len(), 1, "the archive keeps the head");
-                assert_clean(&mut f.a, "A");
-                restore(&mut f.b);
-            }
-            _ => {
-                if archived_before {
-                    restore(&mut f.b);
-                }
-                if case.contains("renamed") {
-                    save(&mut f.b, "name", json!("Renamed on B"));
-                } else {
-                    save(&mut f.b, "additionalAssets", json!([["renamed", ASSET_KEY, "png"]]));
-                }
-                if case.contains("archived again") {
-                    archive(&mut f.b);
-                }
-            }
-        }
-        drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B");
-        receive_available(&f.ca, &mut f.a, &[]).expect("receive on A");
-        if case.contains("archived again") {
-            // A restores the archive it made itself, and what B changed follows.
-            restore(&mut f.a);
-            assert_clean(&mut f.a, "A");
-            drain_publications(&f.ca, &mut f.a, &[]).expect("publish the restore from A");
-            receive_available(&f.ca, &mut f.a, &[]).expect("receive what B changed");
-        }
-        assert_eq!(owner_heads(&f.a).len(), usize::from(kept), "{case}, archived before: {archived_before}");
-        assert_clean(&mut f.a, "A");
-        assert_clean(&mut f.b, "B");
-    }
 }
 
 #[test]

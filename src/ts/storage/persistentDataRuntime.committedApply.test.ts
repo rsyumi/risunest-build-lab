@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Database } from './database.svelte'
 import type { PersistentRevisionLease } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
-import { projectRootSelection } from './storeSelectors'
 import {
     capturePersistentPluginStorage,
     capturePersistentPresets,
@@ -39,7 +38,6 @@ async function createHarness(officialPublisher?: OfficialRevisionPublisher, capt
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
         readRoot: vi.fn(async () => ({ revision, value: capturePersistentRoot(durable) })),
-        readRevision: vi.fn(async () => revision),
         commit: vi.fn(async () => { throw new Error('Unexpected content commit') }),
         replaceFromDatabase: vi.fn(async (replacement: Database, expected: number) => {
             expect(expected).toBe(revision)
@@ -334,7 +332,6 @@ describe('committed apply outcomes', () => {
         const failure = new Error('preset projection failed')
         harness.publishPresetWorkingSet.mockImplementationOnce(() => { throw failure })
         harness.store.queryPresets = vi.fn(async () => ({ revision: 1, items: [] }))
-        harness.store.readRootSelection = async (selection) => projectRootSelection(capturePersistentRoot(harness.durable), 1, selection)
         vi.mocked(harness.store.commit).mockImplementation(async (batch) => ({
             revision: harness.nativeCommit({
                 ...harness.durable,
@@ -345,7 +342,7 @@ describe('committed apply outcomes', () => {
         }))
 
         await expect(harness.runtime.mutatePersistentPresets('preset-settings', (state) => {
-            state.root.currentPluginProvider = 'Scoped durable write'
+            state.root.username = 'Scoped durable write'
         })).resolves.toBeUndefined()
         expect(harness.runtime.revision).toBe(2)
         expect(harness.runtime.pendingWorkingSetRefreshRevision).toBe(2)
@@ -354,7 +351,7 @@ describe('committed apply outcomes', () => {
         await expect(harness.runtime.retryCommittedWorkingSetRefresh()).resolves.toEqual({
             kind: 'committed', revision: 2, projection: 'applied',
         })
-        expect(harness.database.currentPluginProvider).toBe('Scoped durable write')
+        expect(harness.database.username).toBe('Scoped durable write')
         expect(harness.store.commit).toHaveBeenCalledOnce()
         expect(harness.store.replaceFromDatabase).not.toHaveBeenCalled()
     })

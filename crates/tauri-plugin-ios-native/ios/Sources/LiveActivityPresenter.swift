@@ -19,8 +19,6 @@ final class LiveActivityPresenter {
         return FileManager.default.fileExists(atPath: plugIns.appendingPathComponent("RisuNestLiveActivity.appex/Info.plist").path)
     }()
     private static let updateInterval: TimeInterval = 1
-    // UIKit gives a terminating app about five seconds.
-    private static let terminationWait: TimeInterval = 2
 
     /// The device setting, as the page last reported it.
     var enabled = false
@@ -88,32 +86,6 @@ final class LiveActivityPresenter {
         guard let current = activity else { return }
         activity = nil
         Task { await current.end(nil, dismissalPolicy: .immediate) }
-    }
-
-    /// Ends every activity of the app, also one an earlier end has not finished, and calls `ended` on the main
-    /// queue once iOS has taken them all.
-    func endAll(then ended: @escaping () -> Void) {
-        end()
-        let all = Activity<RisuNestActivityAttributes>.activities
-        Task {
-            for activity in all { await activity.end(nil, dismissalPolicy: .immediate) }
-            DispatchQueue.main.async(execute: ended)
-        }
-    }
-
-    /// Ends every activity of the app as iOS terminates it, and blocks the calling thread until iOS has taken them all
-    /// or `terminationWait` has passed. Nothing runs after termination, and the main thread waits here, so neither the
-    /// ends nor the signal may need the main queue.
-    func endAllBeforeTermination() {
-        end()
-        let all = Activity<RisuNestActivityAttributes>.activities
-        guard !all.isEmpty else { return }
-        let ended = DispatchSemaphore(value: 0)
-        Task.detached {
-            for activity in all { await activity.end(nil, dismissalPolicy: .immediate) }
-            ended.signal()
-        }
-        _ = ended.wait(timeout: .now() + Self.terminationWait)
     }
 
     private func watch(_ created: Activity<RisuNestActivityAttributes>) {

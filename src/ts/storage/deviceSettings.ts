@@ -10,7 +10,6 @@ import { getDeviceMarkers, type DeviceMarkerStorage } from './deviceMarkers'
 
 export type MessageSendKey = 'enter' | 'ctrl-shift-enter' | 'button'
 export type PersonaListView = 'list' | 'grid'
-export type SidebarColumns = 1 | 2 | 3
 
 export interface RisuNestDeviceSettings {
     schema: 'risunest.device-settings/v1'
@@ -20,7 +19,6 @@ export interface RisuNestDeviceSettings {
     generationHistoryLimitEnabled: boolean
     generationHistoryLimitMultiplier: number
     messageSendKey: MessageSendKey
-    sidebarColumns: SidebarColumns
     pluginOutputCurrentChatOnly: boolean
     automaticSnapshotsEnabled: boolean
     /** Sent with every snapshot request; see `KeepCount` in Rust. */
@@ -30,8 +28,6 @@ export interface RisuNestDeviceSettings {
     iosKeepAliveDuringTasks: boolean
     iosKeepRunningInBackground: boolean
     iosLiveActivity: boolean
-    iosPreventFocusZoom: boolean
-    iosAllowPinchZoom: boolean
 }
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
@@ -48,7 +44,6 @@ const defaults: RisuNestDeviceSettings = {
     generationHistoryLimitEnabled: false,
     generationHistoryLimitMultiplier: 2,
     messageSendKey: 'enter',
-    sidebarColumns: 1,
     pluginOutputCurrentChatOnly: false,
     automaticSnapshotsEnabled: true,
     snapshotKeepCount: MAX_SNAPSHOT_KEEP_COUNT,
@@ -57,16 +52,9 @@ const defaults: RisuNestDeviceSettings = {
     iosKeepAliveDuringTasks: true,
     iosKeepRunningInBackground: false,
     iosLiveActivity: true,
-    iosPreventFocusZoom: false,
-    iosAllowPinchZoom: true,
 }
 
-const addedFields = [
-    'pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView',
-    'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity',
-    'iosPreventFocusZoom', 'iosAllowPinchZoom',
-    'sidebarColumns',
-] as const
+const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity'] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
@@ -81,15 +69,11 @@ function isExclusionList(value: unknown): value is RecoveryExclusion[] {
     )
 }
 
-function validColumns(value: unknown): value is SidebarColumns {
-    return value === 1 || value === 2 || value === 3
-}
-
 function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
     if (!value || typeof value !== 'object') return false
     const settings = value as Record<string, unknown>
     return (
-        Object.keys(settings).length === Object.keys(defaults).length &&
+        Object.keys(settings).length === 15 &&
         settings.schema === defaults.schema &&
         (settings.performanceProfile === 'normal' ||
             settings.performanceProfile === 'low-spec') &&
@@ -102,7 +86,6 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         (settings.messageSendKey === 'enter' ||
             settings.messageSendKey === 'ctrl-shift-enter' ||
             settings.messageSendKey === 'button') &&
-        validColumns(settings.sidebarColumns) &&
         typeof settings.pluginOutputCurrentChatOnly === 'boolean' &&
         typeof settings.automaticSnapshotsEnabled === 'boolean' &&
         Number.isInteger(settings.snapshotKeepCount) &&
@@ -112,9 +95,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         typeof settings.androidKeepRunningInBackground === 'boolean' &&
         typeof settings.iosKeepAliveDuringTasks === 'boolean' &&
         typeof settings.iosKeepRunningInBackground === 'boolean' &&
-        typeof settings.iosLiveActivity === 'boolean' &&
-        typeof settings.iosPreventFocusZoom === 'boolean' &&
-        typeof settings.iosAllowPinchZoom === 'boolean'
+        typeof settings.iosLiveActivity === 'boolean'
     )
 }
 
@@ -123,7 +104,6 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
 function withAddedDefaults(value: unknown): unknown {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value
     const missing = addedFields.filter((field) => !(field in value))
-    if ('sidebarColumns' in value && !validColumns(value.sidebarColumns)) missing.push('sidebarColumns')
     if (missing.length === 0) return value
     return { ...value, ...Object.fromEntries(missing.map((field) => [field, defaults[field]])) }
 }
@@ -205,25 +185,6 @@ export function updateDeviceSettings(
         listener(snapshot(settings))
     }
     return snapshot(settings)
-}
-
-/** Only publish a restart setting after the next WebView can read it from disk. */
-export async function commitIOSZoomSetting(key: 'iosPreventFocusZoom' | 'iosAllowPinchZoom', checked: boolean): Promise<void> {
-    let current = initializeSettings()
-    const markers = storage
-    if (!markers?.commitItem) throw new Error('Zoom settings require durable device markers')
-    while (current[key] !== checked) {
-        const next = { ...current, [key]: checked }
-        await markers.commitItem(storageKey, JSON.stringify(next))
-        if (storage !== markers) return
-        if (settings === current) {
-            settings = next
-            for (const listener of listeners) listener(snapshot(next))
-            return
-        }
-        // Another setting queued a newer copy of the whole record during this write.
-        current = initializeSettings()
-    }
 }
 
 function reportStoreFailure(error: unknown): void {

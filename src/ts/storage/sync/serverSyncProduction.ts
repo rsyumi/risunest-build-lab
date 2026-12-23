@@ -1,6 +1,6 @@
 import { notifySyncReceiveCompleted } from './bindingChanges'
 import { invoke } from '@tauri-apps/api/core'
-import { settleOrCancel, type SyncExitDrainAdapter } from '../syncExitCoordinator'
+import type { SyncExitDrainAdapter } from '../syncExitCoordinator'
 import type { RetainableReplacementFence } from '../retainableReplacementFence'
 import { isTauri, isTauriAndroid } from 'src/ts/platform'
 import { createSyncBindingRecoveryRegistration, installSyncBindingFlow } from './bindingProduction'
@@ -11,7 +11,7 @@ import { beginDeferredMobileBackgroundTask, runWithDeferredMobileBackgroundTask,
 import { isBackgroundExpiryReason } from '../../iosNative'
 import { fencePluginExecutionForAuthorityReplacement, invalidatePluginCachesAfterAuthorityReplacement, restartPluginsAfterAuthorityReplacement } from 'src/ts/plugins/apiV3/v3.svelte'
 import { registerSyncBindingTransport, resumeCurrentSyncBinding } from './bindingRegistry'
-import { isSyncPaused, SyncPausedError, type SyncBindingTransport, type BindingContext, type BindingOutcome, type SyncBindingOptions, type StagedSyncTarget } from './bindingFlow'
+import type { SyncBindingTransport, BindingContext, BindingOutcome, SyncBindingOptions, StagedSyncTarget } from './bindingFlow'
 import { createNativeSyncBindingBridge, replaceNativeSyncBinding, replaceNativeSyncBindingAsNewDevice } from './bindingNative'
 import { createServerSyncScheduler, integrityCodes, isServerSyncUnavailable, serverSyncErrorCode } from './serverSyncScheduler'
 import { alertError } from '../../alert'
@@ -117,9 +117,6 @@ const noteLocalChange = () => {
     if (foreground && !pendingHold) pendingHold = holdRoutineSync()
 }
 let heldForCommittedRestore = false
-// The user paused sync with this binding, which stays registered and unfenced; nothing starts until the pause is cleared.
-let pausedByUser = false
-let pausing = false
 // The hold stays with the binding it stopped, through its resumes and restarts, until Sync now or a new device binding.
 const RESTORE_HOLD = 'risuNestServerSyncRestoreHold'
 async function saveRestoreHold(state?: BindingContext['state']): Promise<void> {
@@ -145,7 +142,7 @@ const changed = () => {
     for (const listener of listeners) listener(snapshot())
     if (offlineNoticePending || offlineNoticeClaimed || !isTauri || isPageHidden()
         // A committed restore keeps automatic sync stopped, so nothing retries while it holds.
-        || binding || heldForCommittedRestore || pausedByUser || (!context && persistedBinding?.target.kind !== 'server')
+        || binding || heldForCommittedRestore || (!context && persistedBinding?.target.kind !== 'server')
         || getDatabase().risunestSyncStatusUi === false
         || !error || !serverUnavailable
         || !outageConfirmed) return
@@ -292,8 +289,7 @@ function startupRetryWait(captured: BindingContext, delay: number): Promise<bool
     if (captured.signal.aborted) return Promise.resolve(false)
     return new Promise(resolve => {
         const stop = () => { clearTimeout(timer); resolve(false) }
-        // A pause lets the running request end and starts no retry.
-        const timer = setTimeout(() => { captured.signal.removeEventListener('abort', stop); resolve(captured === context && !pausedByUser) }, delay)
+        const timer = setTimeout(() => { captured.signal.removeEventListener('abort', stop); resolve(captured === context) }, delay)
         captured.signal.addEventListener('abort', stop, { once: true })
     })
 }
@@ -309,7 +305,7 @@ async function startupRequest<T>(captured: BindingContext, command: string, args
             const delay = startupRetryDelays[attempt]
             if (args.startup === true && !startupRetriesSpent && delay !== undefined && retriesQuickly(value)
                 && withinWindow(delay) && await startupRetryWait(captured, delay) && withinWindow(0)) continue
-            if (captured === context && args.startup === true && !pausedByUser && isServerSyncUnavailable(value)) { startupRetriesSpent = true; outageConfirmed = true }
+            if (captured === context && args.startup === true && isServerSyncUnavailable(value)) { startupRetriesSpent = true; outageConfirmed = true }
             if (captured === context && initialReceive) {
                 const activationReady = typeof value === 'object' && value !== null && 'startupLocalReady' in value && value.startupLocalReady === true
                 startupFailure = command !== 'server_sync_lww_activate' || activationReady ? value : undefined
@@ -340,6 +336,13 @@ async function ensureActivated(captured: BindingContext): Promise<void> {
     await activating
     checkContext(captured)
 }
+const receivedBodyReferences = (changes: LwwRemoteChange[]) => changes.some(change => {
+    const key: string[] = JSON.parse(change.key)
+    if (change.value.kind === 'inline') return key[0] === 'asset' || key[0] === 'inlay'
+    if (change.value.kind !== 'object' || key[0] === 'messages') return false
+    const descriptor = change.value.descriptor as { dependencies?: unknown[]; dependencyRoot?: unknown; relationRoot?: unknown }
+    return !!descriptor.dependencies?.length || !!descriptor.dependencyRoot || !!descriptor.relationRoot
+})
 const receivedRepresentativeReferences = (changes: LwwRemoteChange[]) => changes.some(change => {
     const key: string[] = JSON.parse(change.key)
     return key[0] === 'character' && (key[2] === 'image' || key[2] === 'trashTime')
@@ -358,11 +361,7 @@ function continueHydration(continuation = false): void {
     representativesPending = false
     hydrationAgain = false
     const iconPriority = readRepresentativeImagePriority()
-    hydrating = during('assets', async () => {
-        await ensureActivated(captured)
-        if (pausedByUser) throw new SyncPausedError()
-        return invoke('server_sync_lww_hydrate', { request: header(), selectedCharacterId: selectedCharacterId(), ...(iconPriority ? { iconPriority } : {}), ...(representativesOnly ? { representativesOnly: true } : {}) })
-    }, !representativesOnly).then(() => {
+    hydrating = during('assets', async () => { await ensureActivated(captured); return invoke('server_sync_lww_hydrate', { request: header(), selectedCharacterId: selectedCharacterId(), ...(iconPriority ? { iconPriority } : {}), ...(representativesOnly ? { representativesOnly: true } : {}) }) }, !representativesOnly).then(() => {
         if (captured === context && !captured.signal.aborted && hydrationError && error === hydrationError) { error = ''; hydrationError = '' }
     }).catch(value => {
         attemptFailed = true
@@ -384,7 +383,7 @@ function continueHydration(continuation = false): void {
 }
 async function updateForeground(visible: boolean): Promise<void> {
     // A committed restore keeps routine sync stopped until the user resumes it.
-    const usable = !replacing && !heldForCommittedRestore && !pausedByUser && !!context && !context.signal.aborted
+    const usable = !replacing && !heldForCommittedRestore && !!context && !context.signal.aborted
     continuing = !visible && usable && (foreground || continuing)
     foreground = visible && usable && !outOfTime
     if (!active() && hydrating) hydrationPending = true
@@ -397,7 +396,6 @@ async function updateForeground(visible: boolean): Promise<void> {
     continueHydration()
 }
 async function retryNativeClock(automatic = false): Promise<void> {
-    if (pausedByUser) throw new SyncPausedError()
     const captured = context
     if (!captured) throw new Error('Sync binding is unavailable')
     checkContext(captured)
@@ -412,9 +410,6 @@ const failures = (value: unknown): unknown[] => value instanceof AggregateError 
 // failure stops sync until retry, a busy or unavailable store is tried again.
 const localApplyFailure = (value: unknown): unknown => {
     const code = serverSyncErrorCode(value)
-    if (code === 'store-error' && (value as { kind?: string }).kind === 'localStorageFull') {
-        return Object.assign(new Error('local-storage-full', { cause: value }), { code: 'local-storage-full', status: 507, retryable: false })
-    }
     if (code === 'cancelled' || integrityCodes.includes(code) || (value instanceof Error && value.name === 'AbortError')) return value
     const local = value instanceof RevisionConflictError ? 'local-revision-changed'
         : code === 'commit-busy' || (value instanceof Error && ['PersistentMutationFencedError', 'SelectedConversationTransitionInProgressError'].includes(value.name)) ? 'library-operation-busy'
@@ -430,7 +425,7 @@ const transientTransportFailure = (value: unknown) => {
 const settingsResolvedFailure = (value: unknown) => ['unauthorized', 'invalid-device-token', 'server-epoch-changed', 'device-credential-unavailable'].includes(serverSyncErrorCode(value))
 async function resumeCurrentServerBinding(state: BindingContext['state']): Promise<void> {
     try { await resumeCurrentSyncBinding(state.target) }
-    catch (value) { if (!isSyncPaused(value)) recordFailure(failures(value)[0]); await controller.ensureStatus(); throw value }
+    catch (value) { recordFailure(failures(value)[0]); await controller.ensureStatus(); throw value }
 }
 /** Sends queued pages until none remain; without `drain` it stops when sync halts. */
 async function pushAvailable(captured: BindingContext, drain = false): Promise<void> {
@@ -439,11 +434,11 @@ async function pushAvailable(captured: BindingContext, drain = false): Promise<v
     for (;;) {
         captured.signal.throwIfAborted()
         if (captured !== context) throw new Error('Sync binding changed')
-        if ((!active() || isLibraryFileOperationReserved()) && !drain || pausedByUser) return
+        if ((!active() || isLibraryFileOperationReserved()) && !drain) return
         const receipt = await during('publishing', () => invoke('server_sync_lww_push', { request: header(), generating: generatingConversations.snapshot() }))
         captured.signal.throwIfAborted()
         if (captured !== context) throw new Error('Sync binding changed')
-        if ((!active() || isLibraryFileOperationReserved()) && !drain || pausedByUser) return
+        if ((!active() || isLibraryFileOperationReserved()) && !drain) return
         if (!receipt) break
     }
     if (localChanges === changesBefore) { releaseHold(pendingHold); pendingHold = undefined }
@@ -461,21 +456,17 @@ const scheduler = createServerSyncScheduler({
         for (;;) {
             captured.signal.throwIfAborted()
             if (captured !== context) throw new Error('Sync binding changed')
-            if (pausedByUser) throw new SyncPausedError()
             const request = await during('downloading', () => startupRequest<LwwStageReceive & { receiveFrontier?: string; more?: boolean }>(captured, 'server_sync_lww_pull', { request: header(), startup: initialReceive }))
             receiveFrontier ??= request.receiveFrontier
             captured.signal.throwIfAborted()
             checkContext(captured)
             initialReceive = false
             // A page is applied under the stage that received it, so reading many pages shows one stage.
-            let result
-            try { result = await during('downloading', () => applyPersistentLwwReceive(request)) }
+            try { await during('downloading', () => applyPersistentLwwReceive(request)) }
             catch (value) { throw localApplyFailure(value) }
             checkContext(captured)
-            if (result.hasBodyReferences) { receivedBodies = true; hydrationPending = true }
+            if (receivedBodyReferences(request.changes)) { receivedBodies = true; hydrationPending = true }
             if (status.assetPolicy === 'remote' && receivedRepresentativeReferences(request.changes)) { receivedBodies = true; representativesPending = true }
-            // A pause keeps the applied page unacknowledged, so the next receive hands it back and applies nothing twice.
-            if (pausedByUser) { if (completeAvailable) throw new SyncPausedError(); break }
             if ((!active() || isLibraryFileOperationReserved()) && !completeAvailable) break
             await invoke('server_sync_lww_ack', { request: { bindingAuthority: request.bindingAuthority, requestId: request.requestId } })
             checkContext(captured)
@@ -486,7 +477,6 @@ const scheduler = createServerSyncScheduler({
     }),
     retryClock: () => retryNativeClock(true),
     checkFormat: async () => {
-        if (pausedByUser) throw new SyncPausedError()
         const captured = context
         if (!captured) throw new Error('Sync binding is unavailable')
         await invoke('server_sync_lww_check_format', { request: header() })
@@ -501,11 +491,7 @@ const scheduler = createServerSyncScheduler({
             await pushAvailable(captured, true)
         })
     }),
-    connect: async operationId => {
-        if (!context || pausedByUser) return
-        await ensureActivated(context)
-        if (!pausedByUser) await invoke('server_sync_notify_start', { request: header(), operationId })
-    },
+    connect: async operationId => { if (context) { await ensureActivated(context); await invoke('server_sync_notify_start', { request: header(), operationId }) } },
     disconnect: async () => { await invoke('server_sync_notify_stop'); await invoke('server_sync_cancel') },
     stopNotifications: async () => { await invoke('server_sync_notify_stop') },
     failed(value, retried) { if (retried) outageConfirmed = true; recordFailure(value); changed() },
@@ -539,31 +525,15 @@ const transport: SyncBindingTransport = {
         const code = serverSyncErrorCode(failures(value)[0])
         if (code !== 'cancelled') { recordFailure(failures(value)[0]); changed() }
     },
-    async pauseBinding(c) {
-        pausedByUser = true; pausing = true
-        halt(); if (hydrating) hydrationPending = true
-        changed()
-        try {
-            // A notification connection still opening shares the same grace period as the data transfers.
-            const stopping = scheduler.pause()
-            await settleOrCancel(Promise.allSettled([stopping, scheduler.waitForIdle(), hydrating, activating]), () => invoke('server_sync_cancel', { transportOnly: true }))
-            await stopping
-        } finally {
-            context = undefined; activationPending = undefined; persistedBinding = c.state; pausing = false
-            changed(); settleAttempt()
-        }
-    },
     async fenceOldJobs(c) { halt(); context = undefined; persistedBinding = undefined; await scheduler.fence(); await hydrating; activationPending = undefined; await invoke('server_sync_lww_fence', { newDevice: c.mode === 'new-device' || c.mode === 'fresh-writer' }); hydrationPending = false; representativesPending = false; hydrationAgain = false },
-    async receiveAvailableChanges(c) { if (pausedByUser || c.state.paused) throw new SyncPausedError(); checkResumedReceiveContext(c); await receiveAvailableServerChanges(); checkReceiveContext(c) },
+    async receiveAvailableChanges(c) { checkResumedReceiveContext(c); await receiveAvailableServerChanges(); checkReceiveContext(c) },
     async preparePluginStartup(c) {
-        if (pausedByUser || c.state.paused) throw new SyncPausedError()
         checkResumedReceiveContext(c)
         if (canStartPluginsOffline(startupFailure)) return
         try { await transport.receiveAvailableChanges!(c) }
         catch (value) { checkReceiveContext(c); if (startupFailure !== value || !canStartPluginsOffline(value)) throw value }
     },
     async publishInitialSharedState(c) {
-        pausedByUser = c.state.paused === true
         context = c
         await invoke('server_sync_lww_activate', { request: header() })
         checkContext(c)
@@ -571,9 +541,6 @@ const transport: SyncBindingTransport = {
     },
     async resumeBinding(c) {
         try {
-            // A paused binding is registered for its status and pending count, and nothing starts.
-            pausedByUser = c.state.paused === true
-            if (pausedByUser) { persistedBinding = c.state; await updateForeground(!isPageHidden()); changed(); return }
             heldForCommittedRestore = c.holdAutomaticSync === true || getDeviceMarkers().getItem(RESTORE_HOLD) === c.state.selectionEpoch
             context = c; adoptSchedulerAuthority(c)
             activationPending = c
@@ -599,7 +566,7 @@ const transport: SyncBindingTransport = {
     async resumeNewDeviceBinding(preparation,result,c) {
         try {
             await during('applying', () => invoke('server_sync_lww_activate_new_device', { authorizationId: preparation.authorizationId, writerId: result.writerId, request: { bindingAuthority: result.bindingAuthority, requestId: crypto.randomUUID() } }))
-            heldForCommittedRestore = false; pausedByUser = false; context = c; adoptSchedulerAuthority(c); checkContext(c)
+            heldForCommittedRestore = false; context = c; adoptSchedulerAuthority(c); checkContext(c)
             await saveRestoreHold()
             if (remoteAssetsRequested(c)) await keepAssetsRemote(c)
             persistedBinding = c.state; error = ''; hydrationError = ''; hydrationPending = true
@@ -660,7 +627,6 @@ export function dismissServerSyncConnectionFailure(): void {
 export const holdServerSync = () => controller.beginReplacement()
 /** Raises the library to this app's data format. Sync resumes on the next retry. */
 export async function switchServerSyncLibraryFormat(): Promise<void> {
-    if (pausedByUser) throw new SyncPausedError()
     // A binding whose first publication stopped at the format level resumes before it switches.
     if (!context || context.signal.aborted) {
         await controller.ensureStatus()
@@ -678,7 +644,6 @@ async function syncServerNow(): Promise<void> {
     await controller.ensureStatus()
     const current = persistedBinding
     if (!current || current.target.kind !== 'server') throw new Error('Sync binding is unavailable')
-    if (pausedByUser) throw new SyncPausedError()
     if (!context || context.signal.aborted || context.state.targetAuthority !== current.targetAuthority || context.state.selectionEpoch !== current.selectionEpoch || context.state.libraryId !== current.libraryId || context.state.target.kind !== 'server' || context.state.target.connectionId !== current.target.connectionId) {
         await resumeCurrentServerBinding(current)
     }
@@ -689,14 +654,8 @@ async function syncServerNow(): Promise<void> {
         await scheduler.fence()
         await hydrating
         if (context) await ensureActivated(context)
-        await retryNativeClock()
-        if (pausedByUser) throw new SyncPausedError()
-        await scheduler.retry()
-    } catch (value) {
-        // A pause that lands meanwhile ends this request as paused rather than failed.
-        if (pausedByUser) throw new SyncPausedError()
-        scheduler.reportFailure(value); throw value
-    }
+        await retryNativeClock(); await scheduler.retry()
+    } catch (value) { scheduler.reportFailure(value); throw value }
     finally { await updateForeground(!isPageHidden()); changed() }
 }
 /** With `resumeBound` false, the server transport is registered for settings but a bound server stays stopped. */
@@ -756,8 +715,7 @@ export async function installServerSyncProduction({ resumeBound = true }: { resu
     const current = await invoke<BindingContext['state']>('pds_lww_binding_state')
     heldForCommittedRestore ||= current.target.kind === 'server' && getDeviceMarkers().getItem(RESTORE_HOLD) === current.selectionEpoch
     await saveRestoreHold(current)
-    // A paused binding stays stopped through restarts; its transport is registered above.
-    if (!resumeBound || current.paused) return
+    if (!resumeBound) return
     if (current.target.kind === 'server' && status.configured) {
         try { await resumeCurrentServerBinding(current) }
         catch (value) {
@@ -778,8 +736,7 @@ async function completeInterruptedBinding(): Promise<void> {
     bindingIncomplete = true; changed()
 }
 
-// A pause hides the error that stopped sync; resuming checks it again.
-const snapshot = () => ({ status: { ...status, bound: persistedBinding?.target.kind === 'server' || !!context && !context.signal.aborted }, running: scheduler.isRunning() || !!hydrating, paused: pausedByUser || !context || context.signal.aborted || heldForCommittedRestore || scheduler.isBlocked(), userPaused: pausedByUser, pausing, blockedCode: pausedByUser ? '' : scheduler.blockedCode(), replacing, draining: false, error: pausedByUser ? '' : error, bindingIncomplete, progress: attempt && { ...attempt, stages: [...attempt.stages], active: [...attempt.active] }, finished: finished && { ...finished, stages: [...finished.stages], active: [...finished.active] }, lastSuccessAt })
+const snapshot = () => ({ status: { ...status, bound: persistedBinding?.target.kind === 'server' || !!context && !context.signal.aborted }, running: scheduler.isRunning() || !!hydrating, paused: !context || context.signal.aborted || heldForCommittedRestore || scheduler.isBlocked(), blockedCode: scheduler.blockedCode(), replacing, draining: false, error, bindingIncomplete, progress: attempt && { ...attempt, stages: [...attempt.stages], active: [...attempt.active] }, finished: finished && { ...finished, stages: [...finished.stages], active: [...finished.active] }, lastSuccessAt })
 const controller = {
     snapshot,
     subscribe: (listener: (value: ReturnType<typeof snapshot>) => void) => { listeners.add(listener); listener(controller.snapshot()); return () => { listeners.delete(listener) } },
@@ -794,11 +751,8 @@ const controller = {
         operations++
         try { return await attempted(() => during(stage, operation)) } finally { operations--; settleAttempt() }
     },
-    /** The changes waiting to be uploaded, or undefined while no server binding is active or paused. */
-    pendingChanges: async () => context && !context.signal.aborted ? invoke<number>('server_sync_lww_pending_count', { request: header() })
-        // A paused binding has no session, so its queue is read with the authority the binding keeps.
-        : pausedByUser && persistedBinding?.target.kind === 'server' ? invoke<number>('server_sync_lww_pending_count', { request: { bindingAuthority: persistedBinding.targetAuthority, requestId: crypto.randomUUID() } })
-            : undefined,
+    /** The changes waiting to be uploaded, or undefined while no server binding is active. */
+    pendingChanges: async () => context && !context.signal.aborted ? invoke<number>('server_sync_lww_pending_count', { request: header() }) : undefined,
     assertFileOperationAvailable: () => {
         if (replacing || binding || operations) {
             throw Object.assign(new Error('server-sync-busy'), { code: 'server-sync-busy' })
@@ -814,10 +768,7 @@ const controller = {
     holdAutomaticSync: () => { halt(); if (hydrating) hydrationPending = true; void scheduler.fence() },
     ensureStatus: async () => {
         const previousPolicy = status.assetPolicy
-        if (isTauri) {
-            [status,persistedBinding] = await Promise.all([invoke<Status>('server_sync_status'),invoke<BindingContext['state']>('pds_lww_binding_state')])
-            pausedByUser = persistedBinding?.target.kind === 'server' && persistedBinding.paused === true
-        }
+        if (isTauri) { [status,persistedBinding] = await Promise.all([invoke<Status>('server_sync_status'),invoke<BindingContext['state']>('pds_lww_binding_state')]) }
         if (status.assetPolicy === 'remote' && previousPolicy !== 'remote') { representativesPending = true; continueHydration() }
         if (status.configured || persistedBinding?.target.kind !== 'server') bindingIncomplete = false
         changed()

@@ -187,8 +187,9 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
     const original = getCurrentCharacter()
     const originalChat = getCurrentChat()
     if (!target || !original || !originalChat) throw new Error('Live display has no selected conversation')
-    const character = { ...clone({ ...original, chats: [] }), chats: [{ ...cloneConversationMetadata(originalChat), message: [] }], chatPage: 0 }
-    const database = { ...clone({ ...getDatabase(), characters: [] }), characters: [character] }
+    const character = clone({ ...original, chats: [{ ...cloneConversationMetadata(originalChat), message: [] }], chatPage: 0 })
+    const database = clone({ ...getDatabase(), characters: [character] })
+    database.characters[0] = character
     const chatVariables = Object.fromEntries([
         ...parseKeyValue(database.templateDefaultVariables ?? ''),
         ...parseKeyValue(character.defaultVariables ?? ''),
@@ -211,7 +212,7 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
     let source = runtime.getActiveConversationViewportSource()
     let version = source?.snapshot().version
     let historyVersion = source?.snapshot().historyVersion
-    const { revisionAdvanced, pageFollows } = captureRevisionAdvance(runtime, target, signal, () => onStale?.())
+    const revisionAdvanced = captureRevisionAdvance(runtime, target)
     const historyDependencies = new CbsHistoryDependencies()
     let completeLease: Awaited<ReturnType<typeof runtime.acquireCompleteConversation>> | undefined
     let released = false
@@ -319,7 +320,6 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
                 // A later pass can depend on a row that changed before it was read,
                 // which selection updates skipped, so the owner has to prepare again.
                 // Notify after this parse call stack, which may be inside a derived.
-                await pageFollows(error)
                 if (!released && !signal.aborted && (historyChanged() || revisionAdvanced())) queueMicrotask(() => {
                     if (!released && !signal.aborted) onStale?.()
                 })
@@ -330,7 +330,6 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
             revision: target.storeRevision, totalMessages, chatID, projectedChatID: chatID, historyOffset: 0, messages: [],
             parsedSource, context: { ...context, parserContext: { ...context.parserContext, historyAccess, prepareHistory } } } }
     } catch (error) {
-        await pageFollows(error)
         if (!signal.aborted && (historyChanged() || revisionAdvanced())) queueMicrotask(() => {
             if (!signal.aborted) onStale?.()
         })

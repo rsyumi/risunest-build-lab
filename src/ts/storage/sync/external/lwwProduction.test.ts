@@ -1,9 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { trackAbortListeners, withoutAbortSignalAny } from '../../../../../tests/support/abortSignalAny'
-import { SyncPausedError, type BindingContext, type SyncBindingTransport } from '../bindingFlow'
+import type { BindingContext, SyncBindingTransport } from '../bindingFlow'
 import type { ExternalStorageState } from './types'
-import { SqlitePersistentDataStore } from '../../sqlitePersistentDataStore'
 const fixture = vi.hoisted(() => ({
     native: true, os: 'windows' as 'windows' | 'android' | 'ios',
     invoke: vi.fn(), listen: vi.fn(), state: vi.fn(), apply: vi.fn(), flush: vi.fn(), outbox: vi.fn(), storageMutation: vi.fn(), resumeCurrent: vi.fn(), download: vi.fn(),
@@ -28,7 +27,7 @@ vi.mock('../serverAssetResidency', () => ({ downloadRemoteAssets: fixture.downlo
 vi.mock('../bindingRegistry', () => ({ resumeCurrentSyncBinding: fixture.resumeCurrent, registerSyncBindingTransport(target: { connectionId: string }, transport: SyncBindingTransport) { fixture.registrations.set(target.connectionId, transport); return () => fixture.registrations.delete(target.connectionId) } }))
 import { BackgroundExecutionExpiredError } from '../../../iosNative'
 import { beginDeferredMobileBackgroundTask, runWithMobileBackgroundTask, type MobileBackgroundTask } from '../../../mobileBackgroundTask'
-import { installExternalLwwAdapters, isExternalLwwRunning, refreshExternalLwwAdapters, externalLwwExitDrain, requestExternalLwwNow, subscribeExternalLwwFailures, switchExternalLwwLibraryFormat } from './lwwProduction'
+import { installExternalLwwAdapters, refreshExternalLwwAdapters, externalLwwExitDrain, requestExternalLwwNow, subscribeExternalLwwFailures, switchExternalLwwLibraryFormat } from './lwwProduction'
 import { externalProgressFor, subscribeExternalProgress, type ExternalOperationProgress } from './progress'
 import { PAGE_HIDDEN_EVENT } from '../../../pageVisibility'
 const binding = { target: { kind: 'external' as const, connectionId: 'sync' }, targetAuthority: '4', selectionEpoch: 'selection', libraryId: 'library', progress: [] }
@@ -41,7 +40,7 @@ beforeEach(() => {
     fixture.invoke.mockReset(); fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' ? null : command === 'external_lww_publish' ? { segments: '0', more: false } : undefined)
     fixture.state.mockResolvedValue(binding); fixture.listen.mockResolvedValue(() => {})
     fixture.resumeCurrent.mockReset(); fixture.resumeCurrent.mockImplementation(async target => { const current = await fixture.state(); await fixture.registrations.get(target.connectionId)!.resumeBinding({ state: current, signal: new AbortController().signal }) })
-    fixture.apply.mockReset().mockResolvedValue({ hasBodyReferences: false }); fixture.flush.mockReset(); vi.mocked(runWithMobileBackgroundTask).mockReset(); vi.mocked(beginDeferredMobileBackgroundTask).mockReset()
+    fixture.apply.mockReset(); fixture.flush.mockReset(); vi.mocked(runWithMobileBackgroundTask).mockReset(); vi.mocked(beginDeferredMobileBackgroundTask).mockReset()
     fixture.download.mockReset(); fixture.download.mockResolvedValue(undefined)
     fixture.outbox.mockReset(); fixture.outbox.mockResolvedValue({ revision: 12, entries: [] })
     fixture.storageMutation.mockReset(); fixture.storageMutation.mockImplementation(async work => { await work(12) })
@@ -52,24 +51,6 @@ afterEach(() => { dispose?.(); dispose = undefined; vi.useRealTimers() })
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
 const assetPage = (requestId = 'asset-page') => ({ header: { bindingAuthority: '4', requestId }, changes: [{ key: '["asset","synthetic-image"]', value: { kind: 'inline', value: { objectHash: 'synthetic-hash' } } }] })
 describe('external sync asset downloads', () => {
-    it('stops receiving pages when staging one fills the local store', async () => {
-        const sqlite = new SqlitePersistentDataStore()
-        fixture.apply.mockImplementation(request => sqlite.lwwStageReceive(request))
-        let pages = 0
-        fixture.invoke.mockImplementation(async command => {
-            if (command === 'external_lww_receive') return assetPage(String(++pages))
-            if (command === 'pds_lww_stage_receive') throw { code: 'store-error', kind: 'localStorageFull', message: 'storage failure' }
-            return { segments: '0', more: false }
-        })
-        let failures: ReadonlyMap<string, unknown> = new Map()
-        const unsubscribe = subscribeExternalLwwFailures(value => { failures = value })
-        try {
-            dispose = await installExternalLwwAdapters(state()); await settle()
-            await vi.advanceTimersByTimeAsync(120_000)
-            expect(pages).toBe(1)
-            expect(failures.get('sync')).toMatchObject({ kind: 'localStorageFull' })
-        } finally { unsubscribe() }
-    })
     it('waits for external assets before file work and keeps them stopped across picker visibility changes', async () => {
         const admission = await import('../../libraryFileOperation')
         let finish!: () => void
@@ -115,8 +96,7 @@ describe('external sync asset downloads', () => {
     it('downloads new references only after application and coalesces changes received during a download', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle(); fixture.download.mockClear()
         let apply!: () => void; let finish!: () => void
-        fixture.apply.mockResolvedValue({ hasBodyReferences: true })
-        fixture.apply.mockImplementationOnce(() => new Promise(resolve => { apply = () => resolve({ hasBodyReferences: true }) }))
+        fixture.apply.mockImplementationOnce(() => new Promise<void>(resolve => { apply = resolve }))
         fixture.download.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
         fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce(assetPage())
         const first = requestExternalLwwNow('sync'); await settle()
@@ -131,23 +111,20 @@ describe('external sync asset downloads', () => {
         finish(); await settle()
         expect(fixture.download).toHaveBeenCalledTimes(2)
     })
-    it('does not scan all assets for empty listings, ordinary chat edits or value parts', async () => {
+    it('does not scan all assets for empty listings or ordinary chat edits', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle(); fixture.download.mockClear()
         await requestExternalLwwNow('sync')
-        fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce({ ...assetPage(), changes: [
-            { key: '["messages","char","chat"]', value: { kind: 'object', descriptor: { dependencies: ['message-body'] } } },
-            { key: '["conversation","char","chat","scriptstate"]', value: { kind: 'object', descriptor: { scopes: ['value-parts'], dependencyRoot: 'parts-tree' } } },
-        ] })
+        fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce({ ...assetPage(), changes: [{ key: '["messages","char","chat"]', value: { kind: 'object', descriptor: { dependencies: ['message-body'] } } }] })
         await requestExternalLwwNow('sync'); await settle()
         expect(fixture.download).not.toHaveBeenCalled()
     })
-    it('downloads media from a page that also carries value parts', async () => {
+    it.each([
+        { key: '["inlay","synthetic-inlay"]', value: { kind: 'inline', value: { objectHash: 'inlay-hash' } } },
+        { key: '["module","synthetic-module"]', value: { kind: 'object', descriptor: { dependencies: ['module-image'] } } },
+        { key: '["character","synthetic-character"]', value: { kind: 'object', descriptor: { dependencyRoot: 'dependency-root' } } },
+    ])('downloads bodies referenced by $key', async change => {
         dispose = await installExternalLwwAdapters(state()); await settle(); fixture.download.mockClear()
-        fixture.apply.mockResolvedValueOnce({ hasBodyReferences: true })
-        fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce({ ...assetPage(), changes: [
-            { key: '["conversation","char","chat","scriptstate"]', value: { kind: 'object', descriptor: { scopes: ['value-parts'], dependencyRoot: 'parts-tree' } } },
-            { key: '["inlay","synthetic-inlay"]', value: { kind: 'inline', value: { objectHash: 'inlay-hash' } } },
-        ] })
+        fixture.invoke.mockResolvedValueOnce({ segments: '0', more: false }).mockResolvedValueOnce({ ...assetPage(), changes: [change] })
         await requestExternalLwwNow('sync'); await settle()
         expect(fixture.download).toHaveBeenCalledOnce()
     })
@@ -623,22 +600,6 @@ describe('bounded production calls and lifecycle ownership', () => {
         expect(received).toBe(10)
         expect(fixture.apply).toHaveBeenCalledTimes(9)
     })
-    it('keeps a full storage upload stop visible during a transient receive failure', async () => {
-        const full = { kind: 'storageFull' }
-        fixture.invoke.mockImplementation(async command => {
-            if (command === 'external_lww_publish') throw full
-            if (command === 'external_lww_receive') throw { kind: 'transient' }
-        })
-        dispose = await installExternalLwwAdapters(state()); await settle()
-        let failures: ReadonlyMap<string, unknown> = new Map()
-        const unsubscribe = subscribeExternalLwwFailures(value => { failures = value })
-        await vi.advanceTimersByTimeAsync(20_000)
-        expect(failures.get('sync')).toEqual(full)
-        fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' ? null : { segments: '1', more: false })
-        await requestExternalLwwNow('sync')
-        expect(failures.has('sync')).toBe(false)
-        unsubscribe()
-    })
     it('clears a receive failure only after successful receive', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle()
         let failures: ReadonlyMap<string, unknown> = new Map()
@@ -1033,7 +994,6 @@ describe('bounded production calls and lifecycle ownership', () => {
         const attached = trackAbortListeners(lifetime.signal)
         fixture.resumeCurrent.mockImplementation(async target => { await fixture.registrations.get(target.connectionId)!.resumeBinding({ state: await fixture.state(), signal: lifetime.signal }) })
         let pages = 0
-        fixture.apply.mockResolvedValue({ hasBodyReferences: true })
         fixture.invoke.mockImplementation(async command => {
             if (command === 'external_lww_receive') return ++pages <= 5 ? assetPage(String(pages)) : null
             if (command === 'external_lww_publish') return { segments: '1', more: false }
@@ -1057,122 +1017,6 @@ describe('bounded production calls and lifecycle ownership', () => {
         fixture.revision!(20, 'generation-complete'); await settle()
         expect(externalProgressFor(progress, 'sync')).toMatchObject({ state: 'complete', visible: true })
         unsubscribe()
-    })
-})
-
-describe('external sync pause', () => {
-    const paused = { ...binding, paused: true }
-    const pausedContext = (): BindingContext => ({ state: paused, signal: new AbortController().signal })
-    const syncCommands = () => fixture.invoke.mock.calls.map(call => call[0] as string)
-        .filter(command => ['external_lww_receive', 'external_lww_publish', 'external_lww_resume', 'pds_lww_finish_initial_publication'].includes(command))
-    const cancels = () => fixture.invoke.mock.calls.filter(([command]) => command === 'external_lww_cancel')
-    // Everything that starts sync on its own: returns to the app, coming online, opening a conversation, edits, file work
-    // and backups, a cancelled exit and timers. The binding flow refuses to resume a paused target.
-    beforeEach(() => {
-        const resume = fixture.resumeCurrent.getMockImplementation()!
-        fixture.resumeCurrent.mockImplementation(async target => { if ((await fixture.state()).paused) throw new SyncPausedError(); await resume(target) })
-    })
-    async function tryEveryRestart() {
-        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); await settle()
-        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange'))
-        window.dispatchEvent(new Event('online'))
-        fixture.viewport!({}); fixture.revision!(20, 'generation-complete')
-        ;(await import('../../libraryFileOperation')).reserveLibraryFileOperation()(); await settle()
-        await externalLwwExitDrain('sync', 'selection')!.resumeAfterExitCancel!()
-        await refreshExternalLwwAdapters(state())
-        await vi.advanceTimersByTimeAsync(120_000); await settle()
-    }
-
-    it('lets the page being applied finish, asks for no other page and starts nothing more', async () => {
-        // The asset download stopped on the sign-in, which is renewed while the pause waits.
-        fixture.download.mockRejectedValueOnce({ code: 'unauthorized', status: 401, retryable: false })
-        dispose = await installExternalLwwAdapters(state()); await settle()
-        let complete!: () => void
-        fixture.apply.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve({ hasBodyReferences: false }) }))
-        fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' ? { header: { bindingAuthority: '4', requestId: 'page' }, changes: [] }
-            : command === 'external_lww_publish' ? { segments: '0', more: false } : undefined)
-        fixture.invoke.mockClear(); fixture.download.mockClear()
-        const syncing = requestExternalLwwNow('sync').catch(error => error)
-        await vi.waitFor(() => expect(fixture.apply).toHaveBeenCalledOnce())
-        const before = syncCommands()
-        fixture.state.mockResolvedValue(paused)
-        const pausing = fixture.registrations.get('sync')!.pauseBinding!(pausedContext()); await settle()
-        expect(isExternalLwwRunning('sync')).toBe(true)
-        await refreshExternalLwwAdapters({ connections: [{ id: 'sync', providerId: 'webdav', purpose: 'sync', lastVerifiedAtMs: '2' }] } as unknown as ExternalStorageState)
-        complete(); await pausing
-        // The sync requested here ends as paused, which shows no failure.
-        expect(await syncing).toMatchObject({ code: 'sync-paused' })
-        expect(isExternalLwwRunning('sync')).toBe(false)
-        await tryEveryRestart()
-        expect(syncCommands()).toEqual(before)
-        expect(fixture.download).not.toHaveBeenCalled()
-        expect(cancels()).toEqual([])
-        await expect(fixture.registrations.get('sync')!.receiveAvailableChanges!(pausedContext())).rejects.toMatchObject({ code: 'sync-paused' })
-    })
-
-    it('ends a receive that must finish once the page it applies is in', async () => {
-        dispose = await installExternalLwwAdapters(state()); await settle()
-        let complete!: () => void
-        fixture.apply.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve({ hasBodyReferences: false }) }))
-        let pages = 0
-        fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' && pages++ === 0 ? { header: { bindingAuthority: '4', requestId: 'page' }, changes: [] } : null)
-        fixture.invoke.mockClear()
-        let progress: ReadonlyMap<string, ExternalOperationProgress> = new Map()
-        const unsubscribe = subscribeExternalProgress(value => { progress = value })
-        const received = fixture.registrations.get('sync')!.receiveAvailableChanges!(context())
-        await vi.waitFor(() => expect(fixture.apply).toHaveBeenCalledOnce())
-        fixture.state.mockResolvedValue(paused)
-        const pausing = fixture.registrations.get('sync')!.pauseBinding!(pausedContext()); await settle()
-        complete()
-        await expect(received).rejects.toMatchObject({ code: 'sync-paused' })
-        await pausing
-        expect(fixture.invoke.mock.calls.filter(([command]) => command === 'external_lww_receive')).toHaveLength(1)
-        // The stopped receive reads as stopped, not failed.
-        expect(externalProgressFor(progress, 'sync')?.state).toBe('cancelled')
-        unsubscribe()
-    })
-
-    it('asks native code to cancel a request still running after the soft wait', async () => {
-        dispose = await installExternalLwwAdapters(state()); await settle()
-        let fail!: (reason: unknown) => void
-        fixture.invoke.mockImplementation(async command => command === 'external_lww_receive' ? new Promise((_resolve, reject) => { fail = reject })
-            : command === 'external_lww_publish' ? { segments: '0', more: false } : undefined)
-        const syncing = requestExternalLwwNow('sync').catch(() => {})
-        await settle()
-        const before = syncCommands()
-        let done = false
-        fixture.state.mockResolvedValue(paused)
-        const pausing = fixture.registrations.get('sync')!.pauseBinding!(pausedContext()).then(() => { done = true })
-        // Leaving and returning to the app or asking to sync while it stops starts nothing.
-        fixture.revision!(20, 'edit')
-        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); await settle()
-        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange'))
-        await expect(requestExternalLwwNow('sync')).rejects.toMatchObject({ code: 'sync-paused' })
-        await expect(switchExternalLwwLibraryFormat('sync')).rejects.toMatchObject({ code: 'sync-paused' })
-        await vi.advanceTimersByTimeAsync(4_900)
-        expect(cancels()).toEqual([])
-        await vi.advanceTimersByTimeAsync(200)
-        expect(cancels()).toEqual([['external_lww_cancel', { connectionId: 'sync' }]])
-        expect(done).toBe(false)
-        fail({ kind: 'cancelled' }); await pausing; await syncing
-        expect(isExternalLwwRunning('sync')).toBe(false)
-        expect(syncCommands()).toEqual(before)
-        expect(fixture.invoke.mock.calls.map(call => call[0])).not.toContain('external_lww_switch_format')
-    })
-
-    it('stays registered and stopped across a restart until the pause clears', async () => {
-        fixture.state.mockResolvedValue(paused)
-        dispose = await installExternalLwwAdapters(state()); await settle()
-        expect(fixture.registrations.has('sync')).toBe(true)
-        // The binding flow registers a paused target without starting it.
-        await fixture.registrations.get('sync')!.resumeBinding(pausedContext())
-        await tryEveryRestart()
-        expect(syncCommands()).toEqual([])
-        expect(fixture.download).not.toHaveBeenCalled()
-        expect(isExternalLwwRunning('sync')).toBe(false)
-        fixture.state.mockResolvedValue(binding)
-        await requestExternalLwwNow('sync')
-        expect(syncCommands()).toEqual(expect.arrayContaining(['external_lww_resume', 'external_lww_publish', 'external_lww_receive']))
     })
 })
 

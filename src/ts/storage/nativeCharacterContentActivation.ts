@@ -172,11 +172,7 @@ export async function prepareAdditionalAssetOwnerHead(
 const productionDependencies: NativeCharacterContentActivationDependencies = {
     decodePng: decodePreparedNativePngCharacterCard,
     map: mapPreparedNativeCharacterCard,
-    upsert: async (characterId, reason, createOrMutate, options) => {
-        const { completeNewCharacter } = await import('../characters')
-        return upsertPersistentCompleteCharacter(characterId, reason,
-            async (current) => completeNewCharacter(await createOrMutate(current)), options)
-    },
+    upsert: upsertPersistentCompleteCharacter,
     commitImport: async (character, commit, signal) => {
         const { commitImportedCharacter } = await import('../contentUpdate/flow.svelte')
         return commitImportedCharacter(character, commit, signal)

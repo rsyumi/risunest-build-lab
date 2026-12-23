@@ -26,7 +26,7 @@
     import { onDestroy, onMount, settled as domSettled, untrack } from "svelte"
     import { type Unsubscriber } from "svelte/store"
     import { v4 as uuidv4 } from 'uuid'
-    import { currentLocale, language } from "../../lang"
+    import { language } from "../../lang"
     import { alertCheckboxConfirm, alertClear, alertConfirm, alertError, alertInput, alertNormal, alertRequestData, alertWait, alertToast } from "../../ts/alert"
     import { conversationMutationBlockedByGeneration } from 'src/ts/chatBindings.svelte'
     import { ParseMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
@@ -58,7 +58,7 @@
     } from "../../ts/chatMessageUi"
     import type { DeepReadonly, FrozenChatScreenshotRenderContext } from 'src/ts/chatScreenshotRange'
     import { safeStructuredClone } from 'src/ts/polyfill'
-    import { holdsShownText } from 'src/ts/shownMessage'
+    import isEqual from 'lodash/isEqual'
     import type { ConversationViewportRow } from 'src/ts/conversationViewportSource'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
@@ -434,7 +434,7 @@
 
     function currentConversationSession() {
         const currentCharacter = DBState.db.characters[selIdState.selId]
-        const currentChat = currentCharacter?.chats?.[currentCharacter.chatPage]
+        const currentChat = currentCharacter?.chats[currentCharacter.chatPage]
         const session = getActiveConversationSession()
         return currentCharacter && currentChat &&
             session?.matchesConversation(currentCharacter.chaId, currentChat)
@@ -444,7 +444,7 @@
 
     function captureCurrentChat() {
         const character = DBState.db.characters[selIdState.selId]
-        const conversation = character?.chats?.[character.chatPage]
+        const conversation = character?.chats[character.chatPage]
         return character && conversation ? { character, conversation } : null
     }
 
@@ -475,7 +475,6 @@
                 return await selectedConversationOperations.acquireCompleteMessageTarget(
                     viewportRow.absoluteIndex,
                     reason,
-                    viewportRow.message,
                 )
             } catch (error) {
                 if (error instanceof SelectedConversationPromotionStaleError) return null
@@ -586,8 +585,7 @@
         if (!acquired) return reportRowActionRefused()
         try {
             if (mutationBlocked()) return false
-            const live = retainedTarget && resolveChatMessageTarget(retainedTarget, chatMessageContext)
-            if (retainedTarget && !(live && holdsShownText(live.message, editEvidence!))) return reportRowActionRefused()
+            if (retainedTarget && !isEqual(resolveChatMessageTarget(retainedTarget, chatMessageContext)?.message, editEvidence)) return reportRowActionRefused()
             const result = saveCapturedChatMessage(acquired.target, chatMessageContext, editDraft)
             if (result.saved) {
                 editIntent?.windowedEditor?.release()
@@ -835,22 +833,14 @@
             return
         }
         const reads = new DisplayReadRecord()
-        try {
-            msgDisplay = recordChatVariableReads(reads, () => risuChatParser(message, {
-                chara: name,
-                chatID: idx,
-                rmVar: true,
-                visualize: true,
-                cbsConditions: getCbsCondition(),
-                ...parserArgs(),
-            }))
-        } catch (error) {
-            // The history was prepared for the text and place this row had before. Its refresh brings the one for these.
-            const source = parserProjection?.messages[parserProjection.projectedChatID]
-            const outdated = viewportRow && (parserProjection?.chatID !== idx || source?.data !== message)
-            if (!outdated || !(error instanceof CbsHistoryAccessError)) throw error
-            return
-        }
+        msgDisplay = recordChatVariableReads(reads, () => risuChatParser(message, {
+            chara: name,
+            chatID: idx,
+            rmVar: true,
+            visualize: true,
+            cbsConditions: getCbsCondition(),
+            ...parserArgs(),
+        }))
         displayRow?.track('message', reads)
     }
 
@@ -867,13 +857,13 @@
     let messageButtons = $derived.by(() => {
         if (idx < 0 || blankMessage) return []
         const character = DBState.db.characters[selIdState.selId]
-        if (character?.chats?.[character.chatPage]?.isStreaming && idx === totalLength - 1) return []
+        if (character?.chats[character.chatPage]?.isStreaming && idx === totalLength - 1) return []
         return messageButtonsForRole(presentedRole)
     })
 
     function messageButtonTarget() {
         const character = DBState.db.characters[selIdState.selId]
-        const conversation = character?.chats?.[character.chatPage]
+        const conversation = character?.chats[character.chatPage]
         return createMessageButtonTarget({
             character,
             conversationId: conversation?.id,
@@ -1067,15 +1057,21 @@
         })
     }
 
-    let isBookmarked = $derived.by(() => {
-        if (captureContext) return captureChat?.bookmarks?.includes(captureMessage?.chatId ?? '') ?? false
-        if (viewportRow) return bookmarked ?? false
-        if (bookmarked !== undefined) return bookmarked
-        const selectedCharacter = DBState.db.characters[selIdState.selId]
-        const selectedChat = selectedCharacter?.chats?.[selectedCharacter.chatPage]
-        const messageChatId = selectedChat?.message?.[idx]?.chatId
-        return messageChatId !== undefined && (selectedChat?.bookmarks?.includes(messageChatId) ?? false)
-    });
+    let isBookmarked = $derived(
+        captureContext
+            ? captureChat?.bookmarks?.includes(captureMessage?.chatId ?? '') ?? false
+            : viewportRow
+                ? bookmarked ?? false
+                : bookmarked ?? (
+                    DBState.db.characters[selIdState.selId]
+                        ?.chats[DBState.db.characters[selIdState.selId].chatPage]
+                        ?.bookmarks?.includes(
+                            DBState.db.characters[selIdState.selId]
+                                .chats[DBState.db.characters[selIdState.selId].chatPage]
+                                .message[idx]?.chatId,
+                        ) ?? false
+                ),
+    );
 
     let staticCaptureSettled = false
     $effect(() => {
@@ -1133,15 +1129,14 @@
             <button class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1
                     hover:ring-darkbutton hover:ring-3 rounded-md hover:text-textcolor transition-all flex justify-center items-center" 
                     onclick={() => {
-                        const selectedCharacter = DBState.db.characters[$selectedCharID]
                         const currentMessage = captureContext
                             ? captureMessage
                             : viewportRow
                                 ? viewportRow.message
                                 : idx >= 0
-                                    ? selectedCharacter
-                                        ?.chats?.[selectedCharacter.chatPage]
-                                        ?.message?.[idx]
+                                    ? DBState.db.characters[$selectedCharID]
+                                        ?.chats[DBState.db.characters[$selectedCharID].chatPage]
+                                        ?.message[idx]
                                     : undefined
                         const currentGenerationInfo = currentMessage?.generationInfo
                             ?? messageGenerationInfo
@@ -1453,7 +1448,7 @@
                 let hasValidImage = false
                 
                 try {
-                    const iconImage = (await getFileSrc(DBState.db.characters[selIdState.selId]?.image ?? '')) ?? ''
+                    const iconImage = (await getFileSrc(DBState.db.characters[selIdState.selId].image ?? '')) ?? ''
                     
                     if(iconImage && (iconImage.startsWith('http://asset.localhost') || iconImage.startsWith('https://asset.localhost') || iconImage.startsWith('https://sv.risuai') || iconImage.startsWith('data:') || iconImage.startsWith('http') || iconImage.startsWith('/'))){
                         if(iconImage.startsWith('data:')){
@@ -1559,7 +1554,7 @@
     ${doc.body.innerHTML}
 </div>
 <div style="text-align: center; margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid ${root.style.getPropertyValue('--risu-theme-darkborderc')};">
-    <span style="font-size: 0.75rem; color: ${root.style.getPropertyValue('--risu-theme-textcolor2')}; opacity: 0.7;">${language.dialogs.from}</span>
+    <span style="font-size: 0.75rem; color: ${root.style.getPropertyValue('--risu-theme-textcolor2')}; opacity: 0.7;">From RisuNest</span>
 </div>
 </div>
 </div>`
@@ -1592,7 +1587,7 @@
     </button>    
 {/if}
 {#if idx > -1}
-    {#if DBState.db.characters[selIdState.selId]?.ttsMode && DBState.db.characters[selIdState.selId]?.ttsMode !== 'none'}
+    {#if DBState.db.characters[selIdState.selId].ttsMode !== 'none' && (DBState.db.characters[selIdState.selId].ttsMode)}
         <button class="flex items-center hover:text-blue-500 transition-colors button-icon-tts" onclick={()=>{
             return sayTTS(null, isOptimizedStreamingMessage ? rawStreamingText : message)
         }}>
@@ -1946,7 +1941,7 @@
                     <p class="text-gray-800">{@render textBox()}</p>
                     {#if presentedTime}
                         <span class="text-xs text-textcolor2 mt-1 block">
-                            {new Intl.DateTimeFormat(currentLocale(), {
+                            {new Intl.DateTimeFormat(undefined, {
                                 hour: '2-digit',
                                 minute: '2-digit',
                                 second: '2-digit',

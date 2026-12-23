@@ -41,7 +41,6 @@ import { beginMobileBackgroundTask, type MobileBackgroundTask } from './mobileBa
 import { filterBlockedRealmCards, isRealmCreatorBlocked } from './realmBlocking'
 import { normalizeOnboarding } from './onboarding'
 import { UPDATE_BASE_EXTENSION_KEY } from './contentUpdate/merge'
-import { fillShownDetail } from './storage/shownDefaults'
 
 
 const EXTERNAL_HUB_URL = 'https://sv.risuai.xyz';
@@ -939,7 +938,6 @@ export async function exportChar(charaID:number):Promise<string> {
                             ...safeStructuredClone(leasedDetail),
                             chats: [],
                         } as character
-                        fillShownDetail(leasedCharacter)
                         const card = createBaseV3(leasedCharacter)
                         const module:RisuModule = {
                             name: `${leasedCharacter.name} Module`,
@@ -973,14 +971,10 @@ export async function exportChar(charaID:number):Promise<string> {
                     characterId: char.chaId,
                     suggestedName: `${char.name || 'character'}.${option.type2}`,
                     format: option.type2 === 'json' ? 'json-card' : 'png-card',
-                    projectCharacter: (leasedDetail) => {
-                        const leasedCharacter = {
-                            ...safeStructuredClone(leasedDetail),
-                            chats: [],
-                        } as character
-                        fillShownDetail(leasedCharacter)
-                        return createBaseV3(leasedCharacter) as unknown as Record<string, unknown>
-                    },
+                    projectCharacter: (leasedDetail) => createBaseV3({
+                        ...safeStructuredClone(leasedDetail),
+                        chats: [],
+                    } as character) as unknown as Record<string, unknown>,
                 })
                 if(nativeResult !== undefined){
                     return ''
@@ -1795,12 +1789,11 @@ function createBaseV2(char:character) {
 }
 
 
-/** Resolves true once the card is written, and false when the save was cancelled or an error was shown. */
 export async function exportCharacterCard(char:character, type:'png'|'json'|'charx'|'charxJpeg' = 'png', arg:{
     password?:string
     writer?:LocalWriter|VirtualWriter,
     spec?:'v2'|'v3'
-} = {}): Promise<boolean> {
+} = {}) {
     let img = await readCardExportImage(char.image)
     const spec:'v2'|'v3' = arg.spec ?? 'v2' //backward compatibility
     let background: MobileBackgroundTask | undefined
@@ -1808,12 +1801,6 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
         char.image = ''
         img = type === 'png' ? (await reencodeImage(img)) : img
         const localWriter = arg.writer ?? (new LocalWriter())
-        const saveJson = async (card: unknown) => {
-            const saved = await downloadFile(`${char.name.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.json`, Buffer.from(JSON.stringify(card, null, 4), 'utf-8'))
-            if(saved) alertNormal(language.successExport)
-            else alertClear()
-            return saved
-        }
         if(!arg.writer && type !== 'json'){
             const nameExt = {
                 'png': ['Image File', 'png'],
@@ -1823,9 +1810,8 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
             }
             const ext = nameExt[type]
             const chosen = await (localWriter as LocalWriter).init(ext[0], [ext[1]], `${char.name || 'character'}.${ext[1]}`)
-            if(!chosen) return false
             // The hold begins once a destination is chosen, so the picker never holds the background task.
-            background = await beginMobileBackgroundTask('export', undefined, true)
+            if(chosen) background = await beginMobileBackgroundTask('export', undefined, true)
         }
         const writer = (type === 'charx' || type === 'charxJpeg') ? (new CharXWriter(localWriter)) : type === 'json' ? (new BlankWriter()) : (new PngChunk.streamWriter(img, localWriter))
         await writer.init()
@@ -1885,7 +1871,9 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
                 }
             }
             if(type === 'json'){
-                return await saveJson(card)
+                await downloadFile(`${char.name.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.json`, Buffer.from(JSON.stringify(card, null, 4), 'utf-8'))
+                alertNormal(language.successExport)
+                return
             }
     
             await sleep(10)
@@ -2039,7 +2027,9 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
                 }
             }
             if(type === 'json'){
-                return await saveJson(card)
+                await downloadFile(`${char.name.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.json`, Buffer.from(JSON.stringify(card, null, 4), 'utf-8'))
+                alertNormal(language.successExport)
+                return
             }
 
             await sleep(10)
@@ -2076,14 +2066,10 @@ export async function exportCharacterCard(char:character, type:'png'|'json'|'cha
         if(!arg.writer){
             alertNormal(language.successExport)
         }
-        return true
 
     }
     catch(e){
-        // The iOS save sheet only opens once the card is written.
-        if(e instanceof DOMException && e.name === 'AbortError') alertClear()
-        else alertError(e)
-        return false
+        alertError(e)
     }
     finally{
         await background?.dispose()
@@ -2117,23 +2103,25 @@ export function createBaseV3(char:character){
         }
     }
 
-    for(const asset of char.emotionImages ?? []){
+    if(char.emotionImages){
+        for(const asset of char.emotionImages){
+            assets.push({
+                type: 'emotion',
+                uri: asset[1],
+                name: asset[0],
+                ext: 'png'
+            })
+        }
+    
         assets.push({
-            type: 'emotion',
-            uri: asset[1],
-            name: asset[0],
+            type: 'icon',
+            uri: 'ccdefault:',
+            name: 'main',
             ext: 'png'
         })
     }
 
-    assets.push({
-        type: 'icon',
-        uri: 'ccdefault:',
-        name: 'main',
-        ext: 'png'
-    })
-
-    for(const lore of char.globalLore ?? []){
+    for(const lore of char.globalLore){
         let ext:{
             risu_case_sensitive?: boolean;
             risu_activationPercent?: number

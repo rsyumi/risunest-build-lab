@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -23,16 +22,12 @@ writeFileSync(source, sourceContents.replace(sourceClass, `${sourceClass}
                          "Portable source dropped with unfinished cleanup")
         }`))
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/PortableSourceCustodyTests.swift', import.meta.url), join(tests, 'PortableSourceCustodyTests.swift'))
-copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLocalization.swift', import.meta.url), join(sources, 'AppLocalization.swift'))
 const fileState = join(sources, 'NativeFileState.swift')
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/NativeFileState.swift', import.meta.url), fileState)
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/NativeFileStateTests.swift', import.meta.url), join(tests, 'NativeFileStateTests.swift'))
 const appLockState = join(sources, 'AppLockState.swift')
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLockState.swift', import.meta.url), appLockState)
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/AppLockStateTests.swift', import.meta.url), join(tests, 'AppLockStateTests.swift'))
-const appLeaveSchedule = join(sources, 'AppLeaveSchedule.swift')
-copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/AppLeaveSchedule.swift', import.meta.url), appLeaveSchedule)
-copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/AppLeaveScheduleTests.swift', import.meta.url), join(tests, 'AppLeaveScheduleTests.swift'))
 const workText = join(sources, 'BackgroundWorkText.swift')
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Sources/BackgroundWorkText.swift', import.meta.url), workText)
 copyFileSync(new URL('../crates/tauri-plugin-ios-native/ios/Tests/BackgroundWorkTextTests.swift', import.meta.url), join(tests, 'BackgroundWorkTextTests.swift'))
@@ -49,7 +44,6 @@ let package = Package(
 `)
 function run(filter, fails = false, cleanupInvariant = false) {
     const result = spawnSync('swift', ['test', '--package-path', root, '--filter', filter], {
-        env: { ...process.env, RISUNEST_IOS_RESOURCES: fileURLToPath(new URL('../src-tauri/gen/apple/risunest_iOS/', import.meta.url)) },
         encoding: 'utf8', timeout: 300_000, maxBuffer: 8 * 1024 * 1024,
     })
     const output = (result.stdout ?? '') + (result.stderr ?? '')
@@ -74,7 +68,6 @@ try {
     run('BackgroundWorkTextTests')
     const originalWorkText = readFileSync(workText, 'utf8')
     for (const [before, after, test] of [
-        ['leftAt: Date?, bundle: Bundle = AppLocalization.bundle', 'leftAt: Date?, bundle: Bundle = .main', 'testTaskAndFileMessagesFollowTheCurrentAppLanguage'],
         ['if keepRunning { return', 'if keepRunning && work.isEmpty { return', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
         ['since: leftAt) }', 'since: nil) }', 'testKeepingTheAppRunningShowsOnlyThatWithTheTimeSinceLeavingEvenWhileWorkRuns'],
         ['held.map(\\.startedAt).min()', 'held.map(\\.startedAt).max()', 'testOneKindOfWorkShowsItsLabelAndTheTimeSinceTheEarliestTaskBegan'],
@@ -118,20 +111,6 @@ try {
         try { run('AppLockStateTests/testUnconfirmedReleaseEndsOnlyCoversWithoutALockDecision', true) }
         finally { writeFileSync(appLockState, originalAppLockState) }
     }
-    run('AppLeaveScheduleTests')
-    const originalAppLeaveSchedule = readFileSync(appLeaveSchedule, 'utf8')
-    for (const [before, after, test] of [
-        ['return !saving || now - since >= Self.saveLimit', 'return now - since >= Self.saveLimit', 'testExitsOnceInTheBackgroundAndTheDepartureSaveHasEnded'],
-        ['return !saving || now - since >= Self.saveLimit', 'return !saving', 'testDoesNotWaitLongerThanTheSaveLimitInTheBackground'],
-        ['if inBackground && backgroundAt == nil { backgroundAt = now }', 'if inBackground { backgroundAt = now }', 'testDoesNotWaitLongerThanTheSaveLimitInTheBackground'],
-        ['else { return now - requestedAt >= Self.backgroundLimit }', 'else { return false }', 'testExitsInTheForegroundWhenTheAppNeverReachesTheBackground'],
-        ['guard let since = backgroundAt else', 'guard inBackground, let since = backgroundAt else', 'testFinishesTheDepartureAfterItsSaveWhenTheUserReturns'],
-    ]) {
-        assert.equal(originalAppLeaveSchedule.split(before).length, 2)
-        writeFileSync(appLeaveSchedule, originalAppLeaveSchedule.replace(before, after))
-        try { run(`AppLeaveScheduleTests/${test}`, true) }
-        finally { writeFileSync(appLeaveSchedule, originalAppLeaveSchedule) }
-    }
     const original = readFileSync(source, 'utf8')
     for (const [before, after, test, occurrence = 0, count = 1] of [
         ['source.copyCancelled = true', 'source.copyCancelled = false', 'testCopyCancelledBeforeOrDuringTheCopyRemovesPartialFiles', 0, 2],
@@ -171,21 +150,6 @@ try {
     writeFileSync(fileState, originalFileState.replace(custodyParent, ''))
     try { run('NativeFileStateTests/testDiscardAcceptsLegacyAndCustodyCopiesButRefusesOtherNestedFolders', true) }
     finally { writeFileSync(fileState, originalFileState) }
-    for (const [before, after, test] of [
-        ['if value["launch"] as? String == launch {', 'if true {', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
-        ['"folder": folder, "launch": launch, ', '"folder": folder, ', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
-        [', "retained": retained]', ']', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
-        ['if value["retained"] as? Bool == false {', 'if false {', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
-        ['as? Bool == false {', 'as? Bool != true {', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
-        ['UUID(uuidString: folder) != nil else { continue }', 'UUID(uuidString: folder) != nil else { return }', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
-        ['"cancelled", "interrupted"]', '"cancelled"]', 'testSweepInterruptsExportsOfEarlierLaunchesAndPassesOverAnUnreadableReceipt'],
-        ['defer { if let inbox = inbox { try? removeStagedInboxSource(source, inbox: inbox) } }', '', 'testAnOpenedFileLeavesTheInboxWhenStagedRefusedOrFailed'],
-    ]) {
-        assert.equal(originalFileState.split(before).length, 2)
-        writeFileSync(fileState, originalFileState.replace(before, after))
-        try { run(`NativeFileStateTests/${test}`, true) }
-        finally { writeFileSync(fileState, originalFileState) }
-    }
     console.log('Portable source contracts and mutation checks passed')
 } finally {
     rmSync(root, { recursive: true, force: true })

@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { requestChatData } from "src/ts/process/request/request";
     import { doingChat, type OpenAIChat } from "../../ts/process/index.svelte";
-    import { subscribeGenerationEnd } from "../../ts/process/generationEnd";
     import { type character, type Message } from "../../ts/storage/database.svelte";
 	import { DBState } from 'src/ts/stores.svelte';
     import { selectedCharID } from "../../ts/stores.svelte";
@@ -15,7 +14,6 @@
     import DeferredMarkdown from "src/lib/UI/DeferredMarkdown.svelte";
     import {defaultAutoSuggestPrompt} from "../../ts/storage/defaultPrompts.js";
     import {
-        type AutoSuggestionRequestIdentity,
         isAutoSuggestionRequestIdentityCurrent,
         readConversationSuggestions,
     } from "../../ts/autoSuggestionMetadata";
@@ -41,42 +39,64 @@
     let suggestMessagesTranslated:string[] = $state()
     let suggestionRoots:HTMLElement[] = $state([])
     let toggleTranslate:boolean = $state(DBState.db.autoTranslate)
-    let activeRequest = $state.raw<(AutoSuggestionRequestIdentity & { controller: AbortController }) | undefined>()
-
-    const currentRequestIdentity = (): AutoSuggestionRequestIdentity | null => {
-        const owner = DBState.db.characters[$selectedCharID]
-        const conversationId = owner?.chats[owner.chatPage]?.id
-        if (!owner?.chaId || !conversationId) return null
-        return {
-            characterId: owner.chaId,
-            conversationId,
-            navigationGeneration: getNavigationGeneration(),
-        }
-    }
+    let progress:boolean = $state();
+    let progressChatPage=-1;
+    let abortController:AbortController|undefined;
+    let suggestionRequestId = 0;
+    let chatPage:number = $state()
 
     const cancelSuggestionRequest = () => {
-        const request = activeRequest
-        activeRequest = undefined
-        request?.controller.abort()
+        suggestionRequestId += 1
+        progress = false
+        abortController?.abort()
+        abortController = undefined
+    }
+
+    const updateSuggestions = () => {
+        if($selectedCharID > -1 && !$doingChat) {
+            if(progressChatPage > 0 && progressChatPage != chatPage){
+                cancelSuggestionRequest()
+            }
+            let currentChar = DBState.db.characters[$selectedCharID];
+            suggestMessages = currentChar ? readConversationSuggestions(currentChar) : undefined
+        }
     }
 
     const requestSuggestions = async () => {
-        if($doingChat || $selectedCharID <= -1 || (suggestMessages && suggestMessages.length > 0) || activeRequest){
+        if($doingChat || $selectedCharID <= -1 || (suggestMessages && suggestMessages.length > 0) || progress){
             return
         }
 
-        const identity = currentRequestIdentity()
-        if (!identity) return
-        const currentChar:character = DBState.db.characters[$selectedCharID]
+        const requestCharId = $selectedCharID
+        const currentChar:character = DBState.db.characters[requestCharId];
+        if(!currentChar){
+            return
+        }
+        const requestChatPage = currentChar.chatPage
+        if(!currentChar.chats[requestChatPage]){
+            return
+        }
 
-        const requestIdentity = { ...identity, controller: new AbortController() }
-        activeRequest = requestIdentity
-        const { signal } = requestIdentity.controller
-        const isCurrent = () => activeRequest === requestIdentity &&
-            isAutoSuggestionRequestIdentityCurrent(requestIdentity, currentRequestIdentity())
+        const requestId = suggestionRequestId + 1
+        const requestIdentity = {
+            characterIndex: requestCharId,
+            chatPage: requestChatPage,
+            navigationGeneration: getNavigationGeneration(),
+        }
+        const requestController = isTauri ? undefined : new AbortController()
+        suggestionRequestId = requestId
+        abortController = requestController
+        progress = true
+        progressChatPage = requestChatPage
         try {
-            const lastMessages = await readLatestMessages(signal)
-            if (!isCurrent() || lastMessages.length === 0) return
+            const lastMessages = await readLatestMessages(requestController?.signal)
+            const stillCurrentTail = suggestionRequestId === requestId &&
+                isAutoSuggestionRequestIdentityCurrent(requestIdentity, {
+                    characterIndex: $selectedCharID,
+                    chatPage: DBState.db.characters[$selectedCharID]?.chatPage ?? -1,
+                    navigationGeneration: getNavigationGeneration(),
+                })
+            if (!stillCurrentTail || lastMessages.length === 0) return
             const prompt = DBState.db.autoSuggestPrompt && DBState.db.autoSuggestPrompt.length > 0 ? DBState.db.autoSuggestPrompt : defaultAutoSuggestPrompt
             let promptbody:OpenAIChat[] = [
                 {
@@ -108,78 +128,68 @@
             const rq2 = await requestChatData({
                 formated: promptbody,
                 bias: {},
-                currentChar : currentChar as character,
-                noMultiGen: true,
-            }, 'submodel', isTauri ? null : signal)
-            if(rq2.type !== 'fail' && rq2.type !== 'streaming' && rq2.type !== 'multiline' && isCurrent()){
+                currentChar : currentChar as character
+            }, 'submodel', requestController?.signal ?? null)
+            const stillCurrentRequest = suggestionRequestId === requestId &&
+                isAutoSuggestionRequestIdentityCurrent(requestIdentity, {
+                    characterIndex: $selectedCharID,
+                    chatPage: DBState.db.characters[$selectedCharID]?.chatPage ?? -1,
+                    navigationGeneration: getNavigationGeneration(),
+                })
+            if(rq2.type !== 'fail' && rq2.type !== 'streaming' && rq2.type !== 'multiline' && progress && stillCurrentRequest){
                 var suggestMessagesNew = rq2.result.split('\n').filter(msg => msg.startsWith('-')).map(msg => msg.replace('-','').trim())
-                if (await writeSuggestions(suggestMessagesNew) && isCurrent()) {
+                if (await writeSuggestions(suggestMessagesNew)) {
                     suggestMessages = suggestMessagesNew
                 }
             }
         } catch(error) {
-            if(!signal.aborted && activeRequest === requestIdentity){
+            if(!requestController?.signal.aborted && suggestionRequestId === requestId){
                 console.error(error)
             }
         } finally {
-            if(activeRequest === requestIdentity){
-                activeRequest = undefined
+            if(suggestionRequestId === requestId){
+                progress = false
+                abortController = undefined
             }
         }
     }
 
-    const unsub = doingChat.subscribe((v) => {
+    const unsub = doingChat.subscribe(async (v) => {
         if(v) {
             cancelSuggestionRequest()
             suggestMessages = []
+            return
         }
-    })
-    void requestSuggestions()
-
-    // The busy state also ends after Stop, a failed send or a preview. Only a finished reply needs new suggestions.
-    const unsubEnd = subscribeGenerationEnd(({ status, characterId, conversationId }) => {
-        const shown = currentRequestIdentity()
-        if (status !== 'completed' || shown?.characterId !== characterId || shown.conversationId !== conversationId) return
-        suggestMessages = []
         void requestSuggestions()
     })
+
+    const translateSuggest = async (toggle, messages)=>{
+        if(toggle && messages && messages.length > 0) {
+            suggestMessagesTranslated = []
+            for(let i = 0; i < suggestMessages.length; i++){
+                let msg = suggestMessages[i]
+                let translated = await translate(msg, false)
+                suggestMessagesTranslated[i] = translated
+            }
+        }
+    }
 
     onDestroy(() => {
         cancelSuggestionRequest()
         unsub()
-        unsubEnd()
     })
 
     $effect.pre(() => {
-        if (activeRequest && !isAutoSuggestionRequestIdentityCurrent(activeRequest, currentRequestIdentity())) {
-            cancelSuggestionRequest()
-        }
-    })
-    $effect.pre(() => {
-        if (!$doingChat) {
-            suggestMessages = readConversationSuggestions(DBState.db.characters[$selectedCharID])
-        }
-    })
-    $effect.pre(() => {
-        suggestMessagesTranslated = []
-        if (!toggleTranslate || DBState.db.translator === '' || !suggestMessages?.length) return
-
-        const messages = suggestMessages.slice()
-        let cancelled = false
-        const translateSuggest = async () => {
-            for (const message of messages) {
-                const translated = await translate(message, false)
-                if (cancelled) return
-                suggestMessagesTranslated.push(translated)
-            }
-        }
-        void translateSuggest()
-        return () => { cancelled = true }
-    })
+        $selectedCharID
+        //FIXME add selectedChatPage for optimize render
+        chatPage = DBState.db.characters[$selectedCharID].chatPage
+        updateSuggestions()
+    });
+    $effect.pre(() => {translateSuggest(toggleTranslate, suggestMessages)});
 </script>
 
 <div class="ml-4 flex flex-wrap">
-    {#if activeRequest}
+    {#if progress}
         <div class="flex bg-textcolor2 p-2 rounded-lg items-center">
             <div class="loadmove mx-2"></div>
             <div>{language.creatingSuggestions}</div>

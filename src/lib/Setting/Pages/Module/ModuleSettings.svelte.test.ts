@@ -13,8 +13,7 @@ vi.mock('src/ts/stores.svelte', () => {
 vi.mock('src/ts/process/modules', () => ({}))
 vi.mock('src/ts/gui/tooltip', () => ({ tooltip: () => {} }))
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(async () => true) }))
-const mcp = vi.hoisted(() => ({ importMCPModule: vi.fn() }))
-vi.mock('src/ts/process/mcp/mcp', () => mcp)
+vi.mock('src/ts/process/mcp/mcp', () => ({}))
 vi.mock('src/ts/interchangeability', () => ({}))
 vi.mock('src/ts/characters', () => ({}))
 vi.mock('src/lib/SideBars/LoreBook/LoreBookList.svelte', () => ({ default: () => {} }))
@@ -163,51 +162,4 @@ it('deletes the assets of a removed module once the removal is saved', async () 
     expect(runtime.flushPendingData).toHaveBeenCalledWith('module-delete')
     expect(runtime.flushPendingData.mock.invocationCallOrder[0]).toBeLessThan(core.invoke.mock.invocationCallOrder[0])
     expect(DBState.db.modules.map(module => module.id)).toEqual(['Second'])
-})
-
-it('drops the approval of a local MCP command once no remaining module runs it', async () => {
-    const { approveLocalMCP } = await import('src/ts/process/mcp/stdioApproval')
-    const { getDeviceMarkers } = await import('src/ts/storage/deviceMarkers')
-    const shared = { command: 'node', args: ['shared.js'] }
-    const single = { command: 'node', args: ['single.js'] }
-    await approveLocalMCP(shared)
-    await approveLocalMCP(single)
-    const approvals = () => JSON.parse(getDeviceMarkers().getItem('mcpStdioApprovals') ?? '[]') as string[]
-    const [sharedKey, singleKey] = approvals()
-    DBState.db.modules = [
-        { id: 'A', name: 'Shared A', description: '', mcp: { url: `stdio:${JSON.stringify(shared)}` } },
-        { id: 'B', name: 'Shared B', description: '', mcp: { url: `stdio:${JSON.stringify(shared)}` } },
-        { id: 'C', name: 'Single', description: '', mcp: { url: `stdio:${JSON.stringify(single)}` } },
-    ] as any
-    instance = mount(ModuleSettings, { target: document.body })
-    await tick()
-    const remove = async (name: string) => {
-        const row = [...document.querySelectorAll('span')].find(span => span.textContent === name)!.parentElement!
-        ;[...row.querySelectorAll<HTMLButtonElement>('button')].at(-1)!.click()
-        await vi.waitFor(() => expect(DBState.db.modules.some(module => module.name === name)).toBe(false))
-    }
-    // Removed first, so its approval check has settled once the later removal shows.
-    await remove('Shared A')
-    await remove('Single')
-    await vi.waitFor(() => expect(approvals()).toEqual([sharedKey]))
-    expect(singleKey).not.toBe(sharedKey)
-    await remove('Shared B')
-    await vi.waitFor(() => expect(getDeviceMarkers().getItem('mcpStdioApprovals')).toBeNull())
-})
-
-it.each(['the same button', 'leaving the page'])('stops the start of a tool server with %s', async (way) => {
-    let stopped: AbortSignal
-    mcp.importMCPModule.mockImplementation((signal: AbortSignal) => {
-        stopped = signal
-        return new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))
-    })
-    instance = mount(ModuleSettings, { target: document.body })
-    const button = [...document.querySelectorAll('button')].at(-2)!
-    button.click()
-    await tick()
-    expect(stopped!.aborted).toBe(false)
-    if (way === 'leaving the page') await unmount(instance)
-    else document.querySelector<HTMLButtonElement>(`button[aria-label="${languageEnglish.cancel}"]`)!.click()
-    expect(stopped!.aborted).toBe(true)
-    if (way === 'leaving the page') instance = undefined as never
 })
