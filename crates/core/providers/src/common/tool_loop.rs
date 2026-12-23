@@ -84,11 +84,6 @@ pub trait ToolLoop {
     fn start(&mut self) -> Result<Step, BuildError>;
     /// Continues with the host's answer to the last step.
     fn resume(&mut self, reply: Reply<'_>, budget: &Budget) -> Result<Step, BuildError>;
-    /// Answers [`Step::Read`] with a chunk and stays at that step, for a caller that shows the text at its own pace:
-    /// whether the chunk gave something to show, which [`ToolLoop::stream_text`] builds.
-    fn read_chunk(&mut self, _chunk: &[u8], _budget: &Budget) -> Result<bool, BuildError> { Err(out_of_order()) }
-    /// The caller's text as of the last chunk read.
-    fn stream_text(&self, _budget: &Budget) -> Result<Text, BuildError> { Err(out_of_order()) }
     /// The request a [`Step::Send`] sends.
     fn spec(&self) -> &HttpRequestSpec;
     /// The caller's `abortSignal` fired. Replies read from now on see `abortSignal.aborted`.

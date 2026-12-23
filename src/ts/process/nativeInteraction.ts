@@ -7,6 +7,7 @@ import { ConversationSessionInactiveError } from '../storage/activeConversationS
 import { getDatabase } from '../storage/database.svelte'
 import { getEffectivePresetId } from '../storage/effectiveIdentityState'
 import { NATIVE_GENERATION_STATUS_WAIT_CAP_MS } from '../storage/nativeGeneration'
+import { prepareNativePersistenceValue } from '../storage/nativePersistenceValue'
 import { runNativeScriptCommand, type NativeScriptCommitted } from '../storage/nativeScriptCommit'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { SelectedConversationPromotionStaleError } from '../storage/activeWorkingSet.svelte'
@@ -18,6 +19,7 @@ import { nativeSendReleased, reserveGeneration } from './generationState'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
 import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
+import { unsupportedInteractionMessage } from './nativeRefusalMessage'
 import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import { reserveUserGeneration } from './userGeneration'
@@ -49,8 +51,8 @@ interface InteractionEnd {
     readonly redraw?: readonly (number | string | null)[]
     /** The text of a composer send as its listeners left it. */
     readonly text?: string
-    /** The error of an `editInput` listener, with its line. */
-    readonly listenerError?: string
+    /** An `editInput` listener failed. */
+    readonly listenerFailed?: boolean
     /** The arguments of the `/multisend` commands that ran, for this page to send in order. */
     readonly sends?: readonly string[]
 }
@@ -75,29 +77,17 @@ const COMMAND = 'native_script_interaction'
 const STATUS = 'native_script_interaction_status'
 /** Tries of a start or a segment, each on the revision another writer left. */
 const ATTEMPTS = 8
-const isolatedSurrogate = /[\uD800-\uDFFF]/u
 
 const turns = new Map<string, Promise<void>>()
-/** The conversations in which the scripts of a composer send run. */
-const inputs = new Set<string>()
 
-const selectionKey = (selection: Selection) =>
-    JSON.stringify([selection.characterId, selection.conversationId, selection.navigationGeneration])
-
-/** Runs a conversation's presses one after another. Leaving the conversation starts a new line. */
-async function inTurn<T>(key: string, run: () => Promise<T>): Promise<T> {
+/** Runs a conversation's interactions one after another. Leaving the conversation starts a new line. */
+async function inTurn<T>(selection: Selection, run: () => Promise<T>): Promise<T> {
+    const key = JSON.stringify([selection.characterId, selection.conversationId, selection.navigationGeneration])
     const turn = (turns.get(key) ?? Promise.resolve()).then(run)
     const settled = turn.then(() => {}, () => {})
     turns.set(key, settled)
     try { return await turn }
     finally { if (turns.get(key) === settled) turns.delete(key) }
-}
-
-/** Runs the scripts of a composer send at once, since they may wait for what a press writes. */
-async function besidePresses<T>(key: string, run: () => Promise<T>): Promise<T> {
-    inputs.add(key)
-    try { return await run() }
-    finally { inputs.delete(key) }
 }
 
 function isSelected(runtime: PersistentDataRuntime, selection: Selection): boolean {
@@ -114,7 +104,7 @@ async function ask(command: string, payload: Record<string, unknown>): Promise<N
 
 function failure(name: unknown): Error {
     console.error('Native interaction', name)
-    return new Error(language.risuNest.nativeGeneration.interaction, { cause: name })
+    return new Error(unsupportedInteractionMessage(typeof name === 'string' ? name : undefined), { cause: name })
 }
 
 function captureHost() {
@@ -140,8 +130,8 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const requireCurrent = () => { if (!isCurrent()) throw new ConversationSessionInactiveError() }
     const status = (halt: 'stop' | 'leave' | null, waitMs = 0) => ask(STATUS, { operation, halt, waitMs })
     const store = async (step: () => object): Promise<NativeInteractionReply> => {
-        // Beside a native send the step is stored on what the send stored last.
-        if (await runtime.adoptNativeTargetCommits(selection) === 'fenced') throw new ConversationSessionInactiveError()
+        // A native send holds the conversation until its reply is stored.
+        if (await runtime.waitForNativeGenerationTarget(selection) === 'fenced') throw new ConversationSessionInactiveError()
         requireCurrent()
         let expectedRevision: number | null = null
         let result
@@ -168,7 +158,9 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     requireCurrent()
     if (interaction.kind === 'trigger') CurrentTriggerIdStore.set(interaction.id || null)
     const host = captureHost()
-    const action = interaction.kind === 'form' ? { ...interaction, meta: JSON.stringify(interaction.meta) } : interaction
+    // The stored names and texts hold no lone surrogate either.
+    const action = prepareNativePersistenceValue(interaction.kind === 'form'
+        ? { ...interaction, meta: JSON.stringify(interaction.meta) } : interaction, 'interaction')
     const page = startNativeInteractionHost(operation, {
         target: { characterId, conversationId },
         avatarTarget: { characterId, assertCurrent: requireCurrent },
@@ -220,7 +212,7 @@ function finish(end: InteractionEnd, isCurrent: () => boolean): Ended {
     if (isCurrent()) {
         applyScriptRedraws(end.redraw ?? [])
         if (end.timedOut) noticeScriptTimeout(false)
-        if (end.listenerError !== undefined) alertStore.set({ type: 'error', msg: `${language.risuNest.luaInputError}\n${end.listenerError}` })
+        if (end.listenerFailed) alertStore.set({ type: 'error', msg: language.risuNest.luaInputError })
     }
     const failed = end.error !== undefined ? new Error(end.error) : end.failed !== undefined ? failure(end.failed) : undefined
     if (failed && !(end.sends?.length && isCurrent())) throw failed
@@ -259,20 +251,13 @@ async function perform<T>(interaction: ChatInteraction | InputInteraction, optio
     ended: (end: InteractionEnd) => T, declined: (name: string) => Promise<T>): Promise<T> {
     const runtime = getPersistentDataRuntime()
     const selection = runtime.captureSelectedConversationTarget()
-    if (!selection) return declined('unavailable')
-    const key = selectionKey(selection)
-    // The reservation of a send whose scripts run natively is no TypeScript send.
-    if (usesTypeScript(runtime, selection, !!options.reserved || inputs.has(key))) return declined('unavailable')
-    const order = interaction.kind === 'input' ? besidePresses : inTurn
-    const result = await order<Ended | { readonly kind: 'declined'; readonly value: T }>(key, async () => {
+    if (!selection || usesTypeScript(runtime, selection, !!options.reserved)) return declined('unavailable')
+    const result = await inTurn<Ended | { readonly kind: 'declined'; readonly value: T }>(selection, async () => {
         const decline = async (name: string) => ({ kind: 'declined' as const, value: await declined(name) })
-        const text = interaction.kind === 'trigger' ? interaction.name + (interaction.id ?? '')
-            : interaction.kind === 'input' ? interaction.text : interaction.data
         for (let attempt = 1; ; attempt++) {
             if (!isSelected(runtime, selection)) throw new ConversationSessionInactiveError()
             const effectivePresetId = getEffectivePresetId(getDatabase())
-            // A command string cannot carry a lone surrogate.
-            if (!effectivePresetId || isolatedSurrogate.test(text)) return decline('capture')
+            if (!effectivePresetId) return decline('capture')
             const outcome = await runNative(runtime, selection, interaction, effectivePresetId, options.generation?.signal)
             if (outcome.kind === 'ended') return outcome
             if (outcome.kind === 'declined') {
@@ -290,7 +275,7 @@ async function perform<T>(interaction: ChatInteraction | InputInteraction, optio
     return ended(result.end)
 }
 
-const interact = (interaction: ChatInteraction, inTypeScript: () => Promise<boolean>, options: InteractionOptions = {}) =>
+const interact = (interaction: ChatInteraction, inTypeScript: (declined: string) => Promise<boolean>, options: InteractionOptions = {}) =>
     perform(interaction, options, end => end.ran, inTypeScript)
 
 /**
@@ -300,7 +285,7 @@ const interact = (interaction: ChatInteraction, inTypeScript: () => Promise<bool
 export async function runChatInteraction(interaction: ChatInteraction, index: () => number,
     operations: SelectedConversationOperations | undefined): Promise<void> {
     try {
-        const ran = await holdScriptRun(() => interact(interaction, () => runInteractionInTypeScript(interaction, operations)))
+        const ran = await holdScriptRun(() => interact(interaction, declined => runInteractionInTypeScript(interaction, operations, declined)))
         if (ran) rebuildScriptDisplayRow(index())
     } catch (error) {
         if (!isConversationStop(error)) throw error
@@ -309,9 +294,9 @@ export async function runChatInteraction(interaction: ChatInteraction, index: ()
 
 /** Runs the manual triggers named `name`, for `/trigger` in the composer, which holds the generation reservation. */
 export async function runTriggerCommand(name: string, generation: CommandGeneration | undefined): Promise<void> {
-    await interact({ kind: 'trigger', name }, async () => {
+    await interact({ kind: 'trigger', name }, async declined => {
         const run = async () => {
-            await runTriggerCommandInTypeScript(name, { generation })
+            await runTriggerCommandInTypeScript(name, { generation }, declined)
             return true
         }
         if (!generation?.withCompleteConversation) return run()

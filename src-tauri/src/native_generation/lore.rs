@@ -13,7 +13,11 @@ use std::sync::Arc;
 /// The patterns of lorebook keys. A key past a native limit matches nothing for the rest of the run, as a script rule
 /// past one is left out, and `limits` give the notice.
 #[derive(Default)]
-pub(super) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits> }
+pub(crate) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits> }
+
+impl KeyPatterns {
+    pub(crate) fn new(limits: Arc<OutputLimits>) -> Self { Self { limits, ..Self::default() } }
+}
 
 struct KeyPattern { pattern: Option<Box<dyn Pattern + Send>>, left_out: Cell<bool>, limits: Arc<OutputLimits> }
 
@@ -99,6 +103,6 @@ impl<C: TokenCounter> LoreSelector for Selection<C> {
 pub(super) fn stage<C: TokenCounter + Send + 'static>(capture: CapturedLore, text: SharedText, counter: C, rng: SharedRng,
     limits: Arc<OutputLimits>) -> Box<dyn LoreSelector + Send> {
     let selector = capture.input.map(|input| LoreSelection::with_policy(input, text, counter,
-        KeyPatterns { limits, ..KeyPatterns::default() }, rng, LorePolicy::Owned));
+        KeyPatterns::new(limits), rng, LorePolicy::Owned));
     Box::new(Selection { selector })
 }

@@ -860,9 +860,7 @@ fn native_mcp_page_learns_of_each_outage_and_its_end() {
         owner.record_tools("one", vec!["tool".to_owned()]);
         assert_eq!(told().await, None, "a working server needs no notice");
         owner.record_failure("one", "Error: gone".to_owned());
-        // An entry that no client can use is left out of the message like a server that is gone.
-        let unusable = McpServer::Unusable("Error: gone too");
-        assert!(matches!(owner.admit("two", &unusable, None, Arc::default()).await, Admission::LeftOut));
+        owner.record_failure("two", "Error: gone too".to_owned());
         let gone = |entry: &str, error: &str| (entry.to_owned(), error.to_owned());
         // The page may have been unable to show the first notice.
         for _ in 0..2 {
@@ -1275,7 +1273,7 @@ mod process {
                 _ = owner.page.until_queued(1) => panic!("a stale reopen must not prompt after deselection"),
             }
 
-            // Turning off the native owner must also release a process opened only by Send.
+            // The page can end a start whose client it does not know.
             let (send_only, log) = scripted(Mode::Serve, Json::Null);
             assert_eq!(start(&send_only, ENTRY).await, Ok(true));
             send_only.close_stdio(ENTRY);
@@ -1327,7 +1325,7 @@ mod process {
     #[test]
     fn native_mcp_stdio_stale_approval() {
         run(async {
-            for action in ["replace", "deselect", "gate-off", "reset"] {
+            for action in ["replace", "deselect", "closed", "reset"] {
                 let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
                 owner.select(&[ENTRY.into()]);
                 let mut opening = Box::pin(send(&owner, ENTRY, Default::default()));
@@ -1338,7 +1336,7 @@ mod process {
                     "replace" => assert!(matches!(owner.page.next(Uuid::new_v4(), 0, Duration::ZERO).await, PageBatch::Idle),
                         "replacement page must not inherit an approval"),
                     "deselect" => { owner.select(&[]); }
-                    "gate-off" => owner.close_stdio(ENTRY),
+                    "closed" => owner.close_stdio(ENTRY),
                     _ => owner.reset(),
                 }
                 owner.select(&[ENTRY.into()]);

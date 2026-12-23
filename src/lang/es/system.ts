@@ -163,11 +163,15 @@ export const system = {
     luaOutputError: "Se produjo un error al ejecutar el listener editOutput de Lua.",
     luaOutputTriggerError: "Se produjo un error al ejecutar el activador onOutput de Lua.",
     nativeGeneration: {
-        unsupported: "No se pudo generar la respuesta porque este chat usa ajustes o contenido no compatibles con la generación en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
+        unsupported: "No se pudo generar la respuesta porque hay un ajuste o contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
+        anyPart: "personaje, módulo o preajuste",
+        longChat: "No se pudo realizar la operación porque este chat es demasiado largo. Elimina los mensajes más antiguos o inténtalo de nuevo en un chat nuevo.",
+        interrupted: "Un error interrumpió la operación. ({0})",
+        newerData: "Este dispositivo tiene datos de una versión más reciente de RisuNest. Actualiza la aplicación y vuelve a intentarlo.",
         requestHeader: "No se pudo enviar el mensaje porque un encabezado de la solicitud tiene un nombre o un valor que no se puede enviar.",
-        interaction: "No se pudo ejecutar el activador o el botón porque usa ajustes o contenido no compatibles con la ejecución en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
+        interaction: "No se pudo ejecutar el activador o el botón porque hay contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
+        continueReroll: "No se pudo continuar la respuesta porque su regeneración no terminó. Vuelve a abrir el chat e inténtalo de nuevo.",
         receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Vuelve a conectar la sincronización o desconéctala e inténtalo de nuevo.",
-        replyLimit: "La respuesta no se pudo procesar por completo porque superó el límite que la aplicación puede procesar.",
     },
     displayRecovery: {
         notice: "Se abrió el chat con la opción «Modificar visualización» desactivada.",

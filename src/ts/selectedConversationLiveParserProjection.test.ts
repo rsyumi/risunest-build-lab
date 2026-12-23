@@ -13,9 +13,7 @@ import {
 } from './selectedConversationLiveParserProjection'
 import type { Chat, character, Database, Message } from './storage/database.svelte'
 import { ActiveConversationSession, createConversationSessionToken } from './storage/activeConversationSession'
-import { createLocalDeviceMarkers } from './storage/deviceMarkers'
 import { createMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
-import { loadDeviceSettings, updateNativeDisplayRender } from './storage/deviceSettings'
 
 const app = vi.hoisted(() => ({ runtime: 'web' as 'web' | 'tauri' }))
 vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: app.runtime, os: 'windows' })))
@@ -25,16 +23,7 @@ vi.mock(import('./parser/parser.svelte'), () => ({
         source, text: `${markup ? 'markup' : 'text'} of ${projection.chatID}`, reads: new DisplayReadRecord(),
     })) satisfies typeof prepareNativeDisplaySource,
 } as unknown as typeof import('./parser/parser.svelte')))
-const markers = new Map<string, string>()
-loadDeviceSettings(createLocalDeviceMarkers({
-    getItem: (key: string) => markers.get(key) ?? null,
-    setItem: (key: string, value: string) => { markers.set(key, value) },
-    removeItem: (key: string) => { markers.delete(key) },
-} as Storage))
-afterEach(() => {
-    app.runtime = 'web'
-    updateNativeDisplayRender(true)
-})
+afterEach(() => { app.runtime = 'web' })
 
 const openHistory = () => ({ pass: 'live' as const, capture: () => null, settle: async () => null })
 const CHARACTER_ID = 'character-id'
@@ -107,7 +96,6 @@ function harness(options: {
     metadataOnly?: boolean
     advanceRevisionDuringAcquire?: boolean
     navigateDuringAcquire?: boolean
-    whole?: boolean
     maxProjectionMessages?: number
 } = {}) {
     const messages = options.messages ?? Array.from({ length: 8 }, (_, index) => message(index))
@@ -122,9 +110,8 @@ function harness(options: {
             enumerable: false,
         })
     }
-    if (options.whole) currentChat = conversation(messages)
     let currentCharacter = owner(currentChat)
-    let windowed = !options.whole
+    let windowed = true
     let releases = 0
     const boundedContextMessageCounts: number[] = []
     const completeContextMessageCounts: number[] = []
@@ -212,11 +199,6 @@ function harness(options: {
         messages,
         acquire: dependencies.runtime.acquireCompleteConversation,
         releases: () => releases,
-        pageOut() {
-            windowed = true
-            currentChat = createMetadataOnlySelectedConversation(currentChat)
-            currentCharacter = owner(currentChat)
-        },
         boundedContextMessageCounts,
         completeContextMessageCounts,
         forbiddenHistoryReads: () => forbiddenHistoryReads,
@@ -1012,29 +994,6 @@ describe('selected conversation live parser projection', () => {
             expect(h.forbiddenHistoryReads()).toBe(0)
         })
 
-        test('reads a chat held whole where it is, until the chat is paged out', async () => {
-            app.runtime = 'tauri'
-            const h = harness({ whole: true })
-            const onStale = vi.fn()
-            const request = { totalMessages: 8, onStale, signal: new AbortController().signal }
-            const row7 = await h.resolver.resolve({ ...request, row: row(7, h.messages[7]) })
-            const greeting = (await h.resolver.acquireConversationStart!({ ...request, greeting: 'plain' }))?.projection
-            const tail = await h.resolver.resolveTransientTail!({ ...request, message: message(8), storedTotalMessages: 8 })
-            if (row7.kind !== 'bounded') throw new Error('Expected a bounded projection')
-            const passes = [[row7, 7], [greeting!, -1], [tail, 8]] as const
-            const read = ([projection, index]: typeof passes[number], source: string) =>
-                projection.context.parserContext.prepareHistory!(source, index, false)
-
-            h.messages[3].data = 'edited in place'
-            for (const pass of passes) expect((await read(pass, '{{previouschatlog::3}}')).row(3)?.data).toBe('edited in place')
-            expect(h.acquire).not.toHaveBeenCalled()
-            expect(onStale).not.toHaveBeenCalled()
-
-            h.pageOut()
-            for (const pass of passes) await expect(read(pass, '{{previouschatlog::4}}')).rejects.toMatchObject({ name: 'ChatParserHistoryProjectionStaleError' })
-            await vi.waitFor(() => expect(onStale).toHaveBeenCalledTimes(passes.length))
-        })
-
         test('asks for custom HTML once per row', async () => {
             app.runtime = 'tauri'
             const h = await cachedHarness({ metadataOnly: true }, 7, 1)
@@ -1051,9 +1010,8 @@ describe('selected conversation live parser projection', () => {
             expect(h.acquire).not.toHaveBeenCalled()
         })
 
-        test('loads the conversation for scripts that run in the page while the setting is off', async () => {
-            app.runtime = 'tauri'
-            expect(updateNativeDisplayRender(false)).toBe(true)
+        test('loads the conversation for scripts that run in the page', async () => {
+            app.runtime = 'web'
             const h = await cachedHarness({ unsafeDependencies: () => ['lua'] })
             const row = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8 })
             expect(row.kind).toBe('complete')

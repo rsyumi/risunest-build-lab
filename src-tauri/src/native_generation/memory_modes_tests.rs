@@ -1,6 +1,5 @@
 //! Memory modes, local embeddings and local summaries.
-use super::memory_send::{database, hanurai_database, memory, preparing_plugins, reserve_plugins, response, stored_conversation, verify_requests,
-    verify_run_failure, CAPTURE, CASES};
+use super::memory_send::{database, hanurai_database, memory, response, stored_conversation, verify_requests, verify_run_failure, CAPTURE, CASES};
 use super::*;
 use crate::native_generation::{host_port::{HostExchange, HostPort}, owner::HypaProgress};
 use std::time::Duration;
@@ -447,19 +446,13 @@ async fn a_hard_cancel_stores_the_summaries_that_already_arrived() {
     }
 }
 
-// What the person or another device stored since the run read it stays, and a chat that is gone stays gone. A paid
-// summary joins the newer record while its messages have none there.
+// What the person or another device stored since the run read it stays, and a chat that is gone stays gone.
 #[tokio::test]
 async fn a_kept_summary_never_replaces_a_newer_record_or_a_deleted_chat() {
-    for case in ["record", "covered", "chat"] {
+    for case in ["record", "chat"] {
         let mut run = summarized("hypav3-partial-summary-retained", &["hypaV3Data"]).await;
-        let made = run.expected["hypaV3Data"]["summaries"].as_array().unwrap().clone();
-        let known = run.harness.conversation()["hypaV3Data"]["summaries"].as_array().cloned().unwrap_or_default();
-        let paid: Vec<Value> = made.into_iter().filter(|summary| !known.contains(summary)).collect();
-        assert!(!paid.is_empty());
-        let memos = if case == "covered" { paid.iter().flat_map(|summary| summary["chatMemos"].as_array().unwrap().clone()).collect() } else { Vec::new() };
-        let newer = json!({"summaries":[{"text":"Written by hand.","chatMemos":memos,"isImportant":true}]});
-        run.harness.commit(if case != "chat" {
+        let newer = json!({"summaries":[{"text":"Written by hand.","chatMemos":[],"isImportant":true}]});
+        run.harness.commit(if case == "record" {
             WorkingSetCommit { unit_mutations: Some(vec![lww::UnitMutation::Set {
                 key: UnitKey::new(&["conversation", "character", "conversation", "hypaV3Data"]).unwrap(), value: newer.clone() }]), ..Default::default() }
         } else {
@@ -469,11 +462,10 @@ async fn a_kept_summary_never_replaces_a_newer_record_or_a_deleted_chat() {
         let revision = run.harness.store.revision().unwrap();
         run.cancel();
         let ReadyPreparation::Existing(status) = run.ended().await.unwrap() else { panic!("{case}") };
-        assert_eq!(run.harness.store.revision().unwrap(), revision + i64::from(case == "record"), "{case}");
-        if case != "chat" {
+        assert_eq!(run.harness.store.revision().unwrap(), revision, "{case}: nothing is written");
+        if case == "record" {
             assert_eq!(status.phase, Phase::Cancelled);
             run.expected["hypaV3Data"] = newer;
-            if case == "record" { run.expected["hypaV3Data"]["summaries"].as_array_mut().unwrap().extend(paid); }
             run.assert_stored(case);
         } else {
             assert_eq!(status.phase, Phase::Stale);
@@ -482,13 +474,14 @@ async fn a_kept_summary_never_replaces_a_newer_record_or_a_deleted_chat() {
     }
 }
 
+// An edited chat ends the send, and TypeScript still stores the summary there.
 #[tokio::test]
-async fn a_summary_and_its_send_outlive_an_edit() {
+async fn a_summary_outlives_an_edit_that_ends_its_send() {
     let mut run = summarized("supa-summary-success", &["supaMemoryData", "lastMemory"]).await;
     edit_first_message(&mut run.harness.store, "Edited during the summary.");
     run.expected["message"][0]["data"] = json!("Edited during the summary.");
     let ended = run.ended().await.unwrap();
-    assert!(matches!(&ended, ReadyPreparation::Ready(_)), "{ended:?}");
+    assert!(matches!(&ended, ReadyPreparation::Existing(status) if status.phase == Phase::Stale), "{ended:?}");
     run.assert_stored("edit");
 }
 
@@ -532,168 +525,4 @@ async fn a_kept_summary_is_stored_once_after_a_receive_a_lost_driver_or_a_restar
         assert_eq!(run.harness.store.revision().unwrap(), revision + i64::from(case != "restart"), "{case}");
         run.assert_stored(case);
     }
-}
-
-const CONCURRENT: &str = "hypav3-experimental-concurrent-summaries";
-
-/// A send of four summaries, one for each message, whose answers wait for the test.
-struct Concurrent {
-    harness: Harness,
-    ticket: Ticket,
-    server: loopback::Server,
-    answers: Vec<Arc<Notify>>,
-    updates: tokio::sync::mpsc::UnboundedReceiver<Option<HypaProgress>>,
-    task: tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>>,
-    result: Value,
-}
-
-async fn concurrent(limit: u32, failed: Option<usize>) -> Concurrent {
-    let (base, mut entry, result) = recorded(CONCURRENT);
-    entry["root"]["hypaV3Presets"][0]["settings"]["summarizationMaxConcurrent"] = json!(limit);
-    if let Some(index) = failed {
-        entry["steps"][index] = json!({"phase":"summary", "status":503, "error":"Synthetic summary failure."});
-    }
-    let answers: Vec<Arc<Notify>> = (0..4).map(|_| Arc::default()).collect();
-    let (steps, held, sent) = (entry["steps"].clone(), answers.clone(), result.clone());
-    // Connections that open together arrive in any order.
-    let route: Arc<dyn Fn(&loopback::Request) -> Option<Reply> + Send + Sync> = Arc::new(move |request| {
-        let index = recorded_request(&sent, request);
-        let reply = response(&steps[index]);
-        Some(match held.get(index) { Some(answer) => gated(answer, reply), None => reply })
-    });
-    let server = serve((0..5).map(|_| Reply::Route(route.clone())).collect()).await;
-    let mut harness = setup_database(database(&base, &entry, &server.origin));
-    let updates = hypa_progress(&mut harness);
-    let ticket = harness.reserve();
-    let task = harness.preparing(&ticket);
-    Concurrent { harness, ticket, server, answers, updates, task, result }
-}
-
-fn recorded_request(result: &Value, request: &loopback::Request) -> usize {
-    result["trace"].as_array().unwrap().iter().position(|step| step["body"].as_str().unwrap().as_bytes() == request.body)
-        .unwrap_or_else(|| panic!("unrecorded request {}", String::from_utf8_lossy(&request.body)))
-}
-
-impl Concurrent {
-    /// Waits until this many of the recorded requests were sent.
-    async fn sent(&self, count: usize) {
-        while self.server.requests().len() < count { self.server.seen().await; }
-        let mut sent: Vec<_> = self.server.requests().iter().map(|request| recorded_request(&self.result, request)).collect();
-        sent.sort_unstable();
-        assert_eq!(sent, (0..count).collect::<Vec<_>>());
-    }
-
-    fn answer(&self, summary: usize) { self.answers[summary].notify_one(); }
-
-    /// The stored conversation holds the first `count` summaries and no trace of the others.
-    fn assert_stored(&self, count: usize) {
-        let mut expected = self.result["before"].clone();
-        let summaries = &self.result["afterReloadStored"]["hypaV3Data"]["value"]["summaries"].as_array().unwrap()[..count];
-        expected["hypaV3Data"] = json!({"present":true, "value":{"summaries":summaries}});
-        let reopened = PersistentStore::open(self.harness.directory.path()).unwrap();
-        assert_eq!(memory(&stored_conversation(&reopened, "conversation")), expected);
-        assert_eq!(self.harness.evidence(&self.ticket).dispatch, DispatchState::None);
-    }
-}
-
-#[tokio::test]
-async fn concurrent_hypa_v3_summaries_stay_within_their_limit_and_are_stored_in_order() {
-    use HypaProgress::Summary;
-    let mut run = concurrent(2, None).await;
-    let before = run.harness.conversation();
-    run.sent(2).await;
-    assert_eq!(drained(&mut run.updates), [Some(Summary(3)), Some(Summary(2))], "two are open");
-    // The queue moves on while the first answer is missing.
-    run.answer(1);
-    run.sent(3).await;
-    assert_eq!(drained(&mut run.updates), [Some(Summary(1))]);
-    run.answer(2);
-    run.sent(4).await;
-    assert_eq!(drained(&mut run.updates), [Some(Summary(0))]);
-    run.answer(3);
-    assert_eq!(run.harness.conversation(), before);
-    run.answer(0);
-    let ReadyPreparation::Ready(ready) = prepared(run.task).await.unwrap() else { panic!("not ready") };
-    assert_eq!(drained(&mut run.updates), [None]);
-    assert_eq!(phase(&finish(run.harness.execute(ready)).await), Phase::Completed);
-    let main = run.server.requests().pop().unwrap();
-    assert_eq!(recorded_request(&run.result, &main), 4, "the prompt holds the summaries in order");
-    assert_eq!(run.server.requests().len(), 5);
-    assert_eq!(memory(&run.harness.conversation()), run.result["afterReloadStored"]);
-}
-
-// TypeScript waits for the open requests, then stores the summaries before the failed one.
-#[tokio::test]
-async fn a_failed_concurrent_summary_starts_no_other_and_keeps_the_ones_before_it() {
-    use HypaProgress::Summary;
-    let mut run = concurrent(3, Some(1)).await;
-    run.sent(3).await;
-    assert_eq!(drained(&mut run.updates), [Some(Summary(3)), Some(Summary(2)), Some(Summary(1))]);
-    run.answer(1);
-    let cleared = tokio::time::timeout(Duration::from_secs(20), run.updates.recv()).await.expect("the queue was not cleared");
-    assert_eq!(cleared, Some(Some(Summary(0))));
-    run.answer(0);
-    run.answer(2);
-    let ended = (&mut run.task).await.unwrap().unwrap();
-    let ReadyPreparation::Failed { error, status } = ended else { panic!("{ended:?}") };
-    assert_eq!(error, PreparationError::Memory("[HypaV3] Summarization failed: ResponseError: Synthetic summary failure.".into()));
-    assert_eq!(status.phase, Phase::Failed);
-    run.sent(3).await;
-    run.assert_stored(1);
-}
-
-#[tokio::test]
-async fn a_stop_between_concurrent_summaries_sends_no_other_and_keeps_the_answered_one() {
-    for reason in [CancelReason::User, CancelReason::Authority] {
-        let mut run = concurrent(2, None).await;
-        run.sent(2).await;
-        run.answer(0);
-        // The third request follows the first answer.
-        run.sent(3).await;
-        service::cancel_generation_for(&mut run.harness.store, &run.ticket, reason).unwrap();
-        let ended = (&mut run.task).await.unwrap().unwrap();
-        assert!(matches!(&ended, ReadyPreparation::Existing(status) if status.phase == Phase::Cancelled), "{reason:?}: {ended:?}");
-        run.sent(3).await;
-        run.assert_stored(1);
-    }
-}
-
-// The page serves one call at a time, so open requests share it call by call.
-#[tokio::test]
-async fn concurrent_plugin_summaries_take_turns_on_the_page() {
-    let (base, entry, result) = recorded(CONCURRENT);
-    let server = serve(Vec::new()).await;
-    let mut root = database(&base, &entry, &server.origin);
-    root["botPresets"][0]["subModel"] = json!("pluginmodel:::synthetic");
-    let mut harness = setup_database(root);
-    let ticket = reserve_plugins(&mut harness, crate::native_generation::aux_request::tests::plugin_capture("provider"));
-    let port = Arc::<HostPort>::default();
-    let task = preparing_plugins(&harness, &ticket, &port);
-    let consumer = uuid::Uuid::new_v4();
-    let mut calls = Vec::new();
-    for _ in 0..12 {
-        let offered = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
-        let HostExchange::Call { id, .. } = offered else { panic!("after {calls:?}: {offered:?}") };
-        let call = &serde_json::to_value(&offered).unwrap()["call"];
-        let shown = call.to_string();
-        let summary = (0..4).find(|index| shown.contains(&format!("Turn {}.", index + 1))
-            || shown.contains(entry["steps"][*index]["content"].as_str().unwrap())).expect("a summary call");
-        let kind = call["kind"].as_str().unwrap();
-        let value = match kind {
-            "replacerBeforeRequest" => call["messages"].clone(),
-            "provider" => json!({"kind":"success", "value":entry["steps"][summary]["content"]}),
-            "replacerAfterRequest" => call["text"].clone(),
-            other => panic!("{other}"),
-        };
-        calls.push((kind.to_owned(), summary));
-        let part = serde_json::from_value(json!({"id":id, "index":0, "last":true, "text":json!({"ok":true, "value":value}).to_string()})).unwrap();
-        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
-    }
-    assert_eq!(calls[..2], [("replacerBeforeRequest".to_owned(), 0), ("replacerBeforeRequest".to_owned(), 1)], "two are open: {calls:?}");
-    for summary in 0..4 {
-        let own: Vec<_> = calls.iter().filter(|(_, index)| *index == summary).map(|(kind, _)| kind.as_str()).collect();
-        assert_eq!(own, ["replacerBeforeRequest", "provider", "replacerAfterRequest"]);
-    }
-    assert!(matches!(prepared(task).await.unwrap(), ReadyPreparation::Ready(_)));
-    assert_eq!(memory(&harness.conversation()), result["afterReloadStored"]);
 }

@@ -334,7 +334,10 @@ async fn an_output_handler_asks_a_plugin_model_of_the_page() {
         let stored = harness.conversation()["message"].as_array().unwrap().last().unwrap()["data"].clone();
         if units.is_empty() {
             assert_eq!((phase(&execution), stored), (Phase::Failed, json!("Reply.")), "{:?}", execution.diagnostic);
-            assert_eq!(execution.diagnostic.unwrap().failure.detail.as_deref(), Some("lua-host:LLMMain"));
+            let diagnostic = execution.diagnostic.unwrap();
+            assert_eq!((diagnostic.failure.category.as_str(), diagnostic.failure.detail.as_deref(), diagnostic.failure.stage.as_deref()),
+                ("plugin", Some("lost"), Some("output")));
+            assert_eq!(diagnostic.message.as_deref().map(String::from_utf16_lossy).as_deref(), Some("Plugin sandbox terminated"));
         } else {
             assert_eq!((phase(&execution), stored), (Phase::Completed, json!("From a plugin.")), "{case}: {:?}", execution.diagnostic);
         }

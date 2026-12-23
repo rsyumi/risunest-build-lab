@@ -64,6 +64,13 @@ impl Budget {
         Ok(())
     }
 
+    /// Starts another work interval on a budget dedicated to sequential calls. Every previous call,
+    /// including its metering leases, must have returned. Owned memory and cancellation still apply.
+    pub fn restart_work_interval(&mut self) -> Result<(), Error> {
+        self.check()?;
+        self.0.work.store(0, Ordering::Relaxed);
+        Ok(())
+    }
 
     /// Starts another interval of both the work and the JSON value counters on a budget dedicated to sequential calls.
     /// Every previous call, including its metering leases, must have returned. Owned memory and cancellation still
@@ -168,19 +175,14 @@ impl<'a> Meter<'a> {
         self.values -= 1;
         Ok(())
     }
-    pub(crate) fn release_work(&mut self) { give_back(&self.budget.0.work, std::mem::take(&mut self.work)); }
+    pub(crate) fn release_work(&mut self) {
+        if self.work != 0 { self.budget.0.work.fetch_sub(std::mem::take(&mut self.work), Ordering::Relaxed); }
+    }
 }
 impl Drop for Meter<'_> {
     fn drop(&mut self) {
         self.release_work();
-        give_back(&self.budget.0.values, self.values);
-    }
-}
-
-/// Returns an unspent lease. The counter can have restarted since the lease was taken, and it never goes below zero.
-fn give_back(counter: &AtomicUsize, unspent: usize) {
-    if unspent != 0 {
-        let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| Some(current.saturating_sub(unspent)));
+        if self.values != 0 { self.budget.0.values.fetch_sub(self.values, Ordering::Relaxed); }
     }
 }
 
@@ -213,8 +215,7 @@ impl<T> OwnedVec<T> {
         Ok(())
     }
     pub fn push(&mut self, value: T) -> Result<(), Error> { self.ensure(1)?; self.data.push(value); Ok(()) }
-    /// Drops the elements from `len` on and keeps the capacity.
-    pub fn truncate(&mut self, len: usize) { self.data.truncate(len); }
+    pub fn truncate(&mut self, length: usize) { self.data.truncate(length); }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), Error> { self.ensure(additional) }
 }
 
@@ -335,28 +336,13 @@ fn restarting_work_intervals_keeps_allocations_and_cancellation() {
         assert_eq!(budget.work(1), Err(Error::Limit("work")));
         assert_eq!(budget.owned_bytes(), baseline + 12);
         assert_eq!(budget.reserve_owned(5).unwrap_err(), Error::Limit("owned-bytes"));
-        budget.restart_interval().unwrap();
+        budget.restart_work_interval().unwrap();
     }
     drop(retained);
     assert_eq!(budget.owned_bytes(), baseline);
     assert_eq!(budget.peak_bytes(), baseline + 12);
     cancel.store(true, Ordering::Relaxed);
-    assert_eq!(budget.restart_interval(), Err(Error::Cancelled));
-}
-
-#[cfg(test)]
-#[test]
-fn a_lease_outlived_by_its_interval_leaves_the_next_one_whole() {
-    let mut budget = Budget::new(Limits { max_owned_bytes: 4096, max_json_bytes: 16, max_text_units: 16,
-        max_values: 4, max_depth: 2, max_work: 8 }, Arc::default()).unwrap();
-    let other = budget.clone();
-    let mut meter = Meter::new(&other);
-    meter.work(1).unwrap();
-    meter.value().unwrap();
-    budget.restart_interval().unwrap();
-    drop(meter);
-    assert_eq!(budget.counters(), (0, 0));
-    budget.work(8).unwrap();
+    assert_eq!(budget.restart_work_interval(), Err(Error::Cancelled));
 }
 
 #[cfg(test)]
@@ -376,6 +362,10 @@ fn restarting_intervals_counts_values_again_and_keeps_allocations() {
     assert_eq!(budget.counters(), (0, 0));
     let owned = budget.owned_bytes();
     assert!(owned > baseline, "the parsed values stay charged");
+    // Restarting the work interval alone leaves the value count.
+    kept.push(crate::json::parse_json("[0,0]", &budget).unwrap());
+    budget.restart_work_interval().unwrap();
+    assert_eq!(crate::json::parse_json("[0,0]", &budget).unwrap_err(), Error::Limit("json-values"));
     drop(kept);
     assert_eq!(budget.owned_bytes(), baseline);
     cancel.store(true, Ordering::Relaxed);

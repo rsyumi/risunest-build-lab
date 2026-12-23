@@ -41,7 +41,6 @@ import { beginMobileBackgroundTask, type MobileBackgroundTask } from './mobileBa
 import { filterBlockedRealmCards, isRealmCreatorBlocked } from './realmBlocking'
 import { normalizeOnboarding } from './onboarding'
 import { UPDATE_BASE_EXTENSION_KEY } from './contentUpdate/merge'
-import { fillShownDetail } from './storage/shownDefaults'
 
 
 const EXTERNAL_HUB_URL = 'https://sv.risuai.xyz';
@@ -938,7 +937,6 @@ export async function exportChar(charaID:number):Promise<string> {
                             ...safeStructuredClone(leasedDetail),
                             chats: [],
                         } as character
-                        fillShownDetail(leasedCharacter)
                         const card = createBaseV3(leasedCharacter)
                         const module:RisuModule = {
                             name: `${leasedCharacter.name} Module`,
@@ -972,14 +970,10 @@ export async function exportChar(charaID:number):Promise<string> {
                     characterId: chaId,
                     suggestedName: `${name || 'character'}.${option.type2}`,
                     format: option.type2 === 'json' ? 'json-card' : 'png-card',
-                    projectCharacter: (leasedDetail) => {
-                        const leasedCharacter = {
-                            ...safeStructuredClone(leasedDetail),
-                            chats: [],
-                        } as character
-                        fillShownDetail(leasedCharacter)
-                        return createBaseV3(leasedCharacter) as unknown as Record<string, unknown>
-                    },
+                    projectCharacter: (leasedDetail) => createBaseV3({
+                        ...safeStructuredClone(leasedDetail),
+                        chats: [],
+                    } as character) as unknown as Record<string, unknown>,
                 })
                 if(nativeResult !== undefined){
                     return ''
@@ -2139,23 +2133,25 @@ export function createBaseV3(char:character){
         }
     }
 
-    for(const asset of char.emotionImages ?? []){
+    if(char.emotionImages){
+        for(const asset of char.emotionImages){
+            assets.push({
+                type: 'emotion',
+                uri: asset[1],
+                name: asset[0],
+                ext: 'png'
+            })
+        }
+    
         assets.push({
-            type: 'emotion',
-            uri: asset[1],
-            name: asset[0],
+            type: 'icon',
+            uri: 'ccdefault:',
+            name: 'main',
             ext: 'png'
         })
     }
 
-    assets.push({
-        type: 'icon',
-        uri: 'ccdefault:',
-        name: 'main',
-        ext: 'png'
-    })
-
-    for(const lore of char.globalLore ?? []){
+    for(const lore of char.globalLore){
         let ext:{
             risu_case_sensitive?: boolean;
             risu_activationPercent?: number

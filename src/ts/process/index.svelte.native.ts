@@ -5,7 +5,7 @@ import { alertError, alertNormal, alertToast } from '../alert'
 import { effectiveAuthorNote } from '../authorNotePresets'
 import { planChatParserHistory } from '../chatParserHistory'
 import { notifyDesktop } from '../desktopNotifications'
-import { activeRerollConversations, type NativeRerollAttempt } from '../durableReroll'
+import type { NativeRerollAttempt } from '../durableReroll'
 import {
     generationDiagnostics,
     type GenerationDiagnosticAdmission,
@@ -31,7 +31,8 @@ import {
     type Message,
     type MessageGenerationInfo,
 } from '../storage/database.svelte'
-import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
+import { unsupportedReplyMessage } from './nativeRefusalMessage'
+import { getDeviceSettings } from '../storage/deviceSettings'
 import { getEffectivePresetOverride, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { nativeGenerationPresetChain, type NativeGenerationStatus } from '../storage/nativeGeneration'
@@ -81,7 +82,6 @@ import {
 import { attachHistoryWindow, getHistoryWindowStart, registerActiveHistoryWindow } from './historyWindowIndex'
 import { readHistoryWindowTail, type HistoryWindowReader, type HistoryWindowSelection } from './historyWindowSelection'
 import type { OpenAIChat, sendChat as SendChat } from './index.svelte'
-import { settleInterruptedReroll } from './interruptedReroll'
 import { getCurrentHypaV3Preset } from './memory/hypav3'
 import { getModuleLorebooks, getModuleRegexScripts, getModuleTriggers } from './modules'
 import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
@@ -182,14 +182,6 @@ export function getHistoryWindowMemoryMode(historyLimit: boolean | undefined): H
         hypav2: !!DBState.db.hypav2,
         hypaV3: !!DBState.db.hypaV3,
     })
-}
-
-/**
- * Whether work on the last response opens only the end of the conversation. In the app the core reads the rest, and
- * loading and dropping it in the page would build every row on screen again.
- */
-export function opensResponseTail(): boolean {
-    return true
 }
 
 function sameConversationTarget(
@@ -364,7 +356,7 @@ export async function openSelectedHistoryWindow(options: {
     signal?: AbortSignal
 } = {}): Promise<SelectedHistoryWindow | null> {
     // Only an input the native input stage declines asks for the token window.
-    if (!options.tailStart) throw new Error(language.risuNest.nativeGeneration.unsupported)
+    if (!options.tailStart) throw new Error(unsupportedReplyMessage())
     const target = captureSelectedConversationTarget()
     if (!target) return null
     const authorityEpoch = getPersistentStorageAuthorityEpoch()
@@ -595,18 +587,8 @@ function checkPluginModel(db: Database, blockPlugins: boolean) {
     }
 }
 
-function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
-    if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
-    return 'native'
-}
-
-/** Checks whether the chat screen can use its bounded input append for this target. */
-export async function getNativeOllamaSendRoute(arg: SendChatArgs, chat: Chat): Promise<ReturnType<typeof getNativeSendRoute>> {
-    const route = getNativeSendRoute(arg)
-    if (route !== 'native') return route
-    const db = DBState.db
-    return resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id ? 'native' : 'unavailable'
-}
+/** Every send of the app is native, so the chat screen can always use its bounded input append. */
+export async function getNativeOllamaSendRoute(_arg: SendChatArgs, _chat: Chat): Promise<'native'> { return 'native' }
 
 export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: GenerationReservation): Promise<boolean> {
     if (refuseGenerationWhilePluginsWait()) return false
@@ -618,7 +600,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         throw error
     }
     const initialCharacter = DBState.db.characters[get(selectedCharID)]
-    let initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
+    const initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
     const { nativeReroll } = arg
     if (nativeReroll && (nativeReroll.page?.departure.aborted || initialConversation?.rerollRecovery?.attemptId !== nativeReroll.attemptId)) return false
     const characterId = initialCharacter?.chaId
@@ -675,12 +657,11 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         return session.residencyFallbackActive ? 'fallback' : 'complete'
     }
     // Each caller is a send the native engine does not take yet.
-    const refuse = () => {
+    const refuse = (name?: string) => {
         lifecycle.diagnosticOutcome = 'failed'
-        if (!arg.signal?.aborted && isTargetCurrent()) alertError(language.risuNest.nativeGeneration.unsupported)
+        if (!arg.signal?.aborted && isTargetCurrent()) alertError(unsupportedReplyMessage(name))
         return false
     }
-    const nativeRoute = getNativeSendRoute(arg)
     let documentCurrent = true
     let imageController: AbortController | undefined
     const documentHidden = () => { documentCurrent = false; imageController?.abort() }
@@ -717,7 +698,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
         const current = () => {
-            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
+            if (!documentCurrent || !canFollowUp()) return false
             const db = DBState.db
             const character = db.characters[get(selectedCharID)]
             const chat = character?.chats[character.chatPage]
@@ -756,9 +737,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
     }
     diagnostics.phase('send-admitted', 'enter')
-    diagnostics.admission(nativeRoute === 'native-send-mode'
-        ? { ...admission, fallback: nativeRoute }
-        : admission)
+    diagnostics.admission(admission)
     diagnostics.phase('send-admitted', 'exit', { outcome: 'ok' })
     let releaseGeneration: (() => void) | null = null
     let enteredGeneration = false
@@ -771,21 +750,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     try {
         window.addEventListener('pagehide', documentHidden, { once: true })
         if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
-        // Before the route is chosen, so that no engine has to go on from the record of a reroll that no longer runs.
-        if (lifecycle.reroll && !nativeReroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
-            const openTail = (tailStart: (total: number) => number) => openSelectedHistoryWindow({ tailStart, signal: arg.signal })
-            const refusal = await settleInterruptedReroll(openTail, arg.onConversationCommit, arg.signal)
-            if (refusal !== null) {
-                if (isTargetCurrent() && !arg.signal?.aborted) alertError(refusal)
-                return false
-            }
-            if (!isTargetCurrent()) return false
-            lifecycle.reroll = false
-            const character = DBState.db.characters[get(selectedCharID)]
-            initialConversation = character.chats[character.chatPage]
-        }
         let preparedPreset: (() => boolean) | undefined
-        if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
+        if (lifecycle.generationTarget && initialConversation) {
             const runtime = getPersistentDataRuntime()
             const current = () => documentCurrent && reservation.isCurrent() && !arg.signal?.aborted
                 && !background?.signal.aborted && getPersistentDataRuntime() === runtime && isTargetCurrent()
@@ -816,7 +782,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent,
                 })
                 if (!current()) throw new PersistentMutationFencedError()
-                if ('refused' in preview) return refuse()
+                if ('refused' in preview) return refuse(preview.refused)
                 if ('prompt' in preview) previewFormated = preview.prompt
                 if ('body' in preview) previewBody = preview.body
                 lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
@@ -994,7 +960,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 if ('refused' in result) {
                     restoreStarted()
                     generationReturned = true
-                    return refuse()
+                    return refuse(result.refused)
                 }
                 generationReturned = true
                 releaseGeneration?.()

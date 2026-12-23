@@ -458,15 +458,14 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
             }
             if (matched) return matched
             attempt.assertCurrent()
-            let candidate: NativeReceiveCapability | null
-            try { candidate = await native.prepare(source, options.baseline()) }
+            let candidate: NativeReceiveCapability
+            try { candidate = await native.prepare(source) }
             catch (error) {
                 // A quarantined restore must remain accessible in Settings. No drain was admitted.
                 if (source.mode === 'drain' && receiveError(error, 'native-receive-drain-quarantined')) return null
                 throw error
             }
             attempt.assertCurrent()
-            if (!candidate) return null
             await attempt.verifyBaseline()
             const request = { candidate, source, nativeBaseline: options.baseline() }
             const completion = await complete({ request }, attempt)

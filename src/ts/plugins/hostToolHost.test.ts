@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { MCPClient } from '../process/mcp/mcplib'
 
 const state = vi.hoisted(() => ({
     moduleMcps: [] as string[],
@@ -44,6 +45,15 @@ vi.mock('@tauri-apps/api/core', async () => ({
         }
     }),
 }))
+// The app build answers this module with its sibling.
+vi.mock('src/ts/process/mcp/remoteClient', async (importOriginal) => {
+    const page = await importOriginal<typeof import('src/ts/process/mcp/remoteClient')>()
+    const app = await import('src/ts/process/mcp/remoteClient.native')
+    return {
+        openRemoteMCP: (entry, url) => (native.on ? app : page).openRemoteMCP(entry, url),
+        isPageClient: (client): client is MCPClient => (native.on ? app : page).isPageClient(client),
+    } satisfies typeof page
+})
 vi.mock('src/ts/globalApi.svelte', () => ({
     openURL: vi.fn(),
     fetchNative: vi.fn(async (url: string, init: { body?: string }) => {
@@ -124,7 +134,6 @@ describe('host tool bridge wiring', () => {
         await initializeMCPs()
         native.on = false
         native.commands.length = 0
-        localStorage.removeItem('risuNestNativeOllamaGeneration')
         remote.methods.length = 0
         vi.mocked(alertConfirm).mockReset().mockResolvedValue(false)
         DBState.db.modules[0].name = 'Module A'
@@ -167,7 +176,6 @@ describe('host tool bridge wiring', () => {
         remote.methods.length = 0
 
         native.on = true
-        localStorage.setItem('risuNestNativeOllamaGeneration', 'true')
         state.moduleMcps = [remote.url]
         expect(await values()).toEqual(typescript)
         expect(MCPs[remote.url]).toBeInstanceOf(NativeMCPClient)
