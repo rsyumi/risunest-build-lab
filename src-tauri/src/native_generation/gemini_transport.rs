@@ -1,5 +1,5 @@
 use super::{
-    gemini_images::{Encoder, ImageBody, ImageData, Writer},
+    gemini_images::{Encoder, Writer},
     host_port::{HostAnswer, HostCall, HostPort},
     inputs::PreparationSnapshot,
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
@@ -35,13 +35,12 @@ mod vertex;
 enum Images { Send(Arc<Writer>), Page { port: Arc<HostPort>, stored: AtomicBool } }
 
 impl Images {
-    async fn publish(&self, id: String, data: ImageData, context: &TransportContext) -> Result<(), Failure> {
+    async fn publish(&self, id: String, data: Text, context: &TransportContext) -> Result<(), Failure> {
         let (port, stored) = match self {
             Self::Send(writer) => return writer.publish(id, data, context).await,
             Self::Page { port, stored } => (port, stored),
         };
         let key = Text::from_str(&id, &context.budget).map_err(|error| transport::at(Stage::BufferedJson, error))?;
-        let data = data.into_text(&context.budget)?;
         let message = match port.call(HostCall::StoreInlay { key, data }, &context.cancel, &context.budget).await {
             HostAnswer::Unchanged => {
                 stored.store(true, Ordering::Release);
@@ -293,12 +292,12 @@ async fn observe_meta(meta: Vec<Meta>, context: &TransportContext, secrets: &Dia
 
 fn image_id() -> String { uuid::Uuid::new_v4().to_string() }
 
-async fn publish_events(events: Vec<BufferedEvent>, body: &mut ImageBody, images: &Images, context: &TransportContext,
+async fn publish_events(events: Vec<BufferedEvent>, images: &Images, context: &TransportContext,
     secrets: &DiagnosticSecrets) -> Result<(), Failure> {
     for event in events {
         if context.cancel.is_cancelled() { return Err(Failure::Cancelled); }
         match event {
-            BufferedEvent::Image { id, data } => images.publish(id, body.take(data)?, context).await?,
+            BufferedEvent::Image { id, data } => images.publish(id, data, context).await?,
             BufferedEvent::Meta(meta) => observe_meta(vec![meta], context, secrets).await?,
         }
     }
@@ -350,9 +349,8 @@ async fn read_round(opened: OpenResponse, session: &mut GeminiStream<'_>, sender
     let budget = &context.budget;
     let limits = sender.limits;
     let secrets = &sender.secrets.replies;
-    let mut body = opened.into_body(limits.streamed(), context)?;
+    let mut body = opened.into_body(limits, context)?;
     loop {
-        transport::next_read(budget)?;
         let pull = body.pull(&context.cancel);
         tokio::pin!(pull);
         let part = if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
@@ -450,8 +448,6 @@ struct GeminiFollowUp<'a> {
     secrets: &'a ReplySecrets,
     budget: &'a Budget,
     status: Option<u16>,
-    /// Holds the images of the round that was read last.
-    body: ImageBody,
 }
 
 impl GeminiFollowUp<'_> {
@@ -512,14 +508,14 @@ impl FollowUpSend<GoogleToolLoop> for GeminiFollowUp<'_> {
         Box::pin(async move {
             let opened = self.exchange(machine, context).await?;
             let status = opened.status;
-            let body = read_body(opened, self.config, &mut self.body, self.limits, context).await?;
+            let body = http::read_body_text(opened, self.limits, context).await?;
             Ok((status, body))
         })
     }
 
     fn observe<'a>(&'a mut self, machine: &'a mut GoogleToolLoop, context: &'a TransportContext) -> Pending<'a, Result<(), Failure>> {
         match &self.config.images {
-            Some(images) => Box::pin(publish_events(machine.take_image_events(), &mut self.body, images, context, &self.secrets.replies)),
+            Some(images) => Box::pin(publish_events(machine.take_image_events(), images, context, &self.secrets.replies)),
             None => Box::pin(observe_meta(machine.take_meta(), context, &self.secrets.replies)),
         }
     }
@@ -587,23 +583,11 @@ async fn open(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: T
     Ok((opened, retry_wire, charge, original, secrets))
 }
 
-/// The text of a buffered reply. The images that a model sent are in `images`.
-async fn read_body(opened: OpenResponse, config: &GeminiConfig, images: &mut ImageBody, limits: TransportLimits, context: &TransportContext)
-    -> Result<Text, Failure> {
-    *images = ImageBody::default();
-    if config.images.is_none() || !(200..300).contains(&opened.status) { return http::read_body_text(opened, limits, context).await; }
-    http::read_image_body(opened, images, limits, context).await
-}
-
-async fn buffered_round(request: BuiltRequest, first: Option<(u16, Text, ImageBody)>, reply: ReplyContext, config: &GeminiConfig, session: &mut ToolSession,
+async fn buffered_round(request: BuiltRequest, first: Option<(u16, Text)>, reply: ReplyContext, config: &GeminiConfig, session: &mut ToolSession,
     limits: TransportLimits, context: &TransportContext, secrets: &ReplySecrets)
     -> Result<(Stage, u16, Buffered), Failure> {
     let budget = &context.budget;
-    let (first, status, body) = match first {
-        Some((status, text, body)) => (Some((status, text)), Some(status), body),
-        None => (None, None, ImageBody::default()),
-    };
-    let mut sender = GeminiFollowUp { limits, config, secrets, budget, status, body };
+    let mut sender = GeminiFollowUp { limits, config, secrets, budget, status: first.as_ref().map(|(status, _)| *status) };
     let mut machine = sender.machine(request, reply)?;
     let (status, body) = match first {
         Some(first) => first,
@@ -651,27 +635,26 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, tools:
             delivery.stream_opened();
             drop(retry_wire);
             drop(charge);
-            let sender = GeminiFollowUp { limits, config, secrets: &secrets, budget, status: Some(status), body: ImageBody::default() };
+            let sender = GeminiFollowUp { limits, config, secrets: &secrets, budget, status: Some(status) };
             return stream(opened, original, tools, reply, sender, context, delivery).await;
         }
         reply.aborted = context.cancel.is_cancelled();
-        let mut images = ImageBody::default();
-        let body = read_body(opened, config, &mut images, limits, context).await?;
+        let body = http::read_body_text(opened, limits, context).await?;
         // A successful image request cannot be repeated. Free the wire body before decoding.
         let repeat = retry_wire.filter(|_| config.images.is_none() || !(200..300).contains(&status)).map(|wire| (wire, charge));
         match (original, tools) {
             // Read eligible replies once. Only rejected requests can require an outer overload retry.
             (Some(request), Some(session)) if !config.streaming && (200..300).contains(&status) => {
-                buffered_round(*request, Some((status, body, images)), reply, config, session, limits, context, &secrets).await?
+                buffered_round(*request, Some((status, body)), reply, config, session, limits, context, &secrets).await?
             }
             (original, _) => {
                 // A reply that fails after its items are read still reports their usage to the interceptors first.
                 let (stage, result) = if config.streaming {
                     (Stage::Body, read_stream_start_text(status, body, &reply, budget))
-                } else if let Some(stored) = &config.images {
+                } else if let Some(images) = &config.images {
                     let mut events = Vec::new();
                     let result = read_buffered_events(status, body, &reply, budget, &mut events, &mut image_id);
-                    publish_events(events, &mut images, stored, context, &secrets.replies).await?;
+                    publish_events(events, images, context, &secrets.replies).await?;
                     (Stage::BufferedJson, result)
                 } else {
                     let mut read_meta = Vec::new();

@@ -70,8 +70,6 @@ export interface ProcessScriptOptions {
     nativeDisplay?: NativeDisplayRunner
     invocationContext?: ProcessScriptInvocationContext
     projectedChatID?: number
-    /** The text is one of several at this index: a part of a translation, or the background beside the greeting. */
-    rowPart?: boolean
     promptOperationScope?: PromptScriptOperationScope
     /** Full history gives scripts a filtered ordinal, but inject writes the source row. */
     promptInjectIndex?: number
@@ -774,11 +772,11 @@ async function applyScriptRegex(
         }))
     let conversationOperationCommitted = false
     const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner
-    let pendingEmotions: [string, string, number][] | undefined
     const useResultCache = options.cache !== 'bypass' && !retryableRead
     // The key does not hold a captured context, so such a display runs again each time it is drawn.
     const capturedDisplay = !!captureContext && mode === 'editdisplay'
     const source = data
+    let pendingEmotions: [string, string, number][] | undefined
     /** The row an `@@inject` rule of this display wrote in the operation's copy, with the text it had. */
     let injected: { row: Message, text: string, owner: () => DisplayOwner } | undefined
     // Right before the commit, since a native send can begin while the rules run.
@@ -822,10 +820,7 @@ async function applyScriptRegex(
                 throw error
             }
         }
-        if (capturedDisplay && char.emotionImages?.length) {
-            const { character: { chats, chatPage }, historyAccess } = captureContext.parserContext
-            recordDisplayEmotions(char.chaId, chats?.[chatPage]?.id, chatID, source, pendingEmotions, options.rowPart, historyAccess?.length)
-        }
+        if (pendingEmotions && capturedDisplay) recordDisplayEmotions(char.chaId, getCurrentChat()?.id, [chatID, source], pendingEmotions)
         else if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
         if (cacheKey !== undefined) cacheScript(cacheKey, conversationAccess === 'none' && !readsVariables ? result.data : null)
         return result
@@ -890,13 +885,7 @@ async function applyScriptRegex(
 
         const outScript = entry.replacement
         const flag = entry.flags
-        let pattern = entry.pattern
-        if (entry.dynamicPattern) {
-            // The key holds what the pattern reads.
-            const read = readsVariables
-            pattern = parse(pattern)
-            readsVariables = read
-        }
+        const pattern = entry.dynamicPattern ? parse(entry.pattern) : entry.pattern
         const key = regexRuleKey(entry)
         const regex = <K extends keyof RegexOperationResults>(kind: K, input = data, replacement?: string) =>
             executor.scriptOperation({ kind, input, pattern, flags: flag, replacement }, key)
@@ -1110,6 +1099,8 @@ async function applyScriptRegex(
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
                 conversationOperationCommitted = true
+            } else if (conversationAccess === 'read-only' && conversationOwner) {
+                requireScriptConversationOwner(conversationOwner)
             }
         } catch (cleanupError) {
             console.error(cleanupError)
