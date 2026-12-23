@@ -354,23 +354,6 @@ function officialPublisherFake() {
     return { publish, pin }
 }
 
-/** Mounted rows at indexes 0, 1, ... that each read one chat variable; `rendered()` says which rendered again since. */
-function watchDisplayRows(keys: readonly string[]) {
-    const rows = keys.map((key, index) => {
-        const display = registerDisplayRow(() => index)
-        const record = new DisplayReadRecord()
-        record.note(key)
-        display.track('body', record)
-        return display
-    })
-    const reloads = () => keys.map((_, index) => get(ReloadChatPointer)[index] ?? 0)
-    const before = reloads()
-    return {
-        rendered: () => reloads().map((value, index) => value !== before[index]),
-        dispose: () => { for (const display of rows) display.dispose() },
-    }
-}
-
 describe('native generation guard in the save path', () => {
     it('rejects changed, foreign and expired preparation tokens while preserving edits', async () => {
         const { runtime, store } = await nativeRuntime()
@@ -933,25 +916,6 @@ describe('native generation guard in the save path', () => {
             expect(await selectedRows(runtime)).toEqual([...expected, ['p3', 'last row']])
             expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
             expect(native.cancels).toEqual([])
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each([false, true])('shows what a start trigger stored before its wait, and renders the rows that read it (windowed=%s)', async windowed => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const changes = indexChanges(store)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const rows = watchDisplayRows(['waiting', 'steady'])
-            try {
-                const revision = await nativeCommit(store, native, changes,
-                    { unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $waiting: 'yes' } }] }, [])
-                native.proofs.set('1', proofAt(revision, 'preparing', []))
-                runtime.followNativeGenerationCommit(ticket(), revision)
-                await vi.waitFor(() => expect(rows.rendered()).toEqual([true, false]))
-            } finally {
-                rows.dispose()
-            }
-            expect(liveConversation().scriptstate).toEqual({ $waiting: 'yes' })
             expect(saveFailures).toEqual([])
             expect(backgroundErrors).toEqual([])
         })
@@ -2885,6 +2849,22 @@ describe('native script commit adoption', () => {
     /** Records recency of the windowed target, which only a save places. */
     const recordRecency = (runtime: PersistentDataRuntime) =>
         expect(runtime.recordSelectedCharacterLastInteraction(runtime.captureSelectedConversationAuthority()!, getDatabase().characters[1].lastInteraction, 1234)).toBe(true)
+    /** Mounted rows at indexes 0, 1, ... that each read one chat variable; `rendered()` says which rendered again since. */
+    function watchDisplayRows(keys: readonly string[]) {
+        const rows = keys.map((key, index) => {
+            const display = registerDisplayRow(() => index)
+            const record = new DisplayReadRecord()
+            record.note(key)
+            display.track('body', record)
+            return display
+        })
+        const reloads = () => keys.map((_, index) => get(ReloadChatPointer)[index] ?? 0)
+        const before = reloads()
+        return {
+            rendered: () => reloads().map((value, index) => value !== before[index]),
+            dispose: () => { for (const display of rows) display.dispose() },
+        }
+    }
     /** A chat variable of the fixture conversation as a script reads it: through the session, which a windowed conversation has not. */
     const readVariable = (runtime: PersistentDataRuntime, key: string) => {
         const session = runtime.getActiveConversationSession()

@@ -32,7 +32,6 @@ pub(crate) mod owner;
 mod owner_response;
 mod output_count;
 mod output_hosts;
-mod wait_reads;
 mod live_output;
 #[cfg(test)]
 mod owner_tests;

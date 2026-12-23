@@ -341,11 +341,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         progress = undefined
     }
     const showProgress = (update: NativeHypaProgress) => {
-        if (update && 'stored' in update) {
-            // A button that ends the wait may show only with what the trigger stored.
-            if (ticket && hasAuthority()) runtime.followNativeGenerationCommit(ticket, update.stored)
-            return
-        }
         if (progressClosed) return
         const current = get(hypaV3ProgressStore)
         if (update === null || signal?.aborted || !hasAuthority() || !ownsOutput()

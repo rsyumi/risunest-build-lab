@@ -83,7 +83,7 @@ pub(crate) struct Owner {
 }
 
 // This is a native store snapshot, not a prepared provider prompt or a renderer projection.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct StoredHistory {
     pub revision: i64,
     pub character: Value,

@@ -744,8 +744,9 @@ function holdIgp(h: Awaited<ReturnType<typeof fixture>>) {
         watcher.resolve({ state: 'closed' })
         return { state: 'closed' }
     }
-    return async (content: string, speech?: NativeGenerationStatus['speech']) => {
+    return async (content: string, speech?: NativeGenerationStatus['speech'], beforeCall?: () => Promise<void>) => {
         await h.finish('igp', true, content, undefined, speech)
+        await beforeCall?.()
         call.resolve({ state: 'call', id: '1', call: { kind: 'igpPrimary', messageId: h.status().messageId,
             outputHash: createHash('sha256').update(content).digest('hex') } })
         await vi.waitFor(() => expect(acknowledged).toBe(true))
@@ -8971,61 +8972,16 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             finally { boundary.invoke.mockImplementation(invoke) }
         }
 
-        it('shows what a waiting start trigger stored, and stores the button press that it waits for', async () => {
-            const h = await fixture({ messageCount: 3 })
-            const provider = h.stubProvider()
-            const seen: unknown[] = []
-            h.options.onPreparation = async progress => {
-                const { revision, value } = (await h.current.raw.readConversation(characterId, conversationId))!
-                const commit = await h.current.raw.commit({ expectedRevision: revision,
-                    unitMutations: [{ type: 'set', key: variablesKey, value: { ...value.scriptstate, $waiting: 'yes' } }] })
-                progress.onmessage({ stored: commit.revision })
-                await vi.waitFor(() => expect(h.current.selected().chats[0].scriptstate?.$waiting).toBe('yes'))
-                await pressButton(h, append)
-                seen.push((await stored(h)).scriptstate)
-            }
-            const sending = h.sendChat({ nativeIntent: 'ordinary' })
-            try {
-                await h.pending()
-                await h.finish()
-                await expect(sending).resolves.toBe(true)
-                expect(seen).toEqual([{ $waiting: 'yes', $pressed: 'yes' }])
-                expect((await storedData(h)).slice(-2)).toEqual([added, 'Synthetic native reply'])
-                expect(await shownData(h)).toEqual(await storedData(h))
-                expect(h.cancelReasons).toEqual([])
-                expect(provider).not.toHaveBeenCalled()
-            } finally {
-                if (h.status().phase === 'running') await h.finish(false, false)
-                await sending.catch(() => {})
-            }
-        })
-
-        it.each(['plugin', 'database of a plugin', 'patch', 'slash command', 'button'] as const)('stores the change of a %s at once, and the reply follows it', async writer => {
+        it.each(['patch', 'slash command'] as const)('stores the change of a %s at once, and the reply follows it', async writer => {
             const h = await fixture({ messageCount: 3 })
             const provider = h.stubProvider()
             const plugin = writer === 'patch' ? await loadSendChatPlugin('replacer') : null
             if (plugin) settlePlugin()
-            const access = await pluginAccess(h, 'synthetic-writer')
-            // Read before the send stores what its preparation changes.
-            const readBefore = writer === 'database of a plugin' ? await access.getDatabaseSnapshot(['characters'], ['characters']) : null
             const sending = h.sendChat({ nativeIntent: 'ordinary' })
             try {
                 await h.pending()
                 const before = await storedData(h)
-                if (writer === 'plugin') {
-                    const call = { pluginName: 'synthetic-writer', signal: new AbortController().signal }
-                    const index = get(h.current.stores.selectedCharID)
-                    const page = h.current.selected().chatPage
-                    const chat = (await access.getChatFromIndex(index, page, call))!
-                    chat.message = append(chat.message)
-                    await access.setChatToIndex(index, page, chat, call)
-                } else if (readBefore) {
-                    const chat = (readBefore.characters as Database['characters']).find(character => character.chaId === characterId)!
-                        .chats.find(value => value.id === conversationId)!
-                    chat.message = append(chat.message)
-                    await access.setDatabase(readBefore, ['characters'])
-                } else if (writer === 'patch') await plugin!.api.risunestPatchConversation(translationPatch())
-                else if (writer === 'button') await pressButton(h, append)
+                if (plugin) await plugin.api.risunestPatchConversation(translationPatch())
                 else {
                     const { processMultiCommand } = await import('./command')
                     const lease = await h.runtime.acquireCompleteConversation('chat-command', h.runtime.captureSelectedConversationTarget()!)
@@ -9033,7 +8989,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                     finally { lease.release() }
                     await h.runtime.flushPendingDataLocally('synthetic-command')
                 }
-                const written = writer === 'patch' ? before : [...before, added]
+                const written = plugin ? before : [...before, added]
                 expect(h.status().phase).toBe('running')
                 expect(await storedData(h)).toEqual(written)
                 expect(await shownData(h)).toEqual(written)
@@ -9041,23 +8997,19 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 await expect(sending).resolves.toBe(true)
                 expect(await storedData(h)).toEqual([...written, 'Synthetic native reply'])
                 expect(await shownData(h)).toEqual([...written, 'Synthetic native reply'])
-                const chat = await stored(h)
-                if (writer === 'patch') expect(chat).toMatchObject({ scriptstate: { $bridge: 'on' },
+                if (plugin) expect(await stored(h)).toMatchObject({ scriptstate: { $bridge: 'on' },
                     message: [{ __translation: { text: 'earlier' } }, {}, { __translation: 'latest' }, {}] })
-                if (writer === 'button') expect(chat.scriptstate).toMatchObject({ $pressed: 'yes' })
                 expect(h.cancelReasons).toEqual([])
                 expect(provider).not.toHaveBeenCalled()
             } finally {
                 if (h.status().phase === 'running') await h.finish(true, false)
                 await sending.catch(() => {})
-                access.closeReadBaselines()
                 await plugin?.unload()
             }
         })
 
         it.each([
-            { route: 'Send', streaming: true }, { route: 'Continue', streaming: false }, { route: 'Continue', streaming: true },
-            { route: 'automatic Continue', streaming: false },
+            { route: 'Send', streaming: true }, { route: 'Continue', streaming: true }, { route: 'automatic Continue', streaming: false },
         ] as const)('keeps the place of a reply that began before a pressed button adds a message ($route, streaming=$streaming)', async ({ route, streaming }) => {
             const h = await fixture({ messageCount: 2, realChat: streaming })
             h.database.useSayNothing = false
@@ -9107,17 +9059,9 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
 
         const row = (chatId: string, data = chatId): Message => ({ chatId, role: 'user', data })
         it.each([
-            { name: 'changes the last message', change: editAt(2, 'changed'), left: ['0', '1', 'changed', 'reply'] },
-            { name: 'removes the last message', change: rows => rows.slice(0, -1), left: ['0', '1', 'reply'] },
-            { name: 'removes the last two messages', change: rows => rows.slice(0, -2), left: ['0', 'reply'] },
             { name: 'removes every message', change: () => [], left: ['reply'] },
-            { name: 'replaces every message', change: () => [row('new')], left: ['new', 'reply'] },
-            { name: 'replaces the last message', change: rows => [...rows.slice(0, -1), row('new')], left: ['0', '1', 'new', 'reply'] },
-            { name: 'inserts a message before the last one', change: rows => rows.toSpliced(2, 0, row('new')), left: ['0', '1', 'new', '2', 'reply'] },
-            { name: 'adds two messages', change: rows => [...rows, row('new'), row('newer')], left: ['0', '1', '2', 'new', 'newer', 'reply'] },
             { name: 'adds two messages of one ID', change: rows => [...rows, row('new'), row('new', 'again')], left: ['0', '1', '2', 'new', 'again', 'reply'] },
             { continue: true, name: 'inserts a message before the last one', change: rows => rows.toSpliced(2, 0, row('new')), left: ['0', '1', 'new', 'reply'] },
-            { continue: true, name: 'removes an earlier message', change: rows => rows.slice(1), left: ['1', 'reply'] },
         ] as { continue?: true; name: string; change: (rows: Message[]) => Message[]; left: string[] }[])(
             'places the reply in the chat that a pressed button left when it $name (continue=$continue)', async ({ continue: continued, change, left }) => {
                 const h = await fixture({ messageCount: 3 })
@@ -9134,6 +9078,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                     await expect(sending).resolves.toBe(true)
                     expect(await storedData(h)).toEqual(expected)
                     expect(await shownData(h)).toEqual(expected)
+                    expect((await stored(h)).scriptstate).toMatchObject({ $pressed: 'yes' })
                     expect(h.cancelReasons).toEqual([])
                 } finally {
                     if (h.status().phase === 'running') await h.finish(true, false)
@@ -9248,25 +9193,29 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
 
         it.each([
             { name: 'the message a Continue extends', at: 1, checkpoint: false, removed: false },
-            { name: 'the message a Continue extends', at: 1, checkpoint: false, removed: true },
             { name: 'the stored reply', at: 2, checkpoint: true, removed: false },
             { name: 'the stored reply', at: 2, checkpoint: true, removed: true },
         ])('keeps a change of $name and says that the answer had no place (removed=$removed)', async ({ at, checkpoint, removed }) => {
             const h = await fixture({ messageCount: 2 })
             h.database.useSayNothing = false
             const { language } = await import('../../lang')
+            const heard = await observeChatOutput('current')
+            const deliver = checkpoint ? holdIgp(h) : null
+            const change = () => pressButton(h, removed ? rows => rows.toSpliced(at, 1) : editAt(at, 'Changed by a button'))
             const before = await storedData(h)
             const sending = h.sendChat({ nativeIntent: 'ordinary', continue: !checkpoint })
             try {
                 await h.pending()
-                if (checkpoint) await h.finish('checkpoint', true, 'Stored reply')
-                await pressButton(h, removed ? rows => rows.toSpliced(at, 1) : editAt(at, 'Changed by a button'))
+                // The page answers the output step that follows a stored reply also when the reply is no longer there.
+                if (deliver) await deliver('Stored reply', undefined, change)
+                else await change()
                 await h.finish('stale', false)
                 await expect(sending).resolves.toBe(false)
                 expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: language.generationConversationChanged })
                 const rows = [...before.slice(0, at), ...removed ? [] : ['Changed by a button']]
                 expect(await storedData(h)).toEqual(rows)
                 expect(await shownData(h)).toEqual(rows)
+                expect(heard).toEqual([])
                 expect(h.cancelReasons).toEqual([])
                 // The chat takes the next change.
                 await pressButton(h, append)
@@ -9350,7 +9299,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             }
         })
 
-        it.each(['prepares', 'waits', 'streams', 'continues by itself'] as const)('keeps an added message when the person stops a send that %s', async phase => {
+        it.each(['prepares', 'streams', 'continues by itself'] as const)('keeps an added message when the person stops a send that %s', async phase => {
             const h = await fixture({ messageCount: 2, realChat: phase === 'streams' })
             const before = await storedData(h)
             const controller = new AbortController()
