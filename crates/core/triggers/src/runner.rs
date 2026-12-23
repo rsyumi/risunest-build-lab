@@ -344,15 +344,36 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     /// The run holds message edits its owner has not taken.
     pub fn edits_messages(&self) -> bool { self.effects.writes.iter().any(|effect| matches!(effect, Effect::Message(_))) }
 
-    /// What another writer stored while the run waited for its host: a chat variable, or the whole message list, which only
-    /// a run without message edits takes over. The run reads it from then on and hands none of it over, as TypeScript reads the
-    /// conversation of the page after each wait.
+    /// What another writer stored while the run waited for its host: a chat variable, the global variables, the whole
+    /// message list, which only a run without message edits takes over, the note as the chat shows it, the chat's lorebook,
+    /// the prompt of the selected persona, or a field of the character. The run reads it from then on and hands none of it
+    /// over, as TypeScript reads the page after each wait. The effects go on with the run's own copy of the character.
     pub fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.phase, Phase::Host { .. }) { return Err(invalid("trigger-observe")); }
-        let Some(state) = self.running.as_mut().and_then(|running| running.state.as_mut()) else { return Ok(()) };
+        let Some(Running { state: Some(state), stored, .. }) = self.running.as_mut() else { return Ok(()) };
         match effect {
             Effect::ChatVariable { name, value } => state.vars.observe(&units(name), copy_value(value, budget)?),
             Effect::Message(edit @ MessageEdit::Replace { .. }) => edit_chat(&mut state.chat, &mut state.vars, edit, budget)?,
+            Effect::GlobalVariables { .. } => {}
+            Effect::ChatField { field, value } if field.equals_ascii(b"note") => {
+                state.chat.note = copy_value(value, budget)?;
+                state.chat.author_note_binding = None;
+            }
+            Effect::ChatField { field, .. } if field.equals_ascii(b"localLore") => {}
+            Effect::PersonaPrompt { value } => {
+                stored.persona = copy_value(value, budget)?;
+                if let Some(selected) = stored.selected.as_mut() { *selected = copy_value(value, budget)?; }
+                if stored.bound_elsewhere { return Ok(()); }
+            }
+            Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } => {
+                stored.taken.push(field.copy(budget)?);
+                let desc = field.equals_ascii(b"desc");
+                if desc && stored.commands { stored.command_desc = Some(effect.copy(budget)?); }
+                if field.equals_ascii(b"globalLore") { stored.lore_owner = None; }
+                if desc || [b"globalLore".as_slice(), b"replaceGlobalNote", b"backgroundHTML"].iter().any(|own| field.equals_ascii(own)) {
+                    return Ok(());
+                }
+            }
             _ => return Err(invalid("trigger-observe")),
         }
         self.processor.apply(effect, budget)
@@ -1052,13 +1073,15 @@ struct Stored {
     invocations: u64,
     /// The selections the `/trigger` commands made.
     named: Vec<Selector>,
+    /// The character fields other writers changed during the last host call.
+    taken: Vec<Text>,
 }
 
 impl Stored {
     fn new(input: &TriggerInput, commands: bool, budget: &Budget) -> Result<Self, StageError> {
         let selected = match &input.selected_persona { Some(prompt) => Some(copy_value(prompt, budget)?), None => None };
         Ok(Self { persona: copy_value(&input.persona_prompt, budget)?, selected, bound_elsewhere: input.persona_bound_elsewhere,
-            lore_owner: None, commands, command_desc: None, published: Writes::default(), publishing: Vec::new(), invocations: 0, named: Vec::new() })
+            lore_owner: None, commands, command_desc: None, published: Writes::default(), publishing: Vec::new(), invocations: 0, named: Vec::new(), taken: Vec::new() })
     }
 }
 
@@ -1868,9 +1891,19 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             HostReply::Unsupported(name) => return Err(StageError::Unsupported(name)),
             _ => return Err(invalid("trigger-lua-reply")),
         };
+        // A script writes a field only until another writer changes it, so the other one's value is the later.
+        let taken = std::mem::take(&mut self.stored.taken);
         for effect in effects {
             self.budget.work(1)?;
             match effect {
+                Effect::CharacterField { field, value } if taken.contains(&field) => {
+                    if field.equals_ascii(b"desc") {
+                        frame.records.desc = Value::Text(value.copy(self.budget)?);
+                        frame.records.wrote_desc = true;
+                        self.sync()?;
+                        self.processor.apply(&Effect::CharacterField { field, value }, self.budget)?;
+                    }
+                }
                 Effect::ChatVariable { name, value } => {
                     let value = self.vars.fresh(value);
                     self.set_var(frame, &name, value)?;
@@ -2516,6 +2549,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             }
             Op::Lua { code } => {
                 let request = self.lua_request(frame, low_level, index, code)?;
+                self.stored.taken.clear();
                 self.waiting = Some((Waiting::Lua, request));
             }
             Op::StopTrigger => return Ok(effects.len() as i64),
@@ -3187,7 +3221,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             let message = copy_value(&self.input.first_message, budget)?;
             return Ok(self.vars.fresh(message));
         }
-        // An array or object `fmIndex` is a key no list holds.
+        // A nullish, array or object `fmIndex` is a key no list holds.
         let Some(index) = index else { return Ok(Var { value: Value::Undefined, id: 0 }) };
         let greetings = match &self.input.alternate_greetings {
             greetings @ Value::Array(_) => greetings,

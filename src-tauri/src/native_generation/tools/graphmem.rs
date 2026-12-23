@@ -7,7 +7,7 @@ use super::super::{
     ollama_decode::Cancellation,
     operation::Owner,
     owner::{segment, OwnerStore},
-    preparation_effects::{now_ms, preparation_variables, PreparedVariablePlan},
+    preparation_effects::{preparation_variables, PreparedVariablePlan},
     preparation_owner::admit_tool,
     tool_driver::ToolCallRecords,
     trigger_similarity,
@@ -63,9 +63,8 @@ impl GraphMem {
             Need::WriteChatVariable { key, value } => {
                 let snapshot = read.take().ok_or(ToolsError::Protocol("graphmem-read"))?;
                 let effect = Effect::ChatVariable { name: Text::from_str(key, budget)?, value: Value::Text(value) };
-                let (mut plan, result) = preparation_variables(&snapshot, &[effect]);
+                let (plan, result) = preparation_variables(&snapshot, &[effect]);
                 result.map_err(|_| ToolsError::Protocol("graphmem-write"))?;
-                plan.written_at.insert(key.to_owned(), now_ms());
                 check_cancel(&self.hard_cancel)?;
                 self.records.write_graph(plan);
                 Ok(Reply::Written)

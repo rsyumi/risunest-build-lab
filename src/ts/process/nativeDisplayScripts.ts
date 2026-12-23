@@ -107,9 +107,8 @@ async function runNativeDisplay(
         // Each @@inject targets this same row. Its final value is one edit.
         const injected = result.edits.at(-1)
         if (live && injected && !streaming) await editDisplayRow(selected, run, injected.data, options)
-        if (result.emotions.length > 0 || char.emotionImages?.length) {
-            const emotions = result.emotions.map(([name, image]): [string, string, number] => [name, image, Date.now()])
-            recordDisplayEmotions(char.chaId, run.conversationId, run.index, data, emotions, options.rowPart, run.history.capture()?.history.totalMessages)
+        if (result.emotions.length > 0) {
+            recordDisplayEmotions(char.chaId, run.conversationId, [run.index, data], result.emotions.map(([name, image]) => [name, image, Date.now()]))
         }
         const text = result.dynamicAssets
             ? await matchDynamicAssets(char, result.text, options.captureContext?.moduleAssets ?? getModuleAssets(), new Map(), options.signal)

@@ -526,17 +526,14 @@ fn absent_numeric_lore_settings_fall_back_to_root_depth_and_budget() {
 #[test]
 fn stored_greeting_index_and_structured_lore_id_use_native_normalization() {
     let budget = budget();
+    let database = case_database(r#"{"character":{"globalLore":[
+        {"key":"dragon","content":"@@is_greeting 2\n@@keep_activate_after_match\nKept.",
+         "comment":"Greeting","id":[1,2],"insertorder":100}]},
+        "chat":{"fmIndex":"1","message":[{"role":"user","data":"dragon"}]}}"#, &budget);
     // TypeScript adds 1 by concatenating "1" with "1". Rust reads the numeric index first.
-    // A chat without an index shows the character's.
-    for (own, chat) in [("-1", r#""1""#), ("1", "null")] {
-        let database = case_database(&format!(r#"{{"character":{{"firstMsgIndex":{own},"globalLore":[
-            {{"key":"dragon","content":"@@is_greeting 2\n@@keep_activate_after_match\nKept.",
-             "comment":"Greeting","id":[1,2],"insertorder":100}}]}},
-            "chat":{{"fmIndex":{chat},"message":[{{"role":"user","data":"dragon"}}]}}}}"#), &budget);
-        let replayed = select(&database, Vec::new(), JsPatternEngine::default(), &budget);
-        assert_eq!(sources(&replayed.result), ["Greeting"], "{chat}");
-        assert_variable_prefix(&replayed.result.unwrap().effects, &["__internal_ka_"]);
-    }
+    let replayed = select(&database, Vec::new(), JsPatternEngine::default(), &budget);
+    assert_eq!(sources(&replayed.result), ["Greeting"]);
+    assert_variable_prefix(&replayed.result.unwrap().effects, &["__internal_ka_"]);
 }
 
 #[test]

@@ -176,75 +176,16 @@ pub fn tracked_reroll_placement(index: usize, start_index: f64, new_first: bool,
     Some(RerollPlacement { start_index: (index - offset).max(0.0), first_output_offset })
 }
 
-fn entry<'a>(value: Option<&'a Value>, key: &Text) -> Option<&'a Value> {
-    value.and_then(Value::object)?.iter().find(|(name, _)| name.equals(key)).map(|(_, value)| value)
-}
-
-/// Whether two values store the same JSON, whatever the order of their fields.
-fn same_json(left: &Value, right: &Value, budget: &Budget) -> Result<bool, StageError> {
-    budget.work(1)?;
-    Ok(match (left, right) {
-        (Value::Text(left), Value::Text(right)) => { budget.work(left.len_units())?; left.equals(right) }
-        (Value::Array(left), Value::Array(right)) => {
-            if left.as_slice().len() != right.as_slice().len() { return Ok(false); }
-            for (left, right) in left.as_slice().iter().zip(right.as_slice()) { if !same_json(left, right, budget)? { return Ok(false); } }
-            true
-        }
-        (Value::Object(left), Value::Object(right)) => {
-            let stored = |fields: &OwnedVec<(Text, Value)>| fields.as_slice().iter().filter(|(_, value)| !matches!(value, Value::Undefined)).count();
-            if stored(left) != stored(right) { return Ok(false); }
-            for (name, value) in left.as_slice().iter().filter(|(_, value)| !matches!(value, Value::Undefined)) {
-                budget.work(right.as_slice().len())?;
-                let Some((_, other)) = right.as_slice().iter().find(|(key, _)| key.equals(name)) else { return Ok(false) };
-                if !same_json(value, other, budget)? { return Ok(false); }
-            }
-            true
-        }
-        _ => strict_equals(left, right),
-    })
-}
-
-/// Whether someone changed `row`, or it never was an output of the reroll that is running.
-pub(super) fn edited_output(conversation: &Value, row: &Value, id: &Text, budget: &Budget) -> Result<bool, StageError> {
-    let outputs = property(conversation, "rerollRecovery", budget)?.map(|recovery| property(recovery, "outputs", budget)).transpose()?.flatten();
-    Ok(match entry(outputs, id) { Some(output) => !same_json(output, row, budget)?, None => true })
-}
-
-/// The row that a commit replaces.
-pub(super) struct ReplacedOutput<'a> {
-    pub id: &'a Text,
-    /// It held an edit when the reply went on from it.
-    pub edited: bool,
-}
-
-/// Tracks each owned output and keeps the start of recovery anchored to the first output's current position. The record
-/// of an edited row keeps its text from before the edit, so a recovery does not take the row for its own.
-pub(super) fn tracked_reroll(recovery: &Value, message: &Value, index: usize, replaced: Option<ReplacedOutput>, budget: &Budget)
-    -> Result<Option<Value>, StageError> {
+/// Tracks each owned output and keeps the start of recovery anchored to the first output's current position.
+pub(super) fn tracked_reroll(recovery: &Value, message: &Value, index: usize, budget: &Budget) -> Result<Option<Value>, StageError> {
     if nullish(Some(recovery)) { return Ok(None); }
     let generating = matches!(property(recovery, "phase", budget)?, Some(Value::Text(phase)) if phase.equals_ascii(b"generating"));
     let Some(id) = property(message, "chatId", budget)?.filter(|id| id.truthy()) else { return Ok(None) };
     if !generating { return Ok(None); }
     let key = id.to_text(budget)?;
-    let outputs_value = property(recovery, "outputs", budget)?;
-    let outputs = outputs_value.and_then(Value::object);
+    let outputs = property(recovery, "outputs", budget)?.and_then(Value::object);
     let first = property(recovery, "firstOutput", budget)?;
-    let first_id = first.map(|first| property(first, "id", budget)).transpose()?.flatten();
-    let recorded = match &replaced {
-        Some(ReplacedOutput { id, edited: true }) => entry(outputs_value, id).map(|output| copy(output, budget)).transpose()?,
-        _ => Some(copy(message, budget)?),
-    };
-    let moved = replaced.map(|replaced| replaced.id).filter(|id| !id.equals(&key)
-        && matches!(first_id, Some(Value::Text(first)) if first.equals(id)));
     let mut updated = copy(recovery, budget)?;
-    if let Some(moved) = moved {
-        let mut kept = object(budget)?;
-        for (name, output) in outputs.unwrap_or_default().iter().filter(|(name, _)| !name.equals(moved)) {
-            kept.define(name.copy(budget)?, copy(output, budget)?, budget)?;
-        }
-        define(&mut updated, "outputs", kept, budget)?;
-        if let Some(first) = property_mut(&mut updated, "firstOutput", budget)? { define(first, "id", copy(id, budget)?, budget)?; }
-    }
     let start = match property(recovery, "startIndex", budget)? {
         Some(Value::Number(start)) => *start,
         _ => index as f64,
@@ -252,7 +193,7 @@ pub(super) fn tracked_reroll(recovery: &Value, message: &Value, index: usize, re
     let new_first = !first.is_some_and(Value::truthy) && outputs.unwrap_or_default().is_empty();
     let first_offset = if let Some(first) = first.filter(|_| !new_first) {
         match (property(first, "id", budget)?, property(first, "offset", budget)?) {
-            (Some(first_id), Some(Value::Number(offset))) if moved.is_some() || strict_equals(first_id, id) => Some(*offset),
+            (Some(first_id), Some(Value::Number(offset))) if strict_equals(first_id, id) => Some(*offset),
             _ => None,
         }
     } else {
@@ -267,11 +208,11 @@ pub(super) fn tracked_reroll(recovery: &Value, message: &Value, index: usize, re
         }
         define(&mut updated, "startIndex", Value::Number(placement.start_index), budget)?;
     }
-    if let Some(recorded) = recorded {
-        if outputs.is_none() { define(&mut updated, "outputs", object(budget)?, budget)?; }
-        let outputs = property_mut(&mut updated, "outputs", budget)?.expect("reroll outputs");
-        outputs.define(key, recorded, budget)?;
+    if outputs.is_none() {
+        define(&mut updated, "outputs", object(budget)?, budget)?;
     }
+    let outputs = property_mut(&mut updated, "outputs", budget)?.expect("reroll outputs");
+    outputs.define(key, copy(message, budget)?, budget)?;
     Ok(Some(updated))
 }
 

@@ -1361,199 +1361,6 @@
       }
     },
     {
-      "id": "button-model-helper",
-      "action": {
-        "kind": "button",
-        "data": "Tea?"
-      },
-      "replies": [
-        "First reply.",
-        "Second reply."
-      ],
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "local ask = async(function(id, words)\n    local reply = LLM(id, { { role = 'user', content = words } })\n    return reply\nend)\nonButtonClick = async(function(id, data)\n    setChatVar(id, 'asked', '1')\n    local reply = ask(id, data):await()\n    setChatVar(id, 'reply', reply.result)\n    addChat(id, 'char', reply.result)\nend)"
-              }
-            ]
-          },
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "function onButtonClick(id, data)\n    setChatVar(id, 'plain', LLM(id, { { role = 'user', content = data } }).result)\nend"
-              }
-            ]
-          }
-        ],
-        "lowLevelAccess": true
-      }
-    },
-    {
-      "id": "button-helper-values",
-      "action": {
-        "kind": "button",
-        "data": "go"
-      },
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "local load_state = async(function(id) return getState(id, 'rpg') or { bag = { 'rope', 'lamp' } } end)\nlocal bad = async(function() error({ code = 7 }) end)\nlocal add = async(function(a, b) return a + b end)\nonButtonClick = async(function(id)\n    local state = load_state(id):await()\n    state.bag[1] = 'torch'\n    setState(id, 'rpg', state)\n    setChatVar(id, 'bag', #state.bag .. state.bag[2])\n    setChatVar(id, 'code', tostring(bad():catch(function(reason) return reason.code end):await()))\n    setChatVar(id, 'sum', add(1, 2):next(function(sum) return add(sum, 4):await() end):await())\n    local all = Promise.all({ add(1, 1), add(2, 2) }):await()\n    setChatVar(id, 'all', all[1] .. all[2])\nend)"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": "button-top-level-await",
-      "action": {
-        "kind": "button",
-        "data": "go"
-      },
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "local load = async(function() return { name = 'up' } end)\nlocal ready = load():await()\nlocal later, begun = 'no', 'no'\nPromise.resolve('later'):next(function(value) later = value end)\nasync(function() begun = 'begun' end)()\nfunction onButtonClick(id) setChatVar(id, 'ready', ready.name .. ':' .. later .. ':' .. begun) end"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": "button-loose-indexes",
-      "action": {
-        "kind": "button",
-        "data": "go"
-      },
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "function onButtonClick(id)\n    setChatVar(id, 'at', '1')\n    removeChat(id, nil)\n    insertChat(id, nil, 'char', 'Never.')\n    insertChat(id, getChatVar(id, 'at'), 'char', 'Inserted.')\n    removeChat(id, '2')\n    addChat(id, 'char', 'Added.')\n    addChat(id, 'user', 'Last.')\n    cutChat(id, '0', '4')\n    cutChat(id)\n    removeChat(id)\n    setChatVar(id, 'read', type(getChat(id)) .. type(getChatData(id)) .. type(getChatData(id, {})))\nend"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": "button-lore-options",
-      "action": {
-        "kind": "button",
-        "data": "go"
-      },
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "function onButtonClick(id)\n    upsertLocalLoreBook(id, 'text', 'About.', { key = 'a, b', alwaysActive = 'true', insertOrder = '5' })\n    upsertLocalLoreBook(id, 'number', 'About.', { key = 'a', alwaysActive = 1, comment = { 1 } })\n    upsertLocalLoreBook(id, 'none', 'About.')\nend"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": "button-select-nothing",
-      "action": {
-        "kind": "button",
-        "data": "go"
-      },
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "onButtonClick = async(function(id)\n    local ok, reason = pcall(function() return alertSelect(id, {}):await() end)\n    setChatVar(id, 'shown', tostring(ok) .. tostring(reason))\nend)"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": "button-cut-text",
-      "action": {
-        "kind": "button",
-        "data": "go"
-      },
-      "character": {
-        "name": "가나다",
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "onButtonClick = async(function(id)\n    local first = async(function() return getName(id):sub(1, 4) end)\n    setChatVar(id, 'first', first():await())\n    -- What the cut character becomes depends on the bytes behind it.\n    setChatVar(id, 'first', 'read')\n    addChat(id, 'char', ('가나다라마바사'):rep(20):sub(1, 100))\nend)"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "id": "button-library",
-      "action": {
-        "kind": "button",
-        "data": "go"
-      },
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "function onButtonClick(id)\n    local file = io.open('a.txt', 'r')\n    setChatVar(id, 'types', type(file) .. type(os.getenv('HOME')) .. type(os.time()) .. type(debug.traceback()))\nend"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
       "id": "button-sleep",
       "action": {
         "kind": "button",
@@ -2315,28 +2122,6 @@
         ],
         "enabledModules": [
           "module-a"
-        ]
-      }
-    },
-    {
-      "id": "input-helper-table",
-      "action": {
-        "kind": "input",
-        "text": "Hello"
-      },
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "local pair = async(function(value) return { value = value } end)\nonInput = async(function(id)\n    setChatVar(id, 'seen', pair('input'):await().value)\n    pair('forgotten'):next(function() end)\nend)\nlistenEdit('editInput', function(id, text) return text .. ' ' .. pair('table'):await().value end)"
-              }
-            ]
-          }
         ]
       }
     },
@@ -3384,6 +3169,1439 @@
               {
                 "type": "triggerlua",
                 "code": "onButtonClick = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    while getChatVar(id, 'shared') ~= 'theirs' do sleep(id, 50):await() end\n    setChatVar(id, 'seen', getChatVar(id, 'other'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-toggle-wait-loop",
+      "action": {
+        "kind": "input",
+        "text": "Hello {{getvar::seen}}"
+      },
+      "during": "toggle",
+      "later": true,
+      "root": {
+        "globalChatVariables": {
+          "toggle_go": "0"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "on",
+                "value": "1"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2LoopNTimes",
+                "value": "100",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.05",
+                "valueType": "value",
+                "indent": 1
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "on",
+                "sourceType": "value",
+                "source": "{{getglobalvar::toggle_go}}",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'seen', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-toggle-own-loop",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "during": "toggle",
+      "later": true,
+      "root": {
+        "globalChatVariables": {
+          "toggle_go": "shared"
+        }
+      },
+      "conversation": {
+        "useLocallySetGlobalVariables": true,
+        "GLGlobalVariables": {
+          "toggle_go": "0"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "on",
+                "value": "1"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2LoopNTimes",
+                "value": "200000",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "on",
+                "sourceType": "value",
+                "source": "{{getglobalvar::toggle_go}}",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{getglobalvar::toggle_go}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "button-toggle-sleep-loop",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "during": "toggle",
+      "later": true,
+      "root": {
+        "globalChatVariables": {
+          "toggle_go": "0"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    for _ = 1, 100 do\n        if getGlobalVar(id, 'toggle_go') == '1' then break end\n        sleep(id, 50):await()\n    end\n    setChatVar(id, 'seen', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))\nend)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    setChatVar(id, 'again', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "input-append-wait-script",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "during": "append",
+      "later": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'last', getChat(id, -1).data .. ' ' .. cbs('{{lastmessage}}'))\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-lore-sleep",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "later": true,
+      "during": {
+        "chat": {
+          "localLore": [
+            {
+              "key": "theirs",
+              "comment": "Theirs",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    setChatVar(id, 'waiting', '1')\n    sleep(id, 400):await()\n    setChatVar(id, 'seen', cbs('{{lorebook}}') .. getLoreBooks(id, 'Theirs')[1].content)\n    upsertLocalLoreBook(id, 'Mine', 'mine', {})\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-lore-dialog",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "answers": [
+        "answer"
+      ],
+      "conversation": {
+        "localLore": [
+          {
+            "key": "kept",
+            "comment": "Kept",
+            "content": "kept",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          },
+          {
+            "key": "changed",
+            "comment": "Changed",
+            "content": "old",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          }
+        ]
+      },
+      "during": {
+        "chat": {
+          "localLore": [
+            {
+              "key": "added",
+              "comment": "Added",
+              "content": "added",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "changed",
+              "comment": "Changed",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    setChatVar(id, 'typed', alertInput(id, 'Question?'):await())\n    upsertLocalLoreBook(id, 'Mine', 'mine', {})\nend)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-lore-own",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "answers": [
+        "answer"
+      ],
+      "conversation": {
+        "localLore": [
+          {
+            "key": "kept",
+            "comment": "Kept",
+            "content": "kept",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          }
+        ]
+      },
+      "during": {
+        "chat": {
+          "localLore": [
+            {
+              "key": "kept",
+              "comment": "Kept",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            },
+            {
+              "key": "theirs",
+              "comment": "Theirs",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    upsertLocalLoreBook(id, 'First', 'mine', {})\n    setChatVar(id, 'typed', alertInput(id, 'Question?'):await())\n    upsertLocalLoreBook(id, 'Second', 'mine', {})\nend)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onButtonClick(id)\n    setChatVar(id, 'seen', tostring(#getLoreBooks(id, 'Theirs')))\nend"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-note-wait",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "later": true,
+      "during": {
+        "chat": {
+          "note": "theirs"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetAuthorNote",
+                "outputVar": "n",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{authornote}}"
+              },
+              {
+                "type": "v2SetAuthorNote",
+                "value": "{{getvar::n}} mine",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = function(id) setChatVar(id, 'read', getAuthorsNote(id)) end"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-note-linked",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "chat": {
+          "note": "theirs",
+          "authorNotePreset": null
+        }
+      },
+      "root": {
+        "authorNotePresets": [
+          {
+            "id": "shared",
+            "name": "Synthetic shared",
+            "text": "Shared note."
+          }
+        ]
+      },
+      "conversation": {
+        "note": "abc",
+        "authorNotePreset": {
+          "id": "shared",
+          "fingerprint": "3:1a47e90b"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2GetAuthorNote",
+                "outputVar": "before",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetAuthorNote",
+                "outputVar": "after",
+                "indent": 0
+              },
+              {
+                "type": "triggerlua",
+                "code": "press = function(id) setChatVar(id, 'read', getAuthorsNote(id)) end"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-note-own",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "chat": {
+          "note": "theirs"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetAuthorNote",
+                "value": "mine",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetAuthorNote",
+                "outputVar": "after",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-note-same",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "chat": {
+          "note": "theirs"
+        }
+      },
+      "conversation": {
+        "note": "same"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetAuthorNote",
+                "value": "same",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-lore-pressed",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "later": true,
+      "during": {
+        "press": {
+          "kind": "button",
+          "data": "theirs"
+        }
+      },
+      "conversation": {
+        "localLore": [
+          {
+            "key": "kept",
+            "comment": "Kept",
+            "content": "kept",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          }
+        ]
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    \n    setChatVar(id, 'waiting', '1')\n    sleep(id, 400):await()\n    upsertLocalLoreBook(id, 'Mine', 'mine', {})\nend)\nfunction onButtonClick(id)\n    upsertLocalLoreBook(id, 'Theirs', 'theirs', {})\nend"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-lore-pressed-own",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "later": true,
+      "during": {
+        "press": {
+          "kind": "button",
+          "data": "theirs"
+        }
+      },
+      "conversation": {
+        "localLore": [
+          {
+            "key": "kept",
+            "comment": "Kept",
+            "content": "kept",
+            "mode": "normal",
+            "insertorder": 100,
+            "alwaysActive": false,
+            "secondkey": "",
+            "selective": false
+          }
+        ]
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onInput = async(function(id)\n    upsertLocalLoreBook(id, 'First', 'mine', {})\n    setChatVar(id, 'waiting', '1')\n    sleep(id, 400):await()\n    upsertLocalLoreBook(id, 'Mine', 'mine', {})\nend)\nfunction onButtonClick(id)\n    upsertLocalLoreBook(id, 'Theirs', 'theirs', {})\nend"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-note-pressed",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "later": true,
+      "during": {
+        "press": {
+          "kind": "trigger",
+          "name": "theirs"
+        }
+      },
+      "conversation": {
+        "note": "same"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetAuthorNote",
+                "outputVar": "n",
+                "indent": 0
+              },
+              {
+                "type": "v2SetAuthorNote",
+                "value": "{{getvar::n}} mine",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          },
+          {
+            "comment": "theirs",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetAuthorNote",
+                "value": "theirs",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-note-pressed-first",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "later": true,
+      "during": {
+        "press": {
+          "kind": "trigger",
+          "name": "theirs"
+        }
+      },
+      "conversation": {
+        "note": "same"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetAuthorNote",
+                "value": "first",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetAuthorNote",
+                "outputVar": "n",
+                "indent": 0
+              }
+            ]
+          },
+          {
+            "comment": "theirs",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetAuthorNote",
+                "value": "theirs",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-note-pressed-same",
+      "action": {
+        "kind": "input",
+        "text": "Hello"
+      },
+      "later": true,
+      "during": {
+        "press": {
+          "kind": "trigger",
+          "name": "theirs"
+        }
+      },
+      "conversation": {
+        "note": "same"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetAuthorNote",
+                "value": "same",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetAuthorNote",
+                "outputVar": "n",
+                "indent": 0
+              }
+            ]
+          },
+          {
+            "comment": "theirs",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetAuthorNote",
+                "value": "theirs",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-character-button",
+      "action": {
+        "kind": "button",
+        "data": "go"
+      },
+      "answers": [
+        "answer"
+      ],
+      "during": {
+        "character": {
+          "name": "Theirs",
+          "desc": "Theirs.",
+          "firstMessage": "Hi.",
+          "backgroundHTML": "theirs",
+          "replaceGlobalNote": "Theirs.",
+          "globalLore": [
+            {
+              "key": "theirs",
+              "comment": "Theirs",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "onButtonClick = async(function(id)\n    setBackgroundEmbedding(id, 'Mine first.')\n    setChatVar(id, 'typed', alertInput(id, 'Question?'):await())\n    setChatVar(id, 'read', getName(id) .. getDescription(id) .. getCharacterFirstMessage(id) .. getBackgroundEmbedding(id))\n    setChatVar(id, 'cbs', cbs('{{char}} {{description}} {{previouscharchat}} {{lorebook}}'))\n    setChatVar(id, 'lore', getLoreBooks(id, 'Theirs')[1].content)\n    setName(id, 'Mine')\n    setDescription(id, 'Mine.')\n    setChatVar(id, 'written', tostring(setCharacterFirstMessage(id, 'Mine.')) .. tostring(setBackgroundEmbedding(id, 'Mine.')))\nend)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onButtonClick(id)\n    setChatVar(id, 'again', getBackgroundEmbedding(id))\n    setDescription(id, getDescription(id) .. ' mine')\nend"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-character-trigger",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "character": {
+          "name": "Theirs",
+          "desc": "Theirs.",
+          "firstMessage": "Hi.",
+          "backgroundHTML": "theirs",
+          "replaceGlobalNote": "Theirs.",
+          "globalLore": [
+            {
+              "key": "theirs",
+              "comment": "Theirs",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "cbs",
+                "value": "{{char}} {{description}} {{previouscharchat}} {{lorebook}}"
+              },
+              {
+                "type": "v2GetCharacterDesc",
+                "outputVar": "desc",
+                "indent": 0
+              },
+              {
+                "type": "v2GetReplaceGlobalNote",
+                "outputVar": "note",
+                "indent": 0
+              },
+              {
+                "type": "v2GetLorebookCountNew",
+                "outputVar": "count",
+                "indent": 0
+              },
+              {
+                "type": "triggerlua",
+                "code": "press = function(id)\n    setChatVar(id, 'read', getName(id) .. getDescription(id) .. getCharacterFirstMessage(id) .. getBackgroundEmbedding(id))\n    setChatVar(id, 'luacbs', cbs('{{char}} {{description}} {{previouscharchat}} {{lorebook}}'))\n    setChatVar(id, 'lore', getLoreBooks(id, 'Theirs')[1].content)\nend"
+              },
+              {
+                "type": "v2SetReplaceGlobalNote",
+                "value": "{{getvar::note}} mine",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-character-over",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "character": {
+          "name": "Theirs",
+          "desc": "Theirs.",
+          "firstMessage": "Hi.",
+          "backgroundHTML": "theirs",
+          "replaceGlobalNote": "Theirs.",
+          "globalLore": [
+            {
+              "key": "theirs",
+              "comment": "Theirs",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetCharacterDesc",
+                "outputVar": "desc",
+                "indent": 0
+              },
+              {
+                "type": "v2SetCharacterDesc",
+                "value": "{{getvar::desc}} mine",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2CreateLorebook",
+                "name": "Mine",
+                "nameType": "value",
+                "key": "mine",
+                "keyType": "value",
+                "content": "mine",
+                "contentType": "value",
+                "insertOrder": "100",
+                "insertOrderType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "cbs",
+                "value": "{{description}} {{lorebook}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-character-before",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "character": {
+          "name": "Theirs",
+          "desc": "Theirs.",
+          "firstMessage": "Hi.",
+          "backgroundHTML": "theirs",
+          "replaceGlobalNote": "Theirs.",
+          "globalLore": [
+            {
+              "key": "theirs",
+              "comment": "Theirs",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        },
+        "persona": "Theirs."
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetCharacterDesc",
+                "value": "Mine.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetPersonaDesc",
+                "value": "Mine.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetCharacterDesc",
+                "outputVar": "desc",
+                "indent": 0
+              },
+              {
+                "type": "v2GetPersonaDesc",
+                "outputVar": "persona",
+                "indent": 0
+              },
+              {
+                "type": "triggerlua",
+                "code": "press = function(id) setChatVar(id, 'read', getDescription(id) .. getPersonaDescription(id)) end"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-character-script",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "character": {
+          "name": "Theirs",
+          "desc": "Theirs.",
+          "firstMessage": "Hi.",
+          "backgroundHTML": "theirs",
+          "replaceGlobalNote": "Theirs.",
+          "globalLore": [
+            {
+              "key": "theirs",
+              "comment": "Theirs",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "press = async(function(id)\n    setDescription(id, 'Mine.')\n    setName(id, 'Mine')\n    setChatVar(id, 'waiting', '1')\n    sleep(id, 400):await()\n    setChatVar(id, 'read', getName(id) .. getDescription(id))\nend)"
+              },
+              {
+                "type": "v2GetCharacterDesc",
+                "outputVar": "desc",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "cbs",
+                "value": "{{char}} {{description}}"
+              },
+              {
+                "type": "triggerlua",
+                "code": "press = function(id) setChatVar(id, 'again', getName(id) .. getDescription(id)) end"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-persona-wait",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "persona": "Theirs."
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.4",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetPersonaDesc",
+                "outputVar": "persona",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "cbs",
+                "value": "{{persona}}"
+              },
+              {
+                "type": "triggerlua",
+                "code": "press = function(id) setChatVar(id, 'read', getPersonaDescription(id)) end"
+              },
+              {
+                "type": "v2SetPersonaDesc",
+                "value": "{{getvar::persona}} mine",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "others-character-loop",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "later": true,
+      "during": {
+        "character": {
+          "name": "Theirs",
+          "desc": "Theirs.",
+          "firstMessage": "Hi.",
+          "backgroundHTML": "theirs",
+          "replaceGlobalNote": "Theirs.",
+          "globalLore": [
+            {
+              "key": "theirs",
+              "comment": "Theirs",
+              "content": "theirs",
+              "mode": "normal",
+              "insertorder": 100,
+              "alwaysActive": false,
+              "secondkey": "",
+              "selective": false
+            }
+          ]
+        },
+        "persona": "Theirs.",
+        "variables": {
+          "shared": "theirs"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "waiting",
+                "value": "1"
+              },
+              {
+                "type": "v2Wait",
+                "value": "0.01",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetCharacterDesc",
+                "value": "Mine.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetPersonaDesc",
+                "value": "Mine.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2Loop",
+                "indent": 0
+              },
+              {
+                "type": "v2IfAdvanced",
+                "condition": "=",
+                "targetType": "var",
+                "target": "shared",
+                "sourceType": "value",
+                "source": "theirs",
+                "indent": 1
+              },
+              {
+                "type": "v2BreakLoop",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 2
+              },
+              {
+                "type": "v2EndIndent",
+                "indent": 1,
+                "endOfLoop": true
               }
             ]
           }

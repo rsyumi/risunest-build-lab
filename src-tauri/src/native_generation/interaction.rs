@@ -17,7 +17,8 @@ use super::{
     ollama_transport::TransportLimits,
     operation::StoredHistory,
     owner::{OwnerHost, OwnerLimits},
-    preparation_effects::{changed, converted, edit_rows, saved_text, stored, PreparedRecord, RecordUnit},
+    preparation_effects::{converted, edit_rows, read_record, replacement, saved_text, selected_persona_id, stored, PreparedRecord, RecordUnit,
+        CHARACTER_RECORD_FIELDS},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
     redraw::trigger_row,
@@ -28,12 +29,13 @@ use super::{
 };
 use crate::native_script::input::failure_name;
 use crate::native_script::input_host::{self, Finish};
+use crate::native_script::{cloned_field, put_lore};
 use crate::native_script::lua_thread::{HostAnswer, HostCall, RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use crate::persistent_store::generation::{self, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{error, ExistenceFence, FrozenAttempt, MessageFence, RecoveryIssue, Resolution, ScriptVariable,
-    Splice, Target};
+    Splice, Target, UnitFence};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall,
@@ -187,7 +189,9 @@ fn admission_error(error: PreparationError) -> StageError {
 struct Segment {
     number: u32,
     variables: Vec<(String, ScriptVariable)>,
-    note: Option<Value>,
+    /// The note, with the one it was written over.
+    note: Option<(Value, StoredNote)>,
+    /// Each with the value the run last read or stored.
     records: Vec<PreparedRecord>,
     rows: Option<Vec<Value>>,
     end: Option<End>,
@@ -239,6 +243,8 @@ struct Run {
     operation: Operation,
     /// Set by [`Halt::Stop`].
     halt: Arc<AtomicBool>,
+    /// The note the run stored.
+    note: OnceLock<StoredNote>,
     shared: Mutex<Shared>,
     changed: Condvar,
     notify: Notify,
@@ -420,14 +426,17 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
     -> StoreResult<Option<(i64, Vec<String>)>> {
     let view = store.script_read_view(target)?;
     let (actual, fence) = (view.revision, view.messages.clone());
-    view.close()?;
     if actual != revision { return Err(StoreError::RevisionConflict { expected: revision, actual }); }
+    let mut records = Vec::new();
+    for record in &segment.records { records.extend(settled(record, view.unit(target, &record.unit)?)); }
+    let current_note = stored_note(&view.metadata);
+    view.close()?;
     let (mut edits, mut splices) = (BTreeMap::new(), Vec::new());
     let base = run.base();
     if let Some(result) = &segment.rows {
         if fence == base.fence {
-            splices.extend(changed(&base.rows, result).map(|(old, new)| Splice { start: old.start as i64,
-                delete_count: old.len() as i64, messages: result[new].to_vec() }));
+            splices.extend(replacement(&base.rows, result, 0).map(|range| Splice { start: range.start as i64,
+                delete_count: range.delete_count as i64, messages: range.rows }));
         } else {
             let lease = store.acquire_revision(revision)?.lease;
             let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), base.whole(), &lease);
@@ -443,8 +452,11 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
         }
     }
     drop(base);
+    let note = segment.note.as_ref()
+        .filter(|(note, before)| *before == current_note || (before[0].as_ref() != Some(note) && scripted(run, &current_note)))
+        .map(|(note, _)| note);
     let staged = store.script_prepare_with_note(target, &run.existence, segment.rows.as_ref().map(|_| &fence), &edits, &splices,
-        &segment.variables, segment.note.as_ref(), &segment.records, revision)?;
+        &segment.variables, note, &records, revision)?;
     let Some(attempt) = staged.attempt else { return Ok(None) };
     let mut keys = Vec::new();
     if staged.messages_changed {
@@ -458,7 +470,10 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
     let before_reserve = || if run.cancelled() { Err(error("cancelled")) } else { Ok(()) };
     let (attempt, keys) = segment.attempt.insert((attempt, keys));
     match store.script_issue_unprotected(attempt, target, before_reserve) {
-        Ok(Resolution::Committed(revision)) => Ok(Some((revision, std::mem::take(keys)))),
+        Ok(Resolution::Committed(revision)) => {
+            if let Some(note) = note { let _ = run.note.set([Some(note.clone()), None]); }
+            Ok(Some((revision, std::mem::take(keys))))
+        }
         Ok(Resolution::NotCommitted) => {
             segment.attempt = None;
             Err(StoreError::RevisionConflict { expected: revision, actual: revision })
@@ -471,6 +486,31 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
             Err(error)
         }
     }
+}
+
+/// Whether another run stored the note the chat has now. As in TypeScript, a run writes its own note over that one, but
+/// not over a note that somebody typed while it waited.
+fn scripted(run: &Run, note: &StoredNote) -> bool {
+    registered().slots.values().filter_map(|slot| slot.run.as_ref())
+        .any(|other| other.target.conversation_id == run.target.conversation_id && other.note.get() == Some(note))
+}
+
+/// `record` over the value that is stored now. A value the run has not read stays, and the lorebook takes the entries the
+/// run put into the one it read.
+fn settled(record: &PreparedRecord, current: Option<Value>) -> Option<PreparedRecord> {
+    let value = match &record.unit {
+        RecordUnit::LocalLore => {
+            fn entries(lore: Option<&Value>) -> &[Value] { lore.and_then(Value::as_array).map_or(&[], Vec::as_slice) }
+            let (mut before, written) = (entries(record.original.as_ref()).iter(), entries(record.value.as_ref()));
+            let kept = written.iter().take_while(|entry| before.any(|held| held == *entry)).count();
+            let mut lore = entries(current.as_ref()).to_vec();
+            for entry in &written[kept..] { put_lore(&mut lore, entry.clone()); }
+            Some(Value::Array(lore))
+        }
+        _ if current == record.original => record.value.clone(),
+        _ => return None,
+    };
+    Some(PreparedRecord { unit: record.unit.clone(), value, original: current })
 }
 
 fn drop_rows(segment: &mut Segment) {
@@ -539,13 +579,72 @@ fn read_rows(store: &PersistentStore, target: &Target, total: usize, whole: bool
 /// Lets a run read the store while the page writes to it. An error means that the store is closed for now.
 pub(crate) type StoreReads = Arc<dyn Fn(&mut dyn FnMut(&PersistentStore)) -> StoreResult<()> + Send + Sync>;
 
-/// The conversation after other writers changed the library.
-struct Fresh { revision: i64, variables: Map<String, Value>, messages: Option<Base> }
+/// The root's `globalChatVariables` and the conversation's `GLGlobalVariables`.
+type Globals = [Value; 2];
+
+/// The chat's own note and its link to a note of the root.
+type StoredNote = [Option<Value>; 2];
+
+fn stored_note(conversation: &Value) -> StoredNote { ["note", "authorNotePreset"].map(|field| conversation.get(field).cloned()) }
+
+/// A chat's note with the text it shows, which a link takes from the root.
+#[derive(Default, PartialEq)]
+struct Note { stored: StoredNote, shown: Option<Value> }
+
+impl Note {
+    fn read(stored_note: StoredNote, presets: Option<&Value>, budget: &Budget) -> Result<Self, StageError> {
+        let mut conversation = Map::new();
+        for (field, value) in ["note", "authorNotePreset"].into_iter().zip(&stored_note) {
+            if let Some(value) = value { conversation.insert(field.to_owned(), value.clone()); }
+        }
+        let conversation = ir(&Value::Object(conversation), budget)?;
+        let root = ir(&presets.map_or_else(|| Value::Object(Map::new()), |presets| serde_json::json!({ "authorNotePresets": presets })), budget)?;
+        let binding = risunest_records::author_note::Binding::from_records(&root, &conversation, budget)?;
+        let shown = risunest_records::author_note::resolve(binding.as_ref(), conversation.get(b"note", budget)?, budget)?.and_then(stored);
+        Ok(Self { stored: stored_note, shown })
+    }
+}
+
+/// What other writers can change of a record, by which a later read finds out whether they did.
+type RecordFence = (RecordUnit, Option<UnitFence>);
+
+/// Every record scripts write. `persona` is the ID of the selected one.
+fn record_units(persona: Option<&str>) -> impl Iterator<Item = RecordUnit> {
+    CHARACTER_RECORD_FIELDS.into_iter().map(RecordUnit::Character).chain([RecordUnit::LocalLore])
+        .chain(persona.map(|id| RecordUnit::Persona(id.to_owned())))
+}
+
+/// The write that gives a script or trigger the `value` another writer stored.
+fn record_effect(unit: &RecordUnit, value: Option<&Value>, budget: &Budget) -> Result<Effect, StageError> {
+    let text = |text: &str| Text::from_str(text, budget);
+    let read = || value.map_or(Ok(Ir::Undefined), |value| ir(value, budget));
+    Ok(match unit {
+        RecordUnit::Persona(_) => Effect::PersonaPrompt { value: read()? },
+        RecordUnit::LocalLore => Effect::ChatField { field: text("localLore")?, value: read()? },
+        RecordUnit::Character(field @ ("name" | "firstMessage" | "backgroundHTML")) =>
+            Effect::CharacterField { field: text(field)?, value: text(value.and_then(Value::as_str).unwrap_or_default())? },
+        RecordUnit::Character(field) => Effect::CharacterValue { field: text(field)?, value: read()? },
+    })
+}
+
+/// The conversation after other writers changed the library, with the records written since the last read.
+struct Fresh {
+    revision: i64,
+    variables: Map<String, Value>,
+    globals: Globals,
+    note: StoredNote,
+    note_presets: Option<Value>,
+    records: Vec<(RecordFence, Option<Value>)>,
+    messages: Option<Base>,
+}
 
 fn variables(conversation: &Value) -> Map<String, Value> { conversation["scriptstate"].as_object().cloned().unwrap_or_default() }
 
-/// What the store holds past the revision `seen`, with the messages when they are not those of `known`.
-fn stored_since(store: &PersistentStore, target: &Target, seen: i64, known: Option<&(MessageFence, bool)>) -> StoreResult<Option<Fresh>> {
+fn globals(shared: Option<Value>, own: Option<Value>) -> Globals { [shared, own].map(|values| values.unwrap_or_else(|| Map::new().into())) }
+
+/// What the store holds past the revision `seen`, with the messages and records that are not those of `known` and `fences`.
+fn stored_since(store: &PersistentStore, target: &Target, seen: i64, known: Option<&(MessageFence, bool)>, fences: &[RecordFence])
+    -> StoreResult<Option<Fresh>> {
     if store.revision()? == seen { return Ok(None); }
     let target = Target { binding_authority: store.lww_binding_authority()?, ..target.clone() };
     let view = store.script_read_view(&target)?;
@@ -553,7 +652,15 @@ fn stored_since(store: &PersistentStore, target: &Target, seen: i64, known: Opti
         Some((known, whole)) if *known != view.messages => view.read_all(&target, *whole, MAX_HISTORY_BYTES)?.map(|rows| Base { fence: view.messages.clone(), rows }),
         _ => None,
     };
-    let fresh = Fresh { revision: view.revision, variables: variables(&view.metadata), messages };
+    let globals = globals(view.record_field(&target, "root", "globalChatVariables")?, view.record_field(&target, "conversation", "GLGlobalVariables")?);
+    let mut records = Vec::new();
+    for (unit, known) in fences {
+        let fence = view.unit_fence(&target, unit)?;
+        if fence != *known { records.push(((unit.clone(), fence), view.unit(&target, unit)?)); }
+    }
+    let note = stored_note(&view.metadata);
+    let note_presets = if note[1].is_some() { view.record_field(&target, "root", "authorNotePresets")? } else { None };
+    let fresh = Fresh { revision: view.revision, variables: variables(&view.metadata), globals, note, note_presets, records, messages };
     view.close()?;
     Ok(Some(fresh))
 }
@@ -668,6 +775,7 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
         let needs = lua_admission::press_interactions(sources, name);
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Invalid("page-calls".into())); }
+        super::lua_models::admit(&needs.models, snapshot).map_err(admission_error)?;
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -774,13 +882,21 @@ struct Ledger {
     stored: HashSet<Key>,
     /// The last value stored of each write a script handed over before a wait. The script's reply repeats those writes.
     published: HashMap<Key, Option<Value>>,
-    /// The store as the run last read it: its revision and the conversation's `scriptstate`.
+    /// The store as the run last read it: its revision, the conversation's `scriptstate` and the global variables.
     revision: i64,
     variables: Map<String, Value>,
+    globals: Globals,
     /// What other writers stored during the last call, for the trigger that made it, and the message list with it.
     changed: Vec<Effect>,
     rows: Option<Vec<Value>>,
+    /// The note as the run last read it, but the one it wrote over once it wrote its own.
+    note: Note,
+    /// The records as the run last read or stored them, where they are no longer those of its start. A lorebook the run
+    /// has written itself is the one it wrote over.
     saved: Vec<(RecordUnit, Option<Value>)>,
+    fences: Vec<RecordFence>,
+    /// The records others changed since the snapshot took them over.
+    fresh: Vec<RecordUnit>,
     segments: u32,
     /// Something was stored, shown or requested, so TypeScript can no longer run it instead.
     acted: bool,
@@ -799,6 +915,10 @@ struct Thread {
     sends: Vec<String>,
     /// The run belongs to a composer send.
     input: bool,
+    /// A trigger runs. It and its scripts' macros read its own description and lorebook of the character.
+    cloned: bool,
+    /// What others stored of them.
+    beside: Vec<Effect>,
 }
 
 /// Whether a script's call can cost money, so that none starts after Stop.
@@ -911,6 +1031,8 @@ impl Thread {
     /// `runLuaEditTrigger(char, 'editinput', text, { index: -1 })`. A send that stopped does not process its input.
     fn listen(&mut self, input: Listeners, records: &mut LuaRecords) -> Result<String, StageError> {
         if input.codes.is_empty() || self.run.halt.load(Ordering::Acquire) { return Ok(input.text); }
+        self.cloned = false;
+        records.observe(&std::mem::take(&mut self.beside).iter().collect::<Vec<_>>(), self.env.operation.budget())?;
         let call = HostRequest::Lua { trigger: LuaTrigger::Edit { index: Some(-1) }, mode: LuaMode::Script(ScriptMode::EditInput),
             payload: Ir::Text(Text::from_str(&input.text, self.env.budget())?), view: LuaView::default() };
         let reply = lua_reply(self.lua(call, &input.codes, records)?)?;
@@ -918,7 +1040,6 @@ impl Thread {
         match reply.value {
             Ir::Text(text) => Ok(lossy(&text)),
             Ir::Undefined | Ir::Null => Ok(input.text),
-            // TypeScript's send ends with an error too. Sending the text as typed could ask a model what the script refused.
             _ => Err(invalid("lua-edit-result")),
         }
     }
@@ -956,16 +1077,44 @@ impl Thread {
 
     /// Reads what others stored while the run waited.
     fn reread(&mut self, unedited: bool, records: &mut LuaRecords) -> Result<(), StageError> {
-        self.ledger.reread(&self.env, &self.run, unedited)?;
-        self.adopt_rows(records);
-        Ok(())
+        self.ledger.reread(&self.env, &self.run, unedited, true)?;
+        self.adopt(records)
     }
 
-    /// The scripts and requests that follow read the messages another writer stored.
-    fn adopt_rows(&mut self, records: &mut LuaRecords) {
-        let Some(rows) = self.ledger.rows.take() else { return };
-        self.env.snapshot.history.messages = rows;
-        records.forget();
+    /// The scripts and requests that follow read what another writer stored besides the variables of the chat.
+    fn adopt(&mut self, records: &mut LuaRecords) -> Result<(), StageError> {
+        let budget = self.env.operation.budget();
+        let mut stored: Vec<_> = self.ledger.changed.iter().filter(|effect| !matches!(effect, Effect::ChatVariable { .. })).collect();
+        if stored.is_empty() { return Ok(()); }
+        if self.cloned {
+            let own = |effect: &Effect| matches!(effect, Effect::CharacterValue { field, .. } if cloned_field(field));
+            for effect in stored.iter().filter(|effect| own(effect)) { self.beside.push(effect.copy(budget)?); }
+            stored.retain(|effect| !own(effect));
+        }
+        records.observe(&stored, budget)?;
+        let Env { snapshot, db, .. } = &mut self.env;
+        if let Some(rows) = self.ledger.rows.take() { snapshot.history.messages = rows; }
+        [snapshot.root["globalChatVariables"], snapshot.history.conversation["GLGlobalVariables"]] = self.ledger.globals.clone();
+        fn put(record: &mut Value, field: &str, value: Option<Value>) {
+            let Some(fields) = record.as_object_mut() else { return };
+            match value { Some(value) => { fields.insert(field.to_owned(), value); } None => { fields.shift_remove(field); } }
+        }
+        for (field, value) in ["note", "authorNotePreset"].into_iter().zip(self.ledger.note.stored.clone()) {
+            put(&mut snapshot.history.conversation, field, value);
+        }
+        for unit in std::mem::take(&mut self.ledger.fresh) {
+            let value = self.ledger.saved.iter().find(|(saved, _)| *saved == unit).and_then(|(_, value)| value.clone());
+            match unit {
+                RecordUnit::Character(field) => put(&mut snapshot.history.character, field, value),
+                RecordUnit::LocalLore => put(&mut snapshot.history.conversation, "localLore", value),
+                RecordUnit::Persona(id) => for root in [&mut snapshot.root, &mut *db] {
+                    let persona = root.get_mut("personas").and_then(Value::as_array_mut).and_then(|personas| personas.iter_mut().find(|persona| persona["id"] == id.as_str()));
+                    if let Some(persona) = persona { put(persona, "personaPrompt", value.clone()); }
+                    if root.get("personaPrompt").is_some() { put(root, "personaPrompt", value.clone()); }
+                },
+            }
+        }
+        Ok(())
     }
 
     fn model(&self, request: &SubRequest) -> Result<AuxConfig, StageError> {
@@ -1006,7 +1155,7 @@ impl Thread {
 
     /// One call of a trigger's script, or of the `editInput` listeners in `listeners`.
     fn lua(&mut self, mut call: HostRequest, listeners: &[(Text, bool)], records: &mut LuaRecords) -> Result<HostReply, StageError> {
-        let Self { env, run, ledger, rows, timed_out, listener_error, refused, .. } = self;
+        let Self { env, run, ledger, rows, timed_out, listener_error, refused, cloned, .. } = self;
         let budget = env.operation.budget();
         let mut prior = 0;
         let mut unedited = rows.is_none();
@@ -1032,7 +1181,7 @@ impl Thread {
         });
         let env = &*env;
         let services = Services { snapshot: &env.snapshot, budget, cancel: env.operation.cancel(), request: env.host.lua_request.as_ref(),
-            page: Some(&env.page), page_gone: false, embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None,
+            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None,
             models: Some(ModelHost { host: &env.host, port: Some(env.port.as_ref()), lost: None }) };
         let mut handed = Vec::new();
         let reply = lua_admission::answer_press(call, &env.snapshot, records, listeners, budget, notice, &mut |call| {
@@ -1041,7 +1190,7 @@ impl Thread {
                     // The first one repeats the variables written before this script.
                     for effect in effects {
                         if prior > 0 && matches!(effect, Effect::ChatVariable { .. }) { prior -= 1; continue; }
-                        if early_key(&effect).is_some() { handed.push(effect); }
+                        if early_key(&effect).is_some() && !(*cloned && ledger.taken(&effect)) { handed.push(effect); }
                     }
                     prior = 0;
                     let Some(inner) = inner else {
@@ -1056,8 +1205,8 @@ impl Thread {
                     ledger.redraw.push(row);
                     return Served::Now(HostAnswer::Elapsed);
                 }
-                HostCall::Reread { messages } => return match ledger.reread(env, run, unedited && messages) {
-                    Ok(effects) => Served::Now(HostAnswer::Stored(effects)),
+                HostCall::Reread { messages, lore } => return match ledger.reread(env, run, unedited && messages, lore) {
+                    Ok(effects) => Served::Now(HostAnswer::Stored { effects, cloned: *cloned }),
                     Err(error) => Served::Failed(error),
                 },
                 call => call,
@@ -1080,7 +1229,7 @@ impl Thread {
             }
             services.serve(call)
         });
-        self.adopt_rows(records);
+        self.adopt(records)?;
         reply
     }
 
@@ -1128,12 +1277,7 @@ impl Ledger {
                     ScriptVariable::Undefined => { self.variables.shift_remove(&format!("${name}")); }
                 }
             }
-            for (unit, value) in records {
-                match self.saved.iter_mut().find(|(held, _)| *held == unit) {
-                    Some((_, held)) => *held = value,
-                    None => self.saved.push((unit, value)),
-                }
-            }
+            for (unit, value) in records { self.save(unit, value); }
         }
         self.stored.extend(self.writes.iter().filter_map(early_key));
         self.published.extend(handed.iter().filter_map(early_write));
@@ -1142,16 +1286,38 @@ impl Ledger {
         Ok(())
     }
 
-    /// Takes over what other writers stored while the run waited, as TypeScript reads the page's conversation after each
-    /// wait: the chat variables, and with `messages` the message list. Returns it.
-    fn reread(&mut self, env: &Env, run: &Run, messages: bool) -> Result<Vec<Effect>, StageError> {
+    /// Whether another writer changed the field `effect` writes after the script of this call did.
+    fn taken(&self, effect: &Effect) -> bool {
+        let key = matches!(effect, Effect::CharacterField { .. }).then(|| early_key(effect)).flatten();
+        key.is_some() && self.changed.iter().any(|other| early_key(other) == key)
+    }
+
+    /// The value of a record as the run last read or stored it.
+    fn held<'a>(&'a self, snapshot: &'a PreparationSnapshot, unit: &RecordUnit) -> Option<&'a Value> {
+        match self.saved.iter().find(|(saved, _)| saved == unit) {
+            Some((_, value)) => value.as_ref(),
+            None => read_record(snapshot, unit),
+        }
+    }
+
+    fn save(&mut self, unit: RecordUnit, value: Option<Value>) {
+        match self.saved.iter_mut().find(|(held, _)| *held == unit) {
+            Some((_, held)) => *held = value,
+            None => self.saved.push((unit, value)),
+        }
+    }
+
+    /// Takes over what other writers stored while the run waited, as TypeScript reads the page's records after each wait:
+    /// the chat and global variables, what else scripts write, and with `messages` the message list. The run's own note
+    /// stays, and its own lorebook, which `lore` leaves out for a script that wrote one. Returns what it took over.
+    fn reread(&mut self, env: &Env, run: &Run, messages: bool, lore: bool) -> Result<Vec<Effect>, StageError> {
         let budget = env.budget();
         let (seen, known) = (self.revision, messages.then(|| { let base = run.base(); (base.fence.clone(), base.whole()) }));
         let mut read = Ok(None);
-        let opened = (env.reads)(&mut |store| read = stored_since(store, &run.target, seen, known.as_ref()));
+        let opened = (env.reads)(&mut |store| read = stored_since(store, &run.target, seen, known.as_ref(), &self.fences));
         // Another wait reads a store that is closed for now, and the next commit finds a conversation that is gone.
         let (Ok(()), Ok(Some(fresh))) = (opened, read) else { return Ok(Vec::new()) };
-        let Fresh { revision, variables, messages } = fresh;
+        let Fresh { revision, variables, globals, note, note_presets, records, messages } = fresh;
         let mut effects = Vec::new();
         let gone = self.variables.keys().filter(|key| !variables.contains_key(*key)).map(|key| (key, None));
         let written = variables.iter().filter(|(key, value)| self.variables.get(*key) != Some(value)).map(|(key, value)| (key, Some(value)));
@@ -1169,6 +1335,33 @@ impl Ledger {
             self.stored.insert(variable_key(name.to_owned()));
         }
         (self.revision, self.variables) = (revision, variables);
+        if self.globals != globals {
+            effects.push(Effect::GlobalVariables { shared: ir(&globals[0], budget)?, own: ir(&globals[1], budget)? });
+            self.globals = globals;
+        }
+        let own = |writes: &Writes, name: &[u8]| writes.iter().any(|effect| matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(name)));
+        let note = Note::read(note, note_presets.as_ref(), budget)?;
+        if note != self.note && !own(&self.writes, b"note") {
+            let value = note.shown.as_ref().map_or(Ok(Ir::Undefined), |note| ir(note, budget))?;
+            effects.push(Effect::ChatField { field: Text::from_str("note", budget)?, value });
+            self.note = note;
+        }
+        let lore = lore && !own(&self.writes, b"localLore");
+        for ((unit, fence), value) in records {
+            if unit == RecordUnit::LocalLore && !lore { continue; }
+            if let Some((_, known)) = self.fences.iter_mut().find(|(known, _)| *known == unit) { *known = fence; }
+            if self.held(&env.snapshot, &unit) == value.as_ref() { continue; }
+            let effect = record_effect(&unit, value.as_ref(), budget)?;
+            // TypeScript writes a record at once, so this value is the later one also where the run has not stored its own.
+            if let Some(key) = early_key(&effect) {
+                let written = self.writes.iter().any(|own| early_key(own).as_ref() == Some(&key));
+                if written || matches!(unit, RecordUnit::Persona(_)) { self.writes.push(effect.copy(budget)?); }
+                self.stored.insert(key);
+            }
+            effects.push(effect);
+            self.save(unit.clone(), value);
+            self.fresh.push(unit);
+        }
         if let Some(base) = messages {
             effects.push(Effect::Message(MessageEdit::Replace { messages: ir(&Value::Array(base.rows.clone()), budget)? }));
             self.rows = Some(base.rows.clone());
@@ -1204,7 +1397,7 @@ impl Ledger {
             if let Some((_, value)) = self.saved.iter().find(|(unit, _)| *unit == record.unit) { record.original = value.clone(); }
         }
         self.segments += 1;
-        Ok(Segment { number: self.segments, variables, note: plan.note.map(|note| note.value), records, rows, end,
+        Ok(Segment { number: self.segments, variables, note: plan.note.map(|note| (note.value, self.note.stored.clone())), records, rows, end,
             attempt: None })
     }
 }
@@ -1373,9 +1566,13 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
     };
     let Resources { host, cache, draws, reads } = resources;
     let base = Base { fence, rows: snapshot.history.messages.clone() };
-    let ledger = Ledger { revision, variables: variables(&snapshot.history.conversation), ..Ledger::default() };
+    let conversation = &snapshot.history.conversation;
+    let mut ledger = Ledger { revision, variables: variables(conversation),
+        globals: globals(snapshot.root.get("globalChatVariables").cloned(), conversation.get("GLGlobalVariables").cloned()), ..Ledger::default() };
     let admitted = (|| {
         let db = effective_settings(&snapshot).map_err(admission_error)?;
+        ledger.note = Note::read(stored_note(&snapshot.history.conversation), snapshot.root.get("authorNotePresets"), operation.budget())?;
+        ledger.fences = record_units(selected_persona_id(&snapshot.root, &snapshot.history.conversation)).map(|unit| (unit, None)).collect();
         let user_name = prepare::names(&snapshot, &db, operation.budget()).map_err(admission_error)?.user_name;
         let port = finish.port();
         let env = Env { page: port.preparing(), port, snapshot, db, user_name, operation: operation.clone(), host, cache,
@@ -1384,10 +1581,12 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
         Ok::<_, StageError>((env, program))
     })();
     let (env, program) = match admitted { Ok(admitted) => admitted, Err(error) => return Ok(Err(declined(failure_name(&error)))) };
-    let run = Arc::new(Run { target, existence, base: Mutex::new(base), operation, halt: Arc::default(), shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
+    let run = Arc::new(Run { target, existence, base: Mutex::new(base), operation, halt: Arc::default(), note: OnceLock::new(),
+        shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
         changed: Condvar::new(), notify: Notify::new() });
     let mut thread = Thread { env, run: Arc::clone(&run), ledger, rows: None, timed_out: Arc::default(),
-        listener_error: Arc::default(), refused: false, sends: Vec::new(), input: matches!(action, Action::Input { .. }) };
+        listener_error: Arc::default(), refused: false, sends: Vec::new(), input: matches!(action, Action::Input { .. }),
+        cloned: matches!(action, Action::Trigger { .. } | Action::Input { .. }), beside: Vec::new() };
     Ok(Ok((run, Box::new(move || {
         // The page stops serving the port when the run ends, whatever ends it.
         let _finish = finish;
@@ -1464,4 +1663,4 @@ async fn status(operation: &str, halt: Option<Halt>, wait: Duration) -> Interact
 
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
-pub(super) mod tests;
+mod tests;
