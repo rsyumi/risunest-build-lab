@@ -103,6 +103,12 @@ vi.mock('./storage/sync/external/bridge', async () => (await import('./bootstrap
 vi.mock('./process/transformers', async () => (await import('./bootstrap.testSupport')).transformersModule())
 vi.mock('./process/files/inlayProviderImage', async () => (await import('./bootstrap.testSupport')).inlayProviderImageModule())
 
+import { getPersistentDataRuntime, configurePersistentDataRuntime, initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
+import { checkpointNativePersistentStore } from './storage/nativePersistentMaintenance'
+import { NativeGenerationGuard } from './storage/nativeGenerationGuard'
+import type { WorkingSetCommit } from './storage/persistentDataStore'
+import { PersistentMutationFencedError } from './storage/saveCoordinator'
+import { SaveCoordinator, makeStore, committedChanges, captureRoot, makeDatabase } from './storage/saveCoordinator.testSupport'
 import { loadData } from './bootstrap'
 import { changeLanguage, language } from 'src/lang'
 import { languageEnglish } from 'src/lang/en'
@@ -120,12 +126,12 @@ import { upgradeStoreAtStart } from './nativeStartup'
 import { bootFailure, LoadingStatusState } from './stores.svelte'
 import { loadRisuAccountData } from './drive/accounter'
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'
-import { initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
 import { initializeNativeSyncBindings, installServerSyncProduction } from './storage/sync/serverSyncProduction'
 import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
 import { beginDisplayWork, installDisplayRecovery, isDisplayRecoveryMarked } from './displayRecovery.svelte'
 import { characterURLImport, registerOpenedFileImports } from './characterCards'
+import { allowNativeGenerationNavigation, isGenerationReserved, noteNativeSend, reserveGeneration, setGenerationBackground } from './process/generationState'
 
 beforeEach(() => {
     vi.clearAllMocks()
@@ -546,6 +552,188 @@ describe('display recovery record', () => {
         } finally {
             await installDisplayRecovery(null)
         }
+    })
+})
+
+
+describe('native generation startup recovery', () => {
+    it.each([false, true])('installs recovery before working-set initialization independently of opt-in (native=%s)', async native => {
+        startup.native = native
+        startup.exclusions = ['sync']
+        startup.markers.getItem.mockReturnValue(null)
+        vi.resetModules()
+        const { configurePersistentDataRuntime, initializeActiveWorkingSet } = await import('./storage/persistentDataRuntime.svelte')
+        const { initializeOfficialAccountBootstrap } = await import('./storage/sync/officialAccountBootstrap')
+        const { invoke } = await import('@tauri-apps/api/core')
+        const { loadData } = await import('./bootstrap')
+        let initialized = false
+        vi.mocked(initializeActiveWorkingSet).mockImplementationOnce(async () => {
+            const configured = vi.mocked(configurePersistentDataRuntime).mock.calls
+                .find(([configuration]) => 'nativeGeneration' in configuration)![0].nativeGeneration
+            if (native) {
+                vi.mocked(invoke).mockResolvedValueOnce([])
+                await expect(configured!.active()).resolves.toEqual([])
+                expect(invoke).toHaveBeenCalledWith('native_generation_active')
+            } else expect(configured).toBeNull()
+            initialized = true
+        })
+        vi.mocked(initializeOfficialAccountBootstrap).mockImplementationOnce(async options => {
+            await options.initializeWorkingSet(startup.database)
+            return { database: startup.database, revision: 1, officialEnabled: false }
+        })
+        await loadData()
+        expect(initialized).toBe(true)
+        expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'native_generation_host_init')).toBe(false)
+        if (!native) expect(vi.mocked(invoke).mock.calls.some(([command]) => String(command).startsWith('native_generation_'))).toBe(false)
+    })
+})
+
+describe('native generation normal exit', () => {
+    async function exitHarness() {
+        startup.native = true
+        startup.exclusions = ['sync', 'account']
+        startup.reachUi = false
+        const root = captureRoot(makeDatabase())
+        let username = 'Stored input'
+        let storedUsername = username
+        const cancellations: string[] = []
+        let expireClose: (() => void) | undefined
+        let closeBound: number | undefined
+        const guard: NativeGenerationGuard = new NativeGenerationGuard({
+            cancel: (value) => { cancellations.push(value.sequence) },
+            adopt: async () => {},
+            fence: () => save.markCommittedWorkingSetRefreshRequired(save.revision, new Error('Native close timed out')),
+            clock: {
+                setTimeout: (callback, delay) => { expireClose = callback; closeBound = delay; return callback },
+                clearTimeout: () => { expireClose = undefined },
+            },
+        })
+        const save = new SaveCoordinator({
+            store: makeStore(vi.fn(async (commit: WorkingSetCommit) => {
+                const changes = committedChanges(commit)
+                if (typeof changes.rootChanges.username === 'string') storedUsername = changes.rootChanges.username
+                return { revision: commit.expectedRevision + 1 }
+            })),
+            captureRoot: () => ({ ...root, username }), captureSelectedCharacter: () => null,
+            replaceDatabase: () => {}, nativeGenerationGuard: guard, isConversationOperationActive: isGenerationReserved,
+        })
+        save.initialize(1)
+        const runtime = getPersistentDataRuntime()
+        Object.assign(runtime, {
+            closeNativeGenerations: vi.fn((bound: number) => guard.close(bound)),
+            flushPendingDataLocally: (reason: string) => save.flushPendingDataLocally(reason),
+            capturePersistentMutationToken: save.capturePersistentMutationToken.bind(save),
+            acquireDestructiveReplacementFence: async (token: Parameters<typeof save.acquireDestructiveReplacementFence>[0]) => {
+                const owner = await save.acquireDestructiveReplacementFence(token)
+                return { revision: save.revision, release: () => save.releaseDestructiveReplacementFence(owner) }
+            },
+        })
+        vi.mocked(getPersistentDataRuntime).mockReturnValueOnce(runtime)
+        vi.mocked(getExternalStorageBridge).mockReturnValue({
+            captureExitTarget: async () => ({ revision: String(save.revision), libraryEpoch: '1',
+                selection: { kind: 'none', selectionEpoch: '1', connectionId: null, paused: false } }),
+        } as never)
+        await loadData()
+        setGenerationBackground(undefined)
+        const dependencies = vi.mocked(createSyncExitCoordinator).mock.calls.at(-1)![0]
+        const real = await vi.importActual<typeof import('./storage/syncExitCoordinator')>('./storage/syncExitCoordinator')
+        const exit = real.createSyncExitCoordinator(dependencies)
+        const ticket = { epoch: '1', sequence: '1' }
+        return {
+            exit, save, guard, cancellations, runtime,
+            get storedUsername() { return storedUsername },
+            get closeBound() { return closeBound },
+            holdEdit() {
+                guard.install(ticket, { characterId: 'synthetic-character', conversationId: 'synthetic-chat' }, ['["root","username"]'])
+                username = 'Held input'
+            },
+            settle: () => guard.settle({ ticket, phase: 'cancelled', pendingCommit: false, output: 'none' }),
+            expire: () => { expect(expireClose).toBeTypeOf('function'); expireClose!() },
+        }
+    }
+
+    it.each(['local flush', 'mutation token'] as const)('settles native generation before the exit %s can park a held write', async (boundary) => {
+        const h = await exitHarness()
+        if (boundary === 'local flush') h.holdEdit()
+        else vi.mocked(checkpointNativePersistentStore).mockImplementationOnce(async () => { h.holdEdit() })
+        const exiting = h.exit.requestExit()
+        try {
+            await vi.waitFor(() => expect(h.cancellations).toEqual(['1']))
+            expect(h.storedUsername).toBe('Stored input')
+            await h.settle()
+            await expect(exiting).resolves.toBe('exit')
+            expect(h.storedUsername).toBe('Held input')
+            expect(h.guard.snapshot()).toEqual([])
+            expect(h.save.pendingWorkingSetRefreshRevision).toBeNull()
+        } finally {
+            await h.settle()
+        }
+    })
+
+    it.each(['this page', 'an earlier page'] as const)('exits without a question once a closed send of %s has ended', async (origin) => {
+        const h = await exitHarness()
+        const reservation = reserveGeneration()!
+        if (origin === 'this page') noteNativeSend({ characterId: 'synthetic-character', conversationId: 'synthetic-chat' })
+        else allowNativeGenerationNavigation(reservation)
+        const phases: string[] = []
+        h.exit.subscribe((state) => { phases.push(state.phase) })
+        h.holdEdit()
+        const exiting = h.exit.requestExit()
+        try {
+            await vi.waitFor(() => expect(h.cancellations).toEqual(['lifecycle']))
+            await h.settle()
+            // The save closes once, and the fence closes again right before it asks for the library.
+            await vi.waitFor(() => expect(h.runtime.closeNativeGenerations).toHaveBeenCalledTimes(2))
+            setTimeout(() => reservation.release())
+            await vi.waitFor(() => expect(['complete', 'edit-blocked']).toContain(phases.at(-1)))
+            expect(phases).not.toContain('edit-blocked')
+            await expect(exiting).resolves.toBe('exit')
+        } finally {
+            reservation.release()
+            h.exit.decide('cancel-exit')
+        }
+    })
+
+    it('asks when a closed send does not end, and exits after the wait is chosen', async () => {
+        const h = await exitHarness()
+        const reservation = reserveGeneration()!
+        noteNativeSend({ characterId: 'synthetic-character', conversationId: 'synthetic-chat' })
+        const exiting = h.exit.requestExit()
+        try {
+            await vi.waitFor(() => expect(h.runtime.closeNativeGenerations).toHaveBeenCalledTimes(2))
+            expect(h.exit.snapshot().phase).toBe('saving')
+            const late = Date.now() + 60_000
+            vi.spyOn(Date, 'now').mockReturnValue(late)
+            await vi.waitFor(() => expect(h.exit.snapshot().phase).toBe('edit-blocked'))
+            reservation.release()
+            expect(h.exit.decide('wait')).toBe(true)
+            await expect(exiting).resolves.toBe('exit')
+        } finally {
+            reservation.release()
+            h.exit.decide('cancel-exit')
+        }
+    })
+
+    it('keeps a timed-out native close fenced through exit retry and cancellation', async () => {
+        const h = await exitHarness()
+        h.holdEdit()
+        let blocked = 0
+        h.exit.subscribe((state) => { if (state.phase === 'edit-blocked') blocked++ })
+        const exiting = h.exit.requestExit()
+        await vi.waitFor(() => expect(h.closeBound).toBeGreaterThan(0))
+        expect(h.closeBound).toBeLessThanOrEqual(1_500)
+        h.expire()
+        await vi.waitFor(() => expect(h.exit.snapshot().phase).toBe('edit-blocked'))
+        expect(h.storedUsername).toBe('Stored input')
+        expect(h.guard.snapshot()).toMatchObject([{ state: 'fenced', cancelled: true }])
+        expect(h.exit.decide('wait')).toBe(true)
+        await vi.waitFor(() => expect(blocked).toBe(2))
+        expect(h.exit.decide('cancel-exit')).toBe(true)
+        await expect(exiting).resolves.toBe('cancelled')
+        expect(h.cancellations).toEqual(['1'])
+        expect(h.save.pendingWorkingSetRefreshRevision).toBe(1)
+        await expect(h.save.flushPendingDataLocally('after-cancel-exit')).rejects.toBeInstanceOf(PersistentMutationFencedError)
+        expect(h.storedUsername).toBe('Stored input')
     })
 })
 
