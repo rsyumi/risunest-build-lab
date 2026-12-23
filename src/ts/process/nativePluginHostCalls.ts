@@ -423,10 +423,9 @@ async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<strin
     }
 }
 
-async function storeInlay(call: Extract<NativeHostCall, { kind: 'storeInlay' }>, signal: AbortSignal,
-    metadata: Record<string, unknown>): Promise<string> {
+async function storeInlay(call: Extract<NativeHostCall, { kind: 'storeInlay' }>, signal: AbortSignal): Promise<string> {
     try {
-        await storeReplyImage(call, metadata, signal)
+        await storeReplyImage(call, signal)
         return '{"ok":true}'
     } catch (error) {
         signal.throwIfAborted()
@@ -463,7 +462,7 @@ export function runPluginCall(call: Exclude<NativeHostCall, ProviderCall | Image
     if (call.kind === 'inlayPublished') return adoptInlay(options.ticket, signal)
     if (call.kind === 'luaAvatar') return runLuaAvatar(call, signal, options)
     if (isMediaRead(call)) return runMediaRead(call, signal)
-    if (call.kind === 'storeInlay') return storeInlay(call, signal, options.inlayMetadata)
+    if (call.kind === 'storeInlay') return storeInlay(call, signal)
     if (call.kind === 'embed') return runEmbeddingCall(call, signal)
     if (call.kind === 'localSummary') throw new Error('Unexpected summary on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal, options, holding)
@@ -618,6 +617,4 @@ export interface NativePluginHostOptions {
     callStop?: AbortSignal
     /** A pending input call may outlive the selection that started it. */
     inputStopped?: () => boolean
-    /** Files the images of replies. The default names the chat that is open when the host starts. */
-    inlayMetadata?: Record<string, unknown>
 }

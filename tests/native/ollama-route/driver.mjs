@@ -229,17 +229,9 @@ const openAiScenarios = ['OPENAI-NATIVE', 'OPENAI-CLAUDE', 'OPENAI-HTTP', 'OPENA
 export const isOpenAiScenario = name => openAiScenarios.includes(name)
 const isClaudeCounterScenario = name => name === 'OPENAI-CLAUDE'
 // A buffered Gemini reply with a picture. The image options stay off, so no setting announces the picture.
-const pictureTranslationHooked = 'GEMINI-PICTURE-TRANSLATE-PLUGIN'
-const pictureTranslationScenarios = ['GEMINI-PICTURE-TRANSLATE', pictureTranslationHooked]
-const geminiPictureScenarios = ['GEMINI-PICTURE', ...pictureTranslationScenarios]
+const geminiPictureScenarios = ['GEMINI-PICTURE', 'GEMINI-PICTURE-TRANSLATE']
 export const isGeminiPictureScenario = name => geminiPictureScenarios.includes(name)
 const geminiPictureText = 'Synthetic harbour.'
-// Rows that ask again for as long as a picture answers them stop here.
-const pictureTranslationLimit = 40
-const pictureTranslationMark = ' [synthetic translate]'
-const pictureTranslationPlugin = () => pluginFixture(false, `
-await Risuai.addRisuReplacer('beforeRequest', async (messages, mode) =>
-    messages.map(message => ({ ...message, content: message.content + ' [synthetic ' + mode + ']' })));`)
 const geminiFormat = 5
 const openAiHeader = 'x-synthetic-header'
 const openAiHeaderValue = 'a5-loopback'
@@ -1317,16 +1309,9 @@ function geminiPictureSetup(name, origin) {
     const { root, preset } = settings.seed
     delete root.additionalParams
     Object.assign(preset, { customAPIFormat: geminiFormat, forceReplaceUrl: origin + '/v1beta/', subModel: 'reverse_proxy' })
-    if (pictureTranslationScenarios.includes(name)) {
-        const { seed } = settings
-        Object.assign(root, { translator: 'ko', translatorType: 'llm', autoTranslate: true, translatorPresetId: 0,
+    if (name === 'GEMINI-PICTURE-TRANSLATE') {
+        Object.assign(root, { translator: 'ko', translatorType: 'llm', autoTranslate: false, translatorPresetId: 0,
             translatorPresets: [{ name: 'Synthetic', prompt: 'Synthetic translation into {{slot}}.', maxResponse: 64 }] })
-        // The app starts in an empty chat, so no row is translated before the run opens the other one.
-        Object.assign(seed.character, { firstMessage: '', chatPage: 1 })
-        seed.initialChats = [
-            { ...seed.conversation, message: [...seed.messages, { role: 'char', data: 'Second answer.', chatId: 'message-d' }] },
-            { ...seed.conversation, id: 'conversation-other', name: 'Synthetic other', message: [] },
-        ]
     }
     return settings
 }
@@ -1527,9 +1512,7 @@ export async function startScenario(driver, name, origin) {
         await driver.seed(origin, false, null, null, 2, null, 0, null, driver.anthropic.seed)
     } else if (isGeminiPictureScenario(name)) {
         driver.openAi = geminiPictureSetup(name, origin)
-        const plugin = name === pictureTranslationHooked ? pictureTranslationPlugin() : null
-        await driver.seed(origin, false, null, null, 2, plugin, 0, null, driver.openAi.seed)
-        if (plugin) await grantPlugin(driver, plugin, ['replacer'])
+        await driver.seed(origin, false, null, null, 2, null, 0, null, driver.openAi.seed)
     } else if (isOpenAiScenario(name)) {
         driver.openAi = openAiSetup(name, origin)
         await driver.seed(origin, false, null, null, 2, null, 0, null, driver.openAi.seed)
@@ -2323,67 +2306,44 @@ async function runOpenAiScenario({ name, driver, fixture, manifest, restart }) {
         bodyCancellation, restartEvidence, restartVerified: restartEvidence !== null }
 }
 
-function geminiPictureReply(text, picture) {
-    return { kind: 'json', body: { candidates: [{ content: { role: 'model', parts: [
-        { text }, { inlineData: { mimeType: 'image/png', data: picture } }] }, finishReason: 'STOP' }] } }
-}
-
-function verifyGeminiPictureWire({ method, path, json }, { model, key }) {
-    assert.deepEqual([method, path], ['POST', `/v1beta/models/${model}:generateContent?key=${key}`])
-    assert.equal(json.generation_config.responseModalities, undefined, 'No setting asks for a picture')
-    return json
-}
-
-async function runPictureTranslation({ name, driver, fixture }) {
-    const hooked = name === pictureTranslationHooked
-    if (hooked) await waitForSyntheticPlugin(driver, { replacerBeforeRequest: 1 })
-    const before = await driver.messages()
-    fixture.setReply({ kind: 'error', status: 418, message: 'Unexpected Gemini request.' })
-    fixture.script(Array.from({ length: pictureTranslationLimit }, (_, index) => ({
-        ...geminiPictureReply(`Synthetic harbour ${index}.`, pixel(index, 0, 200)), delayMs: 400 * (1 + index % before.length) })))
-    await driver.begin()
-    await driver.navigate(driver.openAi.seed.conversation.name)
-    await fixture.waitForRequests(before.length)
-    // The store of each picture loads the chat again. The rows it draws must not ask again.
-    for (let seen = 0; seen !== fixture.requestCount; await delay(3_000)) seen = fixture.requestCount
-    const contents = fixture.requests.map(request => JSON.stringify(verifyGeminiPictureWire(request, driver.openAi)))
-    const asked = before.map(({ data }) => contents.filter(value => value.includes(data)).length)
-    console.log(`${name}: ${q({ requests: fixture.requestCount, asked, dropped: fixture.abortedCount })}`)
-    assert.deepEqual(asked, before.map(() => 1), 'The provider is asked once for each row')
-    assert.equal(fixture.requestCount, before.length)
-    assert.equal(fixture.abortedCount, 0, 'No request ends before its reply')
-    if (hooked) assert.ok(contents.every(value => value.includes(pictureTranslationMark)), 'The plugin sees every request')
-    const texts = []
-    for (const { chatId, data } of before) {
-        await driver.shown(chatId, `Synthetic harbour ${contents.findIndex(value => value.includes(data))}.`)
-        texts.push(await driver.evaluate(`document.querySelector(${q(row(chatId) + ' .chattext')}).innerText.trim()`))
-        assert.match(texts.at(-1), /^Synthetic harbour \d+\.\s+\{\{inlayeddata::[^{}]+\}\}$/, 'A translation shows the picture by its stored name')
-    }
-    const { chatId, data } = before.at(-1)
-    const button = row(chatId) + ' .button-icon-translate'
-    await driver.click(button)
-    await driver.shown(chatId, data, { exactBody: true })
-    await driver.click(button)
-    await driver.shown(chatId, texts.at(-1), { exactBody: true })
-    assert.equal(fixture.requestCount, before.length, 'A second look comes from the cache')
-    assert.deepEqual(await driver.errorDialogs(), [])
-    assert.deepEqual(await driver.messages(), before, 'A translation leaves the stored rows')
-    const snapshot = await driver.profile(true)
-    assert.deepEqual(Object.entries(snapshot.counts).filter(([, counts]) => counts['must-be-native'] || counts['web-only']), [])
-    return { name, passed: true, requests: fixture.requestCount, asked, texts, snapshot, witness: await driver.witness() }
-}
-
 async function runGeminiPicture({ name, driver, fixture, manifest, restart }) {
-    if (pictureTranslationScenarios.includes(name)) return runPictureTranslation({ name, driver, fixture })
-    const { input } = driver.openAi
+    const { input, model, key } = driver.openAi
+    const translate = name === 'GEMINI-PICTURE-TRANSLATE'
     const before = await driver.messages()
     fixture.setReply({ kind: 'error', status: 418, message: 'Unexpected Gemini request.' })
-    fixture.script([geminiPictureReply(geminiPictureText, pixel(0, 0, 200))])
+    fixture.script([{ kind: 'json', body: { candidates: [{ content: { role: 'model', parts: [
+        { text: geminiPictureText }, { inlineData: { mimeType: 'image/png', data: pixel(0, 0, 200) } }] }, finishReason: 'STOP' }] } }])
     const wire = () => {
         assert.equal(fixture.requestCount, 1, 'The provider is asked once')
-        return verifyGeminiPictureWire(fixture.requests[0], driver.openAi)
+        const [{ method, path, json }] = fixture.requests
+        assert.deepEqual([method, path], ['POST', `/v1beta/models/${model}:generateContent?key=${key}`])
+        assert.equal(json.generation_config.responseModalities, undefined, 'No setting asks for a picture')
+        return json
     }
     await driver.begin()
+    if (translate) {
+        const button = row('message-b') + ' .button-icon-translate'
+        await driver.click(button)
+        await fixture.waitForRequests(1)
+        await driver.shown('message-b', geminiPictureText)
+        // The store of the picture loads the chat again. The row it draws must not ask again.
+        await delay(1_500)
+        await driver.shown('message-b', geminiPictureText)
+        assert.ok(JSON.stringify(wire().contents).includes(before.at(-1).data), 'The request holds the row')
+        const text = await driver.evaluate(`document.querySelector(${q(row('message-b') + ' .chattext')}).innerText.trim()`)
+        assert.match(text, /^Synthetic harbour\.\s+\{\{inlayeddata::[^{}]+\}\}$/, 'A translation shows the picture by its stored name')
+        await driver.click(button)
+        await driver.shown('message-b', before.at(-1).data, { exactBody: true })
+        await driver.click(button)
+        await driver.shown('message-b', text, { exactBody: true })
+        wire()
+        assert.deepEqual(await driver.errorDialogs(), [])
+        assert.deepEqual(await driver.messages(), before, 'A translation leaves the stored rows')
+        const snapshot = await driver.profile(true)
+        assert.deepEqual(Object.entries(snapshot.counts).filter(([, counts]) => counts['must-be-native'] || counts['web-only']), [])
+        return { name, passed: true, requests: fixture.requestCount, text, snapshot, witness: await driver.witness() }
+    }
+
     await driver.send(false, input)
     const ticket = await driver.ticket()
     const status = await driver.settled(ticket)

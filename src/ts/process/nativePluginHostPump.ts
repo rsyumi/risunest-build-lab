@@ -1,5 +1,4 @@
 import { joinAbortSignals } from '../abortSignals'
-import { newInlayMetadata } from './files/inlays'
 import { openGenerationRequestPhase, openNativeGenerationRequestPhase } from './generationRequestPhase'
 import {
     isUnknownNativeGenerationTicket, NATIVE_GENERATION_STATUS_WAIT_CAP_MS, retryNativeGenerationRead,
@@ -329,12 +328,11 @@ export function startPump(
     const active = pumps.get(key)
     if (active) return active
     const controller = new AbortController()
-    const inlayMetadata = options?.inlayMetadata ?? newInlayMetadata()
     const stop = () => controller.abort()
     if (signal?.aborted) stop()
     else signal?.addEventListener('abort', stop, { once: true })
     const finished = Promise.resolve().then(() => {
-        if (!controller.signal.aborted) return pumpHost(send, controller, preparation, { ...options, inlayMetadata })
+        if (!controller.signal.aborted) return pumpHost(send, controller, preparation, options)
     }).finally(() => {
         stop()
         signal?.removeEventListener('abort', stop)
