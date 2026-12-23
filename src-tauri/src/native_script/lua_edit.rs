@@ -26,16 +26,9 @@ pub(crate) const MODULES: [(&str, &str); 1] = [("json", JSON_MODULE)];
 /// A host panic during a request: the engine is dropped and the request fails.
 pub(super) const PANICKED: &str = "lua-host-panic";
 /// A Lua listener or trigger handler can fail and still leave the send and its earlier writes valid.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase", tag = "kind")]
-pub(crate) enum RequestListenerNotice {
-    /// `message` is the script's error as it is shown.
-    Error { message: String },
-    Timeout,
-    /// The error of a script that has no notice of its own, such as a start trigger's. `name` is the entry it ran.
-    #[serde(skip)]
-    Trigger { name: String, message: String },
-}
+pub(crate) enum RequestListenerNotice { Error, Timeout }
 pub(crate) type RequestListenerNoticeSink = Arc<dyn Fn(RequestListenerNotice) + Send + Sync>;
 /// A runtime step no host request expects, such as a `hostAwait` suspension.
 const UNEXPECTED: &str = "lua-unexpected-step";
@@ -92,22 +85,6 @@ fn script_error(prefix: &str, message: &str) -> String {
         }
     }).into_owned()
 }
-
-/// The most characters shown of one script error.
-const SHOWN_ERROR: usize = 2000;
-/// `JSON.parse` of what a listener returned.
-const RESULT_SYNTAX: &str = "SyntaxError: The listener result is not valid JSON";
-
-/// A script's error for the person who reads it: bounded, and without keys.
-fn shown_error(prefix: &str, message: &str) -> String {
-    fn first(text: &str, count: usize) -> &str { text.char_indices().nth(count).map_or(text, |(end, _)| &text[..end]) }
-    let message = script_error(prefix, message);
-    // A key that the shown part would cut is still whole here.
-    first(&crate::native_log::mask(first(&message, 2 * SHOWN_ERROR)), SHOWN_ERROR).to_owned()
-}
-
-/// The text TypeScript shows for a handler's error.
-pub(crate) fn handler_error(name: &str, message: &str) -> String { format!("Lua ({name})\n{message}") }
 
 /// The listener modes of `callListenMain`; `editprocess` runs no Lua.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1003,14 +980,6 @@ fn lore_books(source: &dyn Conversation, search: Option<&[u16]>, budget: &Budget
     Ok(Value::Text(json::stringify(&Value::Array(found), budget).map_err(ir)?.ok_or("lore has no JSON text")?))
 }
 
-/// A character text, which opening the character shows as empty while the record has none.
-fn character_text(source: &dyn Conversation, field: &str, budget: &Budget) -> Result<Value, String> {
-    Ok(match record_value(source, "character", field, budget)? {
-        None | Some(Value::Null | Value::Undefined) => Value::Text(Text::from_str("", budget).map_err(|error| format!("ir: {error:?}"))?),
-        Some(value) => value,
-    })
-}
-
 fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name: &str, args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.borrow().as_ref().cloned().ok_or("Lua invocation ended")?;
     if matches!(name, "getDescription" | "getBackgroundEmbedding") && (!current.permissions.safe()
@@ -1024,9 +993,9 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
     let result = (|| -> Result<Option<VariableValue>, String> {
         let value = match name {
             "getName" => record_value(&**source, "character", "name", &budget)?,
-            "getDescription" => Some(character_text(&**source, "desc", &budget)?),
-            "getBackgroundEmbedding" => Some(character_text(&**source, "backgroundHTML", &budget)?),
-            "getCharacterFirstMessage" => Some(character_text(&**source, "firstMessage", &budget)?),
+            "getDescription" => record_value(&**source, "character", "desc", &budget)?,
+            "getBackgroundEmbedding" => record_value(&**source, "character", "backgroundHTML", &budget)?,
+            "getCharacterFirstMessage" => record_value(&**source, "character", "firstMessage", &budget)?,
             "getPersonaName" => persona_field(&**source, "name", "User", &budget)?,
             "cbs" => {
                 let units = args.first().and_then(VariableValue::text_units).ok_or("lua-script-error:cbs expects text")?;
@@ -1062,7 +1031,10 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
                             .map(|value| variable_input(&value, limits, &budget)).transpose();
                     }
                 }
-                if role == "char" { Some(character_text(&**source, "firstMessage", &budget)?) }
+                if role == "char" { Some(match record_value(&**source, "character", "firstMessage", &budget)? {
+                    None | Some(Value::Null | Value::Undefined) => Value::Text(Text::from_str("", &budget).map_err(|error| format!("ir: {error:?}"))?),
+                    Some(value) => value,
+                }) }
                 else { Some(Value::Text(Text::from_str("", &budget).map_err(|error| format!("ir: {error:?}"))?)) }
             }
             _ => return Err("unsupported record API".into()),
@@ -1703,9 +1675,10 @@ fn entry(mode: &str) -> Entry<'_> {
 }
 
 /// What one engine may hold. `getFullChat` passes the longest history a send loads, which the script decodes, through it.
+/// A host argument counts eight bytes for each of its own, so `setFullChat` can write as much JSON back as a budget admits.
 /// TypeScript has no such bound but the page's memory.
 pub(crate) const LIMITS: Limits = Limits { memory_bytes: 256 << 20, source_bytes: 8 << 20, instructions_per_slice: 1000,
-    values: ValueLimits { depth: 128, nodes: 1 << 22, utf8_bytes: 64 << 20 } };
+    values: ValueLimits { depth: 128, nodes: 1 << 22, utf8_bytes: 512 << 20 } };
 
 /// `functionTimeout` of each deadline class.
 #[derive(Clone, Copy, Debug)]
@@ -1891,11 +1864,7 @@ impl LuaHost {
                 for code in engine.dropped.take() { note(code, name); }
                 let status = match run? {
                     Run::Listener(None) => continue,
-                    Run::Failed(message) => {
-                        note("lua-listener-error", name);
-                        report(RequestListenerNotice::Error { message: shown_error(&self.wrapper.0, &message) });
-                        continue
-                    }
+                    Run::Failed(_) => { note("lua-listener-error", name); report(RequestListenerNotice::Error); continue }
                     Run::Listener(Some(result)) if display => { *data = Value::Text(Text::from_units(&result, budget).map_err(ir)?); continue }
                     Run::Listener(Some(result)) => {
                         let text = Text::from_units(&result, budget).map_err(ir)?;
@@ -1903,11 +1872,7 @@ impl LuaHost {
                             Ok(Value::Null | Value::Undefined) => continue,
                             Ok(value) => { *data = value; continue }
                             // `JSON.parse` threw after `res` held the string, and the batch keeps it.
-                            Err(IrError::Syntax { .. }) => {
-                                report(RequestListenerNotice::Error { message: RESULT_SYNTAX.into() });
-                                *data = Value::Text(text);
-                                continue
-                            }
+                            Err(IrError::Syntax { .. }) => { report(RequestListenerNotice::Error); *data = Value::Text(text); continue }
                             Err(_) => Status::Declined("lua-edit-limit".into()),
                         }
                     }
@@ -1993,19 +1958,6 @@ impl LuaHost {
             for code in engine.dropped.take() { note(code, call.entry); }
             // A stop `stopChat` set stays after an error, as `ScriptingEngineState.stopSending` does.
             stop = engine.stop.get();
-            let calls = &self.calls;
-            let report = |message: String| -> Result<(), String> {
-                if press.is_none() {
-                    if let Some(notice) = notice { notice(RequestListenerNotice::Error { message }); }
-                    return Ok(());
-                }
-                // The owner shows the message before the next script runs. Nothing waits for the answer.
-                let shown = Text::from_str(&handler_error(call.entry, &message), budget).map_err(ir)?;
-                if let Some(owner) = self::bridge(calls, call.cancellation, budget) {
-                    drop(owner.send(HostCall::Page(PageCall::Error(Value::Text(shown)))));
-                }
-                Ok(())
-            };
             let value = match run? {
                 Run::Handler(value) => {
                     if value == Scalar::Boolean(false) { stop = true; }
@@ -2025,7 +1977,7 @@ impl LuaHost {
                             value
                         }
                         // `JSON.parse` threw after `res` held the string.
-                        Err(IrError::Syntax { .. }) => { report(RESULT_SYNTAX.into())?; Value::Text(text) }
+                        Err(IrError::Syntax { .. }) => Value::Text(text),
                         Err(_) => {
                             self.engines.remove(&key);
                             return Ok((Value::Undefined, CallStatus::Declined("lua-edit-limit".into())));
@@ -2036,7 +1988,14 @@ impl LuaHost {
                 Run::Listener(None) => Value::Text(Text::from_str("", budget).map_err(ir)?),
                 Run::Failed(message) => {
                     note("lua-handler-error", call.entry);
-                    report(shown_error(&self.wrapper.0, &message))?;
+                    if let Some(notice) = notice { notice(RequestListenerNotice::Error); }
+                    // The owner shows the message before the next script runs. Nothing waits for the answer.
+                    if press.is_some() {
+                        let shown = Text::from_str(&format!("Lua ({})\n{}", call.entry, script_error(&self.wrapper.0, &message)), budget).map_err(ir)?;
+                        if let Some(owner) = self::bridge(&self.calls, call.cancellation, budget) {
+                            drop(owner.send(HostCall::Page(PageCall::Error(Value::Text(shown)))));
+                        }
+                    }
                     Value::Undefined
                 }
                 // TS logs the timeout and keeps the engine; this host drops it, since its retired VM cannot run again.
@@ -2138,22 +2097,12 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
     let index = match trigger {
         LuaTrigger::Edit { index } => index,
         LuaTrigger::Effect { call, .. } => {
-            let notice = match mode {
-                LuaMode::Trigger(TriggerMode::Display) => None,
-                LuaMode::Trigger(TriggerMode::Output | TriggerMode::Input) => notice.cloned(),
-                _ => notice.cloned().map(|notice| -> RequestListenerNoticeSink {
-                    let name = String::from_utf16_lossy(&units(&call.entry));
-                    Arc::new(move |raised| notice(match raised {
-                        RequestListenerNotice::Error { message } => RequestListenerNotice::Trigger { name: name.clone(), message },
-                        raised => raised,
-                    }))
-                }),
-            };
+            let notice = notice.filter(|_| matches!(mode, LuaMode::Trigger(TriggerMode::Output | TriggerMode::Input | TriggerMode::Manual)));
             let press = payload.array().map(|data| data.iter().filter_map(|value| match value {
                 Value::Text(text) => Some(units(text)),
                 _ => None,
             }).collect::<Vec<_>>());
-            return trigger_reply(host, call, view, &context, finish, notice.as_ref(), output_waits, press.as_deref());
+            return trigger_reply(host, call, view, &context, finish, notice, output_waits, press.as_deref());
         }
     };
     // `runLuaEditTrigger` returns the content for `editprocess` without running Lua.

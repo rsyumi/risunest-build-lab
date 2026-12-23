@@ -118,7 +118,7 @@ pub(super) mod generation {
     const MODEL: &str = "synthetic-model";
     fn transport_limits() -> TransportLimits {
         TransportLimits { decode: wire::limits(), max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,
-            max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
+            max_buffered_bytes: 65536, max_line_bytes: 65536, max_stream_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
     }
     fn turn(character: &str, user: &str) -> PreparedOllamaTurn {
         PreparedOllamaTurn { lua_edit_output: false, request_triggers: false, messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),

@@ -1339,20 +1339,6 @@ fn author_note_reads_follow_a_prior_view_note_and_the_persona_processor() {
 }
 
 #[test]
-fn character_texts_a_record_lacks_read_as_the_empty_ones_opening_it_shows() {
-    let budget = budget();
-    let records = Arc::new(ConversationSnapshot { lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,
-        character: json!({"name":"stored"}),
-        conversation: json!({}), messages: vec![], root: json!({}) });
-    let code = r#"function onStart(id)
-        return '['..table.concat({getDescription(id),getBackgroundEmbedding(id),getCharacterFirstMessage(id),getCharacterLastMessage(id)}, '|')..']'
-    end"#;
-    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView { effects: vec![], locals: vec![] }, &budget);
-    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
-    assert_eq!(text_of(&reply.value), Some("[|||]"));
-}
-
-#[test]
 fn d5_record_reads_follow_the_view_and_the_typescript_key_checks() {
     let budget = budget();
     let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,
@@ -1498,6 +1484,19 @@ fn windowed_lua_trigger_reads_absolute_positions_and_replaces_only_loaded_rows()
     assert_eq!(result.as_array().unwrap().len(), 1);
     assert_eq!(result[0]["data"], "changed");
     assert!(matches!(reply.effects.last(), Some(Effect::Message(MessageEdit::Replace { .. }))));
+}
+
+#[test]
+fn the_engine_limits_let_a_script_write_a_long_chat_back() {
+    let budget = budget();
+    let row = "x".repeat(1 << 20);
+    let records = snapshot(&json!((0..9).map(|index| json!({ "role": "user", "data": row, "chatId": format!("m{index}") })).collect::<Vec<_>>()), &json!({}));
+    let hour = Duration::from_secs(3600);
+    let mut host = LuaHost::new(super::lua_edit::LIMITS, Deadlines { listener: hour, user_started: hour }, 16).unwrap();
+    let code = "function onStart(id) local rows = getFullChat(id) rows[1].data = 'first' setFullChat(id, rows) return #getFullChat(id) .. getChatData(id, 0) end";
+    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
+    let HostReply::Lua(reply) = run_trigger(&mut host, &records, request, &budget).unwrap() else { panic!("Lua reply") };
+    assert_eq!(text_of(&reply.value), Some("9first"));
 }
 
 #[test]

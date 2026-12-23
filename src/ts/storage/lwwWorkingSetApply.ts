@@ -6,11 +6,10 @@ import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { CapturedReceiveConversationEdits } from './saveCoordinator'
 import { CONTENT_CHANGE_PAGE_LIMIT, type ContentChangeKey, type PersistentRevisionReader, type PersistentRoot } from './persistentDataStore'
 import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
-import { captureMaterializedCharacter, captureMaterializedConversation, diffFields, diffRecordCollection, isUneditedCharacter, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
+import { captureMaterializedCharacter, captureMaterializedConversation, diffFields, diffRecordCollection, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { rootDraft, type RootEntries } from './entryBaselines'
-import { fillShownDetail, isUnusedFirstChat, restoreShownDefaults, withDefaultsShownBy } from './shownDefaults'
 import { createRootReadPlan, isRootMemberField, planRootMember, readRootPlan, type RootReadPlan } from './storeSelectors'
 import { isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import { windowedTtsDefault } from './characterTtsConfig'
@@ -286,14 +285,6 @@ export async function applyLwwWorkingSetUnits(
         const live = charactersById.get(value.chaId)
         return !live || !isWorkingSetCharacterStub(live)
     }).map((value) => [value.chaId,value]))
-    // The defaults of an opening that is not saved yet are no edits, so they give way to what was received.
-    for (const [id, before] of baselineById) {
-        const live = charactersById.get(id)
-        if (!live) continue
-        fillShownDetail(before)
-        const shown = new Map(live.chats.map((chat) => [chat.id, chat]))
-        before.chats = before.chats.map((chat) => shown.has(chat.id) ? withDefaultsShownBy(shown.get(chat.id)!, chat) : chat)
-    }
     let keys = affectedKeys.map((key) => JSON.parse(key) as string[])
         .filter(([kind, , field, metadataField]) => allowLocalFields || (kind !== 'character' || CHARACTER_SHARED_FIELDS.has(field)) && (kind !== 'conversation' || CONVERSATION_SHARED_FIELDS.has(metadataField)))
         .sort((a, b) => Number(a[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(a[1])) - Number(b[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(b[1])))
@@ -409,14 +400,14 @@ export async function applyLwwWorkingSetUnits(
     beforeProjection?.()
     for (const [kind, id] of keys) if (nativeReceive && kind === 'archive' && summaries.get(id)?.archived) {
         const live = charactersById.get(id), before = baselineById.get(id)
-        if (live && !isWorkingSetCharacterStub(live) && (!before || !isUneditedCharacter(before, captureMaterializedCharacter(live)))) {
+        if (live && !isWorkingSetCharacterStub(live) && (!before || canonicalJson(captureMaterializedCharacter(live)) !== canonicalJson(before))) {
             throw new LwwWorkingSetConflictError('archived-owner', id)
         }
     }
     for (const [kind, scope, characterId, conversationId] of keys) if (nativeReceive && kind === 'exists') {
         const live = charactersById.get(characterId), before = baselineById.get(characterId)
         if (!live || isWorkingSetCharacterStub(live)) continue
-        if (scope === 'character' && !summaries.get(characterId) && (!before || !isUneditedCharacter(before, captureMaterializedCharacter(live)))) {
+        if (scope === 'character' && !summaries.get(characterId) && (!before || canonicalJson(captureMaterializedCharacter(live)) !== canonicalJson(before))) {
             throw new LwwWorkingSetConflictError('deleted-owner', characterId)
         }
         if (scope === 'conversation' && metadata.get(pair(characterId, conversationId)) === null) {
@@ -666,7 +657,6 @@ export async function applyLwwWorkingSetUnits(
             const conversationMetadata = metadata.get(pair(field, metadataField))
             if (conversationMetadata === undefined) continue
             if (live && before && conversationMetadata && !live.chats.some((value) => value.id === metadataField)) {
-                if (isUnusedFirstChat(field, live.chats)) live.chats = []
                 const stub = createConversationSummaryStub(createConversationSummaryFromMetadata(field, conversationMetadata.value.conversation, live.chats.length, conversationMetadata.value.totalMessages, 0))
                 live.chats.push(stub)
                 // The baseline holds the summary too, or the next save stores its empty fields over the chat.
@@ -677,12 +667,6 @@ export async function applyLwwWorkingSetUnits(
                 before.chats = before.chats.filter((value) => value.id !== metadataField)
             }
         }
-    }
-    // A field that was removed shows its default again.
-    for (const id of new Set(keys.flatMap(([kind, id]) => kind === 'character' || kind === 'conversation' ? [id] : []))) {
-        const live = charactersById.get(id), before = baselineById.get(id)
-        if (live && !isWorkingSetCharacterStub(live)) restoreShownDefaults(live)
-        if (before) fillShownDetail(before)
     }
     afterProjection?.()
     return baseline

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::persistent_store::{
     commands::{with_store, with_store_mut},
-    generation::{preparation_tests::with_sub_model, CancelReason},
+    generation::CancelReason,
     PersistentStore, PersistentStoreState, StoreResult,
 };
 use loopback::serve;
@@ -271,7 +271,7 @@ fn setup_character(origin: &str, root: Value, messages: Option<Value>, character
     let mut character = fixture["character"].clone();
     for (key, value) in character_fields.as_object().unwrap() { character[key] = value.clone(); }
     character["chats"] = json!([conversation]);
-    setup_database(database, with_sub_model(&root, fixture["preset"].clone()), character)
+    setup_database(database, fixture["preset"].clone(), character)
 }
 
 fn setup_database(database: Value, preset: Value, character: Value) -> Harness {
@@ -2466,18 +2466,13 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
             setChatVar(id, "failedListenerSeen", "yes")
             error("Synthetic request listener failure.")
         end)
-        function onStart(id)
-            error("Synthetic start failure.")
-        end
     "#), card(r#"
         listenEdit("editRequest", function(id, value)
             setChatVar(id, "requestLength", tostring(#value))
             value[#value].content = value[#value].content .. " [lua after error]"
             return value
         end)
-    "#), json!({"comment":"named","type":"manual","conditions":[],
-        "effect":[{"type":"triggerlua","code":"function named(id) error('Synthetic named failure.') end"}]}),
-        json!({"comment":"","type":"start","conditions":[],"effect":[{"type":"v2RunTrigger","target":"named","indent":0}]})]});
+    "#)]});
     let harness = setup_character(&server.origin, json!({}), None, character);
     let revision = harness.revision();
     let initial = harness.conversation();
@@ -2491,11 +2486,7 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     server.requested(1).await;
     let issued = harness.issued(&ticket).await;
     assert_eq!((issued.phase.clone(), issued.dispatch, issued.output), (Phase::Running, RouteDispatch::Issued, RouteOutput::None));
-    let shown = serde_json::to_value(&issued).unwrap();
-    assert_eq!(shown["luaRequestNotice"],
-        json!({"kind":"error","message":"[string \"...\"]:4: Synthetic request listener failure."}));
-    assert_eq!(shown["toolAlerts"], json!(["Lua (start)\n[string \"...\"]:7: Synthetic start failure.",
-        "Lua (named)\n[string \"...\"]:1: Synthetic named failure."]));
+    assert_eq!(serde_json::to_value(&issued).unwrap()["luaRequestNotice"], json!({"kind":"error"}));
     assert!(issued.failure.is_none());
     let request: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
     let messages = request["messages"].as_array().unwrap();
@@ -2516,27 +2507,6 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     assert_eq!(rows.last().unwrap()["data"], "10");
     assert_eq!(rows.last().unwrap()["chatId"], completed.message_id);
     assert_eq!(server.requests(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_preview_carries_the_errors_of_its_scripts() {
-    let server = serve("200 OK", &reply(json!("Synthetic reply.")), false).await;
-    let harness = setup_character(&server.origin, json!({}), None, start_trigger(json!([{"type":"triggerlua","code":r#"
-        function onStart(id)
-            error("Synthetic start failure.")
-        end
-        listenEdit("editRequest", function(id, value)
-            error("Synthetic request listener failure.")
-        end)
-    "#}])));
-    for kind in ["prompt", "body"] {
-        let mut request = harness.reserve_request();
-        request["kind"] = json!(kind);
-        let preview = commands::preview(harness.handle(), serde_json::from_value(request).unwrap()).await.unwrap();
-        assert_eq!(serde_json::to_value(preview).unwrap()["scripts"], json!({"errors":[
-            "Lua (start)\n[string \"...\"]:3: Synthetic start failure.",
-            "Lua (editRequest)\n[string \"...\"]:6: Synthetic request listener failure."]}), "{kind}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5486,7 +5456,7 @@ fn setup_reroll(origin: &str, settings: Value) -> Harness {
     data["conversation"]["rerollRecovery"] = json!({"attemptId":"reroll","phase":"generating",
         "startIndex":3,"anchorId":"message-c","original":[original],"responseCount":1,"outputs":{}});
     data["character"]["chats"] = json!([data["conversation"]]);
-    let harness = setup_database(data["root"].clone(), with_sub_model(&settings, data["preset"].clone()), data["character"].clone());
+    let harness = setup_database(data["root"].clone(), data["preset"].clone(), data["character"].clone());
     harness.state().claim_renderer_document("1-live").unwrap();
     harness
 }

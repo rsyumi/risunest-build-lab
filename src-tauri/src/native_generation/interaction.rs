@@ -114,9 +114,9 @@ pub(crate) struct End {
     /// The text of [`Action::Input`] as its listeners leave it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// The error of an `editInput` listener. The others went on without it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub listener_error: Option<String>,
+    /// An `editInput` listener failed, and the others went on without it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub listener_failed: bool,
     /// The arguments of the `/multisend` commands, which the page sends in order once the run's writes are stored. None
     /// remains after a stop.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -732,7 +732,7 @@ struct Thread {
     ledger: Ledger,
     rows: Option<Vec<Value>>,
     timed_out: Arc<AtomicBool>,
-    listener_error: Arc<Mutex<Option<String>>>,
+    listener_failed: Arc<AtomicBool>,
     /// A script made a paid call after Stop, which failed.
     refused: bool,
     sends: Vec<String>,
@@ -781,7 +781,7 @@ impl Thread {
         // TypeScript has sent these by now, so a failure no longer gives the run back.
         self.ledger.acted |= !sends.is_empty();
         let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire), text,
-            listener_error: self.listener_error.lock().unwrap_or_else(PoisonError::into_inner).clone(), ..End::default() };
+            listener_failed: self.listener_failed.load(Ordering::Acquire), ..End::default() };
         let whole = match verdict {
             Verdict::Whole(error) => { end.error = error; true }
             Verdict::WithoutMessages(StageError::Cancelled) => return Outcome::End(End::stopped()),
@@ -920,7 +920,7 @@ impl Thread {
 
     /// One call of a trigger's script, or of the `editInput` listeners in `listeners`.
     fn lua(&mut self, mut call: HostRequest, listeners: &[(Text, bool)], records: &mut LuaRecords) -> Result<HostReply, StageError> {
-        let Self { env, run, ledger, timed_out, listener_error, refused, .. } = self;
+        let Self { env, run, ledger, timed_out, listener_failed, refused, .. } = self;
         let budget = env.operation.budget();
         let mut prior = 0;
         let edits = matches!(&call, HostRequest::Lua { trigger: LuaTrigger::Edit { .. }, .. });
@@ -933,13 +933,11 @@ impl Thread {
             // A trigger's script gets no data, and the user sees its error.
             if matches!(payload, Ir::Undefined) { *payload = Ir::Array(OwnedVec::new(budget)?); }
         }
-        let (late, failed) = (Arc::clone(timed_out), Arc::clone(listener_error));
+        let (late, failed) = (Arc::clone(timed_out), Arc::clone(listener_failed));
         let notice: RequestListenerNoticeSink = Arc::new(move |notice| match notice {
             RequestListenerNotice::Timeout => late.store(true, Ordering::Release),
-            // Only a listener's. The page shows a trigger's error by a call of its own.
-            RequestListenerNotice::Error { message } | RequestListenerNotice::Trigger { message, .. } => {
-                failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(message);
-            }
+            // A trigger's script has already shown its own error.
+            RequestListenerNotice::Error => if edits { failed.store(true, Ordering::Release); },
         });
         let env = &*env;
         let services = Services { snapshot: &env.snapshot, budget, cancel: env.operation.cancel(), request: env.host.lua_request.as_ref(),
@@ -1245,7 +1243,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
     let run = Arc::new(Run { target, existence, fence, rows, operation, halt: Arc::default(), shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
         changed: Condvar::new(), notify: Notify::new() });
     let mut thread = Thread { env, run: Arc::clone(&run), ledger: Ledger::default(), rows: None, timed_out: Arc::default(),
-        listener_error: Arc::default(), refused: false, sends: Vec::new(), input: matches!(action, Action::Input { .. }) };
+        listener_failed: Arc::default(), refused: false, sends: Vec::new(), input: matches!(action, Action::Input { .. }) };
     Ok(Ok((run, Box::new(move || {
         // The page stops serving the port when the run ends, whatever ends it.
         let _finish = finish;
@@ -1262,7 +1260,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
 /// The records of the conversation at a leased revision, or the name they decline with.
 fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, revision: i64, fence: &MessageFence, preset: &str, host: HostCapture)
     -> StoreResult<Result<PreparationSnapshot, &'static str>> {
-    let root = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
+    let root = store.read_root(Some(lease))?.value;
     let Some(stored) = store.read_preset(preset, Some(lease))? else { return Ok(Err("preset")) };
     let character = store.read_character(&target.character_id, Some(lease))?.ok_or_else(|| error("missing-character"))?.value;
     let metadata = store.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
