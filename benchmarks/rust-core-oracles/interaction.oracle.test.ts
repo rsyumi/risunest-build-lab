@@ -71,7 +71,7 @@ type Case = {
     id: string
     action: Action
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: Message[]
-    answers?: string[]; replies?: (string | null)[]; during?: During; later?: true
+    answers?: string[]; replies?: (string | null)[]; during?: During
 }
 
 // The case file comes from interaction.cases.mjs.
@@ -178,7 +178,7 @@ async function press(runtime: Runtime, action: Action, signal: AbortSignal) {
     })
 }
 
-// Another writer's change while the first waiting dialog is open, or while a script waits.
+// Another writer's change while the first waiting dialog is open.
 function change(runtime: Runtime, during: During, stop: AbortController) {
     if (during === 'stop') return stop.abort()
     if (during === 'leave') return runtime.invalidateActiveConversationSession()
@@ -253,22 +253,16 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
         const replies = [...entry.replies ?? []]
         let during = entry.during
         const stop = new AbortController()
-        const disturb = () => {
-            if (during) change(runtime, during, stop)
-            during = undefined
-        }
-        const waiting = entry.later && setInterval(() => {
-            if (getCurrentChat().scriptstate?.$waiting !== '1') return
-            clearInterval(waiting || undefined)
-            setTimeout(disturb, 100)
-        }, 5)
         const pointers = { all: get(ScriptDisplayRebuildPointer), rows: { ...get(ReloadChatPointer) } }
         const unsubscribe = alertStore.subscribe(alert => {
             if (!['normal', 'error', 'input', 'select', 'ask'].includes(alert.type)) return
             const waits = alert.type !== 'normal' && alert.type !== 'error'
             events.push({ kind: 'dialog', type: alert.type, msg: alert.msg, ...(waits ? { stored: current(getCurrentChat()) } : {}) })
             setTimeout(() => {
-                if (waits && !entry.later) disturb()
+                if (waits && during) {
+                    change(runtime, during, stop)
+                    during = undefined
+                }
                 alertStore.set({ type: 'none', msg: waits ? answers.shift()! : '' })
             }, 0)
         })
@@ -287,7 +281,6 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
             outcome = isConversationStop(error) ? 'stopped' : { error: error instanceof Error ? error.message : String(error) }
         } finally {
             clock.mockRestore()
-            clearInterval(waiting || undefined)
         }
         await alertStore.idle()
         unsubscribe()

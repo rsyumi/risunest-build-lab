@@ -282,22 +282,31 @@ describe('native MCP page entries', () => {
         expect(active.replies[2]).toEqual({ ok: false, limit: true })
     })
 
-    it('rejects MCP on a restored ticket before the first tool poll', async () => {
+    it.each([
+        { name: 'reports the lost reply', shown: true },
+        { name: 'reports nothing after Stop', cancelDecision: 'user' },
+        { name: 'reports nothing on a closing page', closing: true },
+    ])('rejects MCP on a restored ticket before the first tool poll and $name', async ({ shown, cancelDecision = 'authority', closing }) => {
         await register(entry)
         loadedStore.set(true)
         pluginStartupGate.state.set({ phase: 'released', since: 0 })
         const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!
         window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { type: 'SCRIPT_SETTLED' } }))
         const cancellations: string[] = []
+        const settled = new AbortController()
         boundary.invoke.mockImplementation(async (command: string, args: ExchangeArgs & { reason: string }) => {
             if (command === 'native_generation_cancel') {
                 cancellations.push(args.reason)
-                return
+                settled.abort()
+                return { phase: 'cancelled', cancelDecision }
             }
             if (!args.serve) return args.holding ? observation.promise : { state: 'idle' }
+            if (closing) window.dispatchEvent(new Event('pagehide'))
             return args.answer ? closed : { state: 'call', id: '1', call: initialize }
         })
-        await expect(handoffNativePluginHost(ticket, new AbortController().signal)).rejects.toThrow('Unexpected native MCP call')
+        const following = expect(handoffNativePluginHost(ticket, settled.signal))
+        if (shown) await following.rejects.toThrow(language.risuNest.nativeGeneration.interrupted.replace('{0}', 'Unexpected native MCP call'))
+        else await following.resolves.toBeUndefined()
         expect(cancellations).toEqual(['authority'])
     })
 

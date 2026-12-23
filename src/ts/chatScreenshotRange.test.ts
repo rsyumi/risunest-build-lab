@@ -12,8 +12,6 @@ import {
 import type { prepareNativeDisplaySource } from './parser/parser.svelte'
 import { DisplayReadRecord } from './process/scriptVariableReads'
 import type { Message, character } from './storage/database.svelte'
-import { createLocalDeviceMarkers } from './storage/deviceMarkers'
-import { loadDeviceSettings, updateNativeDisplayRender } from './storage/deviceSettings'
 
 const app = vi.hoisted(() => ({ runtime: 'web' as 'web' | 'tauri' }))
 vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: app.runtime, os: 'windows' })))
@@ -23,16 +21,7 @@ vi.mock(import('./parser/parser.svelte'), () => ({
         source, text: `${markup ? 'markup' : 'text'} of ${projection.chatID}`, reads: new DisplayReadRecord(),
     })) satisfies typeof prepareNativeDisplaySource,
 } as unknown as typeof import('./parser/parser.svelte')))
-const markers = new Map<string, string>()
-loadDeviceSettings(createLocalDeviceMarkers({
-    getItem: (key: string) => markers.get(key) ?? null,
-    setItem: (key: string, value: string) => { markers.set(key, value) },
-    removeItem: (key: string) => { markers.delete(key) },
-} as Storage))
-afterEach(() => {
-    app.runtime = 'web'
-    updateNativeDisplayRender(true)
-})
+afterEach(() => { app.runtime = 'web' })
 
 function rangeReader(messages: Message[]) {
     const frozen = structuredClone(messages)
@@ -379,9 +368,9 @@ describe('chat screenshot ranges', () => {
         expect(job.renderContext.parserContext.character.chats[0].message).toHaveLength(100)
     })
 
-    it.each([true, false])('reads only the selected messages while the app core displays them (setting %s)', async (enabled) => {
-        app.runtime = 'tauri'
-        expect(updateNativeDisplayRender(enabled)).toBe(true)
+    it.each(['tauri', 'web'] as const)('reads only the selected messages while the app core displays them (%s)', async (runtime) => {
+        const enabled = runtime === 'tauri'
+        app.runtime = runtime
         const { reader, reads } = rangeReader(Array.from({ length: 100 }, (_, index) => ({
             role: index % 2 === 0 ? 'char' as const : 'user' as const, data: ['{{history}}', 'I am {{char}}'][index - 97] ?? `turn ${index + 1}`,
         })))

@@ -179,7 +179,7 @@ mod tests {
             assert_request(&id, &built.spec, &result.need("requests").list()[0]);
             sent += 1;
         }
-        assert_eq!((sent, thrown), (24, 1));
+        assert_eq!((sent, thrown), (30, 1));
     }
 
     #[test]

@@ -87,9 +87,7 @@ pub(crate) fn load((input, max_context, rng): (LoreInput, f64, LoreRng), reserve
             if data.len_units() == 0 { continue; }
             total += f64::from(count(&data).map_err(host)?);
             if total > room { break; }
-            let role = match book.role {
-                Role::Assistant => "char", Role::User => "user", Role::System => "system", Role::Function => "function",
-            };
+            let role = if book.role == Role::Assistant { "char" } else { book.role.name() };
             let mut row = Value::Object(OwnedVec::new(budget)?);
             row.define(Text::from_str("data", budget)?, Value::Text(data), budget)?;
             row.define(Text::from_str("role", budget)?, Value::Text(Text::from_str(role, budget)?), budget)?;

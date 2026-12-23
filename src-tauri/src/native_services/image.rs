@@ -12,8 +12,9 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 // Android must hold the base64 reply beside the bytes. The same room covers
-// the image text returned to the page and the machine's live references.
-const CAPS: Caps = Caps { sessions: 3, session_bytes: 512 << 20, response_bytes: 128 << 20 };
+// the image text returned to the page and the machine's live references. The page runs three calls at once; the other
+// sessions are for calls it no longer waits for because their server does not answer.
+const CAPS: Caps = Caps { sessions: 6, session_bytes: 512 << 20, response_bytes: 128 << 20 };
 
 #[derive(Deserialize)]
 #[serde(untagged)]

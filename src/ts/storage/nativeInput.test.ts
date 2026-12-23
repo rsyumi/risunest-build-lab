@@ -138,14 +138,15 @@ describe('runNativeInput', () => {
         native.invoke.mockRejectedValue({ code: 'store-error', message: 'native script input worker stopped' })
 
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
-            message: 'Native generation input: native script input worker stopped' })
+            message: language.risuNest.nativeGeneration.interrupted.replace('{0}', 'native script input worker stopped') })
         expect(requests()).toHaveLength(2)
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(before)
     })
 
     it.each([
         ['unchanged', { kind: 'unchanged', revision: 0 }, { kind: 'stored' }],
-        ['failed', { kind: 'failed', name: 'cbs.lorebook' }, { kind: 'ended', stored: false, message: 'Native generation input: cbs.lorebook' }],
+        ['failed', { kind: 'failed', name: 'cbs.lorebook' }, { kind: 'ended', stored: false, message: language.risuNest.nativeGeneration.interrupted.replace('{0}', 'cbs.lorebook') }],
+        ['too long chat', { kind: 'failed', name: 'history-limit' }, { kind: 'ended', stored: false, message: language.errors.chatTooLong }],
         ['stale', { kind: 'stale', reason: 'protected-target' }, { kind: 'ended', stored: false, message: language.chatConversationActionFailed }],
     ] as const)('maps a %s reply without adopting anything', async (_kind, reply, outcome) => {
         const { runtime } = await inputRuntime()
@@ -266,7 +267,7 @@ describe('runNativeInput with scripts that need the page', () => {
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual(declined)
         native.usesTypeScript.mockReturnValue(false)
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
-            message: language.risuNest.nativeGeneration.interaction })
+            message: language.risuNest.nativeGeneration.interaction.replace('{0}', 'Lua') })
     })
 
     it('stores the input only once the messages its scripts sent have their replies', async () => {
@@ -405,7 +406,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
             if (!request || (request.phase !== 'trigger' && request.phase !== 'chained')) return invoke(command, args)
             if (replies.has(request.requestId)) return replies.get(request.requestId)
             replies.set(request.requestId, request.phase === 'trigger'
-                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error', message: '[string "..."]:3: input boom' }, redraw: { rows: [900] } }
+                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' }, redraw: { rows: [900] } }
                 : await commitInput(store, request))
             throw new Error('Lost commit reply')
         })
@@ -422,7 +423,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
 
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
         stopWatching()
-        expect(seen).toEqual([['Edited.', '1', 'Lua {{user}}', `${language.risuNest.luaInputTriggerError}\n[string "..."]:3: input boom`]])
+        expect(seen).toEqual([['Edited.', '1', 'Lua {{user}}', language.risuNest.luaInputTriggerError]])
         expect(drawnOver[0]).toEqual([1, '1'])
         expect(get(ReloadChatPointer)[900]).toBe(1)
         alertStore.set({ type: 'none', msg: '' })
@@ -440,15 +441,14 @@ describe('runNativeInput with editinput plugin handlers', () => {
     it('keeps empty Lua text and reports the listener error before plugins without a trigger commit', async () => {
         const { store, runtime } = await inputRuntime()
         handlersNative(store)
-        native.invoke.mockResolvedValueOnce({ kind: 'unchanged', revision: runtime.revision, text: '',
-            luaInputNotice: { kind: 'error', message: '[string "..."]:5: edit boom' } })
+        native.invoke.mockResolvedValueOnce({ kind: 'unchanged', revision: runtime.revision, text: '', luaInputNotice: { kind: 'error' } })
         const seen: unknown[] = []
         pluginV2.editinput.add(text => {
             seen.push([text, get(alertStore).msg])
             return text + 'hello {{user}}'
         })
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
-        expect(seen).toEqual([['', `${language.risuNest.luaInputError}\n[string "..."]:5: edit boom`]])
+        expect(seen).toEqual([['', language.risuNest.luaInputError]])
         expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: 'hello {{user}}' })
     })
 

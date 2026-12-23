@@ -726,6 +726,25 @@ async fn v3_base_image_reaches_the_overridden_openai_request() {
 }
 
 #[tokio::test]
+async fn a_send_holds_as_many_files_as_the_user_is_told() {
+    use super::{aux_request::tests::{parted_limits, PROMISED_FILES}, openai_transport::tests::completion};
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
+            "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
+        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}} {{inlay::photo}}"}]
+    }));
+    harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
+        mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
+    let ready = harness.ready().await;
+    let execution = finish(harness.execute_with(ready, parted_limits())).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
+    assert_eq!(files, 2, "{} bytes", requests[0].body.len());
+}
+
+#[tokio::test]
 #[ignore = "requires the fresh model settings TypeScript Send capture"]
 async fn live_model_settings_send_matches_fresh_typescript_oracle() {
     use openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply};
@@ -2646,10 +2665,8 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         }
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
-        let expected_notices = if case == "complete" {
-            vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }]
-        } else { Vec::new() };
-        assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
+        let expected_notices: &[RequestListenerNotice] = if case == "complete" { &[RequestListenerNotice::Error] } else { &[] };
+        assert_eq!(notices.lock().unwrap().as_slice(), expected_notices, "{case}");
         assert_eq!(server.requests().len(), 1, "{case}");
     }
 }
@@ -6442,8 +6459,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
             assert_eq!(harness.conversation()["scriptstate"], json!({
                 "$mood":"bright", "preserve":"value", "$luaBeforeError":"Error seed."
             }));
-            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into() }]);
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
         }
         if case["id"] == "output-lua-module-trigger-only" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
@@ -6808,10 +6824,14 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
         assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
         if post_parser_lua {
+            use crate::native_script::lua_thread::RequestListenerNotice;
             let notices = trigger_notices.lock().unwrap();
-            let expected = &observed["postParserLua"]["notice"];
-            assert_eq!(json!(notices.first()), *expected, "{}", case.id);
-            assert!(notices.len() <= 1, "{}: {notices:?}", case.id);
+            let expected: &[RequestListenerNotice] = match observed["postParserLua"]["notice"]["kind"].as_str() {
+                Some("error") => &[RequestListenerNotice::Error],
+                None => &[],
+                other => panic!("unexpected oracle notice {other:?}"),
+            };
+            assert_eq!(notices.as_slice(), expected, "{}", case.id);
         }
         if case.id == "output-trigger-parsed-reply" {
             let after = harness.conversation();
@@ -7410,8 +7430,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["data"], "Paid first. Card. Module.");
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
-            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into() }]);
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
         } else if code == built {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             let row = &rows[harness.message_count];
