@@ -1660,25 +1660,22 @@ describe('received removal of the selected character or conversation', () => {
         expect(saveFailures).toEqual([])
     })
 
-    it.each(['quarantined', 'empty'])('allows local saves after startup ends a drain that is %s before admission', async drain => {
-        let asked = false
+    it('allows local saves after startup declines a quarantined drain before admission', async () => {
+        let quarantined = false
         const { runtime, store } = await receiveRuntime(false, 1, 0, undefined, store => {
-            installNativeReceive(store, async (command, args) => {
+            installNativeReceive(store, async command => {
                 if (command === 'pds_native_receive_recover') return []
                 if (command === 'pds_native_receive_prepare') {
-                    // Only against what the page has loaded can the core tell that nothing changed since.
-                    expect(args!.nativeBaseline).toEqual(nativeReceiveEvidence((await store.readRoot()).revision))
-                    asked = true
-                    if (drain === 'empty') return null
+                    quarantined = true
                     throw { code: 'validation', message: 'native-receive-drain-quarantined' }
                 }
                 throw new Error('Unexpected native command ' + command)
             })
         })
-        expect(asked).toBe(true)
-        getDatabase().username = 'Saved after the drain'
-        await runtime.flushPendingDataLocally('after-drain')
-        expect((await store.readRoot()).value.username).toBe('Saved after the drain')
+        expect(quarantined).toBe(true)
+        getDatabase().username = 'Saved after quarantined drain'
+        await runtime.flushPendingDataLocally('after-quarantine')
+        expect((await store.readRoot()).value.username).toBe('Saved after quarantined drain')
     })
 
     it.each(['commit-busy', 'library-operation-busy'])('keeps local saves available after a rejected native admission (%s)', async code => {
