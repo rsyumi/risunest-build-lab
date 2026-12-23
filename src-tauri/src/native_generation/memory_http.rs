@@ -399,8 +399,6 @@ impl DecoderOwner {
         Ok(Self { pipeline: None, budget: Some(budget), _reserve: reserve })
     }
     pub(crate) fn start(&mut self, source: Box<dyn ChunkSource>, gzip: bool, limits: Limits) -> Result<(), Failure> {
-        // The work counts for one response. A library of lorebook entries needs thousands of them.
-        self.budget.as_mut().expect("decoder owner budget").restart_interval().map_err(DecodeError::from).map_err(decode_failure)?;
         let budget = self.source_budget().clone();
         self.pipeline = Some(Pipeline::native_plugin(source, gzip, limits.decode, budget).map_err(decode_failure)?);
         Ok(())

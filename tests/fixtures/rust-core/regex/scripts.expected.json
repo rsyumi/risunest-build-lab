@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/regex-scripts.oracle.test.ts",
-  "fixtureSha256": "be91d6bb2a8d938543cd5213bd75c287cd11813f6ebe9de315cc0519d12e0950",
+  "fixtureSha256": "c0c466c52941aff943830aeb77f83f924de06b9cc9d2d4f77bd5d722ac935aff",
   "tsSourceSha256": {
-    "src/ts/process/scripts.ts": "b84cb0bb3f653e883311303c6e6ec35710841fb5ab8e6833e6978e5a8c9c3b85",
+    "src/ts/process/scripts.ts": "cfe17a93d449babe00b79605385aa6f77d31cdf374b6f5b6a070606e415b2e02",
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/regexOperations.ts": "16d53048a01af2ac16e85751781a12ef7e015fe781b327e44224f88dc76b3bbc",
@@ -9328,6 +9328,358 @@
       "result": [
         {
           "data": "a<br>Nb<br>N",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lazy-group",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lazy-group-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lazy",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lazy-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lazy-classes",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lazy-classes-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-greedy",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-greedy-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-guarded-group",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-guarded-group-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-guarded",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-guarded-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-negated",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-negated-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lines",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lines-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-ignore-case",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-ignore-case-open",
+      "result": [
+        {
+          "data": {
+            "length": 21022,
+            "sha256": "e294b0c8d28810ad6bdcf80cfe722d33c5238d9f5a9e9c68528d61f3ddecdaae"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-captured",
+      "result": [
+        {
+          "data": {
+            "length": 21014,
+            "sha256": "f9d0910ab7a03ea288e71649af70fe52bc6b39b95e03dc2dd68e56c6ff80bbca"
+          },
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-tag-backreference",
+      "result": [
+        {
+          "data": "thinking:The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-lookbehind",
+      "result": [
+        {
+          "data": "<thinking>-</thinking>The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-leading",
+      "result": [
+        {
+          "data": "The answer.",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "block-several",
+      "result": [
+        {
+          "data": "Answer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\nAnswer.\n",
           "emoChanged": false,
           "lua": [],
           "hooks": [],

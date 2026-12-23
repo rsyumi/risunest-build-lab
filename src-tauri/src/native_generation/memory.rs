@@ -680,7 +680,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
                     Some(memo) => HypaV3PreparedHistory::Boundary {
                         boundary_memo: Text::from_str(memo, budget)?, effective_memos, history_start_index: 0,
                     },
-                    None => HypaV3PreparedHistory::Window { effective_memos, greeting: window.greeting },
+                    None => HypaV3PreparedHistory::Window { effective_memos },
                 })
             }).transpose()?,
         };

@@ -30,8 +30,6 @@ export interface PersistenceCanonicalCapture {
     characterShell?(): { value: Omit<character, 'chats'> & { chats: Array<Omit<Chat, 'message'>> }; json: string } | null
     materializedCharacters?(): ReadonlyMap<string, character>
     characters?(): ReadonlyMap<string, string>
-    /** Lets go of what was captured of a character, with every message; the next capture starts anew. */
-    forgetCharacter?(characterId: string): void
     rootEntries(): RootEntries
     /** The captured preset list, which callers must not mutate. */
     presets(): readonly botPreset[] | null
@@ -546,7 +544,6 @@ export function createPersistenceCanonicalCapture(read: {
         characterShell: captureShell,
         characters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.json])),
         materializedCharacters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.value])),
-        forgetCharacter: (characterId) => { characterCaptures.delete(characterId) },
         seedPluginStorage(capture) {
             storageStringSeeds.clear()
             for (const [key, value, json] of capture.encodedStrings ?? []) {

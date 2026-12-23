@@ -17,7 +17,7 @@ import { restoreGeneration } from '../process/restoredGeneration'
 import type { Chat, Database, Message } from './database.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
 import { registerCommittedWorkingSetContinuation, retryCommittedWorkingSetRefreshWithContinuation } from './committedWorkingSetContinuation'
-import { ConversationJournalConflictError, type ConversationHistoryMapping } from './conversationJournalRebase'
+import type { ConversationHistoryMapping } from './conversationJournalRebase'
 import type { NativeGenerationFinishRerollRequest } from './nativeGeneration'
 import type { NativeGenerationGuardPhase, NativeGenerationGuardTicket } from './nativeGenerationGuard'
 import { NativeGenerationUnknownTicketError, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
@@ -29,7 +29,6 @@ import { RevisionConflictError, type ContentChangeKey, type DataRevision, type G
 import { createPersistentDataRuntime, type CommittedApplyOutcome, type PersistentDataRuntime, type PersistentReceiveConflict } from './persistentDataRuntime'
 import { generatingConversations, registerGeneratingConversation } from './generatingConversationRegistry'
 import { getConversationSummaryStub } from './conversationResidency'
-import { cloneConversationMetadata } from './activeConversationSession'
 import { announceNativeGenerationSettlement, createProductionStateAdapter } from './persistentDataRuntime.svelte'
 import { notifyLocalPersistentRevision, subscribeLocalPersistentRevision, type PersistentRevisionCause } from './persistentRevisionEvents'
 import { PersistentMutationFencedError, type OfficialRevisionPublisher, type PersistentMutationToken } from './saveCoordinator'
@@ -375,19 +374,19 @@ describe('native generation guard in the save path', () => {
         })
     })
 
-    it('keeps a preparation over writes to its chat and stores them after it', async () => {
+    it('keeps a preparation over writes of the chat variables alone and stores them after it', async () => {
         const { runtime, store } = await nativeRuntime()
         const lease = await runtime.acquireCompleteConversation('display-variables')
         const { session } = lease
         await runtime.withPausedPersistentWrites('native-prepare-variables', async token => {
             session.updateChatVariables(new Map([['mood', 'calm']]), { origin: 'display' })
-            session.edit(session.locate(0), { ...session.materializeCompatibilityArray()[0], data: 'edited' })
             runtime.assertNativeGenerationPreparationCurrent(token)
+            session.edit(session.locate(0), { ...session.materializeCompatibilityArray()[0], data: 'edited' })
+            expect(() => runtime.assertNativeGenerationPreparationCurrent(token)).toThrow(PersistentMutationFencedError)
         })
         lease.release()
         await runtime.flushPendingDataLocally('display-variables')
         expect((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.scriptstate).toEqual({ $mood: 'calm' })
-        expect(await storedRows(store)).toEqual([['m1', 'edited'], ['m2', 'm2 row']])
         await runtime.withPausedPersistentWrites('native-prepare-again', async token => runtime.assertNativeGenerationPreparationCurrent(token))
     })
 
@@ -459,7 +458,7 @@ describe('native generation guard in the save path', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    it('stores a windowed lore append beside a send that writes the lore, then adopts both', async () => {
+    it('parks a windowed lore append until the reserved native lore is adopted', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed: true })
         const resident = () => getDatabase().characters[1]
         const key = JSON.stringify(['character', TARGET.characterId, 'globalLore'])
@@ -503,17 +502,17 @@ describe('native generation guard in the save path', () => {
         const before = (await store.readCharacter(TARGET.characterId))!
         expect(before.value.desc).toBe('Page description')
 
-        await expect(runtime.mutateCharacterDetailFields(TARGET.characterId, 'import-character-lore', ({ character }) => {
+        const append = runtime.mutateCharacterDetailFields(TARGET.characterId, 'import-character-lore', ({ character }) => {
             character.globalLore = [...character.globalLore, pageEntry]
-        }, resident)).resolves.toBe(true)
-        const appended = (await store.readCharacter(TARGET.characterId))!
-        expect(appended.value.globalLore).toEqual([pageEntry])
-        expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
-        const { revision } = await store.commit({ expectedRevision: appended.revision,
-            unitMutations: [{ type: 'set', key, value: [nativeEntry, pageEntry] }],
+        }, resident)
+        await vi.waitFor(() => expect(native.cancels, 'cancel the reserved lore edit').toEqual(['1:edit']))
+        expect(resident().globalLore).toEqual([])
+        const { revision } = await store.commit({ expectedRevision: before.revision,
+            unitMutations: [{ type: 'set', key, value: [nativeEntry] }],
         })
         native.proofs.set('1', proofAt(revision, 'cancelled', [key]))
         await expect(runtime.settleNativeGeneration(routeStatus('cancelled', 'none', revision))).resolves.toBe('released')
+        await expect(append).resolves.toBe(true)
         expect(resident().globalLore, 'lore append after adoption').toEqual([nativeEntry, pageEntry])
 
         const viewport = runtime.getActiveConversationViewportSource()
@@ -530,7 +529,7 @@ describe('native generation guard in the save path', () => {
         })
         expect(runtime.getSelectedConversationMode()).toBe('windowed')
         expect(fullReads.flatMap(read => read.mock.calls)).toEqual([])
-        expect(native.cancels).toEqual([])
+        expect(native.cancels).toEqual(['1:edit'])
         const stored = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
         expect(stored.note).toBe('Plugin note')
         expect(stored.message).toEqual(draft.chats[0].message)
@@ -541,20 +540,19 @@ describe('native generation guard in the save path', () => {
     it.each([false, true])('keeps a completed tool call and a concurrent page edit on rowless cancellation (windowed=%s)', async windowed => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
         runtime.installNativeGenerationGuard(ticket(), TARGET)
-        liveConversation().toolCalls = { other: toolRecord('other', '1d6'), edited: toolRecord('edited', '1d4') }
+        const local = { other: toolRecord('other', '1d6'), edited: toolRecord('edited', '1d8') }
+        liveConversation().toolCalls = local
         runtime.markPersistentDataDirty(1)
-        await runtime.flushPendingDataLocally('edit-tool-record')
+        const flush = runtime.flushPendingDataLocally('edit-tool-record')
+        await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
         const completed = toolRecord('finished', '1d20')
         const { revision } = await store.commit({
             expectedRevision: (await store.readRoot()).revision,
-            unitMutations: [{ type: 'set', key: TOOLS_KEY, value: { other: toolRecord('other', '1d6'), edited: toolRecord('edited', '1d4'), finished: completed } }],
+            unitMutations: [{ type: 'set', key: TOOLS_KEY, value: { finished: completed, edited: toolRecord('edited', '1d4') } }],
         })
-        // The page has not saved this edit when the ticket ends.
-        liveConversation().toolCalls!.edited = toolRecord('edited', '1d8')
-        runtime.markPersistentDataDirty(1)
         native.proofs.set('1', proofAt(revision, 'cancelled', [TOOLS_KEY]))
         await expect(runtime.settleNativeGeneration(routeStatus('cancelled', 'none', revision))).resolves.toBe('released')
-        await runtime.flushPendingDataLocally('edit-tool-record-again')
+        await flush
         const expected = { other: toolRecord('other', '1d6'), edited: toolRecord('edited', '1d8'), finished: completed }
         expect(liveConversation().toolCalls).toEqual(expected)
         const stored = (await store.readConversationMetadata(TARGET.characterId, TARGET.conversationId))!.value
@@ -623,51 +621,57 @@ describe('native generation guard in the save path', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    it.each(['none', 'issued'] as const)('stores a persona edit beside a send that was running before a reload, then shows what its reply wrote (dispatch %s)', async dispatch => {
-        const key = JSON.stringify(['persona', 'persona', 'personaPrompt'])
-        const active: NativeGenerationRouteStatus = { ...routeStatus('running', 'none'), dispatch, outputRecordKeys: [key] }
+    it.each(['none', 'issued'] as const)('reattaches the output persona guard on reload until settlement (dispatch %s)', async dispatch => {
+        const active: NativeGenerationRouteStatus = {
+            ...routeStatus('running', 'none'), dispatch,
+            outputRecordKeys: [JSON.stringify(['persona', 'persona', 'personaPrompt'])],
+        }
         const { runtime, native, store } = await nativeRuntime({ active: [active] })
+        const { revision } = await store.readRoot()
         getDatabase().personas[0].personaPrompt = 'Edited after reload.'
         runtime.markPersistentDataDirty(1)
-        await runtime.flushPendingDataLocally('reloaded-output-persona')
-        const saved = await store.readRoot()
-        expect(saved.value.personas[0].personaPrompt).toBe('Edited after reload.')
-        expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
-
-        const { revision } = await store.commit({ expectedRevision: saved.revision, unitMutations: [{ type: 'set', key, value: 'Edited after reload. And answered.' }] })
-        native.proofs.set('1', proofAt(revision, 'cancelled', [key]))
-        native.publish(routeStatus('cancelled', 'none', revision))
-        await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
-        expect(getDatabase().personas[0].personaPrompt).toBe('Edited after reload. And answered.')
-        expect(native.cancels).toEqual([])
+        const flush = runtime.flushPendingDataLocally('reloaded-output-persona')
+        try {
+            await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
+            expect((await store.readRoot()).revision).toBe(revision)
+        } finally {
+            native.proofs.set('1', proofAt(revision, 'cancelled', []))
+            native.publish(routeStatus('cancelled', 'none', revision))
+            await flush
+        }
+        expect(runtime.getNativeGenerationGuards()).toEqual([])
+        expect((await store.readRoot()).value.personas[0].personaPrompt).toBe('Edited after reload.')
     })
 
-    it('EDIT: saves an edit of the target at once and shows the reply beside it', async () => {
+    it('EDIT: holds an edit of the target, cancels once, and saves it onto the adopted output', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
         editFirstRow()
         runtime.markPersistentDataDirty(1)
-        await runtime.flushPendingDataLocally('native-edit')
-        expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
-        expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
+        let flushed = false
+        const flush = runtime.flushPendingDataLocally('native-edit').then(() => { flushed = true })
+        await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
+        expect(flushed).toBe(false)
+        expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
 
         const revision = await commitNativeRow(store)
         native.proofs.set('1', proofAt(revision))
         await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
+        await flush
         const expected = [['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']]
         expect(await storedRows(store)).toEqual(expected)
         expect(liveRows()).toEqual(expected)
-        expect(native.cancels).toEqual([])
+        expect(native.cancels).toEqual(['1:edit'])
         expect(runtime.getNativeGenerationGuards()).toEqual([])
         expect(saveFailures).toEqual([])
         expect(backgroundErrors).toEqual([])
     })
 
     it.each([
-        ['at its original position (duplicate ID)', 0, 'none'],
-        ['at its original position (empty ID)', 2, 'reply'],
-        ['of a message that shares its ID where native moved it', 0, 'move'],
-    ] as const)('EDIT: saves a text edit that met a commit of the running send %s', async (_scenario, index, result) => {
+        ['saves a held text edit at its original position (duplicate ID)', 0, 'cancel'],
+        ['saves a held text edit at its original position (empty ID)', 2, 'reply'],
+        ['fences a held duplicate edit when native moves the original rows', 0, 'move'],
+    ] as const)('EDIT: %s', async (_scenario, index, result) => {
         const first = row('shared', 'first')
         const second = row('shared', 'second')
         const disabled = { ...row('', 'disabled'), disabled: true }
@@ -680,31 +684,37 @@ describe('native generation guard in the save path', () => {
                 conversations: [{ type: 'replace-range', ...TARGET, start: 3, deleteCount: 1, messages: [normalized] }] })
             await runtime.adoptNativeGenerationCommitInQueue(token, proofAt(revision, 'issued'))
         })
-        const changes = indexChanges(store)
-        const edited = liveConversation().message
-        edited[index] = { ...edited[index], data: 'edited' }
+        const held = liveConversation().message
+        held[index] = { ...held[index], data: 'edited' }
         runtime.markPersistentDataDirty(1)
+        const flush = runtime.flushPendingDataLocally('held-text-edit')
+        await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
         const revision = result === 'move' ? (await store.commit({ expectedRevision: runtime.revision,
             conversations: [{ type: 'replace-range', ...TARGET, start: 0, deleteCount: 2, messages: [second, first] }] })).revision
             : result === 'reply' ? await commitNativeRow(store) : runtime.revision
-        changes.push({ revision, key: { kind: 'conversation', key1: TARGET.characterId, key2: TARGET.conversationId } })
-        native.proofs.set('1', proofAt(revision, 'issued'))
-        await runtime.flushPendingDataLocally('edited-text')
-        const expected: Message[] = [first, second, disabled, normalized]
+        native.proofs.set('1', proofAt(revision, 'cancelled'))
+        const settled = routeStatus('cancelled', result === 'reply' ? 'committed' : 'none', revision)
+        if (result === 'move') {
+            await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('fenced')
+            await expect(flush).rejects.toBeInstanceOf(PersistentMutationFencedError)
+            expect(backgroundErrors).toEqual([expect.objectContaining({ reason: 'unplaceable-edit' })])
+            expect(await storedRows(store)).toEqual(rows([second, first, disabled, normalized]))
+            return
+        }
+        await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('released')
+        await flush
+        const expected = [first, second, disabled, normalized]
         expected[index] = { ...expected[index], data: 'edited' }
         if (result === 'reply') expected.push(NATIVE_ROW)
-        if (result === 'move') expected.splice(0, 2, expected[1], expected[0])
         expect(liveConversation().message).toEqual(expected)
         expect((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.message).toEqual(expected)
-        expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
-        expect(backgroundErrors).toEqual([])
     })
 
     it.each([
         'before the output commit',
         'across the output commit',
         'after the target is selected again',
-    ] as const)('EDIT: rebases a windowed journal edit made %s from the baseline it was made against', async (order) => {
+    ] as const)('EDIT: rebases a windowed journal edit held %s from the baseline it was made against', async (order) => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed: true })
         // The native store maps the recorded baseline onto the history with the reply placed first.
         store.rebaseConversationHistory = async (request) => {
@@ -724,15 +734,11 @@ describe('native generation guard in the save path', () => {
             let revision = order === 'across the output commit' ? await commitNativeRow(store, { start: 0 }) : null
             expect(controller!.applyRange(0, 1, [row('m1', 'edited m1')], 'edit')).toBe(true)
             controller!.release()
-            // The save meets the output when that landed first, and precedes it otherwise.
-            if (revision !== null) native.proofs.set('1', proofAt(revision))
+            expect(native.cancels).toEqual(['1:edit'])
             const flush = runtime.flushPendingDataLocally('native-windowed-edit')
-            if (revision === null) {
-                await flush
-                expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
-                revision = await commitNativeRow(store, { start: 0 })
-                native.proofs.set('1', proofAt(revision))
-            }
+
+            revision ??= await commitNativeRow(store, { start: 0 })
+            native.proofs.set('1', proofAt(revision))
             await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
             await flush
         } finally {
@@ -743,26 +749,31 @@ describe('native generation guard in the save path', () => {
         expect(runtime.getSelectedConversationMode()).toBe('windowed')
         expect(await selectedRows(runtime)).toEqual(expected)
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(native.cancels).toEqual([])
+        expect(native.cancels).toEqual(['1:edit'])
         expect(saveFailures).toEqual([])
         expect(backgroundErrors).toEqual([])
     })
 
-    it('PLUG: stores the messages a plugin sets beside the running send, and the reply below them', async () => {
-        const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
+    it('PLUG: holds a plugin write to the target while plugin storage and other conversations save', async () => {
+        const { store, runtime, native } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
-        await runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [], [], [{ ...TARGET, messages: [row('p1', 'plugin row')] }])
-        expect(await storedRows(store)).toEqual([['p1', 'plugin row']])
-        expect(liveRows()).toEqual([['p1', 'plugin row']])
-        expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
+        let pluginSaved = false
+        const plugin = runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [], [], [{ ...TARGET, messages: [row('p1', 'plugin row')] }])
+            .then(() => { pluginSaved = true })
+        await vi.waitFor(() => expect(native.cancels).toEqual(['1:plugin']))
 
-        const revision = await commitNativeRow(store)
-        native.proofs.set('1', proofAt(revision))
-        await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
-        expect(liveRows()).toEqual([['p1', 'plugin row'], ['native-out', 'native reply']])
-        expect(native.cancels).toEqual([])
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
+        await runtime.mutatePersistentPluginStorage('plugin-storage', [{ type: 'set', owner: 'synthetic-plugin', key: 'counter', value: 3 }])
+        await runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [], [], [{ characterId: 'char-b', conversationId: 'b-chat-2', messages: [row('q1', 'other plugin row')] }])
+        expect(await store.readPluginStorage('synthetic-plugin', 'counter')).toMatchObject({ value: 3 })
+        expect(await storedRows(store, 'b-chat-2')).toEqual([['q1', 'other plugin row']])
+        expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
+        expect(pluginSaved).toBe(false)
+
+        native.proofs.set('1', proofAt((await store.readRoot()).revision, 'cancelled', []))
+        await expect(runtime.settleNativeGeneration(routeStatus('cancelled', 'none'))).resolves.toBe('released')
+        await plugin
+        expect(await storedRows(store)).toEqual([['p1', 'plugin row']])
+        expect(native.cancels).toEqual(['1:plugin'])
     })
 
     it.each([
@@ -830,300 +841,26 @@ describe('native generation guard in the save path', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    describe('messages stored beside a running send', () => {
-        const conversationChange = (revision: DataRevision) =>
-            ({ revision, key: { kind: 'conversation' as const, key1: TARGET.characterId, key2: TARGET.conversationId } })
-        /** Adds a message below the last row the page shows, as the composer and the scripts of the page do. */
-        const append = (runtime: PersistentDataRuntime, message: Message) => {
-            const session = runtime.getActiveConversationSession()
-            if (session) return void session.append(message)
-            const { totalMessages } = runtime.captureSelectedConversationAuthority()!
-            const controller = runtime.captureWindowedConversationMutationController(
-                runtime.captureSelectedConversationTarget()!, { ...cloneConversationMetadata(liveConversation()), message: [] } as Chat, totalMessages)!
-            expect(controller.applyRange(0, 0, [message], 'append')).toBe(true)
-            controller.release()
-        }
-        /** Stores a change of the core with its change index and the proof that names it. */
-        const nativeCommit = async (store: PersistentDataStore, native: Pick<Awaited<ReturnType<typeof nativeRuntime>>['native'], 'proofs'>,
-            changes: ReturnType<typeof indexChanges>, change: Omit<WorkingSetCommit, 'expectedRevision'>, keys: string[], outputMessageId: string | null = null) => {
-            const expectedRevision = (await store.readRoot()).revision
-            changes.push(conversationChange(expectedRevision + 1))
-            const { revision } = await store.commit({ expectedRevision, ...change })
-            native.proofs.set('1', { ...proofAt(revision, 'issued', keys), outputMessageId })
-            return revision
-        }
-        const running = (streaming: boolean): NativeGenerationRouteStatus =>
-            ({ ...routeStatus('running', 'none'), dispatch: 'issued', messageId: 'native-out', streaming })
-        const pluginAccess = (runtime: PersistentDataRuntime) => {
-            const context = { pluginName: 'synthetic-plugin', signal: new AbortController().signal }
-            const access = createPluginDatabaseAccess({
-                ...runtime, owner: context.pluginName, getLiveRuntime: () => runtime,
-                getPersistentRevision: () => runtime.revision, flushPendingData: runtime.flushPendingDataLocally,
-                getCompatibilityDatabase: getDatabase,
-                getSelectedCharacterId: () => getDatabase().characters[get(selectedCharID)]?.chaId ?? null,
-                reportIdentityReplacementRejected: () => { throw new Error('Unexpected identity replacement') },
-                readPluginStorageSnapshot: async () => { throw new Error('Unexpected storage read') },
-                snapshot: value => structuredClone(value),
-            })
-            disposers.push(() => access.closeReadBaselines())
-            return { access, context }
-        }
-
-        it.each([
-            { windowed: false, streaming: false }, { windowed: false, streaming: true },
-            { windowed: true, streaming: false }, { windowed: true, streaming: true },
-        ])('keeps unsaved messages at their place by the reply over each commit of the send (windowed=$windowed, streaming=$streaming)', async ({ windowed, streaming }) => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            native.port.stream = () => new Promise(() => {})
-            const changes = indexChanges(store)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            runtime.followNativeGenerationStream({ ...running(false), dispatch: 'none' })
-            runtime.followNativeGenerationStream(running(streaming))
-            const commitNative = (change: Omit<WorkingSetCommit, 'expectedRevision'>, keys: string[], outputMessageId: string | null = null) =>
-                nativeCommit(store, native, changes, change, keys, outputMessageId)
-
-            // The page saves each message only after the send has stored a commit of its own.
-            await runtime.withPausedPersistentWrites('native-listener', async () => {
-                append(runtime, row('p1', 'button row'))
-                await commitNative({ unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $listener: 'native' } }] }, [VARIABLES_KEY])
-            })
-            await runtime.flushPendingDataLocally('beside-listener')
-            expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row'], ['p1', 'button row']])
-
-            await runtime.withPausedPersistentWrites('native-output', async () => {
-                append(runtime, row('p2', 'late button row'))
-                await commitNative({ conversations: [{ type: 'replace-range', ...TARGET, start: streaming ? 2 : 3, deleteCount: 0, messages: [structuredClone(NATIVE_ROW)] }] },
-                    [VARIABLES_KEY, MESSAGES_KEY], 'native-out')
-            })
-            await runtime.flushPendingDataLocally('beside-output')
-            const reply = ['native-out', 'native reply']
-            const buttons = [['p1', 'button row'], ['p2', 'late button row']]
-            const expected = [['m1', 'm1 row'], ['m2', 'm2 row'], ...streaming ? [reply, ...buttons] : [...buttons, reply]]
-            expect(await storedRows(store)).toEqual(expected)
-            expect(await selectedRows(runtime)).toEqual(expected)
-            expect(liveConversation().scriptstate).toEqual({ $listener: 'native' })
-
-            // A row that is added once the reply is stored follows it.
-            const revision = await runtime.withPausedPersistentWrites('native-output-script', async () => {
-                append(runtime, row('p3', 'last row'))
-                return commitNative({ unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $listener: 'native', $output: 'native' } }] },
-                    [VARIABLES_KEY, MESSAGES_KEY], 'native-out')
-            })
-            await runtime.flushPendingDataLocally('beside-output-script')
-            native.proofs.set('1', { ...proofAt(revision, 'completed', [VARIABLES_KEY, MESSAGES_KEY]), outputMessageId: 'native-out' })
-            await expect(runtime.settleNativeGeneration({ ...routeStatus('completed', 'committed', revision), messageId: 'native-out' })).resolves.toBe('released')
-            expect(await storedRows(store)).toEqual([...expected, ['p3', 'last row']])
-            expect(await selectedRows(runtime)).toEqual([...expected, ['p3', 'last row']])
-            expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
-            expect(native.cancels).toEqual([])
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each([false, true])('keeps a reply that is stored while the page reads the commit before it (windowed=%s)', async windowed => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            native.port.stream = () => new Promise(() => {})
-            const changes = indexChanges(store)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            runtime.followNativeGenerationStream(running(false))
-            const variables = { type: 'set' as const, key: VARIABLES_KEY, value: { $listener: 'native' } }
-            let first: DataRevision | undefined
-            await runtime.withPausedPersistentWrites('native-listener', async () => {
-                append(runtime, row('p1', 'button row'))
-                first = await nativeCommit(store, native, changes, { unitMutations: [variables] }, [VARIABLES_KEY])
-            })
-            const acquire = vi.mocked(store.acquireRevision).getMockImplementation()!
-            let stored = false
-            vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
-                if (revision === first && !stored) {
-                    stored = true
-                    await commitReply()
-                }
-                return acquire(revision)
-            })
-            const commitReply = () => nativeCommit(store, native, changes,
-                { conversations: [{ type: 'replace-range', ...TARGET, start: 2, deleteCount: 0, messages: [structuredClone(NATIVE_ROW)] }] },
-                [VARIABLES_KEY, MESSAGES_KEY], 'native-out')
-            await runtime.flushPendingDataLocally('beside-two-commits')
-            expect(stored).toBe(true)
-            const expected = [['m1', 'm1 row'], ['m2', 'm2 row'], ['p1', 'button row'], ['native-out', 'native reply']]
-            expect(await storedRows(store)).toEqual(expected)
-            expect(await selectedRows(runtime)).toEqual(expected)
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each([false, true])('keeps the reply when a save of another chat met it first (windowed=%s)', async windowed => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const changes = indexChanges(store)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            await nativeCommit(store, native, changes,
-                { conversations: [{ type: 'replace-range', ...TARGET, start: 2, deleteCount: 0, messages: [structuredClone(NATIVE_ROW)] }] },
-                [MESSAGES_KEY], 'native-out')
-            await runtime.mutateConversationBinding('char-a', 'a-chat', { bindedPersona: 'synthetic-persona' }, () => {})
-            append(runtime, row('p1', 'button row'))
-            await runtime.flushPendingDataLocally('after-another-chat')
-            const expected = [['m1', 'm1 row'], ['m2', 'm2 row'], ['native-out', 'native reply'], ['p1', 'button row']]
-            expect(await storedRows(store)).toEqual(expected)
-            expect(await selectedRows(runtime)).toEqual(expected)
-            expect((await store.readConversation('char-a', 'a-chat'))!.value.bindedPersona).toBe('synthetic-persona')
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each([false, true])('runs a change of the presets once when the save before it met a commit of the send (windowed=%s)', async windowed => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const changes = indexChanges(store)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            await runtime.withPausedPersistentWrites('native-listener', async () => {
-                append(runtime, row('p1', 'button row'))
-                await nativeCommit(store, native, changes, { unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $listener: 'native' } }] }, [VARIABLES_KEY])
-            })
-            const change = vi.fn(({ presets }: { presets: { name?: string }[] }) => { presets[0].name = 'renamed' })
-            await runtime.mutatePersistentPresets('synthetic-preset', change)
-            expect(change).toHaveBeenCalledOnce()
-            expect((await store.queryPresets()).items[0].name).toBe('renamed')
-            expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row'], ['p1', 'button row']])
-            expect(liveConversation().scriptstate).toEqual({ $listener: 'native' })
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it('shows the row that another window changed below a commit of the send that names no message', async () => {
-            const { store, runtime } = await nativeRuntime({ windowed: true })
-            const changes = indexChanges(store)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            expect(await selectedRows(runtime)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
-            const other = await store.commit({ expectedRevision: runtime.revision,
-                conversations: [{ type: 'replace-range', ...TARGET, start: 0, deleteCount: 1, messages: [row('m1', 'other window text')] }] })
-            const { revision } = await store.commit({ expectedRevision: other.revision, rootMutations: [{ type: 'set', key: 'zoomsize', value: 173 }] })
-            changes.push(conversationChange(other.revision), { revision, key: { kind: 'root', key1: '', key2: '' } })
-            await runtime.adoptNativeGenerationCommit({ ...proofAt(revision, 'issued', [JSON.stringify(['root', 'zoomsize'])]), outputMessageId: null })
-            // The rows read before that are dropped, so the screen asks for them again.
-            expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)).toBeUndefined()
-            expect(await selectedRows(runtime)).toEqual([['m1', 'other window text'], ['m2', 'm2 row']])
-            expect(getDatabase().zoomsize).toBe(173)
-        })
-
-        it.each([
-            { windowed: false, retried: false }, { windowed: true, retried: false }, { windowed: true, retried: true },
-        ])('takes what another window stored below a commit of the send, and saves its own edit beside both (windowed=$windowed, retried=$retried)', async ({ windowed, retried }) => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const changes = indexChanges(store)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const other = await store.commit({ expectedRevision: runtime.revision,
-                rootMutations: [{ type: 'set', key: 'zoomsize', value: 173 }],
-                conversations: [{ type: 'replace-range', ...TARGET, start: 2, deleteCount: 0, messages: [row('w1', 'other window row')] }] })
-            const revision = await commitNativeRow(store)
-            changes.push({ revision: other.revision, key: { kind: 'root', key1: '', key2: '' } },
-                conversationChange(other.revision), conversationChange(revision))
-            native.proofs.set('1', { ...proofAt(revision, 'issued'), outputMessageId: 'native-out' })
-            let failed = false
-            if (retried) {
-                // The page holds the new rows already, but not yet the setting, when a read fails.
-                const acquire = vi.mocked(store.acquireRevision).getMockImplementation()!
-                vi.spyOn(store, 'acquireRevision').mockImplementation(async value => {
-                    const lease = await acquire(value)
-                    const read = lease.readConversationMetadata.bind(lease)
-                    vi.spyOn(lease, 'readConversationMetadata').mockImplementation(async (...args) => {
-                        if (failed || runtime.revision !== revision) return read(...args)
-                        failed = true
-                        throw new Error('Synthetic read failure')
-                    })
-                    return lease
-                })
-            }
-            if (windowed) {
-                const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, row('m1'))
-                expect(controller!.applyRange(0, 1, [row('m1', 'edited m1')], 'edit')).toBe(true)
-                controller!.release()
-            } else editFirstRow()
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('beside-another-window')
-            expect(failed).toBe(retried)
-            const expected = [['m1', 'edited m1'], ['m2', 'm2 row'], ['w1', 'other window row'], ['native-out', 'native reply']]
-            expect(await storedRows(store)).toEqual(expected)
-            expect(await selectedRows(runtime)).toEqual(expected)
-            expect(getDatabase().zoomsize).toBe(173)
-            expect((await store.readRoot()).value.zoomsize).toBe(173)
-            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each([
-            { windowed: false, away: false }, { windowed: true, away: false }, { windowed: true, away: true },
-        ])('keeps the reply that was stored after a plugin read the chat it writes back (windowed=$windowed, another chat open=$away)', async ({ windowed, away }) => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const changes = indexChanges(store)
-            const { access, context } = pluginAccess(runtime)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const draft = (await access.getChatFromIndex(1, 0, context))!
-            if (away) await expect(runtime.activateConversation('b-chat-2')).resolves.toBe(true)
-            const revision = await commitNativeRow(store)
-            changes.push(conversationChange(revision))
-            native.proofs.set('1', { ...proofAt(revision, 'issued'), outputMessageId: 'native-out' })
-            draft.message[0] = { ...draft.message[0], data: 'edited by a plugin' }
-            draft.message.push(row('p1', 'plugin row'))
-            await access.setChatToIndex(1, 0, draft, context)
-            const expected = [['m1', 'edited by a plugin'], ['m2', 'm2 row'], ['p1', 'plugin row'], ['native-out', 'native reply']]
-            expect(new Set((await storedRows(store)).map(value => value.join()))).toEqual(new Set(expected.map(value => value.join())))
-            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
-            native.proofs.set('1', { ...proofAt((await store.readRoot()).revision, 'completed'), outputMessageId: 'native-out' })
-            await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
-            if (away) await expect(runtime.activateConversation('b-chat-1')).resolves.toBe(true)
-            expect(await selectedRows(runtime)).toEqual(await storedRows(store))
-            expect(native.cancels).toEqual([])
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each((['adds a row', 'edits the row', 'edits the row after another writer did'] as const).flatMap(change => [false, true].map(windowed => ({ change, windowed }))))(
-            'stores what a plugin changes in a chat whose row got its ID from the send ($change, windowed=$windowed)', async ({ change, windowed }) => {
-                const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed, initialRows: [row('m1'), { role: 'char', data: 'question' }] })
-                const changes = indexChanges(store)
-                const { access, context } = pluginAccess(runtime)
-                const draft = (await access.getChatFromIndex(1, 0, context))!
-                const save = () => access.setChatToIndex(1, 0, draft, context)
-                const replaceRow = (data: string) => nativeCommit(store, native, changes,
-                    { conversations: [{ type: 'replace-range', ...TARGET, start: 1, deleteCount: 1, messages: [row('given', data)] }] }, [MESSAGES_KEY])
-                runtime.installNativeGenerationGuard(ticket(), TARGET)
-                await replaceRow('question')
-                const expected: [unknown, string][] = [['m1', 'm1 row'], ['given', 'question']]
-                if (change === 'adds a row') {
-                    draft.message.push({ role: 'char', data: 'plugin row' })
-                    expected.push([expect.any(String), 'plugin row'])
-                } else {
-                    if (change === 'edits the row after another writer did') {
-                        draft.message[0].data = expected[0][1] = 'first edit'
-                        await save()
-                        await replaceRow('changed by another writer')
-                    }
-                    draft.message[1].data = expected[1][1] = 'edited by a plugin'
-                }
-                await save()
-                expect(await storedRows(store)).toEqual(expected)
-                expect(await selectedRows(runtime)).toEqual(expected)
-                expect(saveFailures).toEqual([])
-                expect(backgroundErrors).toEqual([])
-            })
-    })
-
-    it('adopts the effects of a preparation that a User stop ended beside a saved edit', async () => {
+    it('adopts the cancellation native settles on an earlier User stop after the held edit stopped the preparation', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET, [...EFFECT_KEYS, VARIABLES_KEY])
         editFirstRow()
         runtime.markPersistentDataDirty(1)
-        await runtime.flushPendingDataLocally('native-user-then-edit')
+        let flushed = false
+        const flush = runtime.flushPendingDataLocally('native-user-then-edit').then(() => { flushed = true })
+        await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
+        // The edit stopped the preparation before its prefix; native keeps the User stop it recorded first.
         const { revision } = await store.commit({ expectedRevision: (await store.readRoot()).revision,
             unitMutations: [{ type: 'set', key: EFFECT_KEYS[0], value: { ...getDatabase().statics, messages: 73 } }] })
         native.proofs.set('1', proofAt(revision, 'cancelled', [EFFECT_KEYS[0]]))
         const settled: NativeGenerationRouteStatus & { readonly cancelDecision: 'user' } = { ...routeStatus('cancelled', 'none', revision), cancelDecision: 'user' }
+        expect(flushed).toBe(false)
         await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('released')
+        await flush
         expect(getDatabase().statics.messages).toBe(73)
         expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
         expect(liveRows()).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
-        expect(native.cancels).toEqual([])
+        expect(native.cancels).toEqual(['1:edit'])
         expect(runtime.getNativeGenerationGuards()).toEqual([])
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         expect(saveFailures).toEqual([])
@@ -1248,20 +985,15 @@ describe('native generation guard in the save path', () => {
     })
 
     describe('race loser', () => {
-        /** A native commit that lands between a write's capture and its commit, with what native answers about it. */
+        /** A native commit that lands between a write's capture and its commit. */
         type Racer = (store: PersistentDataStore, commit: PersistentDataStore['commit'], expectedRevision: DataRevision) =>
-            Promise<{ revision: DataRevision; key: ContentChangeKey; proof?: NativeGenerationProof }>
+            Promise<{ revision: DataRevision; key: ContentChangeKey }>
         const outputRacer: Racer = async (store, commit, expectedRevision) => ({
             revision: await commitNativeRow(store, { commit, expectedRevision }),
             key: { kind: 'conversation', key1: 'char-b', key2: 'b-chat-1' },
         })
-        /** The output commit of a send that still runs, as one with output scripts does. */
-        const runningRacer: Racer = async (...args) => {
-            const raced = await outputRacer(...args)
-            return { ...raced, proof: { ...proofAt(raced.revision, 'issued'), outputMessageId: 'native-out' } }
-        }
         /** Lands the next racer before each raced commit attempt, and records the target rows each attempt saw. */
-        function raceCommits(store: PersistentDataStore, native: ReturnType<typeof createNativePort>, raced: (input: WorkingSetCommit) => boolean, racers: readonly Racer[]) {
+        function raceCommits(store: PersistentDataStore, raced: (input: WorkingSetCommit) => boolean, racers: readonly Racer[]) {
             const changes = indexChanges(store)
             const commit = store.commit.bind(store)
             const race = { revisions: [] as DataRevision[], attempts: [] as string[][] }
@@ -1272,7 +1004,6 @@ describe('native generation guard in the save path', () => {
                     if (racer) {
                         const change = await racer(store, commit, input.expectedRevision)
                         changes.push(change)
-                        if (change.proof) native.proofs.set(change.proof.ticket.sequence, change.proof)
                         race.revisions.push(change.revision)
                     }
                 }
@@ -1282,14 +1013,13 @@ describe('native generation guard in the save path', () => {
         }
         const rootCommit = (input: WorkingSetCommit) => input.root !== undefined || !!input.rootMutations?.length
         /** Native's output commit lands between a root flush's capture and its commit. */
-        const raceRootFlush = (store: PersistentDataStore, native: ReturnType<typeof createNativePort>, racer = outputRacer) =>
-            raceCommits(store, native, rootCommit, [racer])
+        const raceRootFlush = (store: PersistentDataStore) => raceCommits(store, rootCommit, [outputRacer])
 
         it.each(['field edit', 'field and list order edit'] as const)('retries an unrelated character %s only after adopting a competing native reply', async (kind) => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
             runtime.installNativeGenerationGuard(ticket(), TARGET)
             const key = JSON.stringify(['character', TARGET.characterId, 'desc'])
-            const race = raceCommits(store, native, input => input.unitMutations?.some(change => change.key === key) ?? false, [runningRacer])
+            const race = raceCommits(store, input => input.unitMutations?.some(change => change.key === key) ?? false, [outputRacer])
             const resident = () => getDatabase().characters[1]
             const order = ['char-b', 'char-a']
             const edit = kind === 'field edit'
@@ -1300,10 +1030,11 @@ describe('native generation guard in the save path', () => {
                     character.desc = 'Page description'
                     root.characterOrder = order
                 }, { characterOrder: true })
-            await expect(edit).resolves.toBe(true)
-            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
+            await vi.waitFor(() => expect(race.revisions).toHaveLength(1))
+            expect((await store.readCharacter(TARGET.characterId))!.revision, 'description waits for native reply').toBe(race.revisions[0])
             native.proofs.set('1', proofAt(race.revisions[0]))
             await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', race.revisions[0]))).resolves.toBe('released')
+            await expect(edit).resolves.toBe(true)
             expect(race.attempts).toEqual([['m1', 'm2'], ['m1', 'm2', 'native-out']])
             expect(resident().desc).toBe('Page description')
             expect((await store.readCharacter(TARGET.characterId))!.value.desc).toBe('Page description')
@@ -1317,28 +1048,17 @@ describe('native generation guard in the save path', () => {
             expect(backgroundErrors).toEqual([])
         })
 
-        it.each(['running', 'ended'] as const)('parks a flush that lost the race to the output commit and retries it once after adoption (%s send)', async (send) => {
+        it('parks a flush that lost the race to the output commit and retries it once after adoption', async () => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
             runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const race = raceRootFlush(store, native, send === 'running' ? runningRacer : async (...args) => {
-                const raced = await outputRacer(...args)
-                return { ...raced, proof: proofAt(raced.revision) }
-            })
+            const race = raceRootFlush(store)
             getDatabase().username = 'Raced root edit'
             runtime.markPersistentDataDirty(1)
             const flush = runtime.flushPendingDataLocally('race-loser')
             await vi.waitFor(() => expect(race.revisions).toHaveLength(1))
-            const settle = async () => {
-                native.proofs.set('1', proofAt(race.revisions[0]))
-                await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', race.revisions[0]))).resolves.toBe('released')
-            }
-            // A send that ended is adopted by its settlement alone.
-            if (send === 'ended') await settle()
+            native.proofs.set('1', proofAt(race.revisions[0]))
+            await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', race.revisions[0]))).resolves.toBe('released')
             await flush
-            if (send === 'running') {
-                expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
-                await settle()
-            }
             // The retry is sent only once the output row is in the working set.
             expect(race.attempts).toEqual([['m1', 'm2'], ['m1', 'm2', 'native-out']])
             expect((await store.readRoot()).value.username).toBe('Raced root edit')
@@ -1368,15 +1088,17 @@ describe('native generation guard in the save path', () => {
                 targetReleased = true
                 return outcome
             })
-            const race = raceCommits(store, native, rootCommit, [async (_store, commit, expectedRevision) => {
-                const { revision } = await commit({ expectedRevision, unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: variables }] })
-                return { revision, key: { kind: 'conversation', key1: TARGET.characterId, key2: TARGET.conversationId }, proof: proofAt(revision, 'issued', [VARIABLES_KEY]) }
-            }])
+            const race = raceCommits(store, rootCommit, [async (_store, commit, expectedRevision) => ({
+                revision: (await commit({ expectedRevision, unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: variables }] })).revision,
+                key: { kind: 'conversation', key1: TARGET.characterId, key2: TARGET.conversationId },
+            })])
             getDatabase().username = 'Edited before issue'
             runtime.markPersistentDataDirty(1)
             const flush = runtime.flushPendingDataLocally('raced-issue')
             await vi.waitFor(() => expect(race.revisions).toHaveLength(1))
             const issued = race.revisions[0]
+            expect((await store.readRoot()).value.username).not.toBe('Edited before issue')
+            expect(liveConversation().scriptstate).not.toEqual(variables)
             await runtime.adoptNativeGenerationCommit(proofAt(issued, 'issued', [VARIABLES_KEY]))
 
             // A replacer awaits this read before the native request can finish.
@@ -1408,54 +1130,44 @@ describe('native generation guard in the save path', () => {
             expect(backgroundErrors).toEqual([])
         })
 
-        it.each([7, 8])('saves a flush that lost the race to running sends %i times, or fences it until a refresh adopts what it lost to', async (losses) => {
+        it('fences a flush that loses the race again, and saves it once the refresh adopts what it lost to', async () => {
             const { store, runtime, native, saveFailures } = await nativeRuntime()
             const other = { characterId: 'char-a', conversationId: 'a-chat' }
             runtime.installNativeGenerationGuard(ticket(), TARGET)
             runtime.installNativeGenerationGuard(ticket('2'), other)
-            const otherKeys = [JSON.stringify(['messages', other.characterId, other.conversationId])]
-            const otherRacer: Racer = async (_store, commit, expectedRevision) => {
-                const { revision } = await commit({ expectedRevision, conversations: [{ type: 'replace-range', ...other, start: 1, deleteCount: 1, messages: [row('native-a', 'other reply')] }] })
-                return { revision, key: { kind: 'conversation', key1: other.characterId, key2: other.conversationId },
-                    proof: { ...proofAt(revision, 'issued', otherKeys), ticket: ticket('2') } }
-            }
-            const race = raceCommits(store, native, rootCommit, [runningRacer, ...Array<Racer>(losses - 1).fill(otherRacer)])
+            const otherRacer: Racer = async (_store, commit, expectedRevision) => ({
+                revision: (await commit({ expectedRevision, conversations: [{ type: 'replace-range', ...other, start: 1, deleteCount: 0, messages: [row('native-a', 'other reply')] }] })).revision,
+                key: { kind: 'conversation', key1: 'char-a', key2: 'a-chat' },
+            })
+            const race = raceCommits(store, rootCommit, [outputRacer, otherRacer])
             getDatabase().username = 'Raced root edit'
             runtime.markPersistentDataDirty(1)
-            const flush = runtime.flushPendingDataLocally('race-loser')
-            const answered = ['m1', 'm2', 'native-out']
-            if (losses < 8) {
-                await flush
-                expect(race.attempts).toEqual([['m1', 'm2'], ...Array(losses).fill(answered)])
-                expect((await store.readRoot()).value.username).toBe('Raced root edit')
-                expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-                expect(runtime.getNativeGenerationGuards()).toMatchObject([{ state: 'holding', cancelled: false }, { state: 'holding', cancelled: false }])
-                expect(native.cancels).toEqual([])
-                expect(saveFailures).toEqual([])
-                return
-            }
+            const flush = runtime.flushPendingDataLocally('race-loser-twice')
+            await vi.waitFor(() => expect(race.revisions).toHaveLength(1))
+            native.proofs.set('1', proofAt(race.revisions[0]))
+            await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', race.revisions[0]))).resolves.toBe('released')
             await expect(flush).rejects.toBeInstanceOf(PersistentMutationFencedError)
-            expect(race.attempts).toEqual([['m1', 'm2'], ...Array(losses - 1).fill(answered)])
+            expect(race.attempts).toEqual([['m1', 'm2'], ['m1', 'm2', 'native-out']])
             expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
             expect(() => runtime.markPersistentDataDirty(1)).toThrow(PersistentMutationFencedError)
             expect((await store.readRoot()).value.username).not.toBe('Raced root edit')
-            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }, { ...other, state: 'holding' }])
+            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...other, state: 'holding', cancelled: false }])
 
-            // While the ticket it lost to still runs, a refresh keeps the fence and the raced edit.
+            // While the other ticket still runs, a refresh keeps the fence and the raced edit.
             native.publish({ ...routeStatus('running', 'none', null, '2'), ...other })
             await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
             expect(getDatabase().username).toBe('Raced root edit')
-            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }, { ...other, state: 'holding' }])
+            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...other, state: 'holding' }])
 
-            const otherRevision = race.revisions.at(-1)!
-            native.proofs.set('2', { ...proofAt(otherRevision, 'completed', otherKeys), ticket: ticket('2') })
+            const otherRevision = race.revisions[1]
+            native.proofs.set('2', { ticket: ticket('2'), revision: otherRevision, at: 'completed', affectedUnitKeys: [JSON.stringify(['messages', 'char-a', 'a-chat'])] })
             native.publish({ ...routeStatus('completed', 'committed', otherRevision, '2'), ...other })
             await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
-            await runtime.flushPendingDataLocally('race-loser-recovered-again')
+            await runtime.flushPendingDataLocally('race-loser-twice-recovered')
             expect((await store.readRoot()).value.username).toBe('Raced root edit')
             expect(await storedRows(store, 'a-chat', 'char-a')).toEqual([['a1', 'a1 row'], ['native-a', 'other reply']])
             expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
-            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
+            expect(runtime.getNativeGenerationGuards()).toEqual([])
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
             expect(native.cancels).toEqual([])
             expect(saveFailures).toEqual([])
@@ -1464,8 +1176,12 @@ describe('native generation guard in the save path', () => {
         it('parks a unit intent that lost the race to the output commit until the adoption', async () => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
             runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const race = raceCommits(store, native, (input) => input.conversations?.some((change) => change.type !== 'reorder' && change.conversationId === 'b-chat-2') ?? false, [runningRacer])
-            await runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [], [], [{ characterId: 'char-b', conversationId: 'b-chat-2', messages: [row('q1', 'other plugin row')] }])
+            const race = raceCommits(store, (input) => input.conversations?.some((change) => change.type !== 'reorder' && change.conversationId === 'b-chat-2') ?? false, [outputRacer])
+            const intent = runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [], [], [{ characterId: 'char-b', conversationId: 'b-chat-2', messages: [row('q1', 'other plugin row')] }])
+            await vi.waitFor(() => expect(race.revisions).toHaveLength(1))
+            native.proofs.set('1', proofAt(race.revisions[0]))
+            await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', race.revisions[0]))).resolves.toBe('released')
+            await intent
             // The retry is sent only once the output row is in the working set.
             expect(race.attempts).toEqual([['m1', 'm2'], ['m1', 'm2', 'native-out']])
             expect(await storedRows(store, 'b-chat-2')).toEqual([['q1', 'other plugin row']])
@@ -1479,7 +1195,7 @@ describe('native generation guard in the save path', () => {
         it('fences the parked flush when the adoption fails, keeping the edit for the retry', async () => {
             const { store, runtime, native } = await nativeRuntime()
             runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const race = raceRootFlush(store, native)
+            const race = raceRootFlush(store)
             getDatabase().username = 'Raced root edit'
             runtime.markPersistentDataDirty(1)
             const flush = runtime.flushPendingDataLocally('race-loser-fenced')
@@ -1511,7 +1227,7 @@ describe('native generation guard in the save path', () => {
             return receive
         }
 
-        it.each(['lost delivery', 'missing proof', 'reply during projection', 'rowless tool during projection', 'reply after delivery', 'unknown ticket', 'close timeout', 'new message', 'discard'] as const)(
+        it.each(['lost delivery', 'missing proof', 'reply during projection', 'rowless tool during projection', 'reply after delivery', 'unknown ticket', 'close timeout', 'unplaceable edit', 'discard'] as const)(
             'recovers a native generation that settled behind a Stored receive (%s)', async scenario => {
                 const rowless = scenario === 'rowless tool during projection'
                 const { store, runtime, native } = await nativeRuntime({ windowed: rowless })
@@ -1522,8 +1238,8 @@ describe('native generation guard in the save path', () => {
                 const key = '["root","classicMaxWidth"]'
                 const raced = scenario === 'reply during projection'
                 const closing = scenario === 'close timeout'
-                const added = scenario === 'new message'
-                const late = scenario === 'reply after delivery' || scenario === 'unknown ticket' || closing || added
+                const unplaceable = scenario === 'unplaceable edit'
+                const late = scenario === 'reply after delivery' || scenario === 'unknown ticket' || closing || unplaceable
                 const discard = scenario === 'discard'
                 const published = !raced && !rowless && !discard
                 const deliveries: DataRevision[] = []
@@ -1536,7 +1252,7 @@ describe('native generation guard in the save path', () => {
                             rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
                         getDatabase().username = 'Typed during receive'
                         if (rowless) liveConversation().toolCalls = { other: toolRecord('other', '1d6') }
-                        else if (added) liveConversation().message.push({ role: 'user', data: 'typed during the wait' })
+                        else if (unplaceable) liveConversation().message.push({ role: 'user', data: 'typed during the wait' })
                         else editFirstRow()
                         runtime.markPersistentDataDirty(1)
                         return { ...committed, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
@@ -1581,14 +1297,30 @@ describe('native generation guard in the save path', () => {
                     }
                     if (late) await commitNativeRow(store)
                     const { revision } = await store.readRoot()
-                    const status = raced || late ? { ...routeStatus('completed', 'committed', revision), messageId: NATIVE_ROW.chatId }
+                    const status = raced || late ? routeStatus('completed', 'committed', revision)
                         : routeStatus('cancelled', 'none', rowless ? revision : null)
                     native.publish(status)
-                    native.proofs.set('1', raced || late ? { ...proofAt(revision), outputMessageId: NATIVE_ROW.chatId } : proofAt(revision, 'cancelled', rowless ? [TOOLS_KEY] : []))
+                    native.proofs.set('1', raced || late ? proofAt(revision) : proofAt(revision, 'cancelled', rowless ? [TOOLS_KEY] : []))
                     await expect(runtime.settleNativeGeneration(status)).resolves.toBe('fenced')
                 } finally { releaseSend() }
 
                 const { revision } = await store.readRoot()
+                if (unplaceable) {
+                    // Losing the ticket after the first failed adoption cannot make the held row safe to drop.
+                    for (const evidence of ['proof', 'unknown ticket']) {
+                        if (evidence === 'unknown ticket') {
+                            native.forget('1')
+                            native.proofs.delete('1')
+                        }
+                        await expect(runtime.retryCommittedWorkingSetRefresh(), evidence).resolves.toMatchObject({ projection: 'refresh-required' })
+                        expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }])
+                        expect(getDatabase().username).toBe('Typed during receive')
+                        expect(liveRows()).toEqual([['m1', 'm1 row'], ['m2', 'm2 row'], [undefined, 'typed during the wait']])
+                        expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
+                        expect(deliveries).toEqual([before + 1])
+                    }
+                    return
+                }
                 if (scenario === 'unknown ticket') {
                     native.forget('1')
                     native.proofs.delete('1')
@@ -1608,8 +1340,7 @@ describe('native generation guard in the save path', () => {
                 expect(deliveries).toEqual([late ? before + 1 : revision])
                 expect(await receive.recover()).toMatchObject([{ state: { phase: 'delivered' }, finished: true }])
 
-                const expected: (string | undefined)[][] = [['m1', discard || rowless || added ? 'm1 row' : 'edited m1'], ['m2', 'm2 row']]
-                if (added) expected.push([undefined, 'typed during the wait'])
+                const expected = [['m1', discard || rowless ? 'm1 row' : 'edited m1'], ['m2', 'm2 row']]
                 if (raced || late) expected.push(['native-out', 'native reply'])
                 if (rowless) expect(liveConversation().toolCalls).toEqual(expectedTools)
                 expect(rowless ? await selectedRows(runtime) : liveRows()).toEqual(expected)
@@ -1687,7 +1418,7 @@ describe('native generation guard in the save path', () => {
             expect(saveFailures).toEqual([])
         })
 
-        it.each([false, true])('recovers preparation effects and normalized IDs without an output row, preserving unsaved edits (reload=%s)', async reload => {
+        it.each([false, true])('recovers preparation effects and normalized IDs without an output row, preserving held edits (reload=%s)', async reload => {
             const first = await nativeRuntime()
             await first.store.commit({ expectedRevision: (await first.store.readRoot()).revision,
                 conversations: [{ type: 'replace-range', ...TARGET, start: 1, deleteCount: 1,
@@ -1697,6 +1428,10 @@ describe('native generation guard in the save path', () => {
             if (!reload) runtime.installNativeGenerationGuard(ticket(), TARGET, EFFECT_KEYS)
             editFirstRow()
             runtime.markPersistentDataDirty(1)
+            const flush = runtime.flushPendingDataLocally('preparation-held-edit')
+            const failedFlush = expect(flush).rejects.toBeInstanceOf(PersistentMutationFencedError)
+            void failedFlush.catch(() => {})
+            await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
             const { revision } = await store.commit({ expectedRevision: (await store.readRoot()).revision,
                 unitMutations: [{ type: 'set', key: EFFECT_KEYS[0], value: { ...getDatabase().statics, messages: 73 } }],
                 conversations: [{ type: 'replace-range', ...TARGET, start: 1, deleteCount: 1,
@@ -1704,8 +1439,7 @@ describe('native generation guard in the save path', () => {
             const settled = routeStatus('cancelled', 'none', revision)
             native.publish(settled)
             if (!reload) await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('fenced')
-            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toMatchObject([{ state: 'fenced' }]))
-            await expect(runtime.flushPendingDataLocally('preparation-edit')).rejects.toBeInstanceOf(PersistentMutationFencedError)
+            await failedFlush
             await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
             expect(runtime.getNativeGenerationGuards()).toMatchObject([{ state: 'fenced' }])
             expect(liveConversation().message[0].data).toBe('edited m1')
@@ -1725,16 +1459,19 @@ describe('native generation guard in the save path', () => {
             runtime.installNativeGenerationGuard(ticket(), TARGET)
             editFirstRow()
             runtime.markPersistentDataDirty(1)
+            const flush = runtime.flushPendingDataLocally('lost-adoption')
+            await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
             const revision = await commitNativeRow(store)
             const settled = routeStatus('completed', 'committed', revision)
             await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('fenced')
-            await expect(runtime.flushPendingDataLocally('lost-adoption')).rejects.toBeInstanceOf(PersistentMutationFencedError)
+            await expect(flush).rejects.toBeInstanceOf(PersistentMutationFencedError)
+            await expect(runtime.flushPendingDataLocally('lost-adoption-again')).rejects.toBeInstanceOf(PersistentMutationFencedError)
             const committed = [['m1', 'm1 row'], ['m2', 'm2 row'], ['native-out', 'native reply']]
             expect(await storedRows(store)).toEqual(committed)
             expect(liveRows()).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
 
             native.publish(settled)
-            // A refresh while the proof cannot be read keeps the fence and the unsaved edit.
+            // A refresh while the proof cannot be read keeps the fence and the held edit.
             for (const click of [1, 2]) {
                 await expect(runtime.retryCommittedWorkingSetRefresh(), `refresh ${click}`).resolves.toMatchObject({ projection: 'refresh-required' })
                 expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }])
@@ -1748,7 +1485,7 @@ describe('native generation guard in the save path', () => {
             // The reply adopted by the retry is published as a completed send once the fence is gone.
             await vi.waitFor(() => expect(sync.announced).toEqual([[runtime.revision, 'generation-complete']]))
             expect(sync.drains).toHaveLength(1)
-            expect(native.cancels).toEqual([])
+            expect(native.cancels).toEqual(['1:edit'])
             await runtime.flushPendingDataLocally('lost-adoption-recovered')
             expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']])
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
@@ -1836,16 +1573,15 @@ describe('native generation guard in the save path', () => {
             expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }])
             editFirstRow()
             runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('reloaded-edit')
-            expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
+            const flush = runtime.flushPendingDataLocally('reloaded-edit')
+            await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
 
             const revision = await commitNativeRow(store)
             native.proofs.set('1', proofAt(revision))
             native.publish(routeStatus('cancelled', 'committed', revision))
-            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
-            expect(liveRows()).toEqual([['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']])
-            expect(await storedRows(store)).toEqual(liveRows())
-            expect(native.cancels).toEqual([])
+            await flush
+            expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']])
+            expect(runtime.getNativeGenerationGuards()).toEqual([])
             expect(saveFailures).toEqual([])
             expect(backgroundErrors).toEqual([])
         })
@@ -1885,65 +1621,6 @@ describe('native generation guard in the save path', () => {
                 await tick()
                 expect(notifyGenerationCompletion).not.toHaveBeenCalled()
             }
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each([['none', 0], ['unavailable', 0], ['none', 1]] as const)('goes on in another library once native ends a stalled send of the replaced one (output %s, %i failed reads)', async (output, failures) => {
-            const stalled = { ...routeStatus('running', 'unavailable'), pendingCommit: true, recovering: true as const, dispatch: 'issued' as const }
-            const { runtime, native, store, backgroundErrors } = await nativeRuntime({ active: [stalled], page: true })
-            let library = 'synthetic-native-library'
-            store.readLibraryIdentity = async () => library
-            native.publish({ ...stalled })
-            await expect(runtime.waitForStalledNativeRecovery(TARGET)).resolves.toBe('stalled')
-            const replacement = await store.materializeDatabase()
-            replacement.characters[1].chats[0].message[0].data = 'Message of the other library'
-            await expect(runtime.replacePersistentDatabase(replacement, 'synthetic-library-replacement', { authoritative: true }))
-                .resolves.toMatchObject({ projection: 'applied' })
-            library = 'synthetic-replacement-library'
-            for (let count = 0; count < failures; count++) {
-                vi.spyOn(store, 'readLibraryIdentity').mockRejectedValueOnce(new Error('Synthetic identity read failure'))
-            }
-
-            // Native has no proof for a send of a library that is gone.
-            native.publish(routeStatus('stale', output))
-            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            getDatabase().username = 'Edited in the other library'
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('synthetic-edit')
-            expect((await store.readRoot()).value.username).toBe('Edited in the other library')
-            expect((await storedRows(store))[0][1]).toBe('Message of the other library')
-            expect(backgroundErrors).toHaveLength(failures)
-        })
-
-        it('holds only its own conversation while a send of an ended process cannot be settled', async () => {
-            const { store } = await nativeRuntime()
-            const stalled = { ...routeStatus('running', 'none'), recovering: true as const }
-            const handoff = vi.fn(async () => {})
-            const { runtime, native, backgroundErrors } = await nativeRuntime({ store, active: [stalled], page: true,
-                prepare(value) { value.port.handoffRestoredHost = handoff } })
-            expect(get(doingChat)).toBe(false)
-            const reported = vi.fn()
-            void runtime.waitForStalledNativeRecovery({ ...TARGET, conversationId: 'b-chat-2' }).then(reported)
-            const held = runtime.waitForNativeGenerationTarget(TARGET)
-            const refusal = runtime.waitForStalledNativeRecovery(TARGET)
-            // The list only names the send. Native tries to settle it for the first status.
-            expect(await Promise.race([refusal, tick().then(() => 'unreported')])).toBe('unreported')
-            native.publish({ ...stalled })
-            await expect(refusal).resolves.toBe('stalled')
-            expect(get(doingChat)).toBe(false)
-
-            const revision = await commitNativeRow(store)
-            native.proofs.set('1', proofAt(revision, 'interrupted'))
-            native.publish({ ...routeStatus('interrupted', 'committed', revision), messageId: NATIVE_ROW.chatId })
-            await expect(held).resolves.toBe('released')
-            expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
-            await expect(Promise.race([runtime.waitForNativeGenerationTarget(TARGET), runtime.waitForStalledNativeRecovery(TARGET)]))
-                .resolves.toBe('released')
-            expect(reported).not.toHaveBeenCalled()
-            expect(native.cancels).toEqual([])
-            // Nothing runs that could still ask this page for a plugin's work.
-            expect(handoff).not.toHaveBeenCalled()
             expect(backgroundErrors).toEqual([])
         })
 
@@ -2394,13 +2071,14 @@ describe('native generation guard in the save path', () => {
                 editFirstRow()
                 runtime.markPersistentDataDirty(1)
             }
-            await runtime.flushPendingDataLocally('reinstalled-edit')
-            expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
+            const flush = runtime.flushPendingDataLocally('reinstalled-edit')
+            await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
+            expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
             const revision = withOutput ? await commitNativeRow(store) : (await store.readRoot()).revision
             native.proofs.set('1', proofAt(revision, 'cancelled', withOutput ? [MESSAGES_KEY] : []))
             native.publish(routeStatus('cancelled', withOutput ? 'committed' : 'none', revision))
+            await flush
             await vi.waitFor(() => expect(restoredHostSignal?.aborted).toBe(true))
-            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
             const expected = [['m1', 'edited m1'], ['m2', 'm2 row'], ...(withOutput ? [['native-out', 'native reply']] : [])]
             expect(await storedRows(store)).toEqual(expected)
             expect(await selectedRows(runtime)).toEqual(expected)
@@ -2466,33 +2144,37 @@ describe('native generation guard in the save path', () => {
         expect(sync.drains).toHaveLength(1)
     })
 
-    it('asks for a refresh when the chat of an unsaved edit is gone behind the output, and saving resumes after it', async () => {
+    it('reloads the committed target when the held edits cannot be placed on the output, and saving resumes', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
-        editFirstRow()
+        // A row added during the wait has no chatId to replay it by.
+        liveConversation().message.push({ role: 'user', data: 'typed during the wait' })
         runtime.markPersistentDataDirty(1)
+        const flush = runtime.flushPendingDataLocally('unplaceable-edit')
+        await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
         const revision = await commitNativeRow(store)
-        // Another window deletes the chat before the page adopts the reply.
-        await store.commit({ expectedRevision: revision, conversations: [{ type: 'delete', ...TARGET }] })
         const settled = routeStatus('completed', 'committed', revision)
         native.proofs.set('1', proofAt(revision))
         await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('fenced')
-        // The refresh prompt is up and the failure reported while the edit stays on screen.
+        await expect(flush).rejects.toBeInstanceOf(PersistentMutationFencedError)
+        // The refresh prompt is up and the failure reported while the held row stays on screen.
         expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
         expect(backgroundErrors).toEqual([expect.objectContaining({ name: 'NativeGenerationAdoptionError', reason: 'unplaceable-edit' })])
-        expect(liveRows()).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
+        expect(liveRows()).toEqual([['m1', 'm1 row'], ['m2', 'm2 row'], [undefined, 'typed during the wait']])
 
         native.publish(settled)
         await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
-        // Like any committed refresh, the retry loads what is stored.
-        expect(getDatabase().characters[1].chats.map((value) => value.id)).toEqual(['b-chat-2'])
+        // Like any committed refresh, the retry loads the stored conversation: the held row is not saved.
+        expect(liveRows()).toEqual(OUTPUT_ROWS)
+        expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
         expect(runtime.getNativeGenerationGuards()).toEqual([])
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(native.cancels).toEqual([])
-        getDatabase().username = 'Edited after reload'
+        // A settled ticket is not asked to stop again.
+        expect(native.cancels).toEqual(['1:edit'])
+        editFirstRow()
         runtime.markPersistentDataDirty(1)
         await runtime.flushPendingDataLocally('after-reload')
-        expect((await store.readRoot()).value.username).toBe('Edited after reload')
+        expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']])
         expect(saveFailures).toEqual([])
     })
 
@@ -2816,12 +2498,6 @@ describe('native script commit adoption', () => {
         options.after?.(committed, call)
         return committed
     })
-    /** The first `count` adoptions meet a journal that keeps changing, which a save settles. */
-    const refuseAdoptions = (runtime: PersistentDataRuntime, count: number) => {
-        const adopt = vi.spyOn(runtime, 'adoptNativeScriptCommitInQueue')
-        for (let index = 0; index < count; index++) adopt.mockRejectedValueOnce(new ConversationJournalConflictError('journal-changed'))
-        return adopt
-    }
     /** Hooks into each pause the port opens after the command's own: `before` runs ahead of it, `inside` after its opening save. */
     function hookAdoptionRetries(runtime: PersistentDataRuntime, hooks: { before?(retry: number): Promise<void>; inside?(retry: number): Promise<void> }) {
         const pause = runtime.withPausedPersistentWrites
@@ -2978,58 +2654,58 @@ describe('native script commit adoption', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    it('keeps an edit on its message when a script adds another one with the same ID', async () => {
+    it('requires a refresh when a script duplicates the held edit target', async () => {
         const { store, runtime } = await scriptRuntime()
         const { reply, adoption } = await runScript(runtime, store, { rows: [row('m1', 'script copy')], after: () => {
             editFirstRow()
             runtime.markPersistentDataDirty(1)
         } })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        const expected = [['m1', 'edited m1'], ['m2', 'm2 row'], ['m1', 'script copy']]
-        expect(liveRows()).toEqual(expected)
-        await runtime.flushPendingDataLocally('after-script-copy')
-        expect(await storedRows(store)).toEqual(expected)
+        expect(adoption).toMatchObject({ kind: 'refresh-required', error: expect.objectContaining({ reason: 'unplaceable-edit' }) })
+        expect(await storedRevision(store)).toBe(reply.revision)
+        expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row'], ['m1', 'script copy']])
+        expect(liveRows()).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
     })
 
-    it('keeps a message added during the command below the rows of the script', async () => {
-        const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime()
-        const { reply, adoption } = await runScript(runtime, store, { after: () => {
-            liveConversation().message.push(row('added', 'row added during the command'))
-            runtime.markPersistentDataDirty(1)
-        } })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        const expected = [...SCRIPT_ROWS, ['added', 'row added during the command']]
-        expect(liveRows()).toEqual(expected)
-        await runtime.flushPendingDataLocally('after-added-row')
-        expect(await storedRows(store)).toEqual(expected)
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('requires a refresh when the library cannot be read after the commit, and announces the commit after it', async () => {
+    it('requires a refresh without saving when an edit of a complete target cannot be placed on the commit', async () => {
         const { store, runtime, sync } = await scriptRuntime({ sync: true })
         const continued: DataRevision[] = []
         // Another operation waits for the next refresh under the current storage authority.
         registerCommittedWorkingSetContinuation(runtime.revision, runtime, runtime.getStorageAuthorityEpoch(), () => { continued.push(runtime.revision) })
+        const { reply, adoption } = await runScript(runtime, store, { after: () => {
+            liveConversation().message.push(row('added', 'row added during the command'))
+            runtime.markPersistentDataDirty(1)
+        } })
+        expect(adoption).toMatchObject({ kind: 'refresh-required', error: expect.objectContaining({ reason: 'unplaceable-edit' }) })
+        // Nothing was saved over the commit.
+        expect(await storedRevision(store)).toBe(reply.revision)
+        expect(await storedRows(store)).toEqual(SCRIPT_ROWS)
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+        expect(sync.announced).toEqual([])
+
+        const continuationErrors: unknown[] = []
+        await expect(retryCommittedWorkingSetRefreshWithContinuation(runtime, (error) => continuationErrors.push(error)))
+            .resolves.toMatchObject({ projection: 'applied' })
+        expect(continued).toEqual([reply.revision])
+        expect(continuationErrors).toEqual([])
+        expect(liveRows()).toEqual(SCRIPT_ROWS)
+        await vi.waitFor(() => expect(sync.announced).toEqual([[reply.revision, 'edit']]))
+    })
+
+    it('requires a refresh when the library cannot be read after the commit, and announces the commit after it', async () => {
+        const { store, runtime, sync } = await scriptRuntime({ sync: true })
         const identity = vi.spyOn(store, 'readLibraryIdentity')
         const failure = new Error('Synthetic library identity read failure')
         const { reply, adoption } = await runScript(runtime, store, { after: () => { identity.mockRejectedValue(failure) } })
         expect(adoption).toEqual({ kind: 'refresh-required', error: failure })
         expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
 
-        expect(sync.announced).toEqual([])
-
         identity.mockRestore()
-        const continuationErrors: unknown[] = []
-        await expect(retryCommittedWorkingSetRefreshWithContinuation(runtime, (error) => continuationErrors.push(error)))
-            .resolves.toMatchObject({ projection: 'applied' })
-        expect(continued).toEqual([reply.revision])
-        expect(continuationErrors).toEqual([])
+        await expect(retryCommittedWorkingSetRefreshWithContinuation(runtime)).resolves.toMatchObject({ projection: 'applied' })
         expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
         await vi.waitFor(() => expect(sync.announced).toEqual([[reply.revision, 'edit']]))
     })
 
-    it('adopts a commit under a windowed edit made during the command, and saves the edit onto it', async () => {
+    it('saves a held windowed edit of the target onto the commit first, then adopts the commit', async () => {
         const { store, runtime, sync, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true, sync: true, announceSaves: true })
         const edit = await openWindowedEdit(runtime)
         const rows = watchDisplayRows(['mood'])
@@ -3037,19 +2713,20 @@ describe('native script commit adoption', () => {
         try {
             // The edit lands between native's commit and its adoption.
             result = await runScript(runtime, store, { after: () => edit() })
+            // The save brought the commit's variables in before the adoption, which renders their rows again.
             await vi.waitFor(() => expect(rows.rendered()).toEqual([true]))
         } finally {
             rows.dispose()
         }
         const { reply, adoption } = result
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
+        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision + 1 })
+        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
         expect(await selectedRows(runtime)).toEqual(EDITED_SCRIPT_ROWS)
         expect(readVariable(runtime, 'mood')).toBe('bright')
-        expect(sync.announced).toEqual([[reply.revision, 'edit']])
-        await runtime.flushPendingDataLocally('after-windowed-edit')
-        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
+        // The save told sync of the revision the adoption reached, so the adoption does not tell it again.
+        expect(sync.announced).toEqual([[reply.revision + 1, 'edit']])
+        await runtime.flushPendingDataLocally('after-held-edit')
         expect(await storedRevision(store)).toBe(reply.revision + 1)
-        expect(sync.announced).toEqual([[reply.revision, 'edit'], [reply.revision + 1, 'edit']])
         expect(saveFailures).toEqual([])
         expect(backgroundErrors).toEqual([])
     })
@@ -3057,7 +2734,6 @@ describe('native script commit adoption', () => {
     it('saves again when the target changes before the next attempt, then adopts the commit', async () => {
         const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true })
         const edit = await openWindowedEdit(runtime)
-        refuseAdoptions(runtime, 2)
         const note = 'Note another writer committed'
         // After the first retry's save, another writer commits and the target's recency changes, so that attempt is refused as well.
         hookAdoptionRetries(runtime, { inside: async (retry) => {
@@ -3079,13 +2755,11 @@ describe('native script commit adoption', () => {
 
     it('adopts a commit a refresh between two attempts already loaded, without another refresh', async () => {
         const { store, runtime, sync, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true, sync: true })
-        const adopt = refuseAdoptions(runtime, 1)
         hookAdoptionRetries(runtime, { before: async () => {
             await expect(runtime.refreshActiveWorkingSetFromStore(runtime.revision)).resolves.toMatchObject({ projection: 'applied' })
         } })
         const { adoption } = await runScript(runtime, store, { after: () => recordRecency(runtime) })
         expect(adoption).toEqual({ kind: 'adopted', revision: runtime.revision })
-        expect(adopt.mock.calls.length).toBeGreaterThan(1)
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
         expect(readVariable(runtime, 'mood')).toBe('bright')
@@ -3094,28 +2768,35 @@ describe('native script commit adoption', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    it('adopts a commit beside a running generation under an edit made during the command', async () => {
+    it('saves a held edit of a target a generation guards once the edit cancelled the generation, then adopts the commit', async () => {
         const { store, runtime, native, sync, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true, sync: true })
+        // The native store maps the edited history onto the one the script appended a row to.
+        store.rebaseConversationHistory = async () =>
+            ({ kind: 'mapped', originalCount: 2, currentCount: 3, spans: [{ originalStart: 0, currentStart: 0, count: 2 }] }) satisfies ConversationHistoryMapping
         runtime.installNativeGenerationGuard(ticket(), TARGET)
         const edit = await openWindowedEdit(runtime)
-        const { reply, adoption } = await runScript(runtime, store, { after: () => edit() })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        expect(await selectedRows(runtime)).toEqual(EDITED_SCRIPT_ROWS)
-        await runtime.flushPendingDataLocally('beside-generation')
-        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
+        let committed: NativeScriptCommitted | undefined
+        const run = runScript(runtime, store, { after: (value) => {
+            committed = value
+            edit()
+        } })
+        await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
 
-        const revision = await commitNativeRow(store)
-        native.proofs.set('1', proofAt(revision))
-        await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
-        const expected = [...EDITED_SCRIPT_ROWS, ['native-out', 'native reply']]
-        expect(await storedRows(store)).toEqual(expected)
-        expect(await selectedRows(runtime)).toEqual(expected)
+        native.proofs.set('1', proofAt(committed!.revision, 'cancelled', []))
+        const status = routeStatus('cancelled', 'none', committed!.revision)
+        native.publish(status)
+        await expect(runtime.settleNativeGeneration(status)).resolves.toBe('released')
+        await expect(run).resolves.toMatchObject({ adoption: { kind: 'adopted', revision: committed!.revision + 1 } })
+        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
+        expect(await selectedRows(runtime)).toEqual(EDITED_SCRIPT_ROWS)
         expect(readVariable(runtime, 'mood')).toBe('bright')
-        expect(native.cancels).toEqual([])
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        await vi.waitFor(() => expect(sync.announced.at(-1)).toEqual([revision, 'generation-complete']))
-        expect(sync.announced[0]).toEqual([reply.revision, 'edit'])
+        expect(runtime.getNativeGenerationGuards()).toEqual([])
+        expect(sync.announced.at(-1)).toEqual([committed!.revision + 1, 'edit'])
+        expect(sync.announced.map(([, cause]) => cause)).not.toContain('generation-complete')
+        await runtime.flushPendingDataLocally('after-guarded-held-edit')
+        expect(await storedRevision(store)).toBe(committed!.revision + 1)
+        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.scriptstate).toEqual({ $mood: 'bright' })
         expect(saveFailures).toEqual([])
         expect(backgroundErrors).toEqual([])
     })
@@ -3150,12 +2831,10 @@ describe('native script commit adoption', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    it('keeps pending recency of a windowed target over the commit and saves it afterwards', async () => {
+    it('saves pending recency of a windowed target before adopting the commit', async () => {
         const { store, runtime, saveFailures, backgroundErrors } = await scriptRuntime({ windowed: true })
         const { reply, adoption } = await runScript(runtime, store, { after: () => recordRecency(runtime) })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        expect(getDatabase().characters[1].lastInteraction).toBe(1234)
-        await runtime.flushPendingDataLocally('recency-after-commit')
+        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision + 1 })
         expect((await store.readCharacter('char-b'))!.value.lastInteraction).toBe(1234)
         expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
         expect(saveFailures).toEqual([])

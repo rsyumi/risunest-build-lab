@@ -67,8 +67,7 @@ const fixtures = JSON.parse(fixtureSource) as Fixtures
 function databaseFor(entry: OracleCase): Database {
     const conversation = { ...fixtures.conversation, ...entry.conversation, message: entry.messages ?? fixtures.messages }
     const character = { ...fixtures.character, ...entry.character, chats: [conversation] }
-    // The app has loaded this root, so it has no older form.
-    return structuredClone({ ...fixtures.root, formatversion: 5, ...entry.root, botPresets: [{ ...fixtures.preset, ...entry.preset }], characters: [character] }) as unknown as Database
+    return structuredClone({ ...fixtures.root, ...entry.root, botPresets: [{ ...fixtures.preset, ...entry.preset }], characters: [character] }) as unknown as Database
 }
 
 // A native route reads only stored records, so TS is observed after loading them: the store reads the stored

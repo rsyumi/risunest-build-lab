@@ -196,9 +196,6 @@ impl StreamSession {
 
     fn apply(state: &mut State, line: &[u16], save_signatures: bool, rounds: bool, max_units: usize, budget: &Budget) -> Result<Flow, BuildError> {
         if !line.starts_with(&js::utf16("data: ")) { return Ok(Flow::Continue); }
-        // An object that is not closed yet is no JSON, which each chunk of a long line would find out by reading it all.
-        let ends_open = |unit: u16| unit != u16::from(b'}') && unit != 0xfeff && !char::from_u32(unit.into()).is_some_and(char::is_whitespace);
-        if line.get(6) == Some(&u16::from(b'{')) && line.last().is_some_and(|&unit| ends_open(unit)) { return Ok(Flow::Drop); }
         let trimmed = Text::from_units(&line[6..], budget)?.trim(budget)?;
         if trimmed.equals_ascii(b"[DONE]") { return Ok(Flow::Drop); }
         let source = String::from_utf16_lossy(&js::units(&trimmed));
