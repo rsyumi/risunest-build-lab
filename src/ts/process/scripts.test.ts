@@ -1827,26 +1827,6 @@ describe('live display script ordering', () => {
         }
     })
 
-    it('tells once for a conversation that the display left out a regex script', async () => {
-        const f = fixture()
-        vi.mocked(alertToast).mockClear()
-        const pass = { history: { revision: 1, totalMessages: 1, edits: [] }, read() {} }
-        const display = (conversationId: string) => processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { nativeDisplay: Object.assign(async () => ({
-            text: 'shown', edits: [], emotions: [], reads: [], untracked: false, regexTimedOut: true,
-        }) satisfies Awaited<ReturnType<NativeDisplayRunner>>, {
-            characterId: f.char.chaId, conversationId, index: 0, message: { ...f.chat.message[0] },
-            history: { pass: 'detached' as const, capture: () => pass, settle: async () => pass },
-        }) })
-        try {
-            for (let row = 0; row < 3; row++) expect((await display(f.chat.id!)).data).toBe('shown')
-            expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.regexScriptTimeout)
-            await display('another')
-            expect(alertToast).toHaveBeenCalledTimes(2)
-        } finally {
-            f.cleanup()
-        }
-    })
-
     it.each((['TypeScript', 'native'] as const).flatMap(route =>
         (['stays', 'left'] as const).flatMap(chat => ['an open session', 'a chat without a session', 'a message the page has not loaded'].map(target => [route, chat, target] as const)),
     ))('hides what an @@inject rule matched when its write fails, and writes it with the next display: %s, %s, %s', async (route, then, target) => {

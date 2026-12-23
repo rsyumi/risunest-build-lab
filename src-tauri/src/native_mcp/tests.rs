@@ -860,7 +860,9 @@ fn native_mcp_page_learns_of_each_outage_and_its_end() {
         owner.record_tools("one", vec!["tool".to_owned()]);
         assert_eq!(told().await, None, "a working server needs no notice");
         owner.record_failure("one", "Error: gone".to_owned());
-        owner.record_failure("two", "Error: gone too".to_owned());
+        // An entry that no client can use is left out of the message like a server that is gone.
+        let unusable = McpServer::Unusable("Error: gone too");
+        assert!(matches!(owner.admit("two", &unusable, None, Arc::default()).await, Admission::LeftOut));
         let gone = |entry: &str, error: &str| (entry.to_owned(), error.to_owned());
         // The page may have been unable to show the first notice.
         for _ in 0..2 {

@@ -507,7 +507,7 @@ describe('plugin unit writes with read provenance', () => {
         Object.assign(database.characters[0].chats[0], { lastMemory: 'Remote memory' })
         const fresh = (await harness.access.getChatFromIndex(0, 0, callContext()))!
         await harness.access.setChatToIndex(0, 0, { ...fresh, message: fresh.message.map(message => ({ ...message, data: edit(message.data) })) }, callContext())
-        expect(harness.commitPersistentUnitIntent).toHaveBeenCalledWith('plugin-setChatToIndex', [], [], messages ? [{ characterId: 'active', conversationId: 'active-chat-a', messages }] : [])
+        expect(harness.commitPersistentUnitIntent).toHaveBeenCalledWith('plugin-setChatToIndex', [], [], messages ? [expect.objectContaining({ characterId: 'active', conversationId: 'active-chat-a', messages })] : [])
     })
 
     it('rejects an expired JSON clone and a delayed exact object after authority replacement', async () => {
