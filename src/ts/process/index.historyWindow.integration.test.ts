@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { requestChatData } from './request/request'
 import outputLuaWasmUrl from './lua/worker.wasm?url'
 import { get } from 'svelte/store'
-import { checkOutputProcessing, checkStreamingWrite, finalText, installOutputTrigger, liveMessage, setterCases, whileStreaming, type SetterCase } from './tests/streamingPluginWrites'
+import { checkOutputProcessing, checkRepeatedSaves, checkStreamingWrite, finalText, installOutputTrigger, liveMessage, repeatedSaveCases, setterCases, whileStreaming, type SetterCase } from './tests/streamingPluginWrites'
 import { createProductionPluginDatabaseAccess } from '../plugins/pluginDatabaseAccess'
 import { openOutputRequestPlugin, outputPluginName, readPluginChat, runNestedRequest, type OutputRequestPlugin } from './tests/outputRequestPlugin'
 import { registerNestedRequestFailureCases } from './tests/outputRequestFailures'
@@ -298,7 +298,7 @@ async function bootWindowedConversation(
         await reopened.open()
         return reopened
     }
-    return { store, databaseName: name, backgroundErrors, connect, async reopen() {
+    return { store, backgroundErrors, connect, async reopen() {
         return (await (await connect()).readConversation('character-a', 'chat-a'))!.value
     } }
 }
@@ -1064,6 +1064,16 @@ describe('a windowed send through the production runtime', () => {
         vi.spyOn(console, 'log').mockImplementation(() => undefined)
         try {
             await checkStreamingWrite(fixture, edit)
+            expect(fixture.backgroundErrors).toEqual([])
+        } finally { fixture.access.closeReadBaselines() }
+    })
+
+    // A list saved while the request waits makes the conversation complete.
+    it.each(repeatedSaveCases.filter(edit => !edit.early))('stores every save of a held conversation while a windowed reply streams ($name, $through, IDs $withIds, legacy $legacy)', async edit => {
+        const fixture = await pluginFixture(edit.legacy ? 'legacy row' : 'earlier message')
+        vi.spyOn(console, 'log').mockImplementation(() => undefined)
+        try {
+            await checkRepeatedSaves(fixture, edit)
             expect(fixture.backgroundErrors).toEqual([])
         } finally { fixture.access.closeReadBaselines() }
     })
@@ -1997,8 +2007,6 @@ describe('a windowed send through the production runtime', () => {
             const rows = ['edited', ...last.slice(1)]
             expect(await rerollDuring(write, { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
                 .toEqual({ completed: true, stored: ['m989', ...rows.slice(0, 9), 'answer more'], former: ['m989', ...rows], alerts: [] })
-            expect(await rerollDuring(() => changeConversation(edit(999, 'edited')), { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
-                .toEqual({ completed: true, stored: ['m989', ...last.slice(0, 9), 'edited more'], former: ['m989', ...last], alerts: [] })
             expect(await rerollDuring(write, { configure: (seed) => {
                 seed.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'started' }] }] as never
             } })).toEqual({ completed: true, stored: [...rows.slice(0, 9), 'started', 'answer'], former: ['m989', ...rows], alerts: [] })

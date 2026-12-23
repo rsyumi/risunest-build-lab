@@ -388,10 +388,8 @@ export const languageSpanish = {
     "errors": {
         urlOpenFailed: "No se pudo abrir la URL.",
         "toomuchtoken": "Error: El mínimo requerido de tokens es mayor que el Tamaño Máximo del Contexto.",
-        chatTooLong: "No se pudo enviar el mensaje porque este chat es demasiado largo. Elimina los mensajes más antiguos o inténtalo de nuevo en un chat nuevo.",
         "unknownModel": "Error: Modelo seleccionado desconocido",
         "httpError": "Error: error en la solicitud:",
-        unexpectedToolUse: "El modelo solicitó una herramienta que no se proporcionó.",
         "noData": "Ese archivo no parece válido o sus datos están dañados.",
         "onlyOneChat": "Debe haber al menos un chat",
         "noUserIcon": "Debes establecer tu icono primero.",
@@ -1889,7 +1887,6 @@ export const languageSpanish = {
         downloadThenConnect: "Descargar y luego conectar",
         downloadFailedNotConnected: "No se pudieron descargar los archivos, así que no se realizó la conexión. Vuelve a intentarlo o conéctate sin descargarlos.",
         previousStorageUnavailable: "La sincronización se detuvo porque no se pudieron obtener los archivos guardados solo en el servidor o el almacenamiento externo anterior. Vuelve a intentarlo cuando puedas acceder a ellos.",
-        disconnectServerFirst: "En los ajustes, selecciona «Desconectar» en «Servidor personal de sincronización» y vuelve a conectarte.",
         registrationRevoked: "No se puede sincronizar porque el registro de este dispositivo se eliminó del servidor. Vuelve a registrar el dispositivo en el servidor e introduce el nuevo código de registro.",
         registrationUsed: "Este código de registro ya se usó. Pulsa «기기 등록» en el servidor de sincronización para generar otro código e introdúcelo aquí.",
         registrationUsedOnboarding: "Este código de registro ya se usó. Pulsa «기기 등록» en el servidor de sincronización para generar otro código e introdúcelo aquí.",
