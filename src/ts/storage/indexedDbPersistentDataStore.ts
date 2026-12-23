@@ -1,3 +1,4 @@
+import { hasCbsSyntax } from '../parser/cbsSyntax'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { PersistentStorageQuotaError } from './persistentDataStore'
 import isEqual from 'lodash/isEqual'
@@ -32,6 +33,9 @@ import type {
     PluginStorageCatalog,
     PluginStorageListItem,
     PluginStorageMutation,
+    RootMemberField,
+    RootSelection,
+    RootSelectionResult,
     PluginStorageValue,
     PresetCatalog,
     PresetSummary,
@@ -57,6 +61,7 @@ import type { PluginStorageMeta } from '../plugins/pluginOwner'
 import { readPluginStorageMetaOwner } from '../plugins/pluginOwner'
 import { replaceArrayRange } from '../arrayRange'
 import { matchingAuthorNotePresetId } from '../authorNotePresets'
+import { projectRootSelection } from './storeSelectors'
 
 const DATABASE_VERSION = 1
 const DATABASE_SCHEMA_ID = 'risunest-persistent-data-v1'
@@ -561,6 +566,22 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         return { revision, value: record?.value ?? ({} as PersistentRoot) }
     }
 
+    async readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
+        selection: RootSelection<F, O, M>,
+    ): Promise<RootSelectionResult<F, O, M>> {
+        const transaction = this.requireDatabase().transaction(['meta', 'root'], 'readonly')
+        const { revision, generation } = await this.readActive(transaction)
+        const record = await this.readRootRecordFromTransaction(transaction, generation)
+        return projectRootSelection(record?.value, revision, selection)
+    }
+
+    async readRevision(): Promise<DataRevision> {
+        const transaction = this.requireDatabase().transaction('meta', 'readonly')
+        const record = await requestResult(transaction.objectStore('meta').get('currentRevision'))
+        await transactionDone(transaction)
+        return (record as { value: DataRevision }).value
+    }
+
     async queryPresets(): Promise<PresetCatalog> {
         const transaction = this.requireDatabase().transaction(['meta', 'presets'], 'readonly')
         const { revision, generation } = await this.readActive(transaction)
@@ -699,7 +720,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                     ...(role === undefined ? {} : { role }),
                     ...(disabled === undefined ? {} : { disabled }),
                     parserInert: typeof data === 'string'
-                        && !data.includes('{{')
+                        && !hasCbsSyntax(data)
                         && !data.includes('}}')
                         && !data.includes('<Thoughts>')
                         && !data.includes('</Thoughts>'),
@@ -1217,6 +1238,20 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                 if (!record) throw new Error('Persistent snapshot root is missing')
                 return { revision, value: record.value }
             },
+            readRootSelection: async (selection) => {
+                assertActive()
+                const transaction = this.requireDatabase().transaction(
+                    ['meta', 'root'],
+                    'readonly',
+                )
+                await this.validateSnapshotLease(transaction, lease, generation, revision)
+                const record = await this.readRootRecordFromTransaction(
+                    transaction,
+                    generation,
+                )
+                if (!record) throw new Error('Persistent snapshot root is missing')
+                return projectRootSelection(record.value, revision, selection)
+            },
             queryPresets: async () => {
                 assertActive()
                 const transaction = this.requireDatabase().transaction(
@@ -1310,6 +1345,23 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                     conversationId,
                 )
             },
+            readConversationSelection: async (characterId, conversationId, fields, scriptstateKeys) => {
+                assertActive()
+                const transaction = this.requireDatabase().transaction(['meta', 'conversations'], 'readonly')
+                await this.validateSnapshotLease(transaction, lease, generation, revision)
+                const result = await this.readConversationMetadataFromTransaction(transaction, revision, generation, characterId, conversationId)
+                if (!result) return null
+                const { conversation, totalMessages } = result.value
+                const map = conversation.scriptstate
+                const pick = (source: Record<string, unknown>, keys: string[]) =>
+                    Object.fromEntries(keys.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]))
+                const scriptstateIsMap = !!map && typeof map === 'object' && !Array.isArray(map)
+                return {
+                    revision, totalMessages, fields: pick(conversation, fields),
+                    scriptstate: scriptstateIsMap ? pick(map, scriptstateKeys) : {},
+                    scriptstatePresent: Object.hasOwn(conversation, 'scriptstate'), scriptstateIsMap,
+                }
+            },
             readConversationMetadata: async (characterId, conversationId) => {
                 assertActive()
                 const transaction = this.requireDatabase().transaction(
@@ -1368,7 +1420,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                             ...(role === undefined ? {} : { role }),
                             ...(disabled === undefined ? {} : { disabled }),
                             parserInert: typeof data === 'string'
-                                && !data.includes('{{')
+                                && !hasCbsSyntax(data)
                                 && !data.includes('}}')
                                 && !data.includes('<Thoughts>')
                                 && !data.includes('</Thoughts>'),
@@ -2591,7 +2643,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                 const existing = await requestResult(transaction.objectStore('conversations').get(this.conversationKey(generation, field, conversationField)))
                 if (!existing) {
                     const index = await this.conversationCount(transaction, generation, field)
-                    this.putConversation(transaction, generation, field, {id:conversationField,name:'',note:'',localLore:[],message:[]} as Chat, index)
+                    this.putConversation(transaction, generation, field, {id:conversationField,name:'',message:[]} as unknown as Chat, index)
                     await this.refreshCharacterSummary(transaction, generation, field)
                 }
             }
@@ -2622,7 +2674,8 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             await this.reorderConversations(transaction, generation, { type: 'reorder', characterId: field, conversationIds: order.ids })
             const detail = await requestResult<StoredRecord<CharacterDetail> | undefined>(transaction.objectStore('characters').get(this.characterKey(generation, field)))
             if (!detail) throw new TypeError('Missing character parent')
-            detail.value.chatFolders = structuredClone(order.folders) as typeof detail.value.chatFolders
+            // As in the native store, a character without folders gets no empty list.
+            if (detail.value.chatFolders !== undefined || order.folders.length > 0) detail.value.chatFolders = structuredClone(order.folders) as typeof detail.value.chatFolders
             await this.putCharacter(transaction, generation, detail.value)
             return
         }
@@ -2698,6 +2751,9 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             return
         }
         const key = this.conversationKey(generation, mutation.characterId, mutation.conversationId)
+        if (mutation.type === 'replace-range' && mutation.patch && (mutation.conversation || mutation.configuredIndex !== undefined)) {
+            throw new TypeError('Cannot patch a conversation replacement')
+        }
         if (mutation.type === 'delete') {
             transaction.objectStore('conversations').delete(key)
             await this.deleteConversationPages(
@@ -2788,6 +2844,31 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         const start = Math.max(0, Math.min(oldMessageCount, mutation.start))
         const deleteCount = Math.min(Math.max(0, mutation.deleteCount), oldMessageCount - start)
         const detail = mutation.conversation ?? existing.value.detail
+        if (mutation.patch) {
+            const patch = mutation.patch
+            if (patch.delete.includes('name') || patch.set.some(([key, value]) => key === 'name' && typeof value !== 'string')) {
+                throw new TypeError('Conversation requires name')
+            }
+            const apply = (target: Record<string, unknown>, edits: typeof patch, excluded: string[]) => {
+                const seen = new Set(excluded)
+                for (const name of [...edits.delete, ...edits.set.map(([name]) => name)]) {
+                    if (seen.has(name)) throw new TypeError('Invalid conversation patch')
+                    seen.add(name)
+                }
+                for (const name of edits.delete) delete target[name]
+                for (const [name, value] of edits.set) {
+                    Object.defineProperty(target, name, { value, configurable: true, enumerable: true, writable: true })
+                }
+            }
+            apply(detail, patch, ['id', 'message', ...(patch.scriptstate ? ['scriptstate'] : [])])
+            if (patch.scriptstate) {
+                if (!Object.hasOwn(detail, 'scriptstate')) detail.scriptstate = {}
+                if (!detail.scriptstate || typeof detail.scriptstate !== 'object' || Array.isArray(detail.scriptstate)) {
+                    throw new TypeError('Expected chat variables to be a map')
+                }
+                apply(detail.scriptstate, patch.scriptstate, [])
+            }
+        }
         const delta = mutation.messages.length - deleteCount
 
         if (deleteCount > 0 || mutation.messages.length > 0) {

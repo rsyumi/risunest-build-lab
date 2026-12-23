@@ -1,12 +1,14 @@
 import { userScriptConsole } from '../../userScriptConsole'
 import { pluginStartupGate } from '../pluginStartupGate'
 import { parseRisuChat } from '../parseRisuChat'
+import { bindNativeOutputHandler } from '../../process/generationRequestPhase'
 import { createPluginDeviceKeyspace } from '../pluginDeviceKeyspace'
 import type { PluginOwnerStorage } from '../pluginStorageStore'
 import { Mutex } from "src/ts/mutex";
 import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type RisuPlugin } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
 import { createPluginDownloadHandler } from './pluginDownload';
+import { findPluginPermissionUses, pluginPermissions, type PluginPermission } from './pluginPermissionUses';
 import versionData from "../../../../version.json";
 import { getDatabase } from "src/ts/storage/database.svelte";
 import { isArchivedCharacter } from "src/ts/storage/workingSetCatalog";
@@ -15,7 +17,7 @@ import { beginPluginClaimSession, type PluginClaimSession } from "../pluginClaim
 import DOMPurify from 'dompurify';
 import { additionalChatMenu, additionalFloatingActionButtons, additionalHamburgerMenu, additionalSettingsMenu, bodyIntercepterStore, chatPanelStore, DBState, selectedCharID, type MenuDef } from "src/ts/stores.svelte";
 import { v4 } from "uuid";
-import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
+import { alertConfirm, alertError, alertNormal, alertPluginPermissions } from "src/ts/alert";
 import { language } from "src/lang";
 import { checkCharOrder, downloadFile, forageStorage, getFetchLogs } from "src/ts/globalApi.svelte";
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
@@ -33,8 +35,7 @@ import { reserveGeneration } from "src/ts/process/generationState";
 import { beginGenerationEndRun, type GenerationEndRun } from "src/ts/process/generationEnd";
 import { getModelInfo } from "src/ts/model/modellist";
 import type { ModelModeExtended } from "src/ts/process/request/shared";
-import { requestChatDataMain } from "src/ts/process/request/request";
-import { holdModelCall } from "src/ts/process/generationBackground";
+import { requestPluginModel } from "src/ts/process/request/request";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import { createInlayFromData } from "src/ts/process/files/inlays";
 import {
@@ -64,6 +65,8 @@ import type { CompleteConversationLease } from "src/ts/storage/activeWorkingSet.
 import { getPersistentRevision, commitPersistentUnitIntent } from "src/ts/storage/persistentDataRuntime.svelte";
 import { invalidatePluginDeviceKeyspaces } from '../pluginDeviceKeyspace';
 import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
+import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from "src/ts/storage/selectedConversationLifecycle";
+import { rollbackAppendedMessage, rollbackGenerationMessage } from '../generationConversationOwner';
 import {
     registerChatOutputListener,
     removeChatOutputListener,
@@ -87,6 +90,7 @@ import { conversationPatchAccess } from '../conversationPatchHost';
 import { hostToolBridge, registerOwnedPluginMCP } from '../hostToolHost';
 import { additionalMessageButtons, normalizeMessageButtonRoles, type MessageButtonDef, type MessageButtonTarget } from '../messageButtons.svelte';
 import { recordPluginProvider } from '../pluginProviderOwners';
+import { recordUserInput } from '../pluginReloadActivity';
 
 /*
     V3 API for RisuAI Plugins
@@ -687,18 +691,20 @@ const unloadV3Plugin = async (pluginName: string) => {
     }
 }
 
-type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools' | 'screenCapture'
-
 const permissionWrites = new Mutex()
 let permissionEpoch = 0
 const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools', 'screenCapture'])
 const permissionReconfirmInterval = 7 * 24 * 60 * 60 * 1000
 interface PluginPermissionContext {
     name: string
+    script: string
     hash: Promise<string>
     signal: AbortSignal
     epoch: number
     decisions: Map<PluginPermission, { granted: boolean; grantedAt: number }>
+    pending: Map<PluginPermission, Promise<boolean>>
+    /** Keeps one permission dialog open per plugin, so a question waits for the one that may answer it. */
+    prompts: Mutex
 }
 
 export async function resetAllPluginPermissions() {
@@ -712,58 +718,134 @@ type PluginV3ProviderOptions = PluginV2ProviderOptions & {
 
 export const customV3ProviderMetaStore:LLMModel[] = []
 
-const getPluginPermission = async (context: PluginPermissionContext, permissionDesc: PluginPermission, reconfirm: boolean|'periodically' = false) => {
+const getPluginPermission = async (context: PluginPermissionContext, permissionDesc: PluginPermission) => {
     if (context.signal.aborted) return false
     if (context.epoch !== permissionEpoch) {
         context.decisions.clear()
+        context.pending.clear()
+        context.prompts = new Mutex()
         context.epoch = permissionEpoch
     }
-    const epoch = permissionEpoch
-    const periodic = reconfirm === 'periodically' || periodicPermissions.has(permissionDesc)
-    const cached = context.decisions.get(permissionDesc)
-    if (reconfirm !== true && cached && (!cached.granted || !periodic
-        || Date.now() - cached.grantedAt < permissionReconfirmInterval)) return cached.granted
+    const decided = currentPermissionDecision(context, permissionDesc)
+    if (decided !== undefined) return decided
 
-    const pluginName = context.name
+    // Parallel calls from one plugin share the question until the answer is recorded.
+    const pending = context.pending.get(permissionDesc)
+    if (pending) return pending
+    const answer = resolvePluginPermission(context, permissionDesc)
+    context.pending.set(permissionDesc, answer)
+    try {
+        return await answer
+    } finally {
+        // A reset can start a fresh question while the previous one is open.
+        if (context.pending.get(permissionDesc) === answer) context.pending.delete(permissionDesc)
+    }
+}
+
+/** The answer that still applies in this run, or `undefined` when the stored grant or the user decides. */
+function currentPermissionDecision(context: PluginPermissionContext, permission: PluginPermission): boolean | undefined {
+    const cached = context.decisions.get(permission)
+    if (!cached) return undefined
+    const expired = cached.granted && periodicPermissions.has(permission)
+        && Date.now() - cached.grantedAt >= permissionReconfirmInterval
+    return expired ? undefined : cached.granted
+}
+
+/** When each permission that needs no question was granted; 0 for one that never expires. */
+async function readSavedGrants(context: PluginPermissionContext, requested: PluginPermission[]) {
     const pluginHash = await context.hash
     const permissions = getPluginPermissionStore()
-    const { lastGrantAt, persistedGrant } = await permissionWrites.runExclusive(async () => ({
-        lastGrantAt: periodic ? await permissions.lastGrantAt(pluginName, permissionDesc) : 0,
-        persistedGrant: await permissions.isGranted(pluginHash, permissionDesc),
-    }))
-    const requiresReconfirm = reconfirm === true || (periodic && (!lastGrantAt
-        || Date.now() - lastGrantAt >= permissionReconfirmInterval))
-    if (!requiresReconfirm && persistedGrant) {
-        if (context.signal.aborted || epoch !== permissionEpoch) return false
-        context.decisions.set(permissionDesc, { granted: true, grantedAt: lastGrantAt ?? 0 })
+    return permissionWrites.runExclusive(async () => {
+        const saved = new Map<PluginPermission, number>()
+        for (const permission of requested) {
+            const periodic = periodicPermissions.has(permission)
+            const grantedAt = periodic ? await permissions.lastGrantAt(context.name, permission) : 0
+            if (periodic && (!grantedAt || Date.now() - grantedAt >= permissionReconfirmInterval)) continue
+            if (await permissions.isGranted(pluginHash, permission)) saved.set(permission, grantedAt ?? 0)
+        }
+        return saved
+    })
+}
+
+async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission) {
+    const epoch = permissionEpoch
+    const isCurrent = () => !context.signal.aborted && epoch === permissionEpoch
+    // `requestPluginPermission` passes on any string the plugin sends.
+    if (!pluginPermissions.includes(permissionDesc)) return false
+    const grantedAt = (await readSavedGrants(context, [permissionDesc])).get(permissionDesc)
+    if (!isCurrent()) return false
+    if (grantedAt !== undefined) {
+        context.decisions.set(permissionDesc, { granted: true, grantedAt })
         return true
     }
-    const alertTitle =
-        permissionDesc === 'fetchLogs' ? language.fetchLogConsent.replace("{}", pluginName)
-        : permissionDesc === 'db' ? language.getFullDatabaseConsent.replace("{}", pluginName)
-        : permissionDesc === 'dbWrite' ? language.dbWriteConsent.replace("{}", pluginName)
-        : permissionDesc === 'mainDom' ? language.mainDomAccessConsent.replace("{}", pluginName)
-        : permissionDesc === 'replacer' ? language.replacerPermissionConsent.replace("{}", pluginName)
-        : permissionDesc === 'provider' ? language.providerPermissionConsent.replace("{}", pluginName)
-        : permissionDesc === 'sendChat' ? language.sendChatConsent.replace("{}", pluginName)
-        : permissionDesc === 'inlay' ? language.inlayPermissionConsent.replace("{}", pluginName)
-        : permissionDesc === 'hostTools' ? language.hostToolPermissionConsent.replace("{}", pluginName)
-        : permissionDesc === 'screenCapture' ? language.screenCaptureConsent.replace("{}", pluginName)
-        : null
-    if (!alertTitle || context.signal.aborted || epoch !== permissionEpoch) return false
-    const granted = await alertConfirm(alertTitle)
-    if (context.signal.aborted || epoch !== permissionEpoch) return false
-    const grantedAt = Date.now()
-    if (granted) {
-        await permissionWrites.runExclusive(async () => {
-            if (context.signal.aborted || epoch !== permissionEpoch) return
-            await permissions.grant(pluginHash, permissionDesc)
-            if (periodic) await permissions.recordGrant(pluginName, permissionDesc, grantedAt)
+    return context.prompts.runExclusive(async () => {
+        // The dialog this question waited for can have listed and answered it.
+        if (!isCurrent()) return false
+        const decided = currentPermissionDecision(context, permissionDesc)
+        if (decided !== undefined) return decided
+        const permissions = await listPromptPermissions(context, permissionDesc)
+        if (!isCurrent()) return false
+        return askPluginPermissions(context, epoch, permissions, permissionDesc)
+    })
+}
+
+/** The requested permission and the undecided ones the plugin's code refers to. */
+async function listPromptPermissions(context: PluginPermissionContext, requested: PluginPermission) {
+    const later = [...findPluginPermissionUses(context.script)].filter(permission =>
+        permission !== requested && currentPermissionDecision(context, permission) === undefined)
+    const saved = await readSavedGrants(context, later)
+    return pluginPermissions.filter(permission =>
+        permission === requested || (later.includes(permission) && !saved.has(permission)))
+}
+
+/** The question for a prompt that asks one thing. */
+const pluginPermissionConsent: Record<PluginPermission, () => string> = {
+    fetchLogs: () => language.fetchLogConsent,
+    db: () => language.getFullDatabaseConsent,
+    dbWrite: () => language.dbWriteConsent,
+    mainDom: () => language.mainDomAccessConsent,
+    replacer: () => language.replacerPermissionConsent,
+    provider: () => language.providerPermissionConsent,
+    sendChat: () => language.sendChatConsent,
+    inlay: () => language.inlayPermissionConsent,
+    hostTools: () => language.hostToolPermissionConsent,
+    screenCapture: () => language.screenCaptureConsent,
+}
+
+/** Asks about every listed permission in one dialog and returns the answer for `requested` once it is stored. */
+async function askPluginPermissions(context: PluginPermissionContext, epoch: number, permissions: PluginPermission[], requested: PluginPermission) {
+    const isCurrent = () => !context.signal.aborted && epoch === permissionEpoch
+    const answers = permissions.length === 1
+        ? [await alertConfirm(pluginPermissionConsent[permissions[0]]().replace('{}', context.name))]
+        : await alertPluginPermissions({
+            pluginName: context.name,
+            permissions: permissions.map(permission => language.risuNest.pluginPermissions.items[permission]),
         })
+    const granted = permissions.filter((_, index) => answers[index])
+    const grantedAt = Date.now()
+    const pluginHash = await context.hash
+    const store = getPluginPermissionStore()
+    // A grant that cannot be stored stays undecided and leaves the other answers standing.
+    const failures = new Map<PluginPermission, unknown>()
+    await permissionWrites.runExclusive(async () => {
+        for (const permission of granted) {
+            if (!isCurrent()) return
+            try {
+                // The grant goes last, so changed code never holds one beside the time its earlier version was approved.
+                if (periodicPermissions.has(permission)) await store.recordGrant(context.name, permission, grantedAt)
+                await store.grant(pluginHash, permission)
+            } catch (error) {
+                failures.set(permission, error)
+                if (permission !== requested) console.error(`Could not store the ${permission} permission of ${context.name}`, error)
+            }
+        }
+    })
+    if (!isCurrent()) return false
+    for (const permission of permissions) {
+        if (!failures.has(permission)) context.decisions.set(permission, { granted: granted.includes(permission), grantedAt })
     }
-    if (context.signal.aborted || epoch !== permissionEpoch) return false
-    context.decisions.set(permissionDesc, { granted, grantedAt })
-    return granted
+    if (failures.has(requested)) throw failures.get(requested)
+    return granted.includes(requested)
 }
 
 const urlBlacklist = ['risuai.xyz', 'risuai.net', 'sionyw.com']
@@ -810,16 +892,19 @@ const makeRisuaiAPIV3 = (
     const databaseAccess = getPluginDatabaseAccess(plugin.name, ownedPluginStorage)
     const permissionContext: PluginPermissionContext = {
         name: plugin.name,
+        script: plugin.script,
         hash: hasher(new TextEncoder().encode(plugin.script)),
         signal: pluginLifetime.signal,
         epoch: permissionEpoch,
         decisions: new Map(),
+        pending: new Map(),
+        prompts: new Mutex(),
     }
     // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
     const writePermissionUntilUnload = (permissionDesc: PluginPermission) => new Promise<boolean>((resolve, reject) => {
         const unloaded = () => resolve(false)
         pluginLifetime.signal.addEventListener('abort', unloaded, { once: true })
-        getPluginPermission(permissionContext, permissionDesc, 'periodically')
+        getPluginPermission(permissionContext, permissionDesc)
             .then(resolve, reject)
             .finally(() => pluginLifetime.signal.removeEventListener('abort', unloaded))
     })
@@ -833,24 +918,25 @@ const makeRisuaiAPIV3 = (
     const risunest = createRisunestPrivateApi({
         databaseAccess,
         patchAccess: conversationPatchAccess,
+        permissionEpoch: () => permissionEpoch,
         hostTools: hostToolBridge.forPlugin(plugin.name),
         chatView: chatViewEvents.forOwner(plugin.name),
         generationEnd: generationEndEvents.forOwner(plugin.name),
-        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db', 'periodically'),
+        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db'),
         hasDatabaseWritePermission,
-        hasHostToolPermission: () => getPluginPermission(permissionContext, 'hostTools', 'periodically'),
+        hasHostToolPermission: () => getPluginPermission(permissionContext, 'hostTools'),
         lifetimeSignal: pluginLifetime.signal,
     })
     const risunestHost = createRisunestHostMethods({
         pluginName: plugin.name,
         databaseAccess,
-        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db', 'periodically'),
+        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db'),
         hasDatabaseWritePermission,
         lifetimeSignal: pluginLifetime.signal,
         iframe,
         resolveElement: (value) => SafeElement.unwrap(value),
         hasMainDomPermission: () => getPluginPermission(permissionContext, 'mainDom'),
-        hasScreenCapturePermission: () => getPluginPermission(permissionContext, 'screenCapture', 'periodically'),
+        hasScreenCapturePermission: () => getPluginPermission(permissionContext, 'screenCapture'),
         hasFetchLogsPermission: () => getPluginPermission(permissionContext, 'fetchLogs'),
     })
     const fullObjectContext = (): PluginFullObjectCallContext => ({
@@ -909,7 +995,7 @@ const makeRisuaiAPIV3 = (
             if (pluginLifetime.signal.aborted) return
             const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit) => {
                const epoch = permissionEpoch
-               const allowed = await getPluginPermission(permissionContext, 'provider', 'periodically');
+               const allowed = await getPluginPermission(permissionContext, 'provider');
                if(!allowed || pluginLifetime.signal.aborted){
                    return { success: false, content: language.pluginProviderPermissionDenied };
                }
@@ -967,11 +1053,14 @@ const makeRisuaiAPIV3 = (
             registerTTSPostprocessor(func);
             addPluginUnloadCallback(plugin.name, () => unregisterTTSPostprocessor(func));
         },
-        addRisuScriptHandler: oldApis.addRisuScriptHandler,
+        addRisuScriptHandler: (...args: Parameters<typeof oldApis.addRisuScriptHandler>) => {
+            oldApis.addRisuScriptHandler(...args)
+            if (args[0] === 'output' || args[0] === 'editoutput') bindNativeOutputHandler(args[1], pluginLifetime.signal)
+        },
         removeRisuScriptHandler: oldApis.removeRisuScriptHandler,
         addRisuReplacer: async (name:string,func:Function) => {
             //permission check for replacer
-            const conf = await getPluginPermission(permissionContext, 'replacer', 'periodically');
+            const conf = await getPluginPermission(permissionContext, 'replacer');
             if(!conf){
                 return;
             }
@@ -983,7 +1072,7 @@ const makeRisuaiAPIV3 = (
         addRisuChatListener: async (mode:'output', func:Function, options?: ChatOutputListenerOptions) => {
             if (mode !== 'output') throw (`chat listener mode ${mode} not found`)
             //permission check, lets use same as replacer
-            const conf = await getPluginPermission(permissionContext, 'replacer', 'periodically');
+            const conf = await getPluginPermission(permissionContext, 'replacer');
             if(!conf){
                 return;
             }
@@ -1006,7 +1095,7 @@ const makeRisuaiAPIV3 = (
         loadPlugins: oldApis.loadPlugins,
         readImage: (path: string) => oldApis.readImage(path, { background: true }),
         readInlay: async (id: string) => {
-            const conf = await getPluginPermission(permissionContext, 'inlay', 'periodically');
+            const conf = await getPluginPermission(permissionContext, 'inlay');
             if(!conf){
                 return null;
             }
@@ -1015,7 +1104,7 @@ const makeRisuaiAPIV3 = (
         saveAsset: oldApis.saveAsset,
         //Same functionality, but new implementation
         getDatabase: async (includeOnly:string[]|'all' = 'all') => {
-            const conf = await getPluginPermission(permissionContext, 'db', 'periodically');
+            const conf = await getPluginPermission(permissionContext, 'db');
             if(!conf){
                 return null;
             }
@@ -1028,18 +1117,18 @@ const makeRisuaiAPIV3 = (
             }
         },
         queryCharacters: async (input?: PluginCharacterQuery) => {
-            const allowed = await getPluginPermission(permissionContext, 'db', 'periodically')
+            const allowed = await getPluginPermission(permissionContext, 'db')
             return allowed ? databaseAccess.queryCharacters(input) : null
         },
         queryConversations: async (input: PluginConversationQuery) => {
-            const allowed = await getPluginPermission(permissionContext, 'db', 'periodically')
+            const allowed = await getPluginPermission(permissionContext, 'db')
             return allowed ? databaseAccess.queryConversations(input) : null
         },
         queryConversationMessages: async (input: PluginConversationMessageQuery) => {
             const linked = linkPluginQueryAbortSignals(input.signal, pluginLifetime.signal)
             try {
                 throwIfPluginReadAborted(linked.signal)
-                const allowed = await getPluginPermission(permissionContext, 'db', 'periodically')
+                const allowed = await getPluginPermission(permissionContext, 'db')
                 throwIfPluginReadAborted(linked.signal)
                 if (!allowed) return null
                 const result = await databaseAccess.queryConversationMessages({
@@ -1654,7 +1743,7 @@ const makeRisuaiAPIV3 = (
             staticModel?: string
             allowPlugins?: boolean
         }) => {
-            return holdModelCall(signal => requestChatDataMain({
+            return requestPluginModel({
                 formated: options.messages,
                 bias: {},
                 staticModel: options.staticModel,
@@ -1667,7 +1756,7 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, signal), pluginLifetime.signal)
+            }, options.mode, pluginLifetime.signal)
         },
         sendChat: async (message: string) => {
             const authorityEpoch = getPersistentStorageAuthorityEpoch();
@@ -1705,47 +1794,32 @@ const makeRisuaiAPIV3 = (
             let completeLease: CompleteConversationLease | null = null;
             let endRun: GenerationEndRun | null = null;
             let completed = false;
-            const reservation = reserveGeneration();
+            const reservation = reserveGeneration(undefined, 'plugin-v3');
             if(!reservation){
                 throw new Error("A chat is already in progress");
             }
-            let appendedMessageId: string | null = null;
-            let appendedCharacter: (typeof DBState.db.characters)[number] | null = null;
-            let appendedChat: (typeof DBState.db.characters)[number]['chats'][number] | null = null;
-            const rollbackAppendedMessage = () => {
-                if(!appendedMessageId || !appendedCharacter || !appendedChat) return;
+            const currentChat = () => {
                 try {
                     assertPersistentMutationAllowed(authorityEpoch);
                 } catch {
                     return;
                 }
-                const currentCharacter = DBState.db.characters[get(selectedCharID)];
-                if(currentCharacter !== appendedCharacter){
-                    return;
-                }
-                const currentChat = currentCharacter.chats[currentCharacter.chatPage];
-                if(currentChat !== appendedChat){
-                    return;
-                }
-                const messageIndex = currentChat.message.findIndex(
-                    (candidate) => candidate.chatId === appendedMessageId,
-                );
-                if(messageIndex < 0) return;
-                const currentSession = getActiveConversationSession();
-                if(currentSession?.matchesConversation(currentCharacter.chaId, currentChat)){
-                    currentSession.delete(currentSession.locate(messageIndex));
-                }
-                else if(!currentSession){
-                    currentChat.message.splice(messageIndex, 1);
-                }
+                if(!isCurrentTarget()) return;
+                const current = DBState.db.characters[get(selectedCharID)];
+                return current?.chats[current.chatPage];
             };
+            let rollback: (() => void | Promise<void>) | undefined;
             try {
                 const target = captureSelectedConversationTarget();
-                if(target){
+                const runtime = getPersistentDataRuntime();
+                const authority = target && runtime.captureSelectedConversationAuthority();
+                if(target && (target.characterId !== characterId || target.conversationId !== conversationId)) return false;
+                // The send engine owns promotion if the chosen route needs complete history.
+                if(target && !authority){
                     completeLease = await acquireCompleteConversation('plugin-v3-send-chat', target);
                 }
                 assertPersistentMutationAllowed(authorityEpoch);
-                if(!isCurrentTarget()) return false;
+                if(!isCurrentTarget() || !reservation.isCurrent()) return false;
                 const charId = get(selectedCharID);
                 const char = DBState.db.characters[charId];
                 if(!char){
@@ -1756,43 +1830,51 @@ const makeRisuaiAPIV3 = (
                 if(!chat){
                     throw new Error("No active chat found");
                 }
-                const activeSession = completeLease?.session ?? getActiveConversationSession();
-                if(completeLease && !activeSession.matchesConversation(char.chaId, chat)){
+                if(isMetadataOnlySelectedConversation(chat) !== !!authority) return false;
+                if(target && authority && target.navigationGeneration !== navigationGeneration) return false;
+                if(completeLease && !completeLease.session.matchesConversation(char.chaId, chat)){
                     return false;
                 }
                 if(message){
-                    appendedMessageId = v4();
-                    appendedCharacter = char;
-                    appendedChat = chat;
-                    appendCurrentConversationMessage(char, chat, activeSession, {
-                        role: 'user',
-                        data: message,
-                        time: Date.now(),
-                        chatId: appendedMessageId,
-                    });
+                    const chatId = v4();
+                    const row = { role: 'user' as const, data: message, time: Date.now(), chatId };
+                    if(target && authority){
+                        const tail = { ...cloneConversationMetadata(chat), message: [] };
+                        const controller = runtime.captureWindowedConversationMutationController(target, tail, authority.totalMessages);
+                        if(!controller) return false;
+                        try {
+                            if(!controller.applyRange(0, 0, [row], 'append')) return false;
+                        } finally {
+                            controller.release();
+                        }
+                    } else {
+                        appendCurrentConversationMessage(char, chat, completeLease?.session ?? getActiveConversationSession(), row);
+                    }
+                    const pending = authority?.overlay && {
+                        overlay: authority.overlay, version: authority.overlay.version,
+                        sessionVersion: authority.sessionVersion + 1, index: authority.totalMessages,
+                    };
+                    rollback = () => {
+                        if(target) return rollbackGenerationMessage(target, chatId, runtime, currentChat, pending);
+                        const selected = currentChat();
+                        if(selected) rollbackAppendedMessage(characterId, selected, getActiveConversationSession(), chatId);
+                    };
                 }
 
                 endRun = target ? beginGenerationEndRun(target) : null;
-                const generate = () => processSendChat({}, reservation);
-                const sent = await (endRun ? endRun.capture(generate) : generate());
-                completed = sent;
+                const generate = () => processSendChat({ nativeIntent: 'ordinary' }, reservation);
+                completed = await (endRun ? endRun.capture(generate) : generate());
                 assertPersistentMutationAllowed(authorityEpoch);
-                if(!sent){
-                    rollbackAppendedMessage();
-                    return false;
-                }
-            } catch(error) {
-                rollbackAppendedMessage();
-                throw error;
+                return completed;
             } finally {
-                // Plugin API path does not pass through the UI unlock logic,
-                // so release doingChat here on both success and failure.
-                reservation.release();
-                completeLease?.release();
-                endRun?.finish(completed ? 'completed' : isCurrentTarget() ? 'failed' : 'aborted');
+                try {
+                    if(!completed && rollback) await rollback();
+                } finally {
+                    reservation.release();
+                    completeLease?.release();
+                    endRun?.finish(completed ? 'completed' : isCurrentTarget() ? 'failed' : 'aborted');
+                }
             }
-
-            return true;
         },
         addPluginChannelListener: (channelName: string, callback: Function) => {
             let channels = pluginChannel.get(plugin.name);
@@ -1844,6 +1926,8 @@ const makeRisuaiAPIV3 = (
     }
 }
 
+export type RisuaiAPIV3 = ReturnType<typeof makeRisuaiAPIV3>;
+
 type V3PluginInstance = {
     name: string;
     host: SandboxHost;
@@ -1873,6 +1957,16 @@ export function canInterruptV3Plugins(): boolean {
 export function areV3PluginsIdle(): boolean {
     return canInterruptV3Plugins()
         && v3PluginInstances.every(({ host }) => host.isIdle?.() ?? true);
+}
+
+export function areV3PluginScriptsSettled(): boolean {
+    return !authorityReplacementFenced && !pluginLoadMutex.isLocked
+        && v3PluginInstances.every(({ host }) => host.hasScriptSettled());
+}
+
+/** Resolves once every running plugin's top level script has settled, so its providers and hooks are registered. */
+export async function waitForV3PluginStartup(): Promise<void> {
+    await Promise.all(v3PluginInstances.map(({ host }) => host.whenScriptSettled?.()));
 }
 
 export function prepareV3PluginsForReload(interrupt = false): boolean {
@@ -1957,6 +2051,7 @@ export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolea
         reportError: error => alertError(String(error)),
     }) : undefined);
     host.onActivityChanged?.(notifyPluginActivity);
+    host.onUserInput?.(recordUserInput);
     v3PluginInstances.push({
         name: plugin.name,
         host

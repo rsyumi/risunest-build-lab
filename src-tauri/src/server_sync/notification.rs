@@ -65,6 +65,8 @@ pub(crate) async fn run(
     );
     let capture = begin_capture(url.as_str(), request.headers(), operation_id);
     let secure = url.scheme() == "wss";
+    #[cfg(test)]
+    crate::platform_tls::loopback::assert_local(&url);
     let result = async {
         let connector = if secure {
             crate::platform_tls::websocket_connector()
@@ -242,7 +244,7 @@ mod tests {
                         request.headers()["x-risu-library"],
                         "00000000-0000-4000-8000-000000000001"
                     );
-                    assert_eq!(request.headers()["x-risunest-library-format"], "2");
+                    assert_eq!(request.headers()["x-risunest-library-format"], "3");
                     Ok(response)
                 },
             )

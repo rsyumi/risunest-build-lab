@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SyncBindingState } from './bindingFlow'
+import { nativeReceiveCompletion } from '../nativeReceive.testSupport'
 import { language } from 'src/lang'
 
 const f = vi.hoisted(() => ({
@@ -22,7 +23,9 @@ vi.mock('../persistentDataRuntime.svelte', () => ({
     getPersistentDataRuntime: () => f.runtime,
     withPausedPersistentWrites: async (_reason: string, operation: (token: unknown) => Promise<unknown>) => operation({ id: 'paused' }),
     beginActivatedLibraryGuard: () => ({ complete() {}, async abortUnchanged() {} }),
-    refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }), applyPersistentLwwReceive: async () => {}, flushPendingDataLocally: async () => {},
+    refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }),
+    applyPersistentStoredLwwReceive: async () => nativeReceiveCompletion('stored'),
+    flushPendingDataLocally: async () => {},
 }))
 vi.mock('../../mobileBackgroundTask', async () => (await import('../../mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
 vi.mock('../committedWorkingSetContinuation', () => ({ registerCommittedWorkingSetContinuation: vi.fn() }))
@@ -64,7 +67,7 @@ beforeEach(async () => {
         }
         if (command === 'server_sync_configure') f.pending = { endpoint: args.config.endpoint, libraryId: args.config.libraryId, epoch: 'epoch', serverEmpty: true }
         if (command === 'server_sync_lww_push') { if (f.pushError) throw f.pushError; if (!f.outbox) return null; f.outbox -= 1; f.pushed += 1; return { accepted: 1 } }
-        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', changes: [] }
+        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', incomingKeys: [], receivedUnits: 0, more: false, progress: {kind: 'server', cursor: '0'}, hasBodyReferences: false, hasRepresentativeReferences: false }
         if (command === 'server_sync_lww_pending_binding') return structuredClone(f.pending)
         if (command === 'server_sync_lww_pending_count') return f.outbox
         if (command === 'server_sync_lww_inspect') {
@@ -430,7 +433,7 @@ describe('a new installation connecting with a registration code another install
         f.configured = false; f.offline = false
         // English words both tones the same, so the page runs in Korean, where they differ.
         const lang = await import('src/lang')
-        lang.changeLanguage('ko')
+        await lang.changeLanguage('ko')
         const text = lang.language
         expect(text.lwwSync.registrationUsedOnboarding).not.toBe(text.lwwSync.registrationUsed)
         await production.installServerSyncProduction()

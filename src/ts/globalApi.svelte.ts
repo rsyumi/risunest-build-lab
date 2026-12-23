@@ -1,3 +1,4 @@
+import { uiLanguageFor } from 'src/lang/uiLanguages'
 import { FetchBodyPreview, previewFetchRequest } from './network/boundedFetchPreview'
 import { observeProviderRequest } from './network/providerDiagnostics'
 import {
@@ -25,7 +26,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingStatusState, selIdState, ReloadGUIPointer, bodyIntercepterStore } from "./stores.svelte";
 import { loadPlugins } from "./plugins/plugins.svelte";
 import { alertConfirm, alertError, alertMd, alertNormal, alertNormalWait, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
-import { doingChat } from "./process/generationState";
+import { isNavigationClosedByGeneration, isNavigationRefusedByGeneration, isSwitchWaitingForGeneration, navigationReopened } from "./process/generationState";
 import { hasher } from "./parser/parser.svelte";
 import { characterURLImport, hubURL, realmHubURL } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
@@ -112,11 +113,24 @@ interface fetchLog {
 }
 
 let fetchLog: fetchLog[] = []
+const FETCH_LOG_ENTRIES = 20
+const FETCH_LOG_CHARACTERS = 8_000_000
+
+/** Adds the newest entry and drops the oldest ones. Every request holds its whole prompt, so a long session would keep many. */
+function rememberFetch(entry: fetchLog) {
+    fetchLog.unshift(entry)
+    let characters = 0
+    const end = fetchLog.findIndex(({ body, response }, index) => {
+        characters += (body?.length ?? 0) + (response?.length ?? 0)
+        return index > 0 && (index >= FETCH_LOG_ENTRIES || characters > FETCH_LOG_CHARACTERS)
+    })
+    if (end !== -1) fetchLog.length = end
+}
 
 import { normalizeDownloadFileName } from "./downloadFileName"
 
 export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer | string): Promise<boolean> {
-    name = normalizeDownloadFileName(name)
+    name = normalizeDownloadFileName(name, isTauriIOS)
     if (typeof (dat) === 'string') {
         dat = Buffer.from(dat, 'utf-8')
     }
@@ -155,12 +169,7 @@ export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer |
     return true
 }
 
-let fileCache: {
-    origin: string[], res: (Uint8Array | 'loading' | 'done')[]
-} = {
-    origin: [],
-    res: []
-}
+const serviceWorkerSources = new Map<string, Promise<string>>()
 
 function createBrowserAssetDataUrlCache() {
     return new ByteBudgetLru<string, string>(
@@ -307,54 +316,33 @@ export async function getFileSrc(loc: string) {
     if (route === 'tauri-path') {
         return convertFileSrc(loc)
     }
-    const blobStore = loc.startsWith('assets/') ? await resolveBlobStore() : null
-    const readLocalFile = async () => blobStore
-        ? await blobStore.read(loc)
-        : await forageStorage.getItem(loc) as unknown as Uint8Array
     try {
-        if (usingSw) {
-            const encoded = Buffer.from(loc, 'utf-8').toString('hex')
-            let ind = fileCache.origin.indexOf(loc)
-            if (ind === -1) {
-                ind = fileCache.origin.length
-                fileCache.origin.push(loc)
-                fileCache.res.push('loading')
-                try {
-                    const hasCache: boolean = (await (await fetch("/sw/check/" + encoded)).json()).able
-                    if (hasCache) {
-                        fileCache.res[ind] = 'done'
-                        return "/sw/img/" + encoded
+        if (usingSw && navigator.serviceWorker?.controller) {
+            let pending = serviceWorkerSources.get(loc)
+            if (!pending) {
+                pending = (async () => {
+                    const encoded = Buffer.from(loc, 'utf-8').toString('hex')
+                    const cached = await fetch('/sw/check/' + encoded)
+                    if (!(await cached.json()).able) {
+                        const data = loc.startsWith('assets/')
+                            ? await (await resolveBlobStore()).read(loc)
+                            : await forageStorage.getItem(loc) as Uint8Array
+                        if (!data) throw new Error(`Missing asset: ${loc}`)
+                        const response = await fetch('/sw/register/' + encoded, { method: 'POST', body: data as BodyInit })
+                        if (!response.ok || !(await response.json()).done) throw new Error('Asset cache registration failed')
                     }
-                    else {
-                        const f = await readLocalFile()
-                        if (!f) throw new Error(`Missing asset: ${loc}`)
-                        await fetch("/sw/register/" + encoded, {
-                            method: "POST",
-                            body: f as any
-                        })
-                        fileCache.res[ind] = 'done'
-                        await sleep(10)
-                    }
-                    return "/sw/img/" + encoded
-                } catch (error) {
-
-                }
+                    return '/sw/img/' + encoded
+                })()
+                serviceWorkerSources.set(loc, pending)
             }
-            else {
-                const f = fileCache.res[ind]
-                if (f === 'loading') {
-                    while (fileCache.res[ind] === 'loading') {
-                        await sleep(10)
-                    }
-                }
-                return "/sw/img/" + encoded
+            try { return await pending }
+            catch {
+                if (serviceWorkerSources.get(loc) === pending) serviceWorkerSources.delete(loc)
             }
         }
-        else {
-            const dataUrl = await readBrowserAssetDataUrl(loc)
-            if (dataUrl === null) throw new Error(`Missing asset: ${loc}`)
-            return dataUrl
-        }
+        const dataUrl = await readBrowserAssetDataUrl(loc)
+        if (dataUrl === null) throw new Error(`Missing asset: ${loc}`)
+        return dataUrl
     } catch (error) {
         console.error(error)
         return ''
@@ -610,7 +598,7 @@ export function addFetchLog(arg: {
     chatId?: string,
     status?: number
 }): number {
-    fetchLog.unshift({
+    rememberFetch({
         body: typeof (arg.body) === 'string' ? arg.body : JSON.stringify(arg.body, null, 2),
         header: JSON.stringify(arg.headers ?? {}, null, 2),
         response: typeof (arg.response) === 'string' ? arg.response : JSON.stringify(arg.response, null, 2),
@@ -704,7 +692,7 @@ async function performGlobalFetch(url: string, arg: GlobalFetchArgs): Promise<Gl
  */
 function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, arg: GlobalFetchArgs, status?: number) {
     try {
-        fetchLog.unshift({
+        rememberFetch({
             body: JSON.stringify(arg.body, null, 2),
             header: JSON.stringify(arg.headers ?? {}, null, 2),
             response: JSON.stringify(response, null, 2),
@@ -716,7 +704,7 @@ function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, 
         })
     }
     catch {
-        fetchLog.unshift({
+        rememberFetch({
             body: JSON.stringify(arg.body, null, 2),
             header: JSON.stringify(arg.headers ?? {}, null, 2),
             response: `${response}`,
@@ -726,10 +714,6 @@ function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, 
             chatId: arg.chatId,
             status: status
         })
-    }
-
-    if (fetchLog.length > 20) {
-        fetchLog.pop()
     }
 }
 
@@ -1139,6 +1123,7 @@ export class LocalWriter {
      * @returns {Promise<boolean>} - A promise that resolves to a boolean indicating success.
      */
     async init(name = 'Binary', ext = ['bin'], defaultName?: string): Promise<boolean> {
+        const suggestedName = normalizeDownloadFileName(defaultName ?? `${name}.${ext[0] ?? 'bin'}`, isTauriIOS)
         if (isTauriIOS) {
             const folder = await iosStagingPath()
             const path = await join(folder, 'export.bin')
@@ -1146,7 +1131,7 @@ export class LocalWriter {
             try {
                 await writeFile(path, new Uint8Array())
                 this.writer = new TauriWriter(path)
-                this.iosExport = { folder, path, name: defaultName ?? `${name}.${ext[0] ?? 'bin'}` }
+                this.iosExport = { folder, path, name: suggestedName }
                 return true
             } catch (error) {
                 await remove(folder, { recursive: true })
@@ -1156,7 +1141,7 @@ export class LocalWriter {
         if (isTauri) {
             // Android never appends the filter extension, so the suggested name has to carry it.
             const filePath = await save({
-                defaultPath: defaultName ?? `${name}.${ext[0] ?? 'bin'}`,
+                defaultPath: suggestedName,
                 filters: [{
                     name: name,
                     extensions: ext
@@ -1610,7 +1595,7 @@ export function getLanguageCodes() {
         return {
             code: v.code.toLocaleLowerCase(),
             name: new Intl.DisplayNames([
-                DBState.db.language === 'cn' ? 'zh' : DBState.db.language
+                uiLanguageFor(DBState.db.language)
             ], {
                 type: 'language',
                 fallback: 'none'
@@ -1855,9 +1840,12 @@ export async function changeChatTo(IdOrIndex: string | number): Promise<boolean>
         selected?.characterId === characterId &&
         selected.conversationId === chatId &&
         chats[character.chatPage]?.id === chatId
-    ) return true
-    // The navigation fence would orphan the running response, so refuse first.
-    if(get(doingChat)){
+    ) {
+        if (isSwitchWaitingForGeneration()) beginNavigationActivity('conversation').finish()
+        return true
+    }
+    // JS response application still belongs to the selected conversation.
+    if(isNavigationRefusedByGeneration()){
         alertToast(language.navigationBlockedWhileGenerating)
         return false
     }
@@ -1866,16 +1854,22 @@ export async function changeChatTo(IdOrIndex: string | number): Promise<boolean>
     const activity = beginNavigationActivity('conversation')
     try {
         await yieldToUi()
-        if (!activity.isCurrent()) return false
-        const currentCharacter = DBState.db.characters[selIdState.selId]
-        if (
-            currentCharacter?.chaId !== characterId ||
-            !Array.isArray(currentCharacter.chats) ||
-            !currentCharacter.chats.some((chat) => chat.id === chatId)
-        )
-            return false
-        const activated = await activateConversation(chatId)
-        return activity.isCurrent() ? activated : false
+        for (let attempt = 0; ; attempt++) {
+            if (!await navigationReopened(activity.isCurrent)) {
+                if (activity.isCurrent()) alertToast(language.navigationBlockedWhileGenerating)
+                return false
+            }
+            const currentCharacter = DBState.db.characters[selIdState.selId]
+            if (
+                currentCharacter?.chaId !== characterId ||
+                !Array.isArray(currentCharacter.chats) ||
+                !currentCharacter.chats.some((chat) => chat.id === chatId)
+            )
+                return false
+            const activated = await activateConversation(chatId)
+            if (!activity.isCurrent()) return false
+            if (activated || attempt > 0 || !isNavigationClosedByGeneration()) return activated
+        }
     } catch (error) {
         // A replacement or refresh holding storage refuses the switch like a stale click.
         if (error instanceof PersistentMutationFencedError) return false

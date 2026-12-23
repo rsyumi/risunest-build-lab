@@ -87,6 +87,49 @@ async function makeRuntime(name: string, database = makeDatabase('Initial')) {
 }
 
 describe('committed working-set refresh fence', () => {
+    it('projects an inserted chat without rereading the unchanged, complete selected conversation', async () => {
+        const initial = makeDatabase('Synthetic')
+        const source = initial.characters[0].chats[0]
+        source.message = [{ role: 'user', data: 'Resident source history', chatId: 'message-a' }]
+        const { runtime, state, store } = await makeRuntime(
+            'committed-chat-duplicate-' + crypto.randomUUID(), initial,
+        )
+        state.captureWorkingSetDatabase = state.current
+        state.getSelectedConversationId = () => {
+            const character = state.current().characters[0]
+            return character.chats[character.chatPage ?? 0]?.id ?? null
+        }
+        expect(runtime.getSelectedConversationMode()).toBe('complete')
+        const acquire = store.acquireRevision.bind(store)
+        const fullReads = vi.fn()
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            const readConversation = lease.readConversation.bind(lease)
+            vi.spyOn(lease, 'readConversation').mockImplementation((charId, chatId) => {
+                fullReads(charId, chatId)
+                return readConversation(charId, chatId)
+            })
+            return lease
+        })
+        const token = await runtime.capturePersistentMutationToken('duplicate-chat')
+        const fence = await runtime.acquireDestructiveReplacementFence(token)
+        try {
+            const committed = structuredClone(initial)
+            committed.characters[0].chats.unshift({ ...source, id: 'copy-a', name: 'First (Copy)' })
+            committed.characters[0].chatPage = 1
+            const { revision } = await store.replaceFromDatabase(committed, fence.revision)
+            await expect(fence.refreshCommittedWorkingSet(revision, {
+                changeSet: { root: false, presets: false, pluginStorage: false,
+                    characterIds: ['char-a'], conversations: [{ characterId: 'char-a', conversationId: 'copy-a' }], wholeLibrary: false },
+                unchangedSelectedConversation: { characterId: 'char-a', conversationId: 'chat-a' },
+            })).resolves.toMatchObject({ projection: 'applied', revision })
+        } finally { await fence.release() }
+        const retained = state.current().characters[0]
+        expect(retained.chats.map(chat => chat.id)).toEqual(['copy-a', 'chat-a'])
+        expect(retained.chats[retained.chatPage]).toEqual(source)
+        expect(fullReads).not.toHaveBeenCalled()
+    })
+
     it('discards obsolete dirty state after a remote commit and permits later local saves', async () => {
         const { runtime, state, store } = await makeRuntime(
             `committed-refresh-dirty-${crypto.randomUUID()}`,
@@ -186,7 +229,7 @@ describe('committed working-set refresh fence', () => {
         fence.release()
     })
 
-    it('rejects mutation during projection and preserves the pending local baseline', async () => {
+    it.each(['root', 'presets', 'plugin storage'] as const)('rejects %s mutation during projection and preserves the pending local baseline', async (area) => {
         const { runtime, state, store } = await makeRuntime(
             `committed-refresh-projection-${crypto.randomUUID()}`,
         )
@@ -211,7 +254,9 @@ describe('committed working-set refresh fence', () => {
         const fence = await runtime.acquireCommittedWorkingSetRefreshFence()
         const refresh = fence.refreshCommittedWorkingSet(2)
         await projectionStarted
-        state.current().username = 'Mutation during projection'
+        if (area === 'root') state.current().username = 'Mutation during projection'
+        else if (area === 'presets') state.current().botPresets.push({ id: 'preset', name: 'Mutation during projection' } as Database['botPresets'][number])
+        else state.current().pluginCustomStorage.note = 'Mutation during projection'
         expect(() => runtime.markPersistentDataDirty(10)).toThrow(PersistentMutationFencedError)
         resumeProjection()
         await expect(refresh).resolves.toEqual({
@@ -222,7 +267,9 @@ describe('committed working-set refresh fence', () => {
         const commit = vi.spyOn(store, 'commit')
         expect(() => runtime.flushPendingData('preserved-after-failed-refresh'))
             .toThrow(PersistentMutationFencedError)
-        expect(state.current().username).toBe('Mutation during projection')
+        if (area === 'root') expect(state.current().username).toBe('Mutation during projection')
+        else if (area === 'presets') expect(state.current().botPresets.map((value) => value.name)).toEqual(['Mutation during projection'])
+        else expect(state.current().pluginCustomStorage.note).toBe('Mutation during projection')
         expect(runtime.revision).toBe(2)
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(2)
         expect(commit).not.toHaveBeenCalled()

@@ -6,6 +6,7 @@ import type {
     AssetOwnerHead,
     CharacterDetail,
     PersistentDataStore,
+    PersistentRoot,
     PluginStorageValue,
     PluginStorageValueCursor,
 } from '../persistentDataStore'
@@ -150,6 +151,60 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
             }
             await lease.release()
             expect((await (await reopen()).readRoot()).value).toEqual(expected)
+        })
+
+        it('reads named root fields, member orders and members at the current and leased revisions', async () => {
+            const { store } = await createHarness()
+            const database = structuredClone(fixtureDatabase)
+            database.modules = [
+                { id: 'module-a', name: 'Module A', description: '', lorebook: [] },
+                { id: 'module-b', name: 'Module B', description: '', lorebook: [] },
+            ] as Database['modules']
+            database.explicitGlobalChatVariables = JSON.parse('{"__proto__":"special","plain":"value"}')
+            database.loadouts = [{ id: 'loadout', n: 1 }, { id: 'loadout', n: 2 }] as unknown as Database['loadouts']
+            const imported = await store.replaceFromDatabase(database)
+            const lease = await store.acquireRevision(imported.revision)
+            const selection = {
+                // `constructor` is not stored, though every object inherits it.
+                fields: ['username', 'customModels', 'formatversion', 'constructor' as keyof PersistentRoot],
+                orders: ['modules', 'loadouts', 'personas'],
+                members: {
+                    modules: ['module-b', 'absent'],
+                    explicitGlobalChatVariables: ['__proto__', 'constructor'],
+                    loadouts: ['loadout'],
+                },
+            } as const
+            const expected = {
+                fields: { username: 'Fixture User', formatversion: 4 },
+                orders: { modules: ['module-a', 'module-b'], loadouts: ['loadout', 'loadout'] },
+                members: {
+                    modules: { 'module-b': database.modules[1] },
+                    explicitGlobalChatVariables: JSON.parse('{"__proto__":"special"}'),
+                    loadouts: { loadout: { id: 'loadout', n: 1 } },
+                },
+            }
+            const current = await store.readRootSelection(selection)
+            expect(current).toEqual({ revision: imported.revision, ...expected })
+            expect(Object.hasOwn(current.members.explicitGlobalChatVariables, '__proto__')).toBe(true)
+            expect(Object.hasOwn(current.members.explicitGlobalChatVariables, 'constructor')).toBe(false)
+
+            const committed = await store.commit({
+                expectedRevision: imported.revision,
+                rootMutations: [{ type: 'set', key: 'username', value: 'Changed' }],
+            })
+            expect(await lease.readRootSelection(selection)).toEqual({ revision: imported.revision, ...expected })
+            expect(await store.readRootSelection({ fields: ['username'] }))
+                .toEqual({ revision: committed.revision, fields: { username: 'Changed' }, orders: {}, members: {} })
+            expect(await store.readRevision()).toBe(committed.revision)
+            for (const invalid of [
+                { fields: ['username', 'username'] },
+                { orders: ['username'] },
+                { members: { modules: ['module-a', 'module-a'] } },
+            ]) {
+                await expect(store.readRootSelection(invalid as never)).rejects.toThrow(TypeError)
+            }
+            await lease.release()
+            await expect(lease.readRootSelection(selection)).rejects.toBeInstanceOf(SnapshotReleasedError)
         })
 
         it.each(['root', 'rootMutations'] as const)(
@@ -2927,7 +2982,9 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
                         deleteCount: 1,
                         messages: [
                             { role: 'char', data: '{{history}}', chatId: 'dynamic', disabled: 'allBefore' },
-                            { role: 'user', data: 'disabled', chatId: 'disabled', disabled: true },
+                            { role: 'user', data: '<b>{text}</b>', chatId: 'disabled', disabled: true },
+                            { role: 'char', data: 'Hi <ChAr>', chatId: 'angle' },
+                            { role: 'user', data: '{#if 1\nyes#}', chatId: 'legacy' },
                         ],
                     }],
                 })
@@ -2935,7 +2992,7 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
                     characterId: 'char-a',
                     conversationId: 'conv-long',
                     startIndex: 0,
-                    limit: 3,
+                    limit: 5,
                 }
 
                 const current = await store.readConversationMessageMetadataWindow!(query)
@@ -2944,8 +3001,8 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
                     characterId: 'char-a',
                     conversationId: 'conv-long',
                     startIndex: 0,
-                    endIndex: 3,
-                    totalMessages: 131,
+                    endIndex: 5,
+                    totalMessages: 133,
                     hasMoreBefore: false,
                     hasMoreAfter: true,
                 })
@@ -2953,11 +3010,19 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
                     { chatId: 'msg-000', role: 'user', parserInert: true },
                     { chatId: 'dynamic', role: 'char', disabled: 'allBefore', parserInert: false },
                     { chatId: 'disabled', role: 'user', disabled: true, parserInert: true },
+                    { chatId: 'angle', role: 'char', parserInert: false },
+                    { chatId: 'legacy', role: 'user', parserInert: false },
                 ])
+                const latest = await store.acquireRevision(committed.revision)
+                try {
+                    expect(await latest.readConversationMessageMetadataWindow!(query)).toEqual(current)
+                } finally {
+                    await latest.release()
+                }
                 const pinned = await lease.readConversationMessageMetadataWindow!(query)
                 expect(pinned?.revision).toBe(imported.revision)
                 expect(pinned?.value.totalMessages).toBe(130)
-                expect(pinned?.value.messages.map(({ chatId }) => chatId)).toEqual(['msg-000', 'msg-001', 'msg-002'])
+                expect(pinned?.value.messages.map(({ chatId }) => chatId)).toEqual(['msg-000', 'msg-001', 'msg-002', 'msg-003', 'msg-004'])
                 expect(await store.readConversationMessageMetadataWindow!({ ...query, conversationId: 'conv-missing' }))
                     .toBeNull()
             } finally {

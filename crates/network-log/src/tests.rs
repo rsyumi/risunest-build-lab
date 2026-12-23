@@ -114,6 +114,7 @@ fn finite_auth_masking_preserves_duplicates_and_does_not_scrub_other_content() {
         "authorization",
         "Basic synthetic-credentials".parse().unwrap(),
     );
+    headers.insert("apikey", secret.parse().unwrap());
     headers.insert("x-unknown-key", "unchanged-unknown-secret".parse().unwrap());
     headers.insert("cookie", "session=synthetic".parse().unwrap());
     let query_key = "AIzaSy_synthetic_only_query_key_7vQ9m2";
@@ -166,11 +167,12 @@ fn finite_auth_masking_preserves_duplicates_and_does_not_scrub_other_content() {
         .headers
         .iter()
         .any(|h| h.value == format!("Bearer {secret}")));
+    assert!(unhidden.request.headers.iter().any(|h| h.name == "apikey" && h.value == secret));
     assert_eq!(unhidden.request.url, url);
 }
 #[test]
 fn known_header_rules_are_deterministic_and_short_or_structured_tokens_are_hidden() {
-    for name in ["X-Api-Key", "api-key", "X-Goog-API-KEY"] {
+    for name in ["X-Api-Key", "api-key", "ApiKey", "X-Goog-API-KEY"] {
         assert_eq!(masking::mask(name, b"short"), Some("[REDACTED]".into()));
         assert_eq!(
             masking::mask(name, b"abcdefghijklmnop"),
@@ -289,7 +291,15 @@ fn completed_recent_records_rotate_but_retained_and_active_records_survive() {
     let active_id = f.detail(&active).id;
     let mut first = String::new();
     for index in 0..101 {
-        let c = f.begin();
+        // The first record spans many pages, so rotating it out frees them.
+        let c = if index == 0 {
+            let url = format!("https://synthetic.example/{}", "a".repeat(40_000));
+            f.recorder
+                .begin("synthetic", "GET", &url, &http::HeaderMap::new())
+                .guard()
+        } else {
+            f.begin()
+        };
         c.finish("complete");
         let id = f.detail(&c).id;
         if index == 0 {
@@ -299,6 +309,11 @@ fn completed_recent_records_rotate_but_retained_and_active_records_survive() {
     assert!(f.recorder.record(first).is_err());
     assert!(f.recorder.record(active_id).is_ok());
     assert!(f.recorder.record(kept_id).unwrap().retained);
+    let free: i64 = rusqlite::Connection::open(f.root.path().join("recent/index.sqlite"))
+        .unwrap()
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(free, 0);
 }
 #[test]
 fn disabled_binary_capture_keeps_metadata_and_text_but_no_binary_payload() {
@@ -585,7 +600,7 @@ async fn real_http_keeps_request_body_redirect_url_encoding_and_cancellation() {
     let redirect = format!("{base}/final");
     let expected_url = redirect.clone();
     let server = tokio::spawn(async move {
-        for index in 0..4 {
+        for index in 0..6 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
             let mut buffer = [0; 1024];
@@ -596,17 +611,21 @@ async fn real_http_keeps_request_body_redirect_url_encoding_and_cancellation() {
                 }
                 request.extend_from_slice(&buffer[..size]);
                 if let Some(end) = request.windows(4).position(|v| v == b"\r\n\r\n") {
-                    let body_length = if index < 2 { 17 } else { 0 };
+                    let body_length = if index < 2 || index == 4 { 17 } else { 0 };
                     if request.len() >= end + 4 + body_length {
                         break;
                     }
                 }
             }
-            if index < 2 {
+            if index < 2 || index == 4 {
                 assert!(request.ends_with(b"synthetic-payload"));
             }
             match index {
                 0 => socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {redirect}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap(),
+                4 => {
+                    assert!(String::from_utf8_lossy(&request).contains("synthetic-signature"));
+                    socket.write_all(b"HTTP/1.1 400 Bad Request\r\nX-Echo: synthetic-signature\r\nContent-Length: 19\r\nConnection: close\r\n\r\nsynthetic-signature").await.unwrap();
+                }
                 1 | 2 => {
                     let mut zip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()); zip.write_all(b"data: readable\n\n").unwrap(); let zip = zip.finish().unwrap();
                     socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", zip.len()).as_bytes()).await.unwrap(); socket.write_all(&zip).await.unwrap();
@@ -643,11 +662,35 @@ async fn real_http_keeps_request_body_redirect_url_encoding_and_cancellation() {
         .unwrap();
     assert_eq!(response.chunk().await.unwrap().unwrap(), "data");
     drop(response);
+
+    f.enable(false, false);
+    let display = "https://redacted.example/model";
+    let request = client.post(format!("{base}/synthetic-region"))
+        .header("authorization", "synthetic-signature")
+        .body("synthetic-payload")
+        .build().unwrap();
+    let response = crate::reqwest::execute_metadata(&client, request, "adapter-metadata", display).await.unwrap();
+    assert_eq!(response.text().await.unwrap(), "synthetic-signature");
+    let request = client.get(format!("{base}/synthetic-region")).build().unwrap();
+    let mut response = crate::reqwest::execute_metadata(&client, request, "metadata-cancel", display).await.unwrap();
+    assert_eq!(response.chunk().await.unwrap().unwrap(), "data");
+    drop(response);
     server.await.unwrap();
     let rows = f.recorder.list(Query::default()).unwrap();
-    assert_eq!(rows.items.len(), 3);
+    assert_eq!(rows.items.len(), 5);
     for row in rows.items {
         let record = f.recorder.record(row.id.clone()).unwrap();
+        let cancelled = record.source == "metadata-cancel";
+        if cancelled || record.source == "adapter-metadata" {
+            assert_eq!(record.state, if cancelled { "incomplete" } else { "complete" });
+            assert_eq!(record.response.status, Some(if cancelled { 200 } else { 400 }));
+            for message in [&record.request, &record.response] {
+                assert_eq!(message.url, display);
+                assert!(message.headers.is_empty());
+                assert_eq!(message.body.captured_bytes, 0);
+            }
+            continue;
+        }
         if record.source == "adapter-raw-gzip" {
             assert_eq!(record.response.body.representation, "encoded-gzip");
             assert!(record.response.body.binary);

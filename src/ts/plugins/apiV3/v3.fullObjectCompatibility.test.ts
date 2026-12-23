@@ -29,6 +29,8 @@ const fixture = vi.hoisted(() => ({
         setChatToIndex: vi.fn(),
         setDatabase: vi.fn(),
         setDatabaseLite: vi.fn(),
+        getDatabaseSnapshot: vi.fn(),
+        getDatabaseSnapshotStream: vi.fn(),
     },
     database: {
         characters: [
@@ -110,11 +112,12 @@ vi.mock('../pluginDatabaseAccess', async () => (await import('./v3Host.testSuppo
 }))
 
 import { executePluginV3, loadV3Plugins, resetAllPluginPermissions, customV3ProviderMetaStore } from './v3.svelte'
-import { alertConfirm } from 'src/ts/alert'
+import { alertConfirm, alertPluginPermissions } from 'src/ts/alert'
 import { createInlayFromData, getInlayAsset } from 'src/ts/process/files/inlays'
 import { customProviderStore, pluginV2 } from '../plugins.svelte'
 import { get } from 'svelte/store'
 import { getPluginPermissionStore } from 'src/ts/storage/nativePluginPermissions'
+import { pluginPermissionMethods, type PluginPermission } from './pluginPermissionUses'
 import { language } from 'src/lang'
 import { linkPluginQueryAbortSignals } from '../pluginDatabaseAccess'
 
@@ -230,14 +233,16 @@ describe('Plugin v3 full-object access routing', () => {
         )
     })
 
-    it.each([true, false])('asks for dbWrite once and writes only when it is granted (%s)', async (granted) => {
+    it.each([true, false])('asks for dbWrite once across concurrent and later writes and honors the answer (%s)', async (granted) => {
         vi.mocked(alertConfirm).mockResolvedValue(granted)
         const api = fixture.api!
         const character = structuredClone(fixture.database.characters[1])
         const writes = fixture.scopedAccess
 
-        await expect(api.setChar(character)).resolves.toBeUndefined()
-        await expect(api.setCharacter(character)).resolves.toBeUndefined()
+        await Promise.all([
+            expect(api.setChar(character)).resolves.toBeUndefined(),
+            expect(api.setCharacter(character)).resolves.toBeUndefined(),
+        ])
         await expect(api.setCharacterToIndex(1, character)).resolves.toBeUndefined()
         await expect(api.setChatToIndex(1, 0, character.chats[0])).resolves.toBeUndefined()
         await expect(api.setDatabase({ username: 'synthetic' })).resolves.toBeUndefined()
@@ -286,6 +291,16 @@ describe('Plugin v3 full-object access routing', () => {
         expect(alertConfirm).toHaveBeenCalledOnce()
         expect(alertConfirm).toHaveBeenCalledWith(language.dbWriteConsent.replace('{}', pluginName))
     })
+
+    it.each([['all'], [['characters']], [['maxContext']]] as const)('answers getDatabase(%j) with null and reads nothing when db is declined', async (includeOnly) => {
+        vi.mocked(alertConfirm).mockResolvedValue(false)
+
+        await expect(fixture.api!.getDatabase(includeOnly as any)).resolves.toBeNull()
+
+        expect(alertConfirm).toHaveBeenCalledWith(language.getFullDatabaseConsent.replace('{}', pluginName))
+        expect(fixture.scopedAccess.getDatabaseSnapshot).not.toHaveBeenCalled()
+        expect(fixture.scopedAccess.getDatabaseSnapshotStream).not.toHaveBeenCalled()
+    })
 })
 
 
@@ -295,6 +310,7 @@ describe('Plugin v3 runtime consent and ownership', () => {
         fixture.permissionValues.clear()
         fixture.pluginPermissionReads.mockImplementation(async (key: string) => fixture.permissionValues.get(key) ?? null)
         vi.mocked(alertConfirm).mockReset().mockResolvedValue(true)
+        vi.mocked(alertPluginPermissions).mockReset()
         fixture.replacers.clear()
         fixture.database.plugins = [
             { name: 'owner', script: 'original', realArg: { marker: 'own' } },
@@ -302,6 +318,15 @@ describe('Plugin v3 runtime consent and ownership', () => {
         ] as any
     })
     afterEach(async () => { await loadV3Plugins([]); vi.restoreAllMocks() })
+    const permissionItems = Object.entries(language.risuNest.pluginPermissions.items) as [PluginPermission, { label: string }][]
+    const permissionOf = (label: string) => permissionItems.find(([, item]) => item.label === label)![0]
+    function answerPrompts(allows: (permission: PluginPermission) => boolean) {
+        vi.mocked(alertPluginPermissions).mockImplementationOnce(async ({ permissions }) =>
+            permissions.map(({ label }) => allows(permissionOf(label))))
+    }
+    /** The plugin and the permissions each combined prompt listed. */
+    const prompts = () => vi.mocked(alertPluginPermissions).mock.calls.map(([{ pluginName, permissions }]) =>
+        ({ [pluginName]: permissions.map(({ label }) => permissionOf(label)) }))
     async function start(name = 'owner', script = 'original') {
         await executePluginV3({ name, script } as any)
         return fixture.api!
@@ -355,6 +380,117 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(alertConfirm).toHaveBeenCalledTimes(2)
     })
 
+    it('keeps concurrent answers separate by plugin and permission', async () => {
+        const owner = await start()
+        const other = await start('other', 'other-code')
+        vi.mocked(alertConfirm).mockImplementation(async message => message === language.dbWriteConsent.replace('{}', 'owner'))
+        expect(await Promise.all([
+            owner.requestPluginPermission('db'),
+            owner.requestPluginPermission('dbWrite'),
+            other.requestPluginPermission('dbWrite'),
+        ])).toEqual([false, true, false])
+    })
+
+    it('asks once for everything the code uses and keeps each answer', async () => {
+        answerPrompts(permission => permission !== 'mainDom')
+        const script = 'await risuai.getDatabase(); await risuai.getRootDocument(); await risuai.readInlay(id)'
+        const first = await start('owner', script)
+        expect(await first.requestPluginPermission('db')).toBe(true)
+        expect(await first.getRootDocument()).toBeNull()
+        expect(await first.requestPluginPermission('inlay')).toBe(true)
+        expect(prompts()).toEqual([{ owner: ['db', 'mainDom', 'inlay'] }])
+
+        // The next run keeps the grants, so only the denied permission is asked about again.
+        await loadV3Plugins([])
+        const next = await start('owner', script)
+        expect(await next.requestPluginPermission('inlay')).toBe(true)
+        expect(await next.requestPluginPermission('mainDom')).toBe(true)
+        expect(alertPluginPermissions).toHaveBeenCalledOnce()
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.mainDomAccessConsent.replace('{}', 'owner'))
+    })
+
+    it('keeps the other answers when one of them cannot be stored', async () => {
+        const api = await start('owner', 'risuai.getDatabase(); risuai.getRootDocument(); risuai.readInlay(id)')
+        const store = getPluginPermissionStore()
+        const grant = store.grant.bind(store)
+        vi.spyOn(store, 'grant').mockImplementation(async (hash, permission) => {
+            if (permission === 'mainDom') throw new Error('save failed')
+            await grant(hash, permission)
+        })
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        answerPrompts(permission => permission !== 'inlay')
+        expect(await api.requestPluginPermission('db')).toBe(true)
+        expect(await api.requestPluginPermission('inlay')).toBe(false)
+        expect(prompts()).toEqual([{ owner: ['db', 'mainDom', 'inlay'] }])
+
+        // Only the unsaved grant is asked about again, and its failure reaches the call that needs it.
+        await expect(api.requestPluginPermission('mainDom')).rejects.toThrow('save failed')
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.mainDomAccessConsent.replace('{}', 'owner'))
+    })
+
+    it('asks again after an update whose grant is only partly stored', async () => {
+        const first = await start()
+        expect(await first.requestPluginPermission('db')).toBe(true)
+        await loadV3Plugins([])
+
+        const next = await start('owner', 'changed')
+        vi.spyOn(getPluginPermissionStore(), 'recordGrant').mockRejectedValueOnce(new Error('save failed'))
+        await expect(next.requestPluginPermission('db')).rejects.toThrow('save failed')
+        vi.mocked(alertConfirm).mockResolvedValueOnce(false)
+        expect(await next.requestPluginPermission('db')).toBe(false)
+        expect(alertConfirm).toHaveBeenCalledTimes(3)
+    })
+
+    it('answers a call made while the prompt that lists its permission is open', async () => {
+        const api = await start('owner', 'risuai.getDatabase(); risuai.getRootDocument()')
+        let answer!: (allowed: boolean[]) => void
+        vi.mocked(alertPluginPermissions).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+        const database = api.requestPluginPermission('db')
+        await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+        const document = api.requestPluginPermission('mainDom')
+        answer([true, false])
+        expect(await Promise.all([database, document])).toEqual([true, false])
+        expect(prompts()).toHaveLength(1)
+        expect(alertConfirm).not.toHaveBeenCalled()
+    })
+
+    it('asks each plugin in a dialog of its own', async () => {
+        const owner = await start()
+        const other = await start('other', 'other-code')
+        vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise(() => {}))
+        void owner.requestPluginPermission('db')
+        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledOnce())
+        expect(await other.requestPluginPermission('db')).toBe(true)
+        expect(alertConfirm).toHaveBeenLastCalledWith(language.getFullDatabaseConsent.replace('{}', 'other'))
+    })
+
+    it('names only methods the host offers', async () => {
+        const api = await start()
+        expect(Object.values(pluginPermissionMethods).flat().filter((method) => !Object.hasOwn(api, method))).toEqual([])
+    })
+
+    it('keeps a new question open when a pre-reset answer arrives', async () => {
+        const api = await start()
+        let previous!: (answer: boolean) => void
+        let current!: (answer: boolean) => void
+        vi.mocked(alertConfirm)
+            .mockImplementationOnce(() => new Promise(resolve => { previous = resolve }))
+            .mockImplementationOnce(() => new Promise(resolve => { current = resolve }))
+            .mockResolvedValue(false)
+        const before = api.requestPluginPermission('db')
+        await vi.waitFor(() => expect(previous).toBeTypeOf('function'))
+        await resetAllPluginPermissions()
+        const after = api.requestPluginPermission('db')
+        await vi.waitFor(() => expect(current).toBeTypeOf('function'))
+        previous(true)
+        expect(await before).toBe(false)
+
+        const concurrent = api.requestPluginPermission('db')
+        current(true)
+        expect(await Promise.all([after, concurrent])).toEqual([true, true])
+        expect(alertConfirm).toHaveBeenCalledTimes(2)
+    })
+
     it('drops denied runtime decisions when the same name loads new code', async () => {
         vi.mocked(alertConfirm).mockResolvedValue(false)
         const first = await start()
@@ -380,7 +516,10 @@ describe('Plugin v3 runtime consent and ownership', () => {
         expect(await next.requestPluginPermission(permission)).toBe(true)
         expect(alertConfirm).toHaveBeenCalledOnce()
         now += 1
-        expect(await next.requestPluginPermission(permission)).toBe(true)
+        expect(await Promise.all([
+            next.requestPluginPermission(permission),
+            next.requestPluginPermission(permission),
+        ])).toEqual([true, true])
         expect(alertConfirm).toHaveBeenCalledTimes(2)
         await resetAllPluginPermissions()
         expect(await next.requestPluginPermission(permission)).toBe(true)
@@ -411,7 +550,8 @@ describe('Plugin v3 runtime consent and ownership', () => {
     it('ends the writes waiting on a permission question when the plugin unloads', async () => {
         const api = await start()
         vi.mocked(createInlayFromData).mockClear()
-        vi.mocked(alertConfirm).mockImplementation(() => new Promise(() => {}))
+        let answer!: (allowed: boolean) => void
+        vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
         vi.mocked(linkPluginQueryAbortSignals).mockImplementation(() => ({ signal: new AbortController().signal, dispose() {} }))
         const write = api.setDatabaseLite({ username: 'synthetic' })
         const patch = api.risunestPatchConversation({
@@ -421,13 +561,16 @@ describe('Plugin v3 runtime consent and ownership', () => {
             messages: [{ index: 0, messageId: 'm0', set: { __tr: 'text' } }],
         })
         const inlay = api.createInlay(Uint8Array.of(1, 2, 3))
-        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledWith(language.inlayPermissionConsent.replace('{}', 'owner')))
+        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledWith(language.dbWriteConsent.replace('{}', 'owner')))
 
         await loadV3Plugins([])
 
         await expect(write).resolves.toBeUndefined()
         await expect(patch).rejects.toThrow()
         await expect(inlay).resolves.toBeNull()
+        answer(true)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(fixture.permissionValues.size).toBe(0)
         expect(fixture.scopedAccess.setDatabaseLite).not.toHaveBeenCalled()
         expect(createInlayFromData).not.toHaveBeenCalled()
     })

@@ -770,10 +770,15 @@ describe('ActiveWorkingSet', () => {
         })
 
         let exhaustedGeneration: number | undefined
+        const before = harness.workingSet.navigationGenerationToken
+        const own: number[] = []
         await expect(harness.workingSet.activateCharacter('b', {
             onRetryExhausted: (generation) => { exhaustedGeneration = generation },
+            onNavigation: (generation) => { own.push(generation) },
         })).resolves.toBe(false)
         expect(exhaustedGeneration).toBe(harness.workingSet.navigationGenerationToken)
+        expect(own).toEqual([1, 2, 3, 4].map(attempt => before + attempt))
+        expect(own.at(-1)).toBe(harness.workingSet.navigationGenerationToken)
         expect(harness.coordinator.runSelectedConversationTransition).not.toHaveBeenCalled()
         expect(harness.database.characters[0]).toBe(previous)
         expect(harness.workingSet.captureSelectedConversationTarget()?.characterId).toBe('a')
@@ -803,6 +808,59 @@ describe('ActiveWorkingSet', () => {
         expect(harness.workingSet.captureSelectedConversationAuthority()).toMatchObject({
             characterId: 'a', conversationId: 'chat-a', storeRevision: 2,
         })
+    })
+
+    it('reads the conversation again when background persistence moves the revision', async () => {
+        const harness = await makeWindowedHarness({
+            characters: [makeCharacter('a', [makeChat('chat-a'), makeChat('chat-b')])],
+        })
+        await expect(harness.workingSet.activateCharacter('a')).resolves.toBe(true)
+        const { coordinator } = harness
+        let reads = 0
+        harness.storage.observe('readConversationMetadata', () => {
+            if (reads++ === 0) coordinator.hasPendingPersistenceWork = true
+        })
+        coordinator.flushPendingData.mockImplementation(async () => {
+            if (!coordinator.hasPendingPersistenceWork) return
+            coordinator.hasPendingPersistenceWork = false
+            coordinator.revision = await harness.commitBackgroundEdit()
+        })
+
+        await expect(harness.workingSet.activateConversation('chat-b')).resolves.toBe(true)
+        expect(harness.workingSet.captureSelectedConversationAuthority()).toMatchObject({
+            characterId: 'a', conversationId: 'chat-b', storeRevision: 2,
+        })
+    })
+
+    // The end of a native reply is in the store before the page takes it over.
+    it.each([
+        ['window', 'after the read'], ['window', 'during the read'],
+        ['whole chat', 'after the read'], ['whole chat', 'during the read'],
+    ])('opens a character and a chat from a store that is ahead of the page (%s, page follows %s)', async (route, takeover) => {
+        const characters = [makeCharacter('a', [makeChat('chat-a'), makeChat('chat-b')])]
+        const harness = route === 'window' ? await makeWindowedHarness({ characters }) : await makeHarness({ characters })
+        const { coordinator, workingSet, storage } = harness
+        const openAhead = async (name: string, read: 'readCharacter' | 'readConversation' | 'readConversationMetadata', open: () => Promise<boolean>) => {
+            const { revision } = await storage.store.commit({
+                expectedRevision: (await storage.store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'username', value: name }],
+            })
+            const { entered, release } = storage.gate(read)
+            const opened = open()
+            await entered
+            if (takeover === 'during the read') coordinator.revision = revision
+            release()
+            if (takeover === 'after the read') {
+                expect(await Promise.race([opened, new Promise(resolve => setTimeout(resolve, 50, 'still opening'))])).toBe('still opening')
+                coordinator.revision = revision
+            }
+            await expect(opened).resolves.toBe(true)
+            return revision
+        }
+
+        const first = await openAhead('first', 'readCharacter', () => workingSet.activateCharacter('a'))
+        expect(workingSet.captureSelectedConversationTarget()).toMatchObject({ characterId: 'a', conversationId: 'chat-a', storeRevision: first })
+        const second = await openAhead('second', route === 'window' ? 'readConversationMetadata' : 'readConversation', () => workingSet.activateConversation('chat-b'))
+        expect(workingSet.captureSelectedConversationTarget()).toMatchObject({ characterId: 'a', conversationId: 'chat-b', storeRevision: second })
     })
 
     it('directly activates a large selected conversation from metadata', async () => {
@@ -1056,7 +1114,7 @@ describe('ActiveWorkingSet', () => {
         })
     })
 
-    it('discards delayed metadata when the mutation generation advances', async () => {
+    it('discards delayed metadata and reads it again when the mutation generation advances', async () => {
         const chatA = {
             ...makeChat('chat-a'),
             message: [{ role: 'user', data: 'first' }],
@@ -1087,17 +1145,19 @@ describe('ActiveWorkingSet', () => {
             value: {
                 characterId: 'char-a',
                 conversationId: 'chat-b',
-                conversation,
+                conversation: { ...conversation, note: 'Delayed note' },
                 totalMessages: message.length,
             },
         })
 
-        await expect(activation).resolves.toBe(false)
+        await expect(activation).resolves.toBe(true)
+        expect(harness.readConversationMetadata).toHaveBeenCalledTimes(3)
+        expect(harness.database.characters[0].chats[1].note).toBe(chatB.note)
         expect(
             harness.workingSet.captureSelectedConversationTarget(),
         ).toMatchObject({
             characterId: 'char-a',
-            conversationId: 'chat-a',
+            conversationId: 'chat-b',
         })
     })
 
@@ -2389,6 +2449,7 @@ describe('ActiveWorkingSet', () => {
             getSelectedCharacterId: () => 'char-b',
             publishCharacter,
             publishConversation: vi.fn(),
+            takeoverWaitMs: 50,
         })
 
         expect(await workingSet.activateCharacter('char-b')).toBe(false)

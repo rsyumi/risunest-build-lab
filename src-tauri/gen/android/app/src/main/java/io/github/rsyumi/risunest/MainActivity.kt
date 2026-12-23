@@ -546,6 +546,45 @@ internal fun cleanupLegacyOpenedFiles(
     .sorted()
 }
 
+/**
+ * Removes the opened file's copy once the page reports that its import finished or was refused.
+ * [released] runs after the copy is gone, so no later opening can take the path while it is being deleted.
+ */
+internal fun acknowledgeLegacyOpenedFileCopy(directory: File, path: String, released: (String) -> Unit) {
+  val root = directory.canonicalFile
+  val source = File(path)
+  if (source.parentFile?.canonicalFile != root || source.canonicalFile.parentFile != root) return
+  if (File("${source.absolutePath}.pending").delete()) {
+    File("${source.absolutePath}.delivered").delete()
+    source.delete()
+    released(source.absolutePath)
+  }
+}
+
+/**
+ * Removes the file copies an earlier process left: selected documents and unpublished spools.
+ * Ready spools stay, since they are offered again.
+ */
+internal fun sweepEarlierProcessFileCopies(
+  selectedDocuments: File,
+  spools: SafSpoolStore,
+  processStartMillis: Long,
+  nowMillis: Long = System.currentTimeMillis(),
+  onError: (Exception) -> Unit,
+) {
+  cleanupStaleSelectedDocuments(selectedDocuments, processStartMillis, { discardSelectedDocument(selectedDocuments, it) }, onError)
+  try {
+    spools.cleanupStale(nowMillis = nowMillis, abandonedStagingBeforeMillis = processStartMillis)
+  } catch (error: Exception) {
+    onError(error)
+  }
+}
+
+// Read once, so a clock change before a later Activity of this process cannot make its own copies look older.
+private val processStartWallMillis: Long by lazy {
+  System.currentTimeMillis() - (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+}
+
 internal class LegacyOpenedFileReplay(val deliver: List<String>, val interrupted: List<String>)
 
 /**
@@ -910,6 +949,9 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     super.onCreate(savedInstanceState)
     safScope.launch(Dispatchers.IO) {
       cleanupLegacyOpenedFiles(File(cacheDir, "opened_files"))
+      sweepEarlierProcessFileCopies(File(cacheDir, "selected_documents"), safSpoolStore(), processStartWallMillis) { error ->
+        Log.e(TAG, "Could not remove a file copy of an earlier process", error)
+      }
     }
     DeviceSecrets.initialize()
     ExternalStorageAuthorization.onOAuthRedirectIntent(intent)
@@ -1052,7 +1094,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
         dispatchLifecycleFlush(EXIT_REASON)
         Toast.makeText(
           this,
-          R.string.press_back_again_to_exit,
+          appStrings.getString(R.string.press_back_again_to_exit),
           Toast.LENGTH_SHORT,
         ).show()
       }
@@ -1253,14 +1295,14 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     if (exitListenerReady && !acknowledged) {
       if (exitWaitDialog != null) return
       exitWaitDialog = AlertDialog.Builder(this)
-        .setTitle(R.string.exit_still_saving)
-        .setMessage(R.string.exit_without_saving_warning)
+        .setTitle(appStrings.getString(R.string.exit_still_saving))
+        .setMessage(appStrings.getString(R.string.exit_without_saving_warning))
         .setCancelable(false)
-        .setNegativeButton(R.string.exit_wait) { _, _ ->
+        .setNegativeButton(appStrings.getString(R.string.exit_wait)) { _, _ ->
           exitWaitDialog = null
           mainHandler.postDelayed({ finishForExitFlush(token) }, EXIT_FLUSH_TIMEOUT_MILLIS)
         }
-        .setPositiveButton(R.string.exit_now) { _, _ ->
+        .setPositiveButton(appStrings.getString(R.string.exit_now)) { _, _ ->
           exitWaitDialog = null
           if (exitFlushGate.shouldFinish(token)) finishForUserExit()
         }
@@ -1309,6 +1351,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
       "files.pick" -> fileSelection.pick(args[0].toBooleanStrict())
       "files.discard" -> withContext(Dispatchers.IO) { fileSelection.discard(args[0]) }
       "lifecycle.onFrontendReady" -> onFrontendReady()
+      "lifecycle.setAppLocale" -> setAppLocale(args[0])
       "lifecycle.acknowledgeOpenedFile" -> withContext(Dispatchers.IO) { acknowledgeLegacyOpenedFile(args[0]) }
       "lifecycle.exitListenerReady" -> { exitListenerReady = args[0] == "true" }
       "lifecycle.onFlushComplete" -> lifecycleCommands.onFlushComplete(args[0])
@@ -1555,7 +1598,9 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           )
           launchSafSourcePicker(
             launch = {
-              if (content) contentSourcePicker.launch(arrayOf("*/*"))
+              if (content && importDestination?.isPickerOnlyPreset != true) {
+                contentSourcePicker.launch(arrayOf("*/*"))
+              }
               else legacyBackupSourcePicker.launch(arrayOf("*/*"))
             },
             onFailure = {
@@ -1947,6 +1992,8 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     }
     safScope.launch {
       val copyContext = currentCoroutineContext()
+      // Reserve a live preset before its copy becomes visible to startup replay.
+      val pickerTokens = deliveredSpoolTokens.takeIf { pending.importDestination?.isPickerOnlyPreset == true }
       val batch = try {
         val store = safSpoolStore()
         val sources = withContext(Dispatchers.IO) {
@@ -1959,7 +2006,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
             contentResolverSource(uri, displayName, totalBytes)
           }
         }
-        val (supported, unsupported) = partitionDocumentSources(sources, pending.content)
+        val (supported, unsupported) = partitionDocumentSources(sources, pending.content, pending.importDestination)
         if (supported.isEmpty()) {
           SafSpoolBatch(emptyList(), unsupported)
         } else {
@@ -1967,6 +2014,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
             store,
             supported,
             importDestination = pending.importDestination,
+            pickerTokens = pickerTokens,
             isCancelled = { pending.cancellation.get() || !copyContext.isActive },
             onProgress = { progress ->
               dispatchSafProgress(
@@ -1999,7 +2047,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           remaining,
           remaining.map { SafSpoolFailure(it.displayName, "cleanup-failed") },
         )
-      } else if (pending.content && pending.restored) {
+      } else if (pickerTokens != null || (pending.content && pending.restored)) {
         batch
       } else {
         handOffSpools(batch)
@@ -2623,7 +2671,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
         if (spooled.all { it.failures.isEmpty() } && legacyFiles.all { it is OpenedFileEntry.Copied }) {
           markOpenedIntentStaged(openedIntent, uris)
         } else {
-          Toast.makeText(this@MainActivity, R.string.opened_file_prepare_failed, Toast.LENGTH_LONG).show()
+          Toast.makeText(this@MainActivity, appStrings.getString(R.string.opened_file_prepare_failed), Toast.LENGTH_LONG).show()
         }
         ready.await()
         if (!copyContext.isActive || lifecycleWebView !== webView) return@launch
@@ -2748,7 +2796,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           copyLegacyOpenedFiles(uris, openedIntent?.action, reservation)
         }
         if (openedFiles.all { it is OpenedFileEntry.Copied }) markOpenedIntentStaged(openedIntent, uris)
-        else Toast.makeText(this@MainActivity, R.string.opened_file_prepare_failed, Toast.LENGTH_LONG).show()
+        else Toast.makeText(this@MainActivity, appStrings.getString(R.string.opened_file_prepare_failed), Toast.LENGTH_LONG).show()
         if (openedFiles.isEmpty()) return@launch
         ready.await()
         if (lifecycleWebView !== webView) return@launch
@@ -2790,12 +2838,8 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
   }
 
   private fun acknowledgeLegacyOpenedFile(path: String) {
-    val directory = File(cacheDir, "opened_files").canonicalFile
-    val source = File(path)
-    if (source.parentFile?.canonicalFile != directory || source.canonicalFile.parentFile != directory) return
-    if (File("${source.absolutePath}.pending").delete()) {
-      File("${source.absolutePath}.delivered").delete()
-      mainHandler.post { deliveredLegacyPaths.remove(source.absolutePath) }
+    acknowledgeLegacyOpenedFileCopy(File(cacheDir, "opened_files"), path) { released ->
+      mainHandler.post { deliveredLegacyPaths.remove(released) }
     }
   }
 
@@ -2830,7 +2874,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
 
   private fun showRendererRecoveryWarning() {
     if (rendererRecoveryMarker.consume()) {
-      Toast.makeText(this, R.string.renderer_recovery_warning, Toast.LENGTH_LONG).show()
+      Toast.makeText(this, appStrings.getString(R.string.renderer_recovery_warning), Toast.LENGTH_LONG).show()
     }
   }
 
@@ -2848,13 +2892,13 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
 
     val warning = when (decision.status) {
       WebViewProviderStatus.SUPPORTED -> null
-      WebViewProviderStatus.MISSING -> getString(R.string.webview_provider_missing)
-      WebViewProviderStatus.OUTDATED -> getString(
+      WebViewProviderStatus.MISSING -> appStrings.getString(R.string.webview_provider_missing)
+      WebViewProviderStatus.OUTDATED -> appStrings.getString(
         R.string.webview_provider_outdated,
         provider?.versionName ?: "unknown",
         MINIMUM_WEBVIEW_MAJOR,
       )
-      WebViewProviderStatus.UNKNOWN_VERSION -> getString(
+      WebViewProviderStatus.UNKNOWN_VERSION -> appStrings.getString(
         R.string.webview_provider_unknown_version,
         provider?.packageName ?: "unknown",
       )

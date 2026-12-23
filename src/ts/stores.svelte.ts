@@ -1,9 +1,9 @@
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import type { character, Database } from "./storage/database.svelte";
-import { type simpleCharacterArgument } from "./parser/parser.svelte";
+import type { simpleCharacterArgument } from "./parser/parser.svelte";
 export { alertStore } from "./alertQueue";
 import { moduleUpdate } from "./process/modules";
-import { resetScriptCache } from "./process/scripts";
+import { resetScriptCache } from "./process/scriptResultCache";
 import type { hubType } from "./characterCards";
 import type { CapturedChatMessageTarget } from "./chatMessageUi";
 
@@ -28,9 +28,11 @@ export const loadedStore = writable(false)
  * loading spinner.
  */
 export type BootFailure = {
-    kind: 'schema-unsupported' | 'store-open' | 'unknown'
+    kind: 'schema-unsupported' | 'store-open' | 'upgrade-no-space' | 'upgrade-failed' | 'unknown'
     message: string
     stage?: string
+    /** Set for `upgrade-no-space`, or null when the shortfall is not known. */
+    shortfallBytes?: number | null
 }
 export const bootFailure = writable<BootFailure | null>(null)
 /**
@@ -52,7 +54,7 @@ export const openPresetList = writable(false)
 export const openPersonaList = writable(false)
 export const bookmarkListOpen = writable(false)
 export const moduleScopeMenuOpen = writable(false)
-export const MobileGUI = writable(false)
+export { MobileGUI } from './gui/mobileGui'
 export const MobileGUIStack = writable(0)
 export const MobileSideBar = writable(0)
 export const SettingsMenuIndex = writable(-1)
@@ -207,6 +209,7 @@ ScriptDisplayRefreshPointer.subscribe(() => {
 $effect.root(() => {
     selectedCharID.subscribe((v) => {
         selIdState.selId = v
+        if (v < 0 && get(MobileSideBar) !== 0) MobileSideBar.set(0)
     })
     $effect(() => {
         $state.snapshot(DBState.db.modules)

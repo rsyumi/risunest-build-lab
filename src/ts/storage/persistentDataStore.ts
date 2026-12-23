@@ -1,3 +1,4 @@
+import type { ConversationHistoryMapping, ConversationHistoryRebaseRequest } from './conversationJournalRebase'
 import type { Chat, Database, Message, botPreset, character } from './database.svelte'
 
 export type DataRevision = number
@@ -20,6 +21,83 @@ export type PersistentRoot = Omit<
     Database,
     'characters' | 'botPresets' | 'pluginCustomStorage' | 'pluginStorageMeta' | 'botPresetsId' | 'selectedPersona'
 > & { botPresetsId: string | number; selectedPersona: string | number }
+
+/** Root fields whose members a read can name: a collection by each member's identity, a map by key. */
+export const ROOT_MEMBER_IDENTITIES = {
+    modules: 'id',
+    plugins: 'name',
+    loadouts: 'id',
+    customModels: 'id',
+    personas: 'id',
+    explicitGlobalChatVariables: null,
+    protectedPresetValues: null,
+} as const satisfies Partial<Record<keyof PersistentRoot, string | null>>
+
+export type RootMemberField = keyof typeof ROOT_MEMBER_IDENTITIES
+type RootMemberContainer<F extends RootMemberField> = NonNullable<PersistentRoot[F]>
+export type RootMember<F extends RootMemberField> = RootMemberContainer<F> extends readonly (infer T)[]
+    ? T : RootMemberContainer<F>[keyof RootMemberContainer<F>]
+
+/** Named parts of the root, read together from one revision. */
+export interface RootSelection<
+    F extends keyof PersistentRoot = never,
+    O extends RootMemberField = never,
+    M extends RootMemberField = never,
+> {
+    /** Whole fields. */
+    readonly fields?: readonly F[]
+    /** The member names of each field, in stored order. */
+    readonly orders?: readonly O[]
+    /** Ordered fields whose member sizes to return with the order. */
+    readonly sizes?: readonly O[]
+    /** Members of each field by name. */
+    readonly members?: { readonly [K in M]: readonly string[] }
+}
+
+/**
+ * A field, order or member the root lacks is not an own key, and an unrequested part is never one;
+ * read members with `Object.hasOwn`. An order holds `null` for a member without a string identity.
+ */
+export interface RootSelectionResult<
+    F extends keyof PersistentRoot = never,
+    O extends RootMemberField = never,
+    M extends RootMemberField = never,
+> {
+    revision: DataRevision
+    fields: { [K in F]?: PersistentRoot[K] }
+    orders: { [K in O]?: (string | null)[] }
+    /** Ordered fields kept as one value, whose changes need not name individual members. */
+    wholeFields?: readonly O[]
+    /**
+     * The stored byte size of each member, aligned with the field's order, for a sized field whose
+     * members are kept apart. A store that keeps the root as one value returns none.
+     */
+    sizes?: { [K in O]?: number[] }
+    members: { [K in M]: Record<string, RootMember<K>> }
+}
+
+export function validateRootSelection(selection: {
+    readonly fields?: readonly string[]
+    readonly orders?: readonly string[]
+    readonly sizes?: readonly string[]
+    readonly members?: { readonly [field: string]: readonly string[] }
+}): void {
+    const distinct = (names: readonly unknown[] | undefined) =>
+        names === undefined || (Array.isArray(names) && names.every((name) => typeof name === 'string') && new Set(names).size === names.length)
+    const memberFields = Object.keys(selection.members ?? {})
+    if (!distinct(selection.fields) || !distinct(selection.orders) || !distinct(selection.sizes)
+        || !Object.values(selection.members ?? {}).every((names) => distinct(names))) {
+        throw new TypeError('A root selection names an entry twice')
+    }
+    if (selection.sizes?.some((field) => !selection.orders?.includes(field))) {
+        throw new TypeError('A root selection sizes a field it does not order')
+    }
+    for (const field of [...selection.orders ?? [], ...memberFields]) {
+        if (!Object.hasOwn(ROOT_MEMBER_IDENTITIES, field)) {
+            throw new TypeError('A root selection names members of a field that has none')
+        }
+    }
+}
 
 export interface PluginStorageSummary {
     owner: string
@@ -298,6 +376,30 @@ export interface ArchivePreview {
     archived: boolean
 }
 
+export interface ArchiveHistoryWitness {
+    characterId: string
+    conversationId: string
+    messageCount: number | null
+    historyHash: string | null
+    detailHash: string | null
+}
+
+export interface ArchiveReconcileRequest {
+    header: LwwReceiveHeader
+    expectedRevision: DataRevision
+    selectionEpoch: string
+    characterId: string
+    histories: ArchiveHistoryWitness[]
+    unitMutations: PersistentUnitMutation[]
+    conversations: ConversationMutation[]
+    assetOwnerHeads: AssetOwnerHead[]
+}
+
+export type ArchiveReconcileResult =
+    | { status: 'committed'; revision: DataRevision; archive: ArchivePreview; histories: ArchiveHistoryWitness[] }
+    | { status: 'replayed'; committedRevision: DataRevision }
+    | { status: 'history-conflict'; characterId: string; conversationId: string }
+
 export class ArchivedCharacterError extends Error {
     constructor(readonly characterId: string) {
         super(`Character ${characterId} is archived`)
@@ -318,6 +420,9 @@ export interface ContentChangeWindow {
     /// Null asks for a full reprojection; the cursor is unusable for this window.
     afterRevision: DataRevision | null
 }
+
+/** A root change in a window: the root as one value, one field, or one member of a field. */
+export type RootChangeSelector = readonly ['root'] | readonly ['field', string] | readonly ['member', string, string]
 
 export const CONTENT_CHANGE_PAGE_LIMIT = 1_024
 
@@ -457,6 +562,24 @@ export function validateConversationWindowQuery(input: ConversationWindowQuery):
     }
 }
 
+export interface ConversationEdits {
+    set: [string, unknown][]
+    delete: string[]
+}
+
+export interface ConversationMetadataPatch extends ConversationEdits {
+    scriptstate?: ConversationEdits
+}
+
+export interface ConversationSelection {
+    revision: DataRevision
+    totalMessages: number
+    fields: Record<string, unknown>
+    scriptstate: Record<string, unknown>
+    scriptstateIsMap: boolean
+    scriptstatePresent: boolean
+}
+
 export type ConversationMutation =
     | {
           type: 'replace-range'
@@ -466,6 +589,7 @@ export type ConversationMutation =
           deleteCount: number
           messages: Message[]
           conversation?: Omit<Chat, 'message'>
+          patch?: ConversationMetadataPatch
           configuredIndex?: number
       }
     | {
@@ -496,7 +620,139 @@ export interface LwwReceiveHeader {
     requestId: string
 }
 
+export interface NativeReceiveDevicePluginFence {
+    instanceId: string
+    revision: string
+}
+
+export interface NativeReceiveEvidence {
+    identity: { storeId: string; libraryEpoch: string; generation: string; selectionEpoch: string; revision: DataRevision }
+    bindingAuthority: string
+    devicePlugins: NativeReceiveDevicePluginFence
+    deviceRevision?: string
+}
+export type NativeReceiveMode = 'stored' | 'staged' | 'drain'
+export interface NativeReceiveCapability {
+    incarnation: string
+    sequence: string
+    nonce: string
+    mode: NativeReceiveMode
+    sourceDigest: string
+    identityDigest: string
+}
+export type NativeReceiveSource = { mode: 'stored' | 'staged'; header: LwwReceiveHeader }
+    | { mode: 'drain'; bindingAuthority: string }
+export type NativeReceivePhase = 'admitting' | 'producing' | 'finalizing' | 'sealed' | 'delivered' | 'settled' | 'cleanup'
+export type NativeReceiveOutcome = 'processed' | 'superseded'
+export type NativeReceivePartition = 'library' | 'device'
+export interface NativeReceivePartitionRoot { pages: string; root: string; dispositionPages: string; dispositionRoot: string }
+export interface NativeReceiveRoots { library: NativeReceivePartitionRoot; device: NativeReceivePartitionRoot }
+export interface NativeReceiveForeign { library: boolean; device: boolean; plugins: boolean; scope: boolean }
+export interface NativeReceiveState {
+    capability: NativeReceiveCapability
+    progressToken: string
+    phase: NativeReceivePhase
+    revision: DataRevision
+    outcome: NativeReceiveOutcome | null
+    foreign: NativeReceiveForeign
+    roots: NativeReceiveRoots | null
+    devicePlugins: NativeReceiveDevicePluginFence | null
+    deviceRevision: string | null
+}
+export interface NativeReceiveBegin {
+    candidate: NativeReceiveCapability
+    source: NativeReceiveSource
+    nativeBaseline?: NativeReceiveEvidence
+}
+export interface NativeReceiveAdvance {
+    capability: NativeReceiveCapability
+    expectedProgressToken: string
+    generating: GeneratingConversation[]
+}
+export type NativeReceiveBeginResult = { status: 'admitted' | 'existing' | 'recovery'; state: NativeReceiveState }
+export interface NativeReceiveStepFence { keys: string[]; unknownLibrary: boolean; unknownDevice: boolean }
+export type NativeReceiveAdvanceResult = { status: 'advanced' | 'stale'; state: NativeReceiveState; fence: NativeReceiveStepFence }
+export interface NativeReceivePageRequest {
+    capability: NativeReceiveCapability
+    partition: NativeReceivePartition
+    kind: 'effects' | 'dispositions'
+    ordinal: string
+    previousDigest: string
+}
+interface NativeReceivePageHeader {
+    capabilityDigest: string
+    partition: NativeReceivePartition
+    ordinal: string
+    previousDigest: string
+}
+export type NativeReceiveHistoryPage =
+    | { kind: 'effects'; digest: string; page: NativeReceivePageHeader & { effects: Array<{ key: string; affected: boolean; pluginStorageChanged: boolean }> } }
+    | { kind: 'dispositions'; digest: string; page: NativeReceivePageHeader & { entries: Array<{ key: string; disposition: 'held' | 'deferred' }> } }
+export interface NativeReceiveDelivery { capability: NativeReceiveCapability; roots: NativeReceiveRoots; projection: NativeReceiveEvidence }
+export interface NativeReceiveRetire { capability: NativeReceiveCapability; roots: NativeReceiveRoots }
+export interface NativeReceiveCompletion { capability: NativeReceiveCapability; revision: DataRevision; outcome: NativeReceiveOutcome }
+export interface NativeReceiveRecovery {
+    state: NativeReceiveState
+    source: NativeReceiveSource | null
+    finished: boolean
+    /** Its records cannot be read. Only a release can follow. */
+    damaged?: boolean
+}
+export interface NativeReceiveStore {
+    stageStored(request: LwwReceiveHeader): Promise<void>
+    recover(): Promise<NativeReceiveRecovery[]>
+    /** `null` for a drain that would find nothing, neither rows that wait nor a change since the baseline. */
+    prepare(source: NativeReceiveSource, nativeBaseline?: NativeReceiveEvidence): Promise<NativeReceiveCapability | null>
+    begin(request: NativeReceiveBegin): Promise<NativeReceiveBeginResult>
+    advance(request: NativeReceiveAdvance): Promise<NativeReceiveAdvanceResult>
+    readPage(request: NativeReceivePageRequest): Promise<NativeReceiveHistoryPage>
+    acknowledgeDelivery(request: NativeReceiveDelivery): Promise<NativeReceiveState>
+    finish(header: LwwReceiveHeader, capability: NativeReceiveCapability): Promise<void>
+    /** Moves an operation that cannot go on toward its end, which admits ordinary commits again.
+     *  `abandoned` means that its damaged history was left behind. */
+    release(request: Omit<NativeReceiveAdvance, 'generating'>): Promise<NativeReceiveAdvanceResult | { status: 'abandoned' }>
+    retire(request: NativeReceiveRetire): Promise<{ status: 'pending' | 'retired' }>
+    cleanup(capability: NativeReceiveCapability): Promise<boolean>
+}
+
+export type NativeConflictCopyField = { type: 'set'; field: string; value: unknown } | { type: 'delete'; field: string }
+export interface NativeConflictCopySource {
+    lease: string
+    identity: NativeReceiveEvidence['identity']
+    characterId: string
+    conversationId: string
+    messageCount: number
+}
+export type NativeConflictCopyAssetScope = { type: 'character-field'; mutation: number }
+    | { type: 'conversation-field'; mutation: number } | { type: 'message'; range: number; message: number }
+export interface NativeConflictCopyRequest {
+    header: LwwReceiveHeader
+    expectedRevision: DataRevision
+    source: NativeConflictCopySource
+    targetCharacterId: string
+    targetConversationId: string
+    characterFields: NativeConflictCopyField[]
+    conversationFields: NativeConflictCopyField[]
+    ranges: Array<{ start: number; deleteCount: number; messages: Message[] }>
+    introducedAssetBindings: Array<{ scope: NativeConflictCopyAssetScope; location: { pointer: string; tokenIndex: number | null }; alias: AssetAlias; witnessLease: string }>
+    introducedOwnerHead: { mutation: number; head: AssetOwnerHead; witnessLease: string } | null
+}
+interface NativeConflictCopyIdentity {
+    sourceCharacterId: string
+    sourceConversationId: string
+    targetCharacterId: string
+    targetConversationId: string
+}
+export type NativeConflictCopyResult =
+    | ({ status: 'committed'; revision: DataRevision } & NativeConflictCopyIdentity)
+    | ({ status: 'replayed'; committedRevision: DataRevision; requiresCurrentRecovery: boolean; currentIdentityMatches: boolean } & NativeConflictCopyIdentity)
+    | { status: 'historical-status-unavailable' }
+    | { status: 'conflict'; kind: 'identity' | 'source-history' | 'range' | 'asset-binding' | 'target-collision' | 'unsupported-field' | 'cancelled' }
+
 export interface LwwApplyResult {
+    currentStateRecoveryRequired?: boolean
+    nativeDevicePluginFence?: NativeReceiveDevicePluginFence
+    hasBodyReferences?: boolean
     pluginStorageChangedKeys?: string[]
     revision: DataRevision
     affectedKeys: string[]
@@ -520,6 +776,10 @@ export interface LwwRemoteChange {
     value: LwwUnitValue
 }
 
+export interface LwwStoredReceive extends LwwReceiveHeader {
+    incomingKeys: string[]
+}
+
 export interface LwwStageReceive extends LwwReceiveHeader {
     changes: LwwRemoteChange[]
     progress: { kind: 'server' | 'external'; cursor: string; writerId?: string }
@@ -527,6 +787,7 @@ export interface LwwStageReceive extends LwwReceiveHeader {
 }
 
 export interface LwwApplyReceive extends LwwReceiveHeader {
+    nativeBaseline?: NativeReceiveEvidence
     generating: GeneratingConversation[]
 }
 
@@ -537,6 +798,13 @@ export interface LwwReplacementRequest extends LwwReceiveHeader { stagingId: str
 
 export interface WholeMessageIntent extends GeneratingConversation {
     messages: Message[]
+    /** What `markNativeGenerations` gave when the writer was called. Without it the commit's own start counts. */
+    nativeSends?: number
+    /**
+     * Beside a native send, the changes to apply to the stored rows instead of replacing all of
+     * them, so a reply stored since the writer read the conversation stays. Null replaces them.
+     */
+    rangesOn?(stored: readonly Message[]): readonly { start: number; before: readonly Message[]; messages: readonly Message[] }[] | null
 }
 
 export interface WorkingSetCommit {
@@ -590,6 +858,9 @@ export interface PersistentRevisionReader {
     readonly messageMetadataReadMode?: 'projected' | 'materialized'
     readonly revision: DataRevision
     readRoot(): Promise<Versioned<PersistentRoot>>
+    readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
+        selection: RootSelection<F, O, M>,
+    ): Promise<RootSelectionResult<F, O, M>>
     queryPresets(): Promise<PresetCatalog>
     readPreset(id: string): Promise<Versioned<botPreset> | null>
     queryCharacters(input: CharacterQuery): Promise<CharacterPage>
@@ -597,6 +868,9 @@ export interface PersistentRevisionReader {
     readCharacter(id: string): Promise<Versioned<CharacterDetail> | null>
     queryConversations(input: ConversationQuery): Promise<ConversationPage>
     readConversation(characterId: string, conversationId: string): Promise<Versioned<Chat> | null>
+    readConversationSelection(
+        characterId: string, conversationId: string, fields: string[], scriptstateKeys: string[],
+    ): Promise<ConversationSelection | null>
     readConversationMetadata(
         characterId: string,
         conversationId: string,
@@ -622,6 +896,8 @@ export interface PersistentRevisionReader {
         afterKey: ContentChangeKey | null,
         limit: number,
     ): Promise<ContentChangeKey[]>
+    /** The root changes of the same window, or null when more than `limit` changed. */
+    readWorkingSetRootChanges?(afterRevision: DataRevision, limit: number): Promise<RootChangeSelector[] | null>
 }
 
 export interface PersistentRevisionLease extends PersistentRevisionReader {
@@ -634,6 +910,7 @@ export interface PersistentDatabaseReplacementStage {
 }
 
 export interface PersistentDataStore {
+    readonly nativeReceive?: NativeReceiveStore
     readonly messageMetadataReadMode?: 'projected' | 'materialized'
     lwwBindingState?(): Promise<{ targetAuthority: string }>
     lwwReadOutbox?(request: LwwOutboxRequest): Promise<LwwOutboxPage>
@@ -644,10 +921,14 @@ export interface PersistentDataStore {
     lwwDrainDeferred?(request: LwwApplyReceive): Promise<LwwApplyResult>
     open(): Promise<void>
     readRoot(): Promise<Versioned<PersistentRoot>>
-    /** The current revision alone; read it through `readCurrentRevision`. */
-    readRevision?(): Promise<DataRevision>
+    readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
+        selection: RootSelection<F, O, M>,
+    ): Promise<RootSelectionResult<F, O, M>>
+    /** The current revision alone. */
+    readRevision(): Promise<DataRevision>
     /** Stable across ordinary writes, changed by a full library replacement. */
     readLibraryIdentity?(): Promise<string>
+    rebaseConversationHistory?(request: ConversationHistoryRebaseRequest): Promise<ConversationHistoryMapping>
     queryPresets(): Promise<PresetCatalog>
     readPreset(id: string): Promise<Versioned<botPreset> | null>
     queryCharacters(input: CharacterQuery): Promise<CharacterPage>
@@ -684,6 +965,14 @@ export interface PersistentDataStore {
         expectedRevision: DataRevision,
     ): Promise<{ revision: DataRevision }>
     commit(input: WorkingSetCommit): Promise<{ revision: DataRevision }>
+    readNativeReceiveEvidence?(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence>
+    readConflictCopySource?(lease: PersistentRevisionLease, characterId: string, conversationId: string): Promise<NativeConflictCopySource>
+    verifyConflictCopyTarget?(lease: PersistentRevisionLease, request: NativeConflictCopyRequest): Promise<void>
+    hydrateConflictCopy?(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<void>
+    copyConflictedConversation?(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<NativeConflictCopyResult>
+    archiveReconcileHistories?(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]>
+    hydrateArchiveReconcile?(characterId: string, signal?: AbortSignal): Promise<void>
+    reconcileArchivedCharacter?(request: ArchiveReconcileRequest, signal?: AbortSignal): Promise<ArchiveReconcileResult>
     archivePreview(characterId: string): Promise<ArchivePreview>
     archiveCharacter(
         characterId: string,
@@ -713,9 +1002,7 @@ export interface PersistentDataStore {
     acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease>
 }
 
-/** The store's current revision, without reading the root where the store can answer alone. */
-export function readCurrentRevision(
-    store: Pick<PersistentDataStore, 'readRoot' | 'readRevision'>,
-): Promise<DataRevision> {
-    return store.readRevision ? store.readRevision() : store.readRoot().then((root) => root.revision)
+/** The store's current revision. */
+export function readCurrentRevision(store: Pick<PersistentDataStore, 'readRevision'>): Promise<DataRevision> {
+    return store.readRevision()
 }

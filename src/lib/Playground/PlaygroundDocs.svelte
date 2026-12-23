@@ -1,28 +1,22 @@
 <script lang="ts">
-    import { defaultCBSRegisterArg, registerCBS } from "src/ts/cbs";
+    import { language } from "src/lang";
     import TextInput from "../UI/GUI/TextInput.svelte";
-    import { parseMarkdownSafe } from "src/ts/parser/parser.svelte";
+    import cbsDocs from "src/ts/text/cbsDocs.json";
+    import { renderSafeMarkdown } from "src/ts/text/textService";
 
 
-    let doc: {
+    const doc: {
         name: string;
         description: string;
-        alias: string[]
-    }[] = $state([])
+        alias: string[];
+        html?: string
+    }[] = $state(cbsDocs.map(item => ({ ...item })))
     let searchTerm = $state("");
 
-    registerCBS({
-        ...defaultCBSRegisterArg,
-        registerFunction: (arg) => {
-            if(arg.internalOnly){
-                return
-            }
-            doc.push({
-                name: arg.name,
-                description: arg.description,
-                alias: arg.alias || []
-            });
-        }
+    renderSafeMarkdown(cbsDocs.map(item => item.description), {
+        forbidTags: ['mark']
+    }).then((html) => {
+        doc.forEach((item, index) => { item.html = html[index] })
     })
 
     let searchedDoc = $derived(doc.filter(item => {
@@ -31,11 +25,11 @@
     }))
 </script>
 
-<h2 class="text-4xl text-textcolor my-6 font-black relative">CBS Docs Beta</h2>
+<h2 class="text-4xl text-textcolor my-6 font-black relative">{language.editorText.docs} ({language.editorText.beta})</h2>
 <div class="max-w-4xl w-full p-6">
     <div class="mb-8 w-full">
         <TextInput
-            placeholder="Search documentation..."
+            placeholder={language.editorText.searchDocs}
             className="w-full"
             fullwidth
             bind:value={searchTerm}
@@ -49,13 +43,11 @@
                     <h3 class="text-xl font-semibold text-textcolor">{item.name}</h3>
                 </div>
                 
-                <div class="text-textcolor2 mb-4 leading-relaxed">{@html parseMarkdownSafe(item.description, {
-                    forbidTags: ['mark']
-                })}</div>
+                <div class="text-textcolor2 mb-4 leading-relaxed">{#if item.html === undefined}{item.description}{:else}{@html item.html}{/if}</div>
                 
                 {#if item.alias.length > 0}
                     <div class="flex flex-wrap gap-2">
-                        <span class="text-sm text-textcolor2 mr-2">Aliases:</span>
+                        <span class="text-sm text-textcolor2 mr-2">{language.editorText.aliases}</span>
                         {#each item.alias as alias}
                             <span class="bg-darkbg text-textcolor2 text-xs px-2 py-1 rounded-full">{alias}</span>
                         {/each}
@@ -68,8 +60,8 @@
     {#if !doc || doc.length === 0}
         <div class="text-center py-12">
             <div class="text-gray-400 text-6xl mb-4">📚</div>
-            <h3 class="text-xl text-gray-600 mb-2">No documentation found</h3>
-            <p class="text-gray-500">Documentation will appear here when available.</p>
+            <h3 class="text-xl text-gray-600 mb-2">{language.editorText.noDocs}</h3>
+            <p class="text-gray-500">{language.editorText.docsHint}</p>
         </div>
     {/if}
 </div>

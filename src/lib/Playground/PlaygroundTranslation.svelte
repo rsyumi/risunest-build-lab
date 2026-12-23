@@ -2,7 +2,7 @@
 <script lang="ts">
     import { language } from "src/lang";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
-    import { LLMCacheStorage, runTranslator } from "src/ts/translator/translator";
+    import { clearLLMCache, runTranslator } from "src/ts/translator/translator";
     import Button from "../UI/GUI/Button.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import { getLanguageCodes } from "src/ts/globalApi.svelte";
@@ -42,11 +42,11 @@
 <TextAreaInput value={output} />
 
 <CheckInput bind:check={bulk}>
-    Bulk
+    {language.editorText.bulk}
 </CheckInput>
 {#if bulk}
     <CheckInput bind:check={keepContext}>
-        Keep Context
+        {language.editorText.context}
     </CheckInput>
 {/if}
 
@@ -108,7 +108,7 @@
                 const prContext = prContexts.length > 0 ? prContexts.join('\n\n') : ''
 
                 if(prContext){
-                    bulkProgressText += ` (previous ${await tokenize(prContext)} tokens)`
+                    bulkProgressText += ` (previous ${await tokenize(prContext).catch(() => '?')} tokens)`
                 }
 
                 const translatedChunk = await runTranslator(preChunks[i], false, sourceLang, outputLang, {
@@ -147,13 +147,13 @@
     }
 }}>
     {#if loading}
-        Loading... {bulkProgressText}
+        {language.loading} {bulkProgressText}
     {:else}
-        Translate
+        {language.translate}
     {/if}
 </Button>
 <Button className="mt-4" onclick={() => {
-    LLMCacheStorage.clear()
+    clearLLMCache()
 }}>
-    Clear Cache
+    {language.editorText.clearCache}
 </Button>

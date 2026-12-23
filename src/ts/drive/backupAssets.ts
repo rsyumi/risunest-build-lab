@@ -1,6 +1,7 @@
 import type { BlobStore, BlobWriteMetadata, InlayBlobMetadata } from '../storage/blobStore'
 import type { Database, botPreset } from '../storage/database.svelte'
 import type { PersistentRevisionReader, PersistentRoot } from '../storage/persistentDataStore'
+import { readRootSelection, type ScopedRevisionReader } from '../storage/storeSelectors'
 import type {
     PinnedCharacterRecord,
     PinnedConversationRecord,
@@ -151,14 +152,20 @@ export async function collectReferencedBackupInlays(
 
 export type PinnedBackupReferenceMode = 'full' | 'partial'
 
+export interface BackupAssetLabel {
+    kind: 'characterIcon' | 'emotionImage' | 'asset' | 'userIcon' | 'background' | 'personaIcon' | 'folderImage' | 'folderImageFile' | 'presetImage'
+    owner?: string
+    name?: string
+}
+
 export interface PinnedBackupReferences {
     assetKeys: string[]
     inlayKeys: string[]
-    assetLabels: ReadonlyMap<string, { charName: string; assetName: string }>
+    assetLabels: ReadonlyMap<string, BackupAssetLabel>
 }
 
 export interface PinnedBackupReferenceAccumulator {
-    visitRoot(root: PersistentRoot): void
+    visitRoot(root: Partial<PersistentRoot>): void
     visitPreset(preset: botPreset): void
     visitCharacter(record: PinnedCharacterRecord): void
     visitConversation(record: PinnedConversationRecord): void
@@ -180,39 +187,36 @@ export function createPinnedBackupReferenceAccumulator(
     const partialFolderAssets = new Set<string>()
     const partialPresetAssets = new Set<string>()
     const characterAssets = new Map<string, Set<string>>()
-    type AssetLabel = { charName: string; assetName: string }
-    const characterLabels = new Map<string, AssetLabel>()
-    const userLabels = new Map<string, AssetLabel>()
-    const personaLabels = new Map<string, AssetLabel>()
-    const backgroundLabels = new Map<string, AssetLabel>()
-    const folderLabels = new Map<string, AssetLabel>()
-    const presetLabels = new Map<string, AssetLabel>()
+    const characterLabels = new Map<string, BackupAssetLabel>()
+    const userLabels = new Map<string, BackupAssetLabel>()
+    const personaLabels = new Map<string, BackupAssetLabel>()
+    const backgroundLabels = new Map<string, BackupAssetLabel>()
+    const folderLabels = new Map<string, BackupAssetLabel>()
+    const presetLabels = new Map<string, BackupAssetLabel>()
     const inlayKeys = new Set<string>()
 
     const addAsset = (
         target: Set<string>,
         key: string | undefined,
-        label?: AssetLabel,
-        labels?: Map<string, AssetLabel>,
+        label?: BackupAssetLabel,
+        labels?: Map<string, BackupAssetLabel>,
     ) => {
         if (!key || !isLegacyBackupAssetKey(key)) return
-        const normalized = key.replace(/\\/g, '/')
-        target.add(mode === 'full' ? normalized : key)
-        if (label) labels?.set(key, label)
+        const assetKey = mode === 'full' ? key.replace(/\\/g, '/') : key
+        target.add(assetKey)
+        if (label) labels?.set(assetKey, label)
     }
     const addCharacterAssets = (
         id: string,
         value: Database['characters'][number],
         partial: boolean,
-        includeLabels: boolean,
     ) => {
         const assets = new Set<string>()
-        const charName = value.name ?? 'Unknown Character'
-        const label = (assetName: string) => includeLabels ? { charName, assetName } : undefined
+        const label = (kind: BackupAssetLabel['kind'], name?: string): BackupAssetLabel => ({ kind, owner: value.name, name })
         addAsset(
             assets,
             value.image,
-            label(partial ? 'Profile Image' : 'Main Image'),
+            label('characterIcon'),
             characterLabels,
         )
         if (!partial) {
@@ -220,7 +224,7 @@ export function createPinnedBackupReferenceAccumulator(
                 addAsset(
                     assets,
                     item?.[1],
-                    label(item?.[0] ?? 'Emotion Image'),
+                    label('emotionImage', item?.[0]),
                     characterLabels,
                 )
             }
@@ -228,18 +232,18 @@ export function createPinnedBackupReferenceAccumulator(
                 addAsset(
                     assets,
                     item?.[1],
-                    label(item?.[0] ?? 'Asset'),
+                    label('asset', item?.[0]),
                     characterLabels,
                 )
             }
             for (const [name, key] of Object.entries(value.vits?.files ?? {})) {
-                addAsset(assets, key, label(name), characterLabels)
+                addAsset(assets, key, label('asset', name), characterLabels)
             }
             for (const item of value.ccAssets ?? []) {
                 addAsset(
                     assets,
                     item?.uri,
-                    label(item?.name ?? 'Asset'),
+                    label('asset', item?.name),
                     characterLabels,
                 )
             }
@@ -253,33 +257,29 @@ export function createPinnedBackupReferenceAccumulator(
             if (mode === 'full') {
                 for (const key of listDatabaseRootResources(root)) addAsset(rootAssets, key)
                 addAsset(rootAssets, root.userIcon, {
-                    charName: 'User Settings', assetName: 'User Icon',
+                    kind: 'userIcon',
                 }, userLabels)
                 addAsset(rootAssets, root.customBackground, {
-                    charName: 'User Settings', assetName: 'Custom Background',
+                    kind: 'background',
                 }, backgroundLabels)
                 addInlayReferences(root, inlayKeys)
                 return
             }
             addAsset(partialUserAssets, root.userIcon, {
-                charName: 'User Settings', assetName: 'User Icon',
+                kind: 'userIcon',
             }, userLabels)
             for (const persona of root.personas ?? []) {
                 addAsset(partialPersonaAssets, persona?.icon, {
-                    charName: 'Persona', assetName: `${persona?.name} Icon`,
+                    kind: 'personaIcon', owner: persona?.name,
                 }, personaLabels)
             }
             addAsset(partialBackgroundAssets, root.customBackground, {
-                charName: 'User Settings', assetName: 'Custom Background',
+                kind: 'background',
             }, backgroundLabels)
             for (const item of root.characterOrder ?? []) {
                 if (typeof item === 'string') continue
-                const label = { charName: 'Folder', assetName: `${item.name} Folder Image` }
-                addAsset(partialFolderAssets, item.img, label, folderLabels)
-                addAsset(partialFolderAssets, item.imgFile, {
-                    ...label,
-                    assetName: `${item.name} Folder Image File`,
-                }, folderLabels)
+                addAsset(partialFolderAssets, item.img, { kind: 'folderImage', owner: item.name }, folderLabels)
+                addAsset(partialFolderAssets, item.imgFile, { kind: 'folderImageFile', owner: item.name }, folderLabels)
             }
         },
         visitPreset(preset) {
@@ -288,7 +288,7 @@ export function createPinnedBackupReferenceAccumulator(
                 return
             }
             addAsset(partialPresetAssets, preset.image, {
-                charName: 'Preset', assetName: `${preset.name} Preset Image`,
+                kind: 'presetImage', owner: preset.name,
             }, presetLabels)
         },
         visitCharacter(record) {
@@ -296,7 +296,7 @@ export function createPinnedBackupReferenceAccumulator(
                 ...record.detail,
                 chats: [],
             } as Database['characters'][number]
-            addCharacterAssets(record.summary.id, character, mode === 'partial', true)
+            addCharacterAssets(record.summary.id, character, mode === 'partial')
             if (mode === 'full') addInlayReferences(record.detail, inlayKeys)
         },
         visitConversation(record) {
@@ -314,7 +314,7 @@ export function createPinnedBackupReferenceAccumulator(
         },
         finish() {
             const assets = new Set(rootAssets)
-            const assetLabels = new Map<string, AssetLabel>()
+            const assetLabels = new Map<string, BackupAssetLabel>()
             if (mode === 'partial') {
                 for (const values of characterAssets.values()) {
                     for (const key of values) assets.add(key)
@@ -355,17 +355,31 @@ export function createPinnedBackupReferenceAccumulator(
     }
 }
 
+// A full scan reads the whole root, since an inlay reference can sit in any field.
 export async function scanPinnedBackupRecords(
     reader: PersistentRevisionReader,
+    mode: 'full',
+): Promise<{ skipSavingAssetsOnWebSync: boolean; accumulator: PinnedBackupReferenceAccumulator }>
+export async function scanPinnedBackupRecords(
+    reader: ScopedRevisionReader,
+    mode: 'partial',
+): Promise<{ accumulator: PinnedBackupReferenceAccumulator }>
+export async function scanPinnedBackupRecords(
+    reader: ScopedRevisionReader & Partial<Pick<PersistentRevisionReader, 'readRoot'>>,
     mode: PinnedBackupReferenceMode,
-): Promise<{
-    root: PersistentRoot
-    accumulator: PinnedBackupReferenceAccumulator
-}> {
+): Promise<{ skipSavingAssetsOnWebSync?: boolean; accumulator: PinnedBackupReferenceAccumulator }> {
     const accumulator = createPinnedBackupReferenceAccumulator(mode)
-    const root = await reader.readRoot()
-    assertPinnedRevision(reader.revision, root.revision, 'Root')
-    accumulator.visitRoot(root.value)
+    let skipSavingAssetsOnWebSync: boolean | undefined
+    if (mode === 'full') {
+        if (!reader.readRoot) throw new TypeError('A full backup scan reads the complete root')
+        const root = await reader.readRoot()
+        assertPinnedRevision(reader.revision, root.revision, 'Root')
+        accumulator.visitRoot(root.value)
+        skipSavingAssetsOnWebSync = !!root.value.skipSavingAssetsOnWebSync
+    } else {
+        const root = await readRootSelection(reader, { fields: ['userIcon', 'personas', 'customBackground', 'characterOrder'] })
+        accumulator.visitRoot(root.fields)
+    }
 
     const presets = await reader.queryPresets()
     assertPinnedRevision(reader.revision, presets.revision, 'Preset catalog')
@@ -401,7 +415,7 @@ export async function scanPinnedBackupRecords(
             accumulator.visitConversation(conversation)
         }
     }
-    return { root: root.value, accumulator }
+    return mode === 'full' ? { skipSavingAssetsOnWebSync, accumulator } : { accumulator }
 }
 
 export function readBackupAsset(

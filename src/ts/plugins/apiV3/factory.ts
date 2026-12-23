@@ -1,11 +1,13 @@
 import { recordNativeLogError } from '../../nativeLog'
 import { isTauri } from '../../platform'
 import { consoleLog, installConsoleCapture, isConsoleLogLevel } from '../../consoleLog'
-import { attachPluginReadProvenance, collectPluginReadProvenance, type PluginReadProvenance } from '../pluginReadBaselines'
+import { attachPluginReadProvenance, collectPluginReadProvenance, getPluginReadToken, type PluginReadProvenance } from '../pluginReadBaselines'
+import { createPluginSnapshotPartDecoder } from '../pluginSnapshotStream'
 import { type PluginDownloadHandler } from './pluginDownload'
 import { installWebviewBridge } from '../../webviewDownload'
 import { installCanvasWebpCompatibility } from './canvasWebp'
 import { risunestStorageWriteMethods } from '../risunestHostContext'
+import { listenForUserInput } from '../pluginReloadActivity'
 
 type MsgType =
     | 'CALL_ROOT'
@@ -33,6 +35,8 @@ interface RpcMessage {
     abortId?: string;
     provenance?: PluginReadProvenance[];
     argProvenance?: PluginReadProvenance[][];
+    /** Tokens for argument objects that had none and are now saved. */
+    savedTokens?: (string | undefined)[];
     entries?: { level: unknown; message: unknown }[];
     generation?: number;
 }
@@ -211,19 +215,28 @@ await (async function() {
 
     async function assembleIframeObjectStream(stream, select) {
         const result = {};
+        // Rebuilds values sent in parts; a value reaches the result only when its last part arrives.
+        const parts = (${createPluginSnapshotPartDecoder.toString()})();
+        let complete = false;
         const reader = stream.getReader();
         try {
             while (true) {
                 const next = await reader.read();
                 if (next.done) {
+                    if (parts.open) throw new Error('Incomplete iframe object stream value');
+                    if (!complete) throw new Error('Incomplete iframe object stream');
                     if (select === 'character') return result.characters[0];
                     if (select === 'conversation') return result.characters[0].chats[0];
                     return result;
                 }
                 const chunks = next.value?.type === 'batch' ? next.value.chunks : [next.value];
                 if (!Array.isArray(chunks)) throw new Error('Invalid iframe object stream batch');
-                for (const chunk of chunks) {
+                for (const frame of chunks) {
+                    if (complete) throw new Error('Unexpected frame after iframe object stream completion');
+                    const chunk = parts.accept(frame);
+                    if (chunk === undefined) continue;
                     if (chunk?.type === 'provenance') {
+                        complete = true;
                         attachReadProvenance(result, chunk.entries);
                         continue;
                     }
@@ -309,7 +322,7 @@ await (async function() {
         return 'Stream failed';
     }
 
-    function replaceStreamsWithPorts(obj) {
+    function replaceStreamsWithPorts(obj, callbackControllers) {
         const ports = [];
         const cleanups = [];
         if (!obj || typeof obj !== 'object') return { result: obj, ports, cleanups };
@@ -356,8 +369,10 @@ await (async function() {
             }
 
             ch.port1.onmessage = (e) => {
-                if (e.data?.cancel) {
-                    reader.cancel();
+                if (e.data?.abortId) {
+                    callbackControllers.get(e.data.abortId)?.abort();
+                } else if (e.data?.cancel) {
+                    reader.cancel().catch(() => {});
                     finish();
                 } else if (e.data?.pull) {
                     credits++;
@@ -479,7 +494,7 @@ await (async function() {
         return new Promise((resolve, reject) => {
             const reqId = Math.random().toString(36).substring(2);
             const signals = [];
-            pendingRequests.set(reqId, { resolve, reject, signals });
+            pendingRequests.set(reqId, { resolve, reject, signals, args: payload.args });
 
 
             if (payload.args) {
@@ -524,6 +539,9 @@ await (async function() {
         if (data.type === 'RESPONSE' && data.reqId) {
             const req = pendingRequests.get(data.reqId);
             if (req) {
+                (data.savedTokens || []).forEach((token, index) => {
+                    if (token) attachReadProvenance(req.args?.[index], [{ path: [], token }]);
+                });
                 if (data.error) req.reject(remoteError(data.error, data, req.signals));
                 else {
                     try {
@@ -560,7 +578,7 @@ await (async function() {
         else if (data.type === 'INVOKE_CALLBACK' && data.id) {
             const fn = callbackRegistry.get(data.id);
             const response = { type: 'CALLBACK_RETURN', reqId: data.reqId };
-            const usedAbortIds = [];
+            const callbackControllers = new Map();
             let transferables = [];
             let streamCleanups = [];
 
@@ -577,7 +595,7 @@ await (async function() {
                     if (a && typeof a === 'object' && a.__type === 'ABORT_SIGNAL_REF') {
                         const controller = new AbortController();
                         abortControllers.set(a.abortId, controller);
-                        usedAbortIds.push(a.abortId);
+                        callbackControllers.set(a.abortId, controller);
                         if (a.aborted) { controller.abort(); }
                         return controller.signal;
                     }
@@ -585,7 +603,7 @@ await (async function() {
                 });
                 const result = await fn(...deserializedArgs);
                 response.result = result;
-                const { result: streamResult, ports: streamPorts, cleanups } = replaceStreamsWithPorts(response.result);
+                const { result: streamResult, ports: streamPorts, cleanups } = replaceStreamsWithPorts(response.result, callbackControllers);
                 response.result = streamResult;
                 streamCleanups = cleanups;
                 transferables = collectTransferables(response, streamPorts);
@@ -594,8 +612,8 @@ await (async function() {
                 delete response.result;
                 response.error = (e && e.message) || String(e || "Guest callback error");
             }
-            // Clean up abort controllers after callback completes
-            for (const id of usedAbortIds) {
+            // Returned streams now receive aborts on their own ports.
+            for (const id of callbackControllers.keys()) {
                 abortControllers.delete(id);
             }
             try {
@@ -678,6 +696,30 @@ await (async function() {
 })();
 `;
 
+// The first script of a plugin frame, run before plugin code. It keeps one end of a channel and sends
+// the other to the host as the frame's first message, so only input this frame received reaches the host.
+function reportPluginFrameInput(listen: typeof listenForUserInput): void {
+    const channel = new MessageChannel();
+    const post = channel.port1.postMessage.bind(channel.port1);
+    const later = setTimeout;
+    const now = Date.now;
+    let timer: ReturnType<typeof setTimeout> | 0 = 0;
+    let pending: number | undefined;
+    const send = () => {
+        post(pending);
+        pending = undefined;
+        timer = later(() => {
+            timer = 0;
+            if (pending !== undefined) send();
+        }, 100);
+    };
+    listen(window, () => {
+        pending = now();
+        if (!timer) send();
+    });
+    parent.postMessage({ type: 'RISU_PLUGIN_INPUT_PORT' }, '*', [channel.port2]);
+}
+
 // risuFetch takes GlobalFetchArgs, which names its signal abortSignal.
 const requestSignalKeys = new Map([['nativeFetch', 'signal'], ['risuFetch', 'abortSignal']]);
 export const UNREAD_PLUGIN_STREAM_TIMEOUT_MS = 60_000;
@@ -730,7 +772,9 @@ export class SandboxHost {
     private disposeConsoleClear: (() => void) | null = null;
     private callbackWrapperCache = new Map<string, Function>();
 
-    private pendingCallbacks = new Map<string, { resolve: Function, reject: Function, dispose: () => void }>();
+    private pendingCallbacks = new Map<string, {
+        resolve: Function, reject: Function, dispose: () => void, signals: Map<string, AbortSignal>
+    }>();
     private pendingStorageMutations = 0;
     private storageDrainWaiters = new Set<() => void>();
 
@@ -743,14 +787,27 @@ export class SandboxHost {
     // it made before that have answered, the script is not finished.
     private scriptSettledListener: (() => void) | null = null;
     private scriptSettledReported = false;
+    private settledWaiters = new Set<() => void>();
     private guestReportedSettled = false;
     private pendingHostCalls = 0;
     private unloading = false;
     private invokingUnload = false;
     private activityListener: (() => void) | null = null;
+    private userInputListener: ((at: number) => void) | null = null;
+    private frameMessageSeen = false;
+    private inputPort: MessagePort | null = null;
 
     public onActivityChanged(listener: () => void) {
         this.activityListener = listener;
+    }
+
+    public hasScriptSettled(): boolean {
+        return this.scriptSettledReported;
+    }
+
+    /** Called for trusted user input inside the plugin frame. */
+    public onUserInput(listener: (at: number) => void) {
+        this.userInputListener = listener;
     }
 
     public isIdle(): boolean {
@@ -783,6 +840,12 @@ export class SandboxHost {
         this.scriptSettledListener = listener;
     }
 
+    /** Resolves once the guest script has settled and its calls have answered, or the sandbox ends. */
+    public whenScriptSettled(): Promise<void> {
+        if (this.scriptSettledReported || this.terminated) return Promise.resolve();
+        return new Promise(resolve => this.settledWaiters.add(resolve));
+    }
+
     private reportScriptSettled() {
         if (this.scriptSettledReported) return;
         if (!this.guestReportedSettled || this.pendingHostCalls > 0) return;
@@ -790,6 +853,12 @@ export class SandboxHost {
         const listener = this.scriptSettledListener;
         this.scriptSettledListener = null;
         listener?.();
+        this.releaseSettledWaiters();
+    }
+
+    private releaseSettledWaiters() {
+        for (const resolve of this.settledWaiters) resolve();
+        this.settledWaiters.clear();
     }
 
     public executeInIframe(code: string): Promise<any> {
@@ -915,7 +984,8 @@ export class SandboxHost {
                         const reqId = 'cb_req_' + Math.random().toString(36).substring(2);
                         const abortListeners: Array<() => void> = [];
                         const dispose = () => abortListeners.forEach(remove => remove());
-                        this.pendingCallbacks.set(reqId, { resolve, reject, dispose });
+                        const signals = new Map<string, AbortSignal>();
+                        this.pendingCallbacks.set(reqId, { resolve, reject, dispose, signals });
                         this.activityListener?.();
                         try {
                             // AbortSignal cannot be structured-cloned for postMessage.
@@ -930,6 +1000,7 @@ export class SandboxHost {
                                         aborted: arg.aborted
                                     };
                                     if (!arg.aborted) {
+                                        signals.set(abortId, arg);
                                         const forwardAbort = () => {
                                             try {
                                                 this.iframe.contentWindow?.postMessage({
@@ -993,11 +1064,12 @@ export class SandboxHost {
         });
     }
 
-    private replaceStreamsWithPorts(obj: any): { result: any, ports: MessagePort[], cleanups: (() => void)[] } {
+    private replaceStreamsWithPorts(obj: any, releaseAbortControllers: () => void): { result: any, ports: MessagePort[], cleanups: (() => void)[] } {
         const ports: MessagePort[] = [];
         const cleanups: (() => void)[] = [];
         if (!obj || typeof obj !== 'object') return { result: obj, ports, cleanups };
 
+        let active = 0;
         const replace = (val: any): any => {
             if (!(val instanceof ReadableStream)) return val;
 
@@ -1005,18 +1077,21 @@ export class SandboxHost {
             ports.push(ch.port2);
 
             const reader = val.getReader();
+            active++;
             let credits = 0;
             let reading = false;
             let finished = false;
             let unreadTimeout: ReturnType<typeof setTimeout>;
 
             const finish = () => {
+                if (finished) return;
                 finished = true;
                 clearTimeout(unreadTimeout);
                 ch.port1.onmessage = null;
                 ch.port1.close();
                 this.activeStreamCleanups.delete(cleanup);
                 this.unreadStreamCleanups.delete(cleanup);
+                if (--active === 0) releaseAbortControllers();
                 this.activityListener?.();
             };
 
@@ -1055,8 +1130,7 @@ export class SandboxHost {
 
             ch.port1.onmessage = (e: MessageEvent) => {
                 if (e.data?.cancel) {
-                    reader.cancel();
-                    finish();
+                    cleanup();
                 } else if (e.data?.pull) {
                     clearTimeout(unreadTimeout);
                     if (this.unreadStreamCleanups.delete(cleanup)) this.activityListener?.();
@@ -1079,7 +1153,7 @@ export class SandboxHost {
         return { result: obj, ports, cleanups };
     }
 
-    private reconstructStreamsFromPorts(obj: any, ports: readonly MessagePort[]): any {
+    private reconstructStreamsFromPorts(obj: any, ports: readonly MessagePort[], signals: Map<string, AbortSignal>): any {
         if (!obj || typeof obj !== 'object') return obj;
 
         const reconstruct = (val: any): any => {
@@ -1088,10 +1162,22 @@ export class SandboxHost {
             const port = ports[val.portIndex];
             if (!port) throw new Error(`Stream port at index ${val.portIndex} not received`);
 
+            // Keep abort and cancel ordered on one port, even if the caller cancels
+            // its reader from an abort listener registered before ours.
+            const pending = new Map(signals);
+            const forwardAborts = () => {
+                for (const [abortId, signal] of pending) {
+                    if (!signal.aborted) continue;
+                    port.postMessage({ abortId });
+                    pending.delete(abortId);
+                }
+            };
             const cleanups = this.activeStreamCleanups;
             let cleanup: (() => void) | null = null;
             const unregister = () => {
                 if (cleanup) {
+                    for (const signal of pending.values()) signal.removeEventListener('abort', forwardAborts);
+                    pending.clear();
                     cleanups.delete(cleanup);
                     cleanup = null;
                     this.activityListener?.();
@@ -1101,6 +1187,9 @@ export class SandboxHost {
             const activityChanged = () => this.activityListener?.();
             return new ReadableStream({
                 start(controller) {
+                    // An abort can race with the callback return in transit.
+                    forwardAborts();
+                    for (const signal of pending.values()) signal.addEventListener('abort', forwardAborts, { once: true });
                     port.onmessage = (e: MessageEvent) => {
                         if (e.data.done) {
                             if (e.data.error) controller.error(new Error(e.data.error));
@@ -1116,6 +1205,7 @@ export class SandboxHost {
                         controller.error(new Error('Sandbox terminated'));
                         port.onmessage = null;
                         port.close();
+                        unregister();
                     };
                     cleanups.add(cleanup);
                     activityChanged();
@@ -1124,6 +1214,7 @@ export class SandboxHost {
                     port.postMessage({ pull: true });
                 },
                 cancel() {
+                    forwardAborts();
                     port.postMessage({ cancel: true });
                     port.onmessage = null;
                     port.close();
@@ -1198,7 +1289,20 @@ export class SandboxHost {
         const messageHandler = async (event: MessageEvent) => {
             if (this.terminated || event.source !== this.iframe.contentWindow) return;
             const data = event.data as RpcMessage;
+            const firstMessage = !this.frameMessageSeen;
+            this.frameMessageSeen = true;
             if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+
+            // Only the frame's first script can send its first message, so a port sent later is the plugin's.
+            if ((data.type as string) === 'RISU_PLUGIN_INPUT_PORT') {
+                const port = event.ports[0];
+                if (!firstMessage || !port) return;
+                this.inputPort = port;
+                port.onmessage = ({ data }) => {
+                    if (!this.terminated && Number.isFinite(data)) this.userInputListener?.(data);
+                };
+                return;
+            }
 
             if (data.type === 'PLUGIN_CONSOLE') {
                 if (!Array.isArray(data.entries)) return;
@@ -1230,7 +1334,7 @@ export class SandboxHost {
                     if (data.error) req.reject(new Error(data.error));
                     else {
                         try {
-                            req.resolve(this.reconstructStreamsFromPorts(data.result, event.ports));
+                            req.resolve(this.reconstructStreamsFromPorts(data.result, event.ports, req.signals));
                         } catch (e) {
                             req.reject(e);
                         }
@@ -1268,6 +1372,9 @@ export class SandboxHost {
             if (data.type === 'CALL_ROOT' || data.type === 'CALL_INSTANCE') {
                 const response: RpcMessage = { type: 'RESPONSE', reqId: data.reqId };
                 const usedAbortIds: string[] = [];
+                const releaseAbortControllers = () => {
+                    for (const id of usedAbortIds) this.abortControllers.delete(id);
+                };
                 let transferables: Transferable[] = [];
                 let streamCleanups: (() => void)[] = [];
 
@@ -1284,9 +1391,10 @@ export class SandboxHost {
                     ? ['setItem', 'removeItem', 'clear'].includes(String(data.method))
                     : rootStorageMutations.has(String(data.method));
                 if (storageMutation) this.pendingStorageMutations += 1;
+                let args: any[] | undefined;
                 try {
 
-                    const args = this.deserializeArgs(data.args || [], usedAbortIds);
+                    args = this.deserializeArgs(data.args || [], usedAbortIds) as any[];
                     const signalKey = data.type === 'CALL_ROOT' ? requestSignalKeys.get(String(data.method)) : undefined;
                     let downloadSignal: AbortSignal | undefined;
                     if (data.type === 'CALL_ROOT' && data.method === '_downloadFile' && this.download) {
@@ -1335,7 +1443,7 @@ export class SandboxHost {
                     }
                     response.result = this.serialize(result);
                     response.provenance = collectPluginReadProvenance(result);
-                    const { result: streamResult, ports: streamPorts, cleanups } = this.replaceStreamsWithPorts(response.result);
+                    const { result: streamResult, ports: streamPorts, cleanups } = this.replaceStreamsWithPorts(response.result, releaseAbortControllers);
                     response.result = streamResult;
                     streamCleanups = cleanups;
                     transferables = this.collectTransferables(response, streamPorts);
@@ -1348,7 +1456,11 @@ export class SandboxHost {
                     response.error = `[Plugin API: ${method}] ` + (err?.message || String(err || "Host execution error"));
                     Object.assign(response, rpcErrorFields(err));
                 } finally {
-                    for (const id of usedAbortIds) this.abortControllers.delete(id);
+                    const savedTokens = (args ?? []).map((arg, index) =>
+                        data.argProvenance?.[index]?.some(entry => !entry.path.length) ? undefined : getPluginReadToken(arg));
+                    if (savedTokens.some(Boolean)) response.savedTokens = savedTokens;
+                    // A fetch is still abortable after headers, until its response body ends.
+                    if (!streamCleanups.length) releaseAbortControllers();
                     this.pendingHostCalls -= 1;
                     if (storageMutation && --this.pendingStorageMutations === 0) {
                         for (const resolve of this.storageDrainWaiters) resolve();
@@ -1396,6 +1508,7 @@ export class SandboxHost {
       <head>
         <meta charset="UTF-8">
         <meta http-equiv="Content-Security-Policy" content="${this.csp}" id="csp-meta">
+        <script nonce="${this.nonce}">(${reportPluginFrameInput.toString()})(${listenForUserInput.toString()});</script>
       </head>
       <body>
         <style>
@@ -1496,6 +1609,10 @@ export class SandboxHost {
             window.removeEventListener('message', this.messageHandlerRef);
             this.messageHandlerRef = null;
         }
+        this.inputPort?.close();
+        this.inputPort = null;
+        this.userInputListener = null;
+        this.releaseSettledWaiters();
         if (this.iframe) {
             this.iframe.remove();
         }

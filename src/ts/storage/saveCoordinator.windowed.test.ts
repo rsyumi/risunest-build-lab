@@ -5,6 +5,7 @@ import { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { Chat, Message, character } from './database.svelte'
 import type {
     CharacterDetail,
+    ConversationSummary,
     WorkingSetCommit,
 } from './persistentDataStore'
 import { MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError } from './nativePersistenceValue'
@@ -18,6 +19,7 @@ import {
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
 import { safeStructuredClone } from '../polyfill'
+import { cloneConversationMetadata } from './selectedConversationLifecycle'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
 
 vi.mock('../polyfill', async (importOriginal) => {
@@ -62,12 +64,14 @@ describe('SaveCoordinator', () => {
             totalMessages?: number
             readRevision?: number
             overlay?: WindowedConversationOverlay
+            variables?: Chat['scriptstate']
             pageBytes?: number
             commit?: Parameters<typeof makeStore>[0]
             store?: Parameters<typeof makeStore>[1]
         } = {}) {
             const database = makeDatabase()
             const { character: projection, projectedConversation } = makeWindowedProjection()
+            if (options.variables) projectedConversation.scriptstate = options.variables
             let selected: character = projection
             const sessionToken = 'windowed-session' as any
             let authority: TestWindowedAuthority | null = {
@@ -97,7 +101,16 @@ describe('SaveCoordinator', () => {
                     hasMoreAfter: true,
                 },
             }))
-            const store = makeStore(commit, { readConversationWindow, ...options.store })
+            const store = makeStore(commit, { readConversationWindow,
+                // The chat the page opened, then the ones its earlier commits created.
+                queryConversations: vi.fn(async () => ({
+                    revision: coordinator.revision,
+                    items: ['two', ...new Set(vi.mocked(commit).mock.calls.flatMap(([request]) =>
+                        (request as WorkingSetCommit).conversations?.flatMap((mutation) =>
+                            mutation.type === 'replace-range' && mutation.configuredIndex !== undefined ? [mutation.conversationId] : []) ?? []))]
+                        .map((id) => ({ id }) as ConversationSummary),
+                })),
+                ...options.store })
             const onPersisted = vi.fn((event) => {
                 if (authority?.sessionToken !== event.sessionToken) return
                 authority = {
@@ -220,6 +233,21 @@ describe('SaveCoordinator', () => {
             expect(() => harness.coordinator.retireWindowedSelectedConversation()).toThrow('pending persistence')
             await harness.coordinator.flushPendingDataLocally('complete-before-leaving')
             expect(() => harness.coordinator.retireWindowedSelectedConversation()).not.toThrow()
+        })
+
+        it('rejects inconsistent refresh normalization before clearing an unsaved root edit', async () => {
+            const harness = makeWindowedHarness()
+            harness.database.username = 'Pending root edit'
+            harness.coordinator.markPersistentDataDirty(0)
+            const metadata = cloneConversationMetadata(harness.selected().chats[0])
+            expect(() => harness.coordinator.initialize(2, undefined, {
+                conversation: { before: metadata, after: { ...metadata, isStreaming: false } },
+            })).toThrow(/normalization/)
+            await harness.coordinator.flushPendingDataLocally('after-rejected-normalization')
+            expect(harness.commit.mock.calls[0][0]).toMatchObject({ rootMutations: [
+                { type: 'set', key: 'username', value: 'Pending root edit' },
+            ] })
+            expect(harness.database.username).toBe('Pending root edit')
         })
 
         it('retires windowed ownership while only a storage-only mutation is queued behind the flush', async () => {
@@ -353,6 +381,32 @@ describe('SaveCoordinator', () => {
             })
         }
 
+        it('captures a windowed recovery prefix without loading history and preserves a later journal suffix', () => {
+            const harness = makeWindowedHarness({ totalMessages: 10_000 })
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 1, totalMessages: 10_001 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 0, sessionVersion: 1,
+                start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Captured append' }] })
+            const captured = harness.coordinator.captureReceiveConversationEdits('char-a', 'two', 2)
+            expect(captured.originalMessageCount).toBe(10_000)
+            expect(captured.messageCount).toBe(10_001)
+            expect(captured.ranges).toEqual([{ start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Captured append' }] }])
+            expect(captured.isCurrent()).toBe(true)
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 2, totalMessages: 10_001 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 1, sessionVersion: 2,
+                start: 10_000, deleteCount: 1, messages: [{ role: 'user', data: 'Later edit of inserted row' }] })
+            expect(captured.isCurrent()).toBe(false)
+            expect(() => captured.assertPrefixCurrent()).not.toThrow()
+            expect(captured.ranges[0].messages[0].data).toBe('Captured append')
+            // The later edit rewrites only the row the captured entry inserted, so it folds into that entry.
+            const later = harness.coordinator.captureReceiveConversationEdits('char-a', 'two', 2)
+            expect(later.ranges).toEqual([{ start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Later edit of inserted row' }] }])
+            expect(later.messageCount).toBe(10_001)
+            expect(harness.readConversationWindow).not.toHaveBeenCalled()
+            expect(harness.commit).not.toHaveBeenCalled()
+            expect(harness.onPersisted).not.toHaveBeenCalled()
+            harness.coordinator.markCommittedWorkingSetRefreshRequired(2, new Error('Synthetic retained receive conflict'))
+        })
+
         it('rejects windowed adoption while ordinary dirty work is pending', () => {
             const database = makeDatabase()
             const { character: projection } = makeWindowedProjection()
@@ -417,7 +471,7 @@ describe('SaveCoordinator', () => {
             const afterConversation = {
                 ...beforeConversation,
                 note: 'after',
-                fmIndex: -1,
+                fmIndex: 3,
             }
             const selected = {
                 ...afterCharacter,
@@ -487,12 +541,13 @@ describe('SaveCoordinator', () => {
             expect(commit).toHaveBeenCalledTimes(2)
             expect(commit.mock.calls[1][0]).toEqual({
                 expectedRevision: 2,
-                ...(assetsChanged ? { character: { ...afterCharacter, lastInteraction: 25 } } : { unitMutations: [
+                unitMutations: [
                     { key: '["character","char-a","chatPage"]', type: 'set', value: 1 },
                     { key: '["character","char-a","lastInteraction"]', type: 'set', value: 25 },
                     { key: '["character","char-a","creatorNotes"]', type: 'delete' },
                     { key: '["character","char-a","firstMessage"]', type: 'set', value: 'normalized greeting' },
-                ] }),
+                    ...(assetsChanged ? [{ key: '["character","char-a","additionalAssets"]', type: 'set', value: [] }] : []),
+                ],
                 conversations: [
                     {
                         type: 'replace-range',
@@ -501,11 +556,11 @@ describe('SaveCoordinator', () => {
                         start: 0,
                         deleteCount: 0,
                         messages: [],
-                        conversation: afterConversation,
+                        patch: { set: [['note', 'after'], ['fmIndex', 3]], delete: [] },
                     },
                 ],
             })
-            if (!assetsChanged) expect(JSON.stringify(commit.mock.calls[1][0]).length).toBeLessThan(1_024)
+            expect(JSON.stringify(commit.mock.calls[1][0]).length).toBeLessThan(1_024)
             expect(commit.mock.calls[1][0]).toEqual(commit.mock.calls[0][0])
             expect(commit.mock.calls[1][0]).not.toHaveProperty(
                 'replaceCharacter',
@@ -540,7 +595,7 @@ describe('SaveCoordinator', () => {
             const activatedConversation = {
                 ...beforeConversation,
                 note: 'normalized note',
-                fmIndex: -1,
+                fmIndex: 3,
             }
             const eventConversation = {
                 ...activatedConversation,
@@ -660,7 +715,7 @@ describe('SaveCoordinator', () => {
                         start: 0,
                         deleteCount: 0,
                         messages: [],
-                        conversation: activatedConversation,
+                        patch: { set: [['note', 'normalized note'], ['fmIndex', 3]], delete: [] },
                     },
                     {
                         type: 'replace-range',
@@ -671,7 +726,7 @@ describe('SaveCoordinator', () => {
                         messages: [
                             { role: 'char', data: 'appended after activation' },
                         ],
-                        conversation: eventConversation,
+                        patch: { set: [['name', 'Edited after activation'], ['note', 'later exact note']], delete: [] },
                     },
                 ],
             })
@@ -1100,12 +1155,11 @@ describe('SaveCoordinator', () => {
             await flushing
 
             expect(commit.mock.calls.map(([input]) => input.conversations)).toEqual([
-                [expect.objectContaining({ start: 10_000, deleteCount: 0, messages: [{ role: 'char', data: '' }] })],
+                [expect.objectContaining({ start: 10_000, deleteCount: 0, messages: [{ role: 'char', data: '' }], patch: { set: [['note', note]], delete: [] } })],
                 [expect.objectContaining({
                     start: 10_000,
                     deleteCount: 1,
                     messages: [{ role: 'char', data: reply }],
-                    conversation: expect.objectContaining({ note }),
                 })],
             ])
             expect(harness.onPersisted.mock.calls.map(([event]) => [event.sessionVersion, event.revision])).toEqual([
@@ -1392,12 +1446,8 @@ describe('SaveCoordinator', () => {
             expect(harness.commit).toHaveBeenCalledTimes(1)
             const request = harness.commit.mock.calls[0][0]
             expect(request).not.toHaveProperty('replaceCharacter')
-            expect(request.character).toEqual({
-                type: 'character',
-                chaId: 'char-a',
-                name: 'Alpha',
-                chatPage: 1,
-            })
+            expect(request).not.toHaveProperty('character')
+            expect(request.unitMutations).toEqual([{ key: '["character","char-a","chatPage"]', type: 'set', value: 1 }])
             expect(request.conversations).toEqual([
                 {
                     type: 'replace-range',
@@ -1451,7 +1501,7 @@ describe('SaveCoordinator', () => {
             const [created, appended] = sent()
             expect(sent()).toHaveLength(2)
             expect(created.expectedRevision).toBe(2)
-            expect(created.character).toBeUndefined()
+            expect(created.unitMutations ?? []).toEqual([])
             expect(firsts(created)).toEqual([{
                 type: 'replace-range', characterId: 'char-a', conversationId: 'added', start: 0, deleteCount: 0,
                 messages: ['0', '1'],
@@ -1459,7 +1509,7 @@ describe('SaveCoordinator', () => {
                 configuredIndex: 1,
             }])
             expect(appended.expectedRevision).toBe(3)
-            expect(appended.character).toEqual({ type: 'character', chaId: 'char-a', name: 'Alpha', chatPage: 1 })
+            expect(appended.unitMutations).toEqual([{ key: '["character","char-a","chatPage"]', type: 'set', value: 1 }])
             expect(firsts(appended)).toEqual([
                 { type: 'replace-range', characterId: 'char-a', conversationId: 'added', start: 2, deleteCount: 0, messages: ['2'] },
                 { type: 'reorder', characterId: 'char-a', conversationIds: ['added', 'two'] },
@@ -1481,10 +1531,11 @@ describe('SaveCoordinator', () => {
             expect(harness.coordinator.pendingWorkingSetRefreshRevision).toBe(4)
         })
 
-        async function makeDurableWindowedHarness(messages: Message[], fail?: (request: WorkingSetCommit) => boolean) {
+        async function makeDurableWindowedHarness(messages: Message[], fail?: (request: WorkingSetCommit) => boolean, variables?: Chat['scriptstate']) {
             const database = makeDatabase()
             database.characters[0].chats = [{ id: 'two', name: 'Two', localLore: [], note: '', message: messages } as Chat]
             const indexedDB = new IDBFactory()
+            if (variables) database.characters[0].chats[0].scriptstate = { ...variables }
             const name = `windowed-save-${crypto.randomUUID()}`
             const store = new IndexedDbPersistentDataStore(name, indexedDB, IDBKeyRange)
             await store.open()
@@ -1494,18 +1545,198 @@ describe('SaveCoordinator', () => {
                 if (fail?.(request)) throw new Error('Page write failed')
                 return store.commit(request)
             })
-            const harness = makeWindowedHarness({ commit, totalMessages: messages.length, overlay, pageBytes: 64,
+            const harness = makeWindowedHarness({ commit, totalMessages: messages.length, overlay, variables, pageBytes: 64,
                 store: {
                     acquireRevision: (revision) => store.acquireRevision(revision),
                     readConversationMetadata: (owner, id) => store.readConversationMetadata(owner, id),
-                    readRoot: () => store.readRoot(),
+                    readRootSelection: (selection) => store.readRootSelection(selection),
                     queryPresets: () => store.queryPresets(),
                     readPreset: (id) => store.readPreset(id),
+                    queryConversations: (query) => store.queryConversations(query),
                 } })
             const other = new IndexedDbPersistentDataStore(name, indexedDB, IDBKeyRange)
             await other.open()
             return { harness, overlay, store, other, revision }
         }
+
+        it.each([
+            ['name', 'a newer value', 'accepted'],
+            ['folderId', 'a newer value', 'accepted'],
+            ['localLore', 'a newer value', 'accepted'],
+            ['name', 'the value before', 'accepted'],
+            ['folderId', 'the value before', 'accepted'],
+            ['name', 'a newer value', 'refused'],
+            ['name', 'a newer value', 'conflicting'],
+            ['folderId', 'the value before', 'conflicting'],
+        ] as const)('saves %s set directly to %s over an unsaved chat-list change of it (first commit %s)', async (field, to, first) => {
+            let refuse = first === 'refused'
+            const { harness, other, revision } = await makeDurableWindowedHarness([], () => refuse && !(refuse = false))
+            const { coordinator, projectedConversation } = harness
+            const value = (text: string) => field === 'localLore' ? [{ key: text, content: text, comment: '' }] : text
+            const before = projectedConversation[field]
+            const draft = makeWindowedProjection()
+            draft.projectedConversation[field] = value('listed')
+            expect(coordinator.recordWindowedChatListChange(
+                harness.authority()! as WindowedConversationPersistenceAuthority, harness.selected(), draft.character,
+            )).toBe(true)
+            projectedConversation[field] = value('listed')
+
+            const edited = to === 'a newer value' ? value('edited') : before
+            if (edited === undefined) delete projectedConversation[field]
+            else projectedConversation[field] = edited
+            coordinator.markPersistentDataDirty(0)
+            if (first === 'conflicting') await other.commit({ expectedRevision: revision, unitMutations: [
+                { type: 'set', key: JSON.stringify(['conversation', 'char-a', 'two', 'note']), value: 'received' },
+            ] })
+            const saved = coordinator.flushPendingDataLocally('direct-edit')
+            if (first === 'refused') {
+                await expect(saved).rejects.toThrow('Page write failed')
+                await coordinator.flushPendingDataLocally('retry')
+            } else await saved
+            // Anything left behind would keep another chat from opening.
+            expect(coordinator.hasPendingPersistenceWork).toBe(false)
+
+            harness.database.username = 'Changed afterwards'
+            coordinator.markPersistentDataDirty(0)
+            await coordinator.flushPendingDataLocally('later-change')
+            const stored = (await other.readConversation('char-a', 'two'))!.value
+            expect(stored[field]).toEqual(edited)
+            expect(projectedConversation[field]).toEqual(edited)
+            expect(stored.note).toBe(first === 'conflicting' ? 'received' : '')
+            expect((await other.readRoot()).value.username).toBe('Changed afterwards')
+        })
+
+        it('ends a save whose passes never settle and stores the change with the next one', async () => {
+            const { harness, other } = await makeDurableWindowedHarness([])
+            const stored = (await other.readRoot()).value.username
+            let settled = false
+            let reads = 0
+            // Until it settles, every second read shows a change that the next pass no longer finds.
+            Object.defineProperty(harness.database, 'username', { enumerable: true, get: () => {
+                if (++reads > 200) throw new Error('The save does not end')
+                return settled || reads % 2 === 0 ? 'Changed' : stored
+            } })
+            harness.coordinator.markPersistentDataDirty(0)
+            await expect(harness.coordinator.flushPendingDataLocally('unsettled')).rejects.toThrow('could not be settled')
+            expect(harness.coordinator.hasPendingPersistenceWork).toBe(true)
+
+            settled = true
+            reads = 0
+            await harness.coordinator.flushPendingDataLocally('settled')
+            expect((await other.readRoot()).value.username).toBe('Changed')
+            expect(harness.coordinator.hasPendingPersistenceWork).toBe(false)
+        })
+
+        it.each(['synced', 'reverted'])('allows switching after an activation edit is %s', async (action) => {
+            const { harness, other, revision } = await makeDurableWindowedHarness([])
+            const { coordinator } = harness
+            const before = { id: 'two', name: 'Two', localLore: [], note: '' }
+            harness.projectedConversation.note = 'normalized'
+            expect(coordinator.adoptWindowedSelectedConversation(revision, coordinator.mutationGeneration,
+                harness.selected(), harness.authority()!, { conversation: { before, after: { ...before, note: 'normalized' } } })).toBe(true)
+            if (action === 'synced') {
+                const head = await other.commit({ expectedRevision: revision, unitMutations: [
+                    { type: 'set', key: JSON.stringify(['conversation', 'char-a', 'two', 'note']), value: 'normalized' },
+                ] })
+                await coordinator.adoptObservedRevision(head.revision)
+            } else harness.projectedConversation.note = ''
+            await coordinator.flushPendingDataLocally('switch')
+            expect(coordinator.revision).toBe(revision + Number(action === 'synced'))
+            expect(coordinator.runSelectedConversationTransition(() => true)).toBe(true)
+        })
+
+        it.each([1, 4096])('saves a turn without reading or sending %i unrelated chat variables', async count => {
+            let enumerations = 0
+            const variables = new Proxy({
+                ...Object.fromEntries(Array.from({ length: count }, (_, i) => ['$history' + i, 'x'.repeat(256)])),
+                $counter: 1, $gone: true, ['__proto__']: 'own',
+            } as NonNullable<Chat['scriptstate']>, {
+                ownKeys(target) { enumerations++; return Reflect.ownKeys(target) },
+            })
+            const { harness, overlay, other, revision } = await makeDurableWindowedHarness([], undefined, variables)
+            enumerations = 0
+            const live = harness.selected().chats[0]
+            live.scriptstate!.$counter = 2
+            live.scriptstate!.$scene = 'updated'
+            live.scriptstate!.$translation = 'translated'
+            delete live.scriptstate!.$gone
+            live.hypaV3Data = { summaries: [{ text: 'summary' }] } as unknown as Chat['hypaV3Data']
+            const reply = { role: 'char' as const, data: 'reply', chatId: 'reply' }
+            overlay.applyRange(0, [], [reply], 1)
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 1, totalMessages: 1 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 0,
+                sessionVersion: 1, start: 0, deleteCount: 0, messages: [reply] })
+            await harness.coordinator.flushPendingDataLocally('turn')
+            expect(enumerations).toBe(0)
+            expect(harness.commit).toHaveBeenCalledExactlyOnceWith({ expectedRevision: revision, conversations: [{
+                characterId: 'char-a', conversationId: 'two', type: 'replace-range', start: 0, deleteCount: 0, messages: [reply],
+                patch: { set: [['hypaV3Data', live.hypaV3Data]], delete: [], scriptstate: {
+                    set: [['$counter', 2], ['$scene', 'updated'], ['$translation', 'translated']], delete: ['$gone'],
+                } },
+            }] })
+            const stored = (await other.readConversation('char-a', 'two'))!.value
+            expect(stored.scriptstate).toEqual(variables)
+            expect(stored.message).toEqual([reply])
+            expect(stored.hypaV3Data).toEqual(live.hypaV3Data)
+            expect(Object.hasOwn(stored.scriptstate!, '__proto__')).toBe(true)
+        })
+
+        it('keeps independent remote and newer local variable writes during a windowed save', async () => {
+            const { harness, other, revision, store } = await makeDurableWindowedHarness([], undefined, { $a: 0, $b: 0, $restored: 'before', $removed: 'before' })
+            const remote = () => other.commit({ expectedRevision: revision, conversations: [{ characterId: 'char-a', conversationId: 'two',
+                type: 'replace-range', start: 0, deleteCount: 0, messages: [],
+                patch: { set: [], delete: [], scriptstate: { set: [['$b', 2], ['$temp', 'remote'], ['$remote', 'new']], delete: ['$restored'] } },
+            }] })
+            const live = harness.selected().chats[0]
+            live.scriptstate!.$a = 1
+            delete live.scriptstate!.$restored
+            live.scriptstate!.$temp = 'queued'
+            delete live.scriptstate!.$removed
+            harness.coordinator.markPersistentDataDirty(1)
+            const commit = store.commit.bind(store)
+            vi.spyOn(store, 'commit').mockImplementationOnce(async input => {
+                await remote()
+                live.scriptstate!.$a = 3
+                live.scriptstate!.$restored = 'before'
+                delete live.scriptstate!.$temp
+                live.scriptstate!.$late = 'new'
+                harness.coordinator.markPersistentDataDirty(1)
+                return commit(input)
+            })
+            await harness.coordinator.flushPendingDataLocally('rebase')
+            const expected = { $a: 3, $b: 2, $remote: 'new', $late: 'new', $restored: 'before' }
+            expect(live.scriptstate).toEqual(expected)
+            expect((await other.readConversation('char-a', 'two'))?.value.scriptstate).toEqual(expected)
+        })
+
+        it.each(['name', 'note', 'folderId'] as const)('keeps a %s that is set back while its save is in flight, and the changes beside it', async (field) => {
+            const { harness, store, other } = await makeDurableWindowedHarness([])
+            const { coordinator, projectedConversation } = harness
+            const stored = async () => (await other.readConversation('char-a', 'two'))!.value
+            const shown = (chat: Chat | Record<string, unknown>) => ({ name: chat.name, note: chat.note, folderId: chat.folderId })
+            const before = shown(projectedConversation)
+            const typed = { name: 'typed name', note: 'typed note', folderId: 'folder' }
+            const commit = store.commit.bind(store)
+            let changed = false
+            vi.spyOn(store, 'commit').mockImplementation(async (input) => {
+                const result = await commit(input)
+                if (!changed && (await stored())[field] === typed[field]) {
+                    changed = true
+                    if (field === 'folderId') delete projectedConversation.folderId
+                    else projectedConversation[field] = before[field]
+                    coordinator.markPersistentDataDirty(1)
+                }
+                return result
+            })
+            Object.assign(projectedConversation, typed)
+            coordinator.markPersistentDataDirty(1)
+            await coordinator.flushPendingDataLocally('settings')
+            expect(changed).toBe(true)
+            await coordinator.flushPendingDataLocally('set-back')
+            for (const conversation of [projectedConversation, await stored()]) {
+                expect(shown(conversation)).toEqual({ ...typed, [field]: before[field] })
+            }
+        })
 
         it('relocates the dirty reply when a storage-only read observes another writer one revision ahead', async () => {
             const first: Message = { role: 'user', data: 'neighbour', chatId: 'first' }
@@ -1605,6 +1836,27 @@ describe('SaveCoordinator', () => {
             expect(overlay.dirty).toBe(false)
         })
 
+        it('saves a rename made right after the save captured the page', async () => {
+            const { harness, other } = await makeDurableWindowedHarness([])
+            const { username } = harness.database
+            let renamed = false
+            // The root is read while the page is captured, and a microtask runs at the save's next wait.
+            Object.defineProperty(harness.database, 'username', { enumerable: true, get: () => {
+                if (!renamed) queueMicrotask(() => {
+                    const draft = makeWindowedProjection()
+                    draft.projectedConversation.name = 'Renamed'
+                    expect(harness.coordinator.recordWindowedChatListChange(
+                        harness.authority()! as WindowedConversationPersistenceAuthority, harness.selected(), draft.character,
+                    )).toBe(true)
+                    harness.projectedConversation.name = 'Renamed'
+                })
+                renamed = true
+                return username
+            } })
+            await harness.coordinator.flushPendingDataLocally('rename-after-capture')
+            expect((await other.readConversation('char-a', 'two'))?.value.name).toBe('Renamed')
+        })
+
         it('reports a save that is too large without creating anything', async () => {
             const commit = vi.fn(async (): Promise<{ revision: number }> => {
                 throw new PayloadTooLargeError('commit', MAX_NATIVE_REQUEST_BYTES + 1)
@@ -1616,6 +1868,102 @@ describe('SaveCoordinator', () => {
             await expect(harness.coordinator.flushPendingData('too-large')).rejects.toBeInstanceOf(PayloadTooLargeError)
             expect(commit).toHaveBeenCalledOnce()
             expect(harness.coordinator.pendingWorkingSetRefreshRevision).toBeNull()
+        })
+
+        it('retires a selected rename undone before flush and accepts the next rename', async () => {
+            const { harness, other, revision } = await makeDurableWindowedHarness([])
+            const { coordinator, projectedConversation } = harness
+            const rename = (name: string) => {
+                const draft = makeWindowedProjection()
+                draft.projectedConversation.name = name
+                expect(coordinator.recordWindowedChatListChange(
+                    harness.authority()! as WindowedConversationPersistenceAuthority,
+                    harness.selected(),
+                    draft.character,
+                )).toBe(true)
+                projectedConversation.name = name
+            }
+            rename('Temporary')
+            projectedConversation.name = 'Two'
+            coordinator.markPersistentDataDirty(1)
+            await coordinator.flushPendingDataLocally('undo-rename')
+            expect(coordinator.hasPendingPersistenceWork).toBe(false)
+            expect((await other.readRoot()).revision).toBe(revision)
+
+            rename('Final')
+            await coordinator.flushPendingDataLocally('next-rename')
+            expect((await other.readConversation('char-a', 'two'))?.value.name).toBe('Final')
+        })
+
+        it('keeps an edited reply and a note restored while the row commit is in flight', async () => {
+            const reply: Message = { role: 'char', data: 'partial', chatId: 'reply' }
+            const { harness, overlay, store, other, revision } = await makeDurableWindowedHarness([reply])
+            const handle = overlay.bind(0, reply)
+            const lease = await store.acquireRevision(revision)
+            try { await overlay.prove(handle, lease) } finally { await lease.release() }
+            const edited = { ...reply, data: 'completed' }
+            overlay.applyRange(0, [reply], [edited], 1)
+            harness.projectedConversation.note = 'Temporary'
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 1 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 0,
+                sessionVersion: 1, start: 0, deleteCount: 1, messages: [edited], note: 'Temporary' })
+
+            const written = deferred<void>()
+            const resume = deferred<void>()
+            const commit = store.commit.bind(store)
+            vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+                const result = await commit(input)
+                written.resolve()
+                await resume.promise
+                return result
+            })
+            const flush = harness.coordinator.flushPendingDataLocally('edit-reply')
+            try {
+                await Promise.race([written.promise, flush])
+                expect((await other.readConversation('char-a', 'two'))?.value).toMatchObject({
+                    note: 'Temporary', message: [edited],
+                })
+                harness.projectedConversation.note = ''
+                harness.coordinator.markPersistentDataDirty(1)
+            } finally {
+                resume.resolve()
+                await flush
+                overlay.release(handle)
+            }
+            expect((await other.readConversation('char-a', 'two'))?.value).toMatchObject({
+                note: '', message: [edited],
+            })
+        })
+
+        it('keeps a bound sibling rename during creation and preserves a concurrent note on the next edit', async () => {
+            const { harness, other } = await makeDurableWindowedHarness([])
+            const { recorded, added } = recordAddedChat(harness)
+            expect(recorded).toBe(true)
+            added.name = 'First rename'
+            await harness.coordinator.flushPendingDataLocally('chat-list')
+            expect((await other.readConversation('char-a', 'added'))?.value, 'pending sibling name').toMatchObject({
+                name: 'First rename', note: 'added note', message: added.message,
+            })
+
+            added.name = 'Second rename'
+            harness.coordinator.markPersistentDataDirty(1)
+            await other.commit({
+                expectedRevision: harness.coordinator.revision,
+                unitMutations: [{ key: JSON.stringify(['conversation', 'char-a', 'added', 'note']), type: 'set', value: 'Peer note' }],
+            })
+            await harness.coordinator.flushPendingDataLocally('rename-after-peer-write')
+            expect((await other.readConversation('char-a', 'added'))?.value).toMatchObject({
+                name: 'Second rename', note: 'Peer note', message: added.message,
+            })
+        })
+
+        it('rejects an unrelated sibling edit alongside a bound rename', async () => {
+            const harness = makeWindowedHarness()
+            const { recorded, added } = recordAddedChat(harness)
+            expect(recorded).toBe(true)
+            added.name = 'Bound name'
+            added.note = 'Unrecorded sibling change'
+            await expect(harness.coordinator.flushPendingData('chat-list'), 'unrelated sibling edit').rejects.toThrow(/compatibility/i)
         })
 
         it('still refuses a selected change the recorded chat-list edit does not explain', async () => {

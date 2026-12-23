@@ -9,6 +9,8 @@
     import SettingProgress from '../RisuNest/SettingProgress.svelte'
     import SettingToggle from '../RisuNest/SettingToggle.svelte'
     import NumberInput from 'src/lib/UI/GUI/NumberInput.svelte'
+    import KeptStorageRows from '../RisuNest/KeptStorageRows.svelte'
+    import { storageDeleteFailure, type KeptStorageKind } from 'src/ts/storage/keptStorage'
     import {
         getDeviceSettings,
         MAX_SNAPSHOT_KEEP_COUNT,
@@ -39,6 +41,7 @@
     import {
         createRisuNestStorageDashboard,
         formatRisuNestStorageBytes,
+        snapshotReasonLabel,
         storageDashboardRollup,
         storageOffDeviceParts,
         type RisuNestStorageCardId,
@@ -74,20 +77,29 @@
               )
             : null,
     )
-    const strings = language.risuNest.storage
-    const syncText = language.risuNest.serverSync
-    const syncLabels = syncText.management
-    const offDeviceLabels: Record<StorageOffDevicePart, string> = {
+    const strings = $derived(language.risuNest.storage)
+    const syncText = $derived(language.risuNest.serverSync)
+    const syncLabels = $derived(syncText.management)
+    const offDeviceLabels: Record<StorageOffDevicePart, string> = $derived({
         server: syncText.residency.remoteOnly,
         external: syncText.residency.externalOnly,
         unavailable: syncText.residency.unavailable,
-    }
+    })
     const formatCount = (value: number): string => value.toLocaleString()
     const listSummary = (count: number, bytes: number): string => strings.listSummary
         .replace('{0}', formatCount(count))
         .replace('{1}', formatRisuNestStorageBytes(bytes))
     const cardBytes = (id: RisuNestStorageCardId): number => rollup?.cards.find((card) => card.id === id)?.bytes ?? 0
-    let totalBytes = $derived(cardBytes('total'))
+    // Kept data the reader deletes by hand is part of what the app stores.
+    let keptBytes = $state<Partial<Record<KeptStorageKind, number>>>({})
+    let keptRows: KeptStorageRows | undefined = $state()
+    let totalBytes = $derived(cardBytes('total') + Object.values(keptBytes).reduce((sum: number, bytes) => sum + (bytes ?? 0), 0))
+    // Darker shades of the database, record and snapshot colors, visible on both themes.
+    const keptSegments: { id: KeptStorageKind; label: string; color: string }[] = $derived([
+        { id: 'models', label: language.risuNest.storage.downloadedModels, color: 'bg-secondary-600' },
+        { id: 'translationModels', label: language.risuNest.storage.translationModels, color: 'bg-primary-700' },
+        { id: 'preservedSources', label: language.risuNest.storage.preservedSources, color: 'bg-success-600' },
+    ])
     // Built as one string so the separators keep their spaces.
     let offDeviceNote = $derived(
         view.residency
@@ -138,6 +150,10 @@
                       bytes: rollup.conflictBackupBytes,
                       color: 'bg-danger-400',
                   },
+                  // Kept data shows only while it holds something, like its rows.
+                  ...keptSegments
+                      .map((segment) => ({ ...segment, bytes: keptBytes[segment.id] ?? 0 }))
+                      .filter((segment) => segment.bytes > 0),
               ]
             : [],
     )
@@ -146,13 +162,7 @@
     const listNoteClass = 'px-4 py-2 text-sm text-subtext'
     const listEmptyClass = 'border-t border-darkborderc/55 py-2 pr-4 pl-10 text-sm text-subtext'
 
-    function snapshotReason(reason: string): string {
-        const reasons = strings.snapshotReasons
-        if (reason === 'manual') return reasons.manual
-        if (reason === 'periodic') return reasons.periodic
-        if (reason === "data-health-repair") return reasons.dataHealthRepair
-        return ""
-    }
+    const snapshotReason = (reason: string): string => snapshotReasonLabel(strings.snapshotReasons, reason)
 
     // Another operation holding the library refused the action; it works once that operation ends.
     const refusedAsBusy = (error: unknown): boolean =>
@@ -182,19 +192,19 @@
         action.startsWith('export-server-backup:') ||
         action.startsWith('delete-server-backup:')))
 
-    const gcStates: Record<NativeAssetGcCandidate['state'], string> = {
+    const gcStates: Record<NativeAssetGcCandidate['state'], string> = $derived({
         deletable: strings.gcStateDeletable,
         recent: strings.gcStateRecent,
         held: strings.gcStateHeld,
         blocked: strings.gcBlocked,
-    }
-    const gcHolders: Record<string, string> = {
+    })
+    const gcHolders: Record<string, string> = $derived({
         snapshot: strings.gcHeldSnapshot,
         repair: strings.gcHeldRepair,
         remote: strings.gcHeldRemote,
         migration: strings.gcHeldMigration,
         job: strings.gcHeldJob,
-    }
+    })
     // A kept file with no named holder is one the library itself still uses.
     const gcReason = (candidate: NativeAssetGcCandidate): string =>
         candidate.state === 'held'
@@ -226,9 +236,11 @@
         try { await dashboard.executeGc() } catch (error) { showActionError(error) }
     }
 
+    const showDeleteError = (error: unknown) => showActionError(error, storageDeleteFailure(error, strings.actionFailed))
+
     async function deleteSnapshot(path: string): Promise<void> {
         if (!await alertConfirm(strings.deleteSnapshotConfirm)) return
-        try { await dashboard.deleteSnapshot(path) } catch (error) { showActionError(error) }
+        try { await dashboard.deleteSnapshot(path) } catch (error) { showDeleteError(error) }
     }
 
     async function restoreSnapshot(id: string): Promise<void> {
@@ -244,8 +256,9 @@
                 onEmpty: () => { listed = false },
             })
         } catch (error) {
-            const syncUnavailable = typeof error === 'object' && error !== null && 'code' in error && error.code === 'sync-unavailable'
-            showActionError(error, syncUnavailable ? language.risuNest.backup.syncUnavailable : strings.actionFailed)
+            const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+            showActionError(error, code === 'sync-unavailable' ? language.risuNest.backup.syncUnavailable
+                : code === 'sync-paused' ? language.risuNest.backup.syncPaused : strings.actionFailed)
         } finally {
             restoringSnapshot = null
         }
@@ -271,6 +284,12 @@
 
     async function createSnapshot(): Promise<void> {
         try { await dashboard.createSnapshot() } catch (error) { await showStorageFailure(error) }
+    }
+
+    // The kept rows measure themselves when they mount.
+    function refresh(): void {
+        void dashboard.load()
+        void keptRows?.refresh()
     }
 
     const initialSettings = getDeviceSettings()
@@ -320,7 +339,7 @@
 
 <SettingGroup id="risunest-storage" title={strings.title}>
     {#snippet actions()}
-        <SettingButton variant="secondary" busy={view.loading} onclick={() => dashboard.load()}>{strings.refresh}</SettingButton>
+        <SettingButton variant="secondary" busy={view.loading} onclick={refresh}>{strings.refresh}</SettingButton>
     {/snippet}
     {#if view.loadFailed}
         <p class="px-4 py-3 text-sm text-subtext" role="alert" aria-live="assertive">{rollup ? strings.staleTotals : strings.loadFailed}</p>
@@ -341,7 +360,7 @@
             <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
                 <div>
                     <div class="text-xs text-subtext">{strings.total}</div>
-                    <div class="text-[1.7rem] leading-tight font-bold tabular-nums">{formatRisuNestStorageBytes(totalBytes)}</div>
+                    <div data-storage-total class="text-[1.7rem] leading-tight font-bold tabular-nums">{formatRisuNestStorageBytes(totalBytes)}</div>
                 </div>
                 <p class="text-sm text-subtext">
                     {strings.counts
@@ -439,6 +458,7 @@
             {/if}
         </details>
         {/if}
+    <KeptStorageRows bind:this={keptRows} onmeasure={(bytes) => { keptBytes = bytes }} onerror={showDeleteError} />
 
     <SettingRow inline data-storage-setting="automatic-snapshots" label={strings.automaticSnapshots} help={strings.automaticSnapshotsHelp}>
         <SettingToggle checked={automaticSnapshots} onchange={setAutomaticSnapshots} label={strings.automaticSnapshots} />

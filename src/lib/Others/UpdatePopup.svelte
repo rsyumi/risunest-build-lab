@@ -3,7 +3,7 @@
     import ErrorDetails from './ErrorDetails.svelte'
     import SettingButton from 'src/lib/Setting/RisuNest/SettingButton.svelte'
     import SettingProgress from 'src/lib/Setting/RisuNest/SettingProgress.svelte'
-    import { language } from 'src/lang'
+    import { currentLocale, language } from 'src/lang'
     import { getDatabase } from 'src/ts/storage/database.svelte'
     import { openURL } from 'src/ts/globalApi.svelte'
     import { appUpdateState } from 'src/ts/update/state.svelte'
@@ -14,7 +14,9 @@
         skipAppUpdate,
     } from 'src/ts/update/controller'
     import { buildUpdateDialogModel } from 'src/ts/gui/updateDialogModel'
-    import { parseReleaseNotes, selectLocalizedNotes, type ReleaseNoteInline } from 'src/ts/update/notes'
+    import { latestEvaluation } from 'src/ts/text/latestEvaluation'
+    import { renderReleaseNotes } from 'src/ts/text/textService'
+    import { readReleaseNotes, selectLocalizedNotes, type ReleaseNoteBlock, type ReleaseNoteInline } from 'src/ts/update/notes'
     import { getCurrentWindow } from '@tauri-apps/api/window'
 
     let panel = $state<HTMLDivElement | undefined>()
@@ -23,9 +25,21 @@
     const open = $derived($appUpdateState.popupVisible)
     const model = $derived(buildUpdateDialogModel($appUpdateState))
     const locale = $derived(getDatabase().language ?? 'en')
-    const noteBlocks = $derived(parseReleaseNotes($appUpdateState.update
+    const notes = $derived($appUpdateState.update
         ? selectLocalizedNotes($appUpdateState.update.localizedNotes, locale, $appUpdateState.update.notes)
-        : ''))
+        : '')
+    let noteBlocks = $state.raw<ReleaseNoteBlock[]>([])
+    const renderNotes = latestEvaluation()
+
+    $effect(() => {
+        const markdown = notes
+        void renderNotes(() => renderReleaseNotes(markdown)).then(
+            (html) => { if (html !== undefined) noteBlocks = readReleaseNotes(html) },
+            // The notes stay readable as they were written.
+            () => { noteBlocks = [{ type: 'paragraph', content: [{ type: 'text', text: markdown }] }] },
+        )
+        return () => renderNotes.cancel()
+    })
 
     onMount(() => {
         const keydown = (event: KeyboardEvent) => {
@@ -66,7 +80,7 @@
             <header>
                 <h2 id="app-update-title" class="text-lg font-bold">{text.dialogTitle}</h2>
                 {#if $appUpdateState.update}
-                    <p class="mt-1 text-sm text-subtext">{$appUpdateState.environment?.currentVersion ?? ''} → {$appUpdateState.update.version} · {new Date($appUpdateState.update.pubDate).toLocaleDateString()}</p>
+                    <p class="mt-1 text-sm text-subtext">{$appUpdateState.environment?.currentVersion ?? ''} → {$appUpdateState.update.version} · {new Date($appUpdateState.update.pubDate).toLocaleDateString(currentLocale())}</p>
                 {/if}
             </header>
 

@@ -242,11 +242,12 @@ describe('plugin chat output listeners', () => {
         expect(listener).not.toHaveBeenCalled()
     })
 
-    it('does not launch a listener when aborted during projection', async () => {
+    it.each(['abort', 'authority change'] as const)('does not launch a listener after %s during projection', async reason => {
         const { listeners } = registry()
         const listener = vi.fn()
         registerChatOutputListener(listeners, listener)
         const controller = new AbortController()
+        let isCurrent = true
         let resolveProjection!: (value: { char: PluginCompleteCharacter; chat: Chat }) => void
         const projection = new Promise<{
             char: PluginCompleteCharacter
@@ -265,16 +266,18 @@ describe('plugin chat output listeners', () => {
             projectScalable,
             onError: vi.fn(),
             signal: controller.signal,
+            isCurrent: () => isCurrent,
         })
         await vi.waitFor(() => expect(projectScalable).toHaveBeenCalledOnce())
-        controller.abort()
+        if (reason === 'abort') controller.abort()
+        else isCurrent = false
         resolveProjection({ char: exactChar, chat: exactChat })
         await dispatching
 
         expect(listener).not.toHaveBeenCalled()
     })
 
-    it('does not launch later listeners after aborting a pending listener', async () => {
+    it.each(['abort', 'authority change'] as const)('does not launch later listeners after %s during a pending listener', async reason => {
         const { listeners } = registry()
         const started = deferred()
         const finish = deferred()
@@ -286,6 +289,7 @@ describe('plugin chat output listeners', () => {
         registerChatOutputListener(listeners, first)
         registerChatOutputListener(listeners, second)
         const controller = new AbortController()
+        let isCurrent = true
 
         const dispatching = dispatchChatOutputListeners({
             listeners,
@@ -296,9 +300,11 @@ describe('plugin chat output listeners', () => {
             projectScalable: projector(),
             onError: vi.fn(),
             signal: controller.signal,
+            isCurrent: () => isCurrent,
         })
         await started.promise
-        controller.abort()
+        if (reason === 'abort') controller.abort()
+        else isCurrent = false
         finish.resolve()
         await dispatching
 

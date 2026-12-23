@@ -12,7 +12,7 @@
     import { customProviderStore } from "src/ts/plugins/plugins.svelte";
     import { downloadFile } from "src/ts/globalApi.svelte";
     import { isTauri } from "src/ts/platform"
-    import { tokenizeAccurate, tokenizerList } from "src/ts/tokenizer";
+    import { forgetStrongBan, tokenizeAccurate, tokenizerList } from "src/ts/tokenizer";
     import ModelList from "src/lib/UI/ModelList.svelte";
     import DropList from "src/lib/SideBars/DropList.svelte";
     import { PlusIcon, TrashIcon, HardDriveUploadIcon, DownloadIcon, UploadIcon } from "@lucide/svelte";
@@ -88,7 +88,8 @@
         }
     })
 
-    let tokens = $state({
+    // Null for a text the tokenizer cannot read.
+    let tokens = $state<Record<'mainPrompt' | 'jailbreak' | 'globalNote', number | null>>({
         mainPrompt: 0,
         jailbreak: 0,
         globalNote: 0,
@@ -101,9 +102,10 @@
     let { goPromptTemplate = () => {} }: Props = $props();
 
     async function loadTokenize(){
-        tokens.mainPrompt = await tokenizeAccurate(DBState.db.mainPrompt, true, DBState.db)
-        tokens.jailbreak = await tokenizeAccurate(DBState.db.jailbreak, true, DBState.db)
-        tokens.globalNote = await tokenizeAccurate(DBState.db.globalNote, true, DBState.db)
+        const count = (text: string) => tokenizeAccurate(text, true, DBState.db).catch(() => null)
+        tokens.mainPrompt = await count(DBState.db.mainPrompt)
+        tokens.jailbreak = await count(DBState.db.jailbreak)
+        tokens.globalNote = await count(DBState.db.globalNote)
     }
 
     $effect.pre(() => {
@@ -172,17 +174,17 @@
     <ModelList bind:value={DBState.db.subModel}/>
 
     {#if modelInfo.provider === LLMProvider.GoogleCloud || subModelInfo.provider === LLMProvider.GoogleCloud}
-        <span class="text-textcolor">GoogleAI API Key</span>
+        <span class="text-textcolor">GoogleAI {language.apiKey}</span>
         <TextInput marginBottom={true} size={"sm"} placeholder="..." hideText={DBState.db.hideApiKey} bind:value={DBState.db.google.accessToken}/>
     {/if}
     {#if modelInfo.provider === LLMProvider.VertexAI || subModelInfo.provider === LLMProvider.VertexAI}
-        <span class="text-textcolor">Project ID</span>
+        <span class="text-textcolor">{language.modelSettings.project}</span>
         <TextInput marginBottom={true} size={"sm"} placeholder="..." bind:value={DBState.db.google.projectId} oninput={clearVertexToken}/>
-        <span class="text-textcolor">Vertex Client Email</span>
+        <span class="text-textcolor">{language.modelSettings.email}</span>
         <TextInput marginBottom={true} size={"sm"} placeholder="..." bind:value={DBState.db.vertexClientEmail} oninput={clearVertexToken}/>
-        <span class="text-textcolor">Vertex Private Key</span>
+        <span class="text-textcolor">{language.modelSettings.privateKey}</span>
         <TextInput marginBottom={true} size={"sm"} placeholder="..." hideText={DBState.db.hideApiKey} bind:value={DBState.db.vertexPrivateKey} oninput={clearVertexToken}/>
-        <span class="text-textcolor">Region</span>
+        <span class="text-textcolor">{language.modelSettings.region}</span>
         <SelectInput value={DBState.db.vertexRegion} onchange={(e) => {
             DBState.db.vertexRegion = e.currentTarget.value
             clearVertexToken()
@@ -216,22 +218,22 @@
         <TextInput hideText={DBState.db.hideApiKey} marginBottom={true} size={"sm"} placeholder="..." bind:value={DBState.db.mistralKey}/>
     {/if}
     {#if modelInfo.provider === LLMProvider.NovelAI || subModelInfo.provider === LLMProvider.NovelAI}
-        <span class="text-textcolor">NovelAI Bearer Token</span>
+        <span class="text-textcolor">{language.modelSettings.token}</span>
         <TextInput bind:value={DBState.db.novelai.token}/>
     {/if}
     {#if DBState.db.aiModel === 'reverse_proxy' || DBState.db.subModel === 'reverse_proxy'}
         <span class="text-textcolor mt-2">URL <Help key="forceUrl"/></span>
         <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.forceReplaceUrl} placeholder="https//..." />
         <span class="text-textcolor mt-4"> {language.proxyAPIKey}</span>
-        <TextInput hideText={DBState.db.hideApiKey} marginBottom={false} size={"sm"} placeholder="leave it blank if it hasn't password" bind:value={DBState.db.proxyKey} />
+        <TextInput hideText={DBState.db.hideApiKey} marginBottom={false} size={"sm"} placeholder={language.modelSettings.noPassword} bind:value={DBState.db.proxyKey} />
         <span class="text-textcolor mt-4"> {language.proxyRequestModel}</span>
-        <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.customProxyRequestModel} placeholder="Name" />
+        <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.customProxyRequestModel} placeholder={language.name} />
         <span class="text-textcolor mt-4"> {language.format}</span>
         <SelectInput value={DBState.db.customAPIFormat.toString()} onchange={(e) => {
             DBState.db.customAPIFormat = parseInt(e.currentTarget.value) as LLMFormat
         }}>
             <OptionInput value={LLMFormat.OpenAICompatible.toString()}>
-                OpenAI Compatible
+                {language.modelSettings.compatible}
             </OptionInput>
             <OptionInput value={LLMFormat.OpenAIResponseAPI.toString()}>
                 OpenAI Response API
@@ -265,14 +267,14 @@
         <SegmentedControl
             bind:value={DBState.db.ollamaInputMode}
             options={[
-                { value: 'list', label: (language as any).nanoGPTSelectFromList || 'Select from List' },
-                { value: 'manual', label: (language as any).nanoGPTManualInput || 'Manual Input' }
+                { value: 'list', label: language.nanoGPTSelectFromList },
+                { value: 'manual', label: language.nanoGPTManualInput }
             ]}
             size="md"
         />
 
         {#if DBState.db.ollamaInputMode === 'manual'}
-            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaCloudModel} placeholder="Model" oninput={() => DBState.db.ollamaCloudModelName = ''} />
+            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaCloudModel} placeholder={language.model} oninput={() => DBState.db.ollamaCloudModelName = ''} />
         {:else}
             {#await getOllamaModels(DBState.db.ollamaURL, 'cloud', DBState.db.ollamaApiKey)}
                 <ModelGrid bind:value={DBState.db.ollamaCloudModel} loading={true} />
@@ -300,7 +302,7 @@
                     Ollama SDK
                 </OptionInput>
                 <OptionInput value={LLMFormat.OpenAICompatible.toString()}>
-                    OpenAI Compatible
+                    {language.modelSettings.compatible}
                 </OptionInput>
                 <OptionInput value={LLMFormat.OpenAIResponseAPI.toString()}>
                     OpenAI Response API
@@ -316,30 +318,30 @@
         {/if}
 
         {#if usesOllamaLocal}
-        <span class="text-textcolor mt-4">Ollama Model</span>
-        <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaModel} placeholder="Model" oninput={() => { DBState.db.ollamaModelSource = 'local'; DBState.db.ollamaModelName = '' }} />
+        <span class="text-textcolor mt-4">Ollama {language.model}</span>
+        <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaModel} placeholder={language.model} oninput={() => { DBState.db.ollamaModelSource = 'local'; DBState.db.ollamaModelName = '' }} />
         {/if}
 
         {#if usesOllamaLocal || (usesOllamaCloud && DBState.db.ollamaRequestFormat === LLMFormat.Ollama)}
-        <span class="text-textcolor mt-4">Ollama Thinking</span>
+        <span class="text-textcolor mt-4">Ollama {language.thinkingType}</span>
         <SelectInput bind:value={DBState.db.ollamaThinkingMode}>
             <OptionInput value="auto">
-                Auto
+                {language.modelSettings.auto}
             </OptionInput>
             <OptionInput value="off">
-                Off
+                {language.modelSettings.off}
             </OptionInput>
             <OptionInput value="on">
-                On
+                {language.modelSettings.on}
             </OptionInput>
             <OptionInput value="low">
-                Low
+                {language.modelSettings.low}
             </OptionInput>
             <OptionInput value="medium">
-                Medium
+                {language.modelSettings.medium}
             </OptionInput>
             <OptionInput value="high">
-                High
+                {language.modelSettings.high}
             </OptionInput>
         </SelectInput>
         {/if}
@@ -360,14 +362,14 @@
         <SegmentedControl
             bind:value={nanogptInputMode}
             options={[
-                { value: 'list', label: (language as any).nanoGPTSelectFromList || 'Select from List' },
-                { value: 'manual', label: (language as any).nanoGPTManualInput || 'Manual Input' }
+                { value: 'list', label: language.nanoGPTSelectFromList },
+                { value: 'manual', label: language.nanoGPTManualInput }
             ]}
             size="md"
         />
 
         {#if nanogptInputMode === 'manual'}
-            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.nanogptRequestModel} placeholder={(language as any).nanoGPTManualModelSelect || "Manual Model Select"} oninput={() => DBState.db.nanogptRequestModelName = ''}/>
+            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.nanogptRequestModel} placeholder={language.nanoGPTManualModelSelect} oninput={() => DBState.db.nanogptRequestModelName = ''}/>
         {:else}
             {#await Promise.all([getNanoGPTModels(), getNanoGPTSubscriptionModels(DBState.db.nanogptKey)])}
                 <ModelGrid bind:value={DBState.db.nanogptRequestModel} loading={true} />
@@ -445,7 +447,7 @@
     {#if DBState.db.aiModel === 'custom' || DBState.db.subModel === 'custom'}
         <span class="text-textcolor mt-2">{language.plugin}</span>
         <SelectInput className="mt-2 mb-4" bind:value={DBState.db.currentPluginProvider}>
-            <OptionInput value="">None</OptionInput>
+            <OptionInput value="">{language.none}</OptionInput>
             {#each $customProviderStore as plugin}
                 <OptionInput value={plugin}>{plugin}</OptionInput>
             {/each}
@@ -458,9 +460,9 @@
     {/if}
 
     {#if DBState.db.aiModel === 'echo_model' || DBState.db.subModel === 'echo_model'}
-        <span class="text-textcolor mt-2">Echo Message</span>
-        <TextAreaInput margin="bottom" bind:value={DBState.db.echoMessage} placeholder={"The message you want to receive as the bot's response\n(e.g., Lumi tilts her head, her white hair sliding down as her pretty green and aqua eyes sparkle…)"}/>
-        <span class="text-textcolor mt-2">Echo Delay (Seconds)</span>
+        <span class="text-textcolor mt-2">{language.modelSettings.echo}</span>
+        <TextAreaInput margin="bottom" bind:value={DBState.db.echoMessage} placeholder={language.modelSettings.echoHint}/>
+        <span class="text-textcolor mt-2">{language.modelSettings.echoDelay}</span>
         <NumberInput marginBottom={true} bind:value={DBState.db.echoDelay} min={0}/>
     {/if}
 
@@ -470,15 +472,15 @@
     {/if}
     {#if DBState.db.aiModel === 'textgen_webui' || DBState.db.subModel === 'textgen_webui'
         || DBState.db.aiModel === 'mancer' || DBState.db.subModel === 'mancer'}
-        <span class="text-textcolor mt-2">Blocking {language.providerURL}</span>
+        <span class="text-textcolor mt-2">{language.modelSettings.blocking}</span>
         <TextInput marginBottom={true} bind:value={DBState.db.textgenWebUIBlockingURL} placeholder="https://..."/>
-        <span class="text-draculared text-xs mb-2">You must use textgen webui with --public-api</span>
-        <span class="text-textcolor mt-2">Stream {language.providerURL}</span>
+        <span class="text-draculared text-xs mb-2">{language.modelSettings.textgen}</span>
+        <span class="text-textcolor mt-2">{language.modelSettings.stream}</span>
         <TextInput marginBottom={true} bind:value={DBState.db.textgenWebUIStreamURL} placeholder="wss://..."/>
         {#if !isTauri}
-            <span class="text-draculared text-xs mb-2">You are using web version. you must use ngrok or other tunnels to use your local webui.</span>
+            <span class="text-draculared text-xs mb-2">{language.modelSettings.webTunnel}</span>
         {/if}
-        <span class="text-draculared text-xs mb-2">Warning: For Ooba version over 1.7, use "Ooba" as model, and use url like http://127.0.0.1:5000/v1/chat/completions</span>
+        <span class="text-draculared text-xs mb-2">{language.modelSettings.oobaWarning} http://127.0.0.1:5000/v1/chat/completions</span>
     {/if}
     {#if DBState.db.aiModel === 'ooba' || DBState.db.subModel === 'ooba'}
         <span class="text-textcolor mt-2">Ooba {language.providerURL}</span>
@@ -497,9 +499,9 @@
     <!-- Data-driven basic parameters -->
     <SettingRenderer items={allBasicParameterItems} {modelInfo} {subModelInfo} />
     {#if DBState.db.aiModel === 'textgen_webui' || DBState.db.aiModel === 'mancer' || DBState.db.aiModel.startsWith('hf:::')}
-        <span class="text-textcolor">Repetition Penalty</span>
+        <span class="text-textcolor">{language.modelSettings.repeat}</span>
         <SliderInput min={1} max={1.5} step={0.01} fixed={2} marginBottom bind:value={DBState.db.ooba.repetition_penalty}/>
-        <span class="text-textcolor">Length Penalty</span>
+        <span class="text-textcolor">{language.modelSettings.length}</span>
         <SliderInput min={-5} max={5} step={0.05} marginBottom fixed={2} bind:value={DBState.db.ooba.length_penalty}/>
         <span class="text-textcolor">Top K</span>
         <SliderInput min={0} max={100} step={1} marginBottom bind:value={DBState.db.ooba.top_k} />
@@ -509,19 +511,19 @@
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.ooba.typical_p}/>
         <span class="text-textcolor">Top A</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.ooba.top_a}/>
-        <span class="text-textcolor">No Repeat n-gram Size</span>
+        <span class="text-textcolor">{language.modelSettings.ngram}</span>
         <SliderInput min={0} max={20} step={1} marginBottom bind:value={DBState.db.ooba.no_repeat_ngram_size}/>
         <div class="flex items-center mt-4">
-            <Check bind:check={DBState.db.ooba.do_sample} name={'Do Sample'}/>
+            <Check bind:check={DBState.db.ooba.do_sample} name={language.modelSettings.sample}/>
         </div>
         <div class="flex items-center mt-4">
-            <Check bind:check={DBState.db.ooba.add_bos_token} name={'Add BOS Token'}/>
+            <Check bind:check={DBState.db.ooba.add_bos_token} name={language.modelSettings.bos}/>
         </div>
         <div class="flex items-center mt-4">
-            <Check bind:check={DBState.db.ooba.ban_eos_token} name={'Ban EOS Token'}/>
+            <Check bind:check={DBState.db.ooba.ban_eos_token} name={language.modelSettings.eos}/>
         </div>
         <div class="flex items-center mt-4">
-            <Check bind:check={DBState.db.ooba.skip_special_tokens} name={'Skip Special Tokens'}/>
+            <Check bind:check={DBState.db.ooba.skip_special_tokens} name={language.modelSettings.skip}/>
         </div>
         <div class="flex items-center mt-4">
             <Check check={!!DBState.db.localStopStrings} name={language.customStopWords} onChange={() => {
@@ -565,9 +567,9 @@
     
     {:else if modelInfo.format === LLMFormat.NovelAI}
         <div class="flex flex-col p-3 bg-darkbg mt-4">
-            <span class="text-textcolor">Starter</span>
+            <span class="text-textcolor">{language.modelSettings.starter}</span>
             <TextInput bind:value={DBState.db.NAIsettings.starter} placeholder={'⁂'} />
-            <span class="text-textcolor">Seperator</span>
+            <span class="text-textcolor">{language.modelSettings.separator}</span>
             <TextInput bind:value={DBState.db.NAIsettings.seperator} placeholder={"\\n"}/>
         </div>
         <span class="text-textcolor">Top P</span>
@@ -576,35 +578,35 @@
         <SliderInput min={0} max={100} step={1} marginBottom bind:value={DBState.db.NAIsettings.topK}/>
         <span class="text-textcolor">Top A</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.topA}/>
-        <span class="text-textcolor">Tailfree Sampling</span>
+        <span class="text-textcolor">{language.modelSettings.tail}</span>
         <SliderInput min={0} max={1} step={0.001} marginBottom fixed={3} bind:value={DBState.db.NAIsettings.tailFreeSampling}/>
         <span class="text-textcolor">Typical P</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.typicalp}/>
-        <span class="text-textcolor">Repetition Penalty</span>
+        <span class="text-textcolor">{language.modelSettings.repeat}</span>
         <SliderInput min={0} max={3} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.repetitionPenalty}/>
-        <span class="text-textcolor">Repetition Penalty Range</span>
+        <span class="text-textcolor">{language.modelSettings.range}</span>
         <SliderInput min={0} max={8192} step={1} marginBottom fixed={0} bind:value={DBState.db.NAIsettings.repetitionPenaltyRange}/>
-        <span class="text-textcolor">Repetition Penalty Slope</span>
+        <span class="text-textcolor">{language.modelSettings.slope}</span>
         <SliderInput min={0} max={10} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.repetitionPenaltySlope}/>
-        <span class="text-textcolor">Frequency Penalty</span>
+        <span class="text-textcolor">{language.frequencyPenalty}</span>
         <SliderInput min={-2} max={2} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.frequencyPenalty}/>
-        <span class="text-textcolor">Presence Penalty</span>
+        <span class="text-textcolor">{language.presensePenalty}</span>
         <SliderInput min={-2} max={2} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.presencePenalty}/>
         <span class="text-textcolor">Mirostat LR</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.mirostat_lr}/>
         <span class="text-textcolor">Mirostat Tau</span>
         <SliderInput min={0} max={6} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.mirostat_tau}/>
-        <span class="text-textcolor">Cfg Scale</span>
+        <span class="text-textcolor">{language.modelSettings.cfg}</span>
         <SliderInput min={1} max={3} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.cfg_scale}/>
 
     {:else if modelInfo.format === LLMFormat.NovelList}
         <span class="text-textcolor">Top P</span>
         <SliderInput min={0} max={2} step={0.01} marginBottom fixed={2} bind:value={DBState.db.ainconfig.top_p}/>
-        <span class="text-textcolor">Reputation Penalty</span>
+        <span class="text-textcolor">{language.modelSettings.repeat}</span>
         <SliderInput min={0} max={2} step={0.01} marginBottom fixed={2} bind:value={DBState.db.ainconfig.rep_pen}/>
-        <span class="text-textcolor">Reputation Penalty Range</span>
+        <span class="text-textcolor">{language.modelSettings.range}</span>
         <SliderInput min={0} max={2048} step={1} marginBottom fixed={2} bind:value={DBState.db.ainconfig.rep_pen_range}/>
-        <span class="text-textcolor">Reputation Penalty Slope</span>
+        <span class="text-textcolor">{language.modelSettings.slope}</span>
         <SliderInput min={0} max={10} step={0.1} marginBottom fixed={2} bind:value={DBState.db.ainconfig.rep_pen_slope}/>
         <span class="text-textcolor">Top K</span>
         <SliderInput min={1} max={500} step={1} marginBottom fixed={2} bind:value={DBState.db.ainconfig.top_k}/>
@@ -629,11 +631,11 @@
 {/if}
 
 {#if submenu === 3 || submenu === -1}
-    <Accordion styled name="Bias " help="bias" summary={listSummary(DBState.db.bias)} openKey="botSettings.others.bias">
+    <Accordion styled name={language.modelSettings.bias} help="bias" summary={listSummary(DBState.db.bias)} openKey="botSettings.others.bias">
         <table class="contain w-full max-w-full tabler">
             <tbody>
             <tr>
-                <th class="font-medium">Bias</th>
+                <th class="font-medium">{language.modelSettings.bias}</th>
                 <th class="font-medium">{language.value}</th>
                 <th>
                     <button class="font-medium cursor-pointer hover:text-green-500 w-full flex justify-center items-center" onclick={() => {
@@ -651,14 +653,21 @@
             {#each DBState.db.bias as bias, i}
                 <tr>
                     <td class="font-medium truncate">
-                        <TextInput bind:value={DBState.db.bias[i][0]} size="lg" fullwidth/>
+                        <TextInput bind:value={() => DBState.db.bias[i][0], (text) => {
+                            if(DBState.db.bias[i][1] === -101) forgetStrongBan(DBState.db.bias[i][0])
+                            DBState.db.bias[i][0] = text
+                        }} size="lg" fullwidth/>
                     </td>
                     <td class="font-medium truncate">
-                        <NumberInput bind:value={DBState.db.bias[i][1]} max={100} min={-101} size="lg" fullwidth/>
+                        <NumberInput bind:value={() => DBState.db.bias[i][1], (value) => {
+                            if(DBState.db.bias[i][1] === -101 && value !== -101) forgetStrongBan(DBState.db.bias[i][0])
+                            DBState.db.bias[i][1] = value
+                        }} max={100} min={-101} size="lg" fullwidth/>
                     </td>
                     <td>
                         <button class="font-medium flex justify-center items-center h-full cursor-pointer hover:text-green-500 w-full" onclick={() => {
                             let bia = DBState.db.bias
+                            if(bia[i][1] === -101) forgetStrongBan(bia[i][0])
                             bia.splice(i, 1)
                             DBState.db.bias = bia
                         }}><TrashIcon /></button>
@@ -676,6 +685,9 @@
                 const sel = await selectSingleFile(['json'])
                 const utf8 = new TextDecoder().decode(sel.data)
                 if(Array.isArray(JSON.parse(utf8))){
+                    for(const [text, value] of DBState.db.bias){
+                        if(value === -101) forgetStrongBan(text)
+                    }
                     DBState.db.bias = JSON.parse(utf8)
                 }
             }}><HardDriveUploadIcon /></button>
@@ -848,13 +860,13 @@
     {#if !DBState.db.promptTemplate}
         <span class="text-textcolor">{language.mainPrompt} <Help key="mainprompt"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.mainPrompt}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.mainPrompt} {language.tokens}</span>
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.mainPrompt ?? '?'} {language.tokens}</span>
         <span class="text-textcolor">{language.jailbreakPrompt} <Help key="jailbreak"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.jailbreak}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.jailbreak} {language.tokens}</span>
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.jailbreak ?? '?'} {language.tokens}</span>
         <span class="text-textcolor">{language.globalNote} <Help key="globalNote"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.globalNote}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.globalNote} {language.tokens}</span>  
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.globalNote ?? '?'} {language.tokens}</span>  
         <span class="text-textcolor mb-2 mt-4">{language.formatingOrder} <Help key="formatOrder"/></span>
         <DropList bind:list={DBState.db.formatingOrder} />
         <div class="flex items-center mt-4">

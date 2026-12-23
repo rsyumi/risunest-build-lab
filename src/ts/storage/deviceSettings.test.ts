@@ -20,6 +20,7 @@ const defaults = {
     generationHistoryLimitEnabled: false,
     generationHistoryLimitMultiplier: 2,
     messageSendKey: 'enter',
+    sidebarColumns: 1,
     pluginOutputCurrentChatOnly: false,
     automaticSnapshotsEnabled: true,
     snapshotKeepCount: 8,
@@ -28,6 +29,8 @@ const defaults = {
     iosKeepAliveDuringTasks: true,
     iosKeepRunningInBackground: false,
     iosLiveActivity: true,
+    iosPreventFocusZoom: false,
+    iosAllowPinchZoom: true,
 }
 
 describe('device settings', () => {
@@ -67,7 +70,13 @@ describe('device settings', () => {
         expect(reloaded.getDeviceSettings().messageSendKey).toBe(messageSendKey)
     })
 
-    it('keeps send keys independent between device stores', async () => {
+    it('recovers an invalid sidebar column count without losing other preferences', async () => {
+        localStorage.setItem('risuNestDeviceSettings', JSON.stringify({ ...defaults, sidebarColumns: 4, messageSendKey: 'button' }))
+        const device = await loadDeviceSettings()
+        expect(device.getDeviceSettings()).toEqual({ ...defaults, messageSendKey: 'button' })
+    })
+
+    it('keeps send keys and sidebar columns independent between device stores', async () => {
         const device = await loadDeviceSettings()
         const { createNativeDeviceMarkers, DEVICE_MARKER_KEYS } = await import('./deviceMarkers')
         const firstWrite = vi.fn(async () => {})
@@ -78,19 +87,29 @@ describe('device settings', () => {
         const first = store(firstWrite)
         const second = store(secondWrite)
         device.loadDeviceSettings(first)
-        device.updateDeviceSettings({ messageSendKey: 'button' })
+        device.updateDeviceSettings({ messageSendKey: 'button', sidebarColumns: 3 })
         await device.flushDeviceSettings()
         device.loadDeviceSettings(second)
         expect(device.getDeviceSettings().messageSendKey).toBe('enter')
+        expect(device.getDeviceSettings().sidebarColumns).toBe(1)
         expect(secondWrite).not.toHaveBeenCalled()
         device.updateDeviceSettings({ messageSendKey: 'ctrl-shift-enter' })
         await device.flushDeviceSettings()
         device.loadDeviceSettings(first)
         expect(device.getDeviceSettings().messageSendKey).toBe('button')
+        expect(device.getDeviceSettings().sidebarColumns).toBe(3)
         expect(firstWrite).toHaveBeenCalledExactlyOnceWith('risuNestDeviceSettings', expect.any(String))
         expect(secondWrite).toHaveBeenCalledExactlyOnceWith('risuNestDeviceSettings', expect.any(String))
     })
 
+
+    it('keeps a zoom choice when another setting changes while the write is pending', async () => {
+        const device = await loadDeviceSettings()
+        const zoom = device.commitIOSZoomSetting('iosPreventFocusZoom', true)
+        device.updateDeviceSettings({ iosKeepAliveDuringTasks: false })
+        await zoom
+        expect(device.reloadDeviceSettings()).toMatchObject({ iosPreventFocusZoom: true, iosKeepAliveDuringTasks: false })
+    })
 
     it('recovers defaults from malformed stored JSON', async () => {
         localStorage.setItem('risuNestDeviceSettings', '{not json')
@@ -242,6 +261,8 @@ describe('device settings', () => {
         ['a non-boolean iOS keep-alive switch', { iosKeepAliveDuringTasks: 'on' }],
         ['a non-boolean iOS keep running switch', { iosKeepRunningInBackground: 'on' }],
         ['a non-boolean Live Activity switch', { iosLiveActivity: 'on' }],
+        ['a non-boolean focus zoom switch', { iosPreventFocusZoom: 1 }],
+        ['a non-boolean pinch zoom switch', { iosAllowPinchZoom: 'on' }],
     ])('refuses %s and keeps every stored setting', async (_name, update) => {
         const { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings } = await loadDeviceSettings()
         updateDeviceSettings({ performanceProfile: 'low-spec', nativeFileLogEnabled: false })
@@ -303,6 +324,8 @@ describe('device settings', () => {
         ['the keep running switch', ['androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
         ['the iOS keep-alive switches', ['iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
         ['the Live Activity switch', ['iosLiveActivity']],
+        ['the iOS zoom switches', ['iosPreventFocusZoom', 'iosAllowPinchZoom']],
+        ['the sidebar column choice', ['sidebarColumns']],
     ])('keeps settings stored before %s and takes the new defaults', async (_case, added) => {
         const released = Object.fromEntries(Object.entries(defaults).filter(([key]) => !added.includes(key)))
         localStorage.setItem('risuNestDeviceSettings', JSON.stringify({

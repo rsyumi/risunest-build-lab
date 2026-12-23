@@ -7,7 +7,7 @@ import { beginExternalProgress, clearExternalProgress } from 'src/ts/storage/syn
 const state = vi.hoisted(() => ({
     getState: vi.fn(),
     prepareHistoryDelete: vi.fn(),
-    syncNow: vi.fn(), switchFormat: vi.fn(), bind: vi.fn(), unbind: vi.fn(), resume: vi.fn(), actionConfirm: vi.fn(),
+    syncNow: vi.fn(), switchFormat: vi.fn(), bind: vi.fn(), unbind: vi.fn(), resume: vi.fn(), actionConfirm: vi.fn(), pauseSync: vi.fn(), resumeSync: vi.fn(),
     stopped: new Set<string>(),
     form: undefined as undefined | { onconnected: (result: unknown) => Promise<void> },
     failures: new Map<string, unknown>(), remedy: true,
@@ -50,6 +50,7 @@ vi.mock('qrcode', async importOriginal => {
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(), alertNormal: vi.fn(), alertCheckboxConfirm: vi.fn(), alertActionConfirm: state.actionConfirm }))
 vi.mock('src/ts/storage/sync/external/lwwProduction', () => ({ requestExternalLwwNow: state.syncNow, switchExternalLwwLibraryFormat: state.switchFormat, isExternalLwwRunning: (id: string) => !state.stopped.has(id), supportsExternalLwwNewDevice: () => state.remedy, subscribeExternalLwwFailures(callback: (value: ReadonlyMap<string, unknown>) => void) { callback(new Map(state.failures)); return () => {} }, subscribeExternalLwwCatchUp(callback: (value: ReadonlySet<string>) => void) { callback(new Set()); return () => {} } }))
 vi.mock('src/ts/storage/sync/bindingRegistry', () => ({ bindSyncTarget: state.bind, unbindSyncTarget: state.unbind, resumeCurrentSyncBinding: state.resume, prepareBoundLibraryReplacement: state.prepareReplacement }))
+vi.mock('src/ts/storage/sync/syncPause', () => ({ pauseSync: state.pauseSync, resumeSync: state.resumeSync }) satisfies typeof import('src/ts/storage/sync/syncPause'))
 vi.mock('src/ts/storage/libraryCharacters', () => ({ hasLibraryCharacters: state.characters }))
 // The form's own steps are covered by its tests; here it only reports a finished connection.
 vi.mock('./ConnectionForm.svelte', () => ({ default: (_anchor: unknown, props: { onconnected: (result: unknown) => Promise<void> }) => { state.form = props } }))
@@ -102,6 +103,7 @@ import { externalConnectionTitle, externalErrorMessage, externalStorageStrings }
 import { externalSyncFailureText } from 'src/ts/storage/sync/syncStatusView'
 import type { ExternalConnectionSummary } from 'src/ts/storage/sync/external/types'
 import { notifySyncBindingChanged } from 'src/ts/storage/sync/bindingChanges'
+import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
 import { externalRenewalOpen, externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
 
 beforeEach(() => { clearExternalProgress('connection-1'); state.failures.clear(); state.stopped.clear(); state.form = undefined; state.remedy = true; state.binding = { target: { kind: 'none' } } })
@@ -715,8 +717,8 @@ describe('the storage usage tab', () => {
         } })
         await openStorageUsage()
         await settle()
-        const stat = [...target.querySelectorAll('.stat')].find(item => item.querySelector('dt')?.textContent === 'Repository data known to this device')
-        expect([...stat!.querySelectorAll('dd')].slice(0, 2).map(item => item.textContent?.trim())).toEqual(['12 B', '3 files'])
+        const stat = [...target.querySelectorAll('.stat')].find(item => item.querySelector('dt')?.textContent === strings.uploadedLowerBound)
+        expect([...stat!.querySelectorAll('dd')].slice(0, 2).map(item => item.textContent?.trim())).toEqual(['12 B', 'Files (3)'])
         expect(stat!.textContent).toContain(strings.lastUsageUpdate)
         expect(target.textContent).not.toContain('Uploaded from this device')
         expect(target.textContent).not.toContain(strings.usedByService)
@@ -731,7 +733,7 @@ describe('the storage usage tab', () => {
         const stat = [...target.querySelectorAll('.stat')].find(item => item.querySelector('dt')?.textContent === strings.uploadedLowerBound)!
         expect(stat.textContent).toContain(strings.unknownUsage)
         expect(stat.textContent).not.toContain('0 B')
-        expect(stat.textContent).not.toContain('0 files')
+        expect(stat.textContent).not.toContain('Files (0)')
     })
 
     it('refreshes visible usage after refresh and a completed operation', async () => {
@@ -1373,11 +1375,14 @@ describe('a sync library below this app data format', () => {
     })
 })
 
-it('explains a connection not made because the files could not be downloaded first', async () => {
+it.each([
+    { code: 'previous-files-download-failed', text: language.lwwSync.downloadFailedNotConnected },
+    { code: 'server-disconnect-required', text: language.lwwSync.disconnectServerFirst },
+])('explains a connection not made because of $code', async ({ code, text }) => {
     state.getState.mockResolvedValue({ supported: true, selection: { kind: 'none', selectionEpoch: '0', paused: false },
         connections: [{ ...connection(10, 30), purpose: 'sync', strategy: 'sequential' }], jobs: [] })
     state.listHistory.mockResolvedValue({ items: [] })
-    state.bind.mockRejectedValue(Object.assign(new Error('download failed'), { code: 'previous-files-download-failed' }))
+    state.bind.mockRejectedValue(Object.assign(new Error(code), { code }))
     target = document.createElement('div')
     document.body.append(target)
     component = mount(ExternalStorageSettings, { target }); await settle()
@@ -1385,7 +1390,7 @@ it('explains a connection not made because the files could not be downloaded fir
     expect(toggle).toBeDefined()
     toggle!.click(); await settle()
     expect(state.bind).toHaveBeenCalledWith({ kind: 'external', connectionId: 'connection-1' })
-    expect(target.querySelector('[role="alert"]')?.textContent).toBe(language.lwwSync.downloadFailedNotConnected)
+    expect(target.querySelector('[role="alert"]')?.textContent).toBe(text)
     unmount(component); component = undefined; target.remove()
 })
 
@@ -1511,7 +1516,7 @@ describe('the sync switch', () => {
         expect(toggle().checked).toBe(false)
         expect(target.querySelector('.card-status')?.textContent).toBe(strings.statusPaused)
         expect(target.querySelector('.card-status [data-tone]')?.getAttribute('data-tone')).toBe('paused')
-        expect([...target.querySelectorAll('button')].some(button => button.textContent?.trim() === strings.runSync)).toBe(true)
+        expect([...target.querySelectorAll('button')].map(button => button.textContent?.trim()).filter(text => [strings.runSync, strings.resumeSync, strings.pauseSync].includes(text ?? ''))).toEqual([strings.resumeSync])
         state.resume.mockImplementation(async () => { state.stopped.delete('connection-1') })
         toggle().click(); await settle()
         expect(state.resume).toHaveBeenCalledExactlyOnceWith({ kind: 'external', connectionId: 'connection-1' })
@@ -1520,13 +1525,71 @@ describe('the sync switch', () => {
         expect(target.querySelector('.card-status')?.textContent).toBe(strings.statusReady)
     })
 
-    it('reads whether sync runs again after syncing now', async () => {
+    it('pauses this sync target, keeps its switch on, and offers only resume until the pause clears', async () => {
+        state.binding = { target: { kind: 'external', connectionId: 'connection-1' } }
+        await show(selection('external', 'connection-1'))
+        const button = (text: string) => [...target.querySelectorAll('button')].find(item => item.textContent?.replace(language.loading, '').trim() === text)
+        // A pause from elsewhere ends a sync started here, which shows no failure.
+        state.syncNow.mockRejectedValueOnce(new SyncPausedError())
+        button(strings.runSync)!.click(); await settle()
+        expect(state.syncNow).toHaveBeenCalledExactlyOnceWith('connection-1')
+        expect(target.querySelector('[role="alert"]')).toBeNull()
+        // The pause is stored at once, and running work still stops after the action returns.
+        state.pauseSync.mockImplementation(async () => { state.getState.mockResolvedValue(view({ ...selection('external', 'connection-1'), paused: true })) })
+        button(strings.pauseSync)!.click(); await settle()
+        expect(state.pauseSync).toHaveBeenCalledExactlyOnceWith({ kind: 'external', connectionId: 'connection-1' })
+        expect(target.querySelector('.card-status')?.textContent).toBe(strings.statusPausing)
+        const pauseButton = button(strings.pauseSync)!
+        expect([toggle().disabled, button(strings.runSync)?.disabled, pauseButton.getAttribute('aria-busy'), button(strings.remove)?.disabled]).toEqual([true, true, 'true', true])
+
+        state.stopped.add('connection-1')
+        notifySyncBindingChanged(); await settle()
+        expect(target.querySelector('.card-status')?.textContent).toBe(strings.statusPaused)
+        expect(toggle().checked).toBe(true)
+        expect([button(strings.runSync), button(strings.pauseSync), button(strings.resumeSync)?.disabled]).toEqual([undefined, undefined, false])
+        button(strings.resumeSync)!.click(); await settle()
+        expect(state.resumeSync).toHaveBeenCalledExactlyOnceWith({ kind: 'external', connectionId: 'connection-1' })
+
+        // Turning the switch off disconnects the paused target.
+        state.unbind.mockImplementation(async () => { state.getState.mockResolvedValue(view(selection('none'))) })
+        toggle().click(); await settle()
+        expect(state.unbind).toHaveBeenCalledOnce()
+    })
+
+    it('reads no history or usage of a paused sync target on its own and refuses a restore without asking', async () => {
+        state.binding = { target: { kind: 'external', connectionId: 'connection-1' } }
+        state.stopped.add('connection-1')
+        await show({ ...selection('external', 'connection-1'), paused: true })
+        expect(state.listHistory).not.toHaveBeenCalled()
+        expect(target.textContent).not.toContain(strings.noSyncHistory)
+        const tab = (name: string) => [...target.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(item => item.textContent?.trim() === name)!
+        tab(strings.quota).click(); await settle()
+        state.getQuota.mockClear()
+        state.jobStarted?.(); await settle()
+        expect(state.getQuota).not.toHaveBeenCalled()
+
+        // Opening the history asks for it; its maintenance actions wait for the pause to clear.
+        state.listHistory.mockResolvedValue({ items: [{ id: 'point', snapshotId: 'snapshot', kind: 'backup-point', createdAtMs: '1', logicalRevision: '1', complete: true, verified: true,
+            pinned: false, deletable: true, includedSections: ['hypa', 'local-plugins', 'local-settings'], sameDevice: true }] })
+        tab(strings.history).click(); await settle()
+        expect(state.listHistory).toHaveBeenCalledOnce()
+        const rowButton = (text: string) => [...target.querySelectorAll<HTMLButtonElement>('.item-actions button')].find(item => item.textContent?.trim() === text)!
+        expect([rowButton(strings.check).disabled, rowButton(strings.pin).disabled, rowButton(strings.deleteHistory).disabled, rowButton(strings.restore).disabled]).toEqual([true, true, true, false])
+
+        state.prepareReplacement.mockRejectedValueOnce(Object.assign(new Error('paused'), { code: 'sync-paused' }))
+        rowButton(strings.restore).click(); await settle()
+        expect(target.querySelector('[role="alert"]')?.textContent).toBe(strings.syncPaused)
+        expect(alertCheckboxConfirm).not.toHaveBeenCalled()
+        expect(requestExternalStorageRestore).not.toHaveBeenCalled()
+    })
+
+    it('reads whether sync runs again after resuming a target the start left off', async () => {
         state.stopped.add('connection-1')
         await show(selection('external', 'connection-1'))
-        state.syncNow.mockImplementation(async () => { state.stopped.delete('connection-1') })
-        const run = [...target.querySelectorAll('button')].find(button => button.textContent?.trim() === strings.runSync)!
+        state.resumeSync.mockImplementation(async () => { state.stopped.delete('connection-1') })
+        const run = [...target.querySelectorAll('button')].find(button => button.textContent?.trim() === strings.resumeSync)!
         run.click(); await settle()
-        expect(state.syncNow).toHaveBeenCalledWith('connection-1')
+        expect(state.resumeSync).toHaveBeenCalledWith({ kind: 'external', connectionId: 'connection-1' })
         expect(toggle().checked).toBe(true)
         expect(target.querySelector('.card-status')?.textContent).toBe(strings.statusReady)
     })

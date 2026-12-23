@@ -1,7 +1,8 @@
+import { draftVariables, variableMap } from '../storage/selectedConversationLifecycle'
 import { safeStructuredClone } from '../safeStructuredClone'
 import {
     ActiveConversationSession,
-    cloneConversationMetadata,
+    captureConversationMetadata,
     conversationContentMetadataEqual,
     conversationMetadataEqual,
     ConversationSessionStaleError,
@@ -14,6 +15,8 @@ import {
     VARIABLE_METADATA_KEYS,
 } from '../storage/activeConversationSession'
 import type { Chat, Database, Message } from '../storage/database.svelte'
+import { withOwnRerollWrites } from '../responseVariants'
+import { isGenerationOutputObserver } from './generationOutputPhase'
 import {
     collectFollowEdits,
     followRanges,
@@ -33,6 +36,30 @@ export interface ConversationOperationCommit {
 }
 
 export type ConversationCommitObserver = (commit: ConversationOperationCommit) => void
+
+/** Runs a write to the conversation of `session` and reports what it committed. */
+export function reportConversationWrite<T>(
+    session: ActiveConversationSession | null,
+    onCommitted: ConversationCommitObserver | undefined,
+    write: () => T,
+): T {
+    if (!session || !onCommitted) return write()
+    const baseVersion = session.version
+    const oldest = session.generationInvalidationVersion
+    const result = write()
+    const version = session.version
+    if (version !== baseVersion) onCommitted({
+        follows: (current, previousVersion, chat) =>
+            current === session &&
+            previousVersion !== null &&
+            previousVersion >= oldest &&
+            previousVersion <= baseVersion &&
+            session.isActive &&
+            session.version === version &&
+            session.materializeCompatibilityArray() === chat.message,
+    })
+    return result
+}
 
 export interface ConversationOperationCommitOptions {
     origin?: 'display'
@@ -169,7 +196,7 @@ export class ConversationOperationContext {
     constructor(
         private readonly session: ActiveConversationSession,
         private readonly sourceChat: Chat,
-        private readonly onCommitted?: ConversationCommitObserver,
+        readonly onCommitted?: ConversationCommitObserver,
     ) {
         if (session.materializeCompatibilityArray() !== sourceChat.message) {
             throw new Error(
@@ -185,7 +212,7 @@ export class ConversationOperationContext {
         const pinReason =
             totalMessages <= CONVERSATION_RANGE_MAX_LIMIT &&
             !exceedsCloneBudget(
-                sourceChat,
+                { ...sourceChat, scriptstate: undefined },
                 CONVERSATION_OPERATION_PREFETCH_MAX_BYTES,
             )
                 ? 'transaction'
@@ -206,9 +233,11 @@ export class ConversationOperationContext {
                       : compatibilitySnapshot!.takeMessages()
             this.requireContentUnchanged()
             this.originalMessages = messages
-            this.originalMetadata = cloneConversationMetadata(sourceChat)
+            this.originalMetadata = captureConversationMetadata(sourceChat)
+            const { scriptstate, ...fields } = this.originalMetadata
             this.chat = {
-                ...safeStructuredClone(this.originalMetadata),
+                ...safeStructuredClone(fields),
+                ...(scriptstate !== undefined && { scriptstate: variableMap(scriptstate) ? draftVariables(scriptstate) : safeStructuredClone(scriptstate) }),
                 message: safeStructuredClone(messages),
             } as unknown as Chat
         } catch (error) {
@@ -234,7 +263,7 @@ export class ConversationOperationContext {
         return !valuesEqual(this.originalMessages, this.chat.message) ||
             !conversationMetadataEqual(
                 this.originalMetadata,
-                cloneConversationMetadata(this.chat),
+                this.committedMetadata(),
             )
     }
 
@@ -242,7 +271,7 @@ export class ConversationOperationContext {
         this.assertOpen()
         return !conversationMetadataEqual(
             this.originalMetadata,
-            cloneConversationMetadata(this.chat),
+            this.committedMetadata(),
         )
     }
 
@@ -314,7 +343,7 @@ export class ConversationOperationContext {
         }
         if (!conversationContentMetadataEqual(
             this.originalMetadata,
-            cloneConversationMetadata(this.sourceChat),
+            this.sourceChatMetadata(),
         )) {
             throw new MessageLocatorMismatchError(
                 'Conversation operation metadata baseline changed',
@@ -377,13 +406,19 @@ export class ConversationOperationContext {
         }
     }
 
+    private sourceChatMetadata(): ConversationMetadata {
+        const { message: _messages, ...metadata } = this.sourceChat
+        return metadata
+    }
+
     private committedMetadata(
         variables?: ReadonlyMap<string, string>,
     ): ConversationMetadata {
-        const metadata = cloneConversationMetadata(this.chat)
-        for (const [key, value] of variables ?? []) {
-            const scriptstate = (metadata.scriptstate ??= {}) as Record<string, unknown>
-            scriptstate['$' + key] = value
+        const { message: _messages, ...metadata } = this.chat
+        if (variables?.size) {
+            const state = draftVariables(variableMap(metadata.scriptstate) ? metadata.scriptstate : {})
+            for (const [key, value] of variables) state['$' + key] = value
+            metadata.scriptstate = state as Chat['scriptstate']
         }
         return metadata
     }
@@ -396,15 +431,19 @@ export class ConversationOperationContext {
         variables?: ReadonlyMap<string, string>,
     ): ConversationMetadata {
         if (!variables?.size) return this.originalMetadata
-        const scriptstate: Record<string, unknown> = {
-            ...(this.originalMetadata.scriptstate as Record<string, unknown> | undefined),
-        }
+        const scriptstate = draftVariables((this.originalMetadata.scriptstate ?? {}) as Record<string, unknown>)
         for (const key of variables.keys()) {
             const live = this.session.readChatVariable(key)
             if (live === undefined) delete scriptstate['$' + key]
             else scriptstate['$' + key] = live
         }
         return { ...this.originalMetadata, scriptstate }
+    }
+
+    private withOwnWrites(
+        metadata: ConversationMetadata, before: readonly Message[], after: readonly Message[],
+    ): ConversationMetadata {
+        return isGenerationOutputObserver(this.onCommitted) ? withOwnRerollWrites(metadata, before, after) : metadata
     }
 
     commit(
@@ -426,7 +465,11 @@ export class ConversationOperationContext {
                 ...(options.origin ? { origin: options.origin } : {}),
                 expectedVersion: this.baseVersion,
                 expectedMetadata: this.commitBaseline(options.variables),
-                metadata: this.committedMetadata(options.variables),
+                metadata: this.withOwnWrites(
+                    this.committedMetadata(options.variables),
+                    range ? this.originalMessages.slice(range.startIndex, range.startIndex + range.deleteCount) : [],
+                    range?.messages ?? [],
+                ),
                 ...(range === undefined
                     ? {}
                     : {
@@ -460,13 +503,17 @@ export class ConversationOperationContext {
             )
         }
         const follow = collectFollowEdits(this.originalMessages, result)
+        const edits = resolveFollowEdits(this.originalMessages, live, follow.edits)
         const ranges = followRanges(
             live,
-            resolveFollowEdits(this.originalMessages, live, follow.edits),
+            edits,
             follow.appended,
             (index) => this.session.positionAt(index),
         )
-        const { expected, metadata } = this.followingMetadata(options.variables)
+        const { expected, metadata: following } = this.followingMetadata(options.variables)
+        const metadata = this.withOwnWrites(
+            following, edits.map(({ index }) => live[index]), edits.map(({ message }) => message),
+        )
         const preCommitVersion = this.session.version
         const continuation = this.session.generationInvalidationVersion
         this.session.applyOperation({
@@ -540,7 +587,7 @@ export class ConversationOperationContext {
                 return conversationMetadataEqual(expected, metadata) ? [] : [{ type: 'update-metadata', metadata }]
             }
             this.requireContentUnchanged()
-            const currentMetadata = cloneConversationMetadata(this.sourceChat)
+            const currentMetadata = this.sourceChatMetadata()
             if (
                 !conversationContentMetadataEqual(
                     this.originalMetadata,
@@ -569,6 +616,14 @@ export class ConversationOperationContext {
         } finally {
             this.release()
         }
+    }
+
+    /** Reports what a command of this operation's script writes to the stored conversation, as a commit reports its own change. */
+    reportWrite(write: () => void): void {
+        const preCommitVersion = this.session.version
+        const continuation = this.session.generationInvalidationVersion
+        write()
+        if (this.session.version !== preCommitVersion) this.reportCommit(preCommitVersion, continuation)
     }
 
     /**

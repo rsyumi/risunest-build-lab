@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Database } from './database.svelte'
 import type { PersistentRevisionLease } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
+import { projectRootSelection } from './storeSelectors'
 import {
     capturePersistentPluginStorage,
     capturePersistentPresets,
@@ -38,6 +39,7 @@ async function createHarness(officialPublisher?: OfficialRevisionPublisher, capt
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
         readRoot: vi.fn(async () => ({ revision, value: capturePersistentRoot(durable) })),
+        readRevision: vi.fn(async () => revision),
         commit: vi.fn(async () => { throw new Error('Unexpected content commit') }),
         replaceFromDatabase: vi.fn(async (replacement: Database, expected: number) => {
             expect(expected).toBe(revision)
@@ -141,10 +143,8 @@ describe('received display settings after whole-library projection', () => {
             projected.animationSpeed = 0.5
             harness.replaceDatabase.getMockImplementation()!(projected)
         })
-        harness.afterRemoteRootChange.mockImplementation((fields) => {
-            expect(harness.database.animationSpeed).toBe(0.5)
-            expect(fields).toEqual(new Set(['animationSpeed', 'heightMode', 'sideBarSize', 'textAreaSize', 'textAreaTextSize']))
-        })
+        const reported: unknown[] = []
+        harness.afterRemoteRootChange.mockImplementation((fields) => { reported.push([harness.database.animationSpeed, fields]) })
         if (mode === 'activation') {
             await harness.runtime.withPausedPersistentWrites('binding-activation', async (token) => {
                 const guard = harness.runtime.beginActivatedLibraryGuard(token)
@@ -158,9 +158,29 @@ describe('received display settings after whole-library projection', () => {
             await fence.refreshCommittedWorkingSet(harness.nativeCommit(replacement))
             fence.release()
         }
-        expect(harness.afterRemoteRootChange).toHaveBeenCalledOnce()
+        expect(reported).toEqual([[0.5, new Set(['animationSpeed', 'heightMode', 'sideBarSize', 'textAreaSize', 'textAreaTextSize'])]])
         expect(harness.afterDisplayedDataChange).toHaveBeenCalled()
         expect(harness.onBackgroundError).not.toHaveBeenCalled()
+    })
+
+    it('only logs that the screen could not take a stored change', async () => {
+        const harness = await createHarness()
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const settings = new Error('Synthetic display settings failure')
+            const rows = new Error('Synthetic display refresh failure')
+            harness.afterRemoteRootChange.mockImplementation(() => { throw settings })
+            harness.afterDisplayedDataChange.mockImplementation(() => { throw rows })
+            const token = await harness.runtime.capturePersistentMutationToken('restore')
+            const fence = await harness.runtime.acquireDestructiveReplacementFence(token)
+            await fence.refreshCommittedWorkingSet(harness.nativeCommit({ ...structuredClone(harness.database), animationSpeed: 0.4 }))
+            fence.release()
+            expect(harness.database.animationSpeed).toBe(0.4)
+            const logged = log.mock.calls.map(call => call.at(-1))
+            expect(logged).toContain(settings)
+            expect(logged).toContain(rows)
+            expect(harness.onBackgroundError).not.toHaveBeenCalled()
+        } finally { log.mockRestore() }
     })
 
     it('does not apply settings for an unchanged whole-library refresh', async () => {
@@ -332,6 +352,7 @@ describe('committed apply outcomes', () => {
         const failure = new Error('preset projection failed')
         harness.publishPresetWorkingSet.mockImplementationOnce(() => { throw failure })
         harness.store.queryPresets = vi.fn(async () => ({ revision: 1, items: [] }))
+        harness.store.readRootSelection = async (selection) => projectRootSelection(capturePersistentRoot(harness.durable), 1, selection)
         vi.mocked(harness.store.commit).mockImplementation(async (batch) => ({
             revision: harness.nativeCommit({
                 ...harness.durable,
@@ -342,7 +363,7 @@ describe('committed apply outcomes', () => {
         }))
 
         await expect(harness.runtime.mutatePersistentPresets('preset-settings', (state) => {
-            state.root.username = 'Scoped durable write'
+            state.root.currentPluginProvider = 'Scoped durable write'
         })).resolves.toBeUndefined()
         expect(harness.runtime.revision).toBe(2)
         expect(harness.runtime.pendingWorkingSetRefreshRevision).toBe(2)
@@ -351,7 +372,7 @@ describe('committed apply outcomes', () => {
         await expect(harness.runtime.retryCommittedWorkingSetRefresh()).resolves.toEqual({
             kind: 'committed', revision: 2, projection: 'applied',
         })
-        expect(harness.database.username).toBe('Scoped durable write')
+        expect(harness.database.currentPluginProvider).toBe('Scoped durable write')
         expect(harness.store.commit).toHaveBeenCalledOnce()
         expect(harness.store.replaceFromDatabase).not.toHaveBeenCalled()
     })

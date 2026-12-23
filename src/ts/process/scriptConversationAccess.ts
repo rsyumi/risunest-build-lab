@@ -2,8 +2,9 @@ import {
     MessageLocatorMismatchError,
     requireCurrentConversationSession,
     type ActiveConversationSession,
-    type ConversationMetadata,
+    captureConversationMetadata,
 } from '../storage/activeConversationSession'
+import { draftVariables, variableMap } from '../storage/selectedConversationLifecycle'
 import type { Chat, Database, Message } from '../storage/database.svelte'
 import {
     changedMessageFields,
@@ -14,6 +15,8 @@ import {
 import { peekActiveConversationSession } from '../storage/persistentDataRuntime.svelte'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { parseKeyValue } from '../util'
+import { withOwnRerollWrites } from '../responseVariants'
+import { isGenerationOutputObserver } from './generationOutputPhase'
 import { getHistoryMessageAt } from './historyWindowIndex'
 import { noteChatVariableRead } from './scriptVariableReads'
 import {
@@ -247,11 +250,12 @@ export class ScriptConversationAccess {
         this.pendingVariables.clear()
         const session = this.options.session
         const baseVersion = session.version
+        const continuation = session.generationInvalidationVersion
         const keys = session.updateChatVariables(changes, {
             ...(this.options.origin ? { origin: this.options.origin } : {}),
         })
         if (keys.length === 0) return keys
-        this.reportCommit(baseVersion)
+        this.reportCommit(baseVersion, continuation)
         this.options.onVariablesCommitted?.(keys)
         return keys
     }
@@ -442,17 +446,19 @@ export class ScriptConversationAccess {
             (index) => session.positionAt(index),
         )
 
-        const currentMetadata: ConversationMetadata = {}
-        for (const [key, value] of Object.entries(live)) {
-            if (key !== 'message') currentMetadata[key] = value
-        }
+        const currentMetadata = captureConversationMetadata(live)
         let metadata = currentMetadata
         if (this.pendingVariables.size > 0) {
-            const scriptstate: Record<string, unknown> = {
-                ...(currentMetadata.scriptstate as Record<string, unknown> | undefined),
-            }
+            const scriptstate = draftVariables(variableMap(currentMetadata.scriptstate) ? currentMetadata.scriptstate : {})
             for (const [key, value] of this.pendingVariables) scriptstate['$' + key] = value
             metadata = { ...currentMetadata, scriptstate }
+        }
+        if (isGenerationOutputObserver(this.options.onCommitted)) {
+            metadata = withOwnRerollWrites(
+                metadata,
+                replacements.map(({ index }) => liveMessages[index]),
+                replacements.map(({ message }) => message),
+            )
         }
         const baseVersion = session.version
         const continuation = session.generationInvalidationVersion

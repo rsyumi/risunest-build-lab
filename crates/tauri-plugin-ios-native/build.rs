@@ -1,11 +1,13 @@
 fn main() {
     tauri_plugin::Builder::new(&[
         "state",
+        "set_locale",
         "begin",
         "end",
         "request_notifications",
         "notify",
         "open_settings",
+        "leave_app",
         "pick_file",
         "pick_files",
         "pick_backup_source",

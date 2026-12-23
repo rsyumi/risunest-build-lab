@@ -1,5 +1,5 @@
 import { initializeAppLock } from './appLock/appLock.svelte'
-import { classifyBootFailure, type BootStage } from './bootFailureClassification'
+import { classifyBootFailure, isStoreUpgradeRefusal, type BootStage } from './bootFailureClassification'
 import {
     writeFile,
     readFile,
@@ -15,7 +15,8 @@ import { get } from "svelte/store";
 import { setDatabase, getDatabase, type Database } from "./storage/database.svelte";
 import { getStartupExclusions, loadDeviceSettings } from "./storage/deviceSettings";
 import { recordNativeLogError, setNativeLogFileEnabled } from "./nativeLog";
-import { generationDiagnostics } from './generationDiagnostics'
+import { generationDiagnostics, type StoreOperationTrace } from './generationDiagnostics'
+import { createNativeGenerationPort } from './storage/nativeGeneration'
 import { registerRuntimeErrorHandlers } from "./runtimeErrors";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, LoadingStatusState, bootFailure } from "./stores.svelte";
@@ -52,7 +53,7 @@ import {
 import { isTauri, isTauriAndroid, isTauriDesktop, isTauriIOS } from "./platform";
 import { mobileDeferredHoldsSettled } from "./mobileBackgroundTask";
 import { installAndroidKeepRunning } from "./androidGenerationKeepAlive";
-import { setGenerationBackground } from "./process/generationState";
+import { nativeGenerationReleased, setGenerationBackground } from "./process/generationState";
 import { beginGenerationBackground } from "./process/generationBackground";
 import { registerModelDynamic } from "./model/modellist";
 import {
@@ -152,7 +153,7 @@ import {
     createNativeOfficialPublicationRecovery,
     type NativeOfficialPublicationRecovery,
 } from "./storage/sync/nativeOfficialPublicationRecovery";
-import { checkNativeStartupStatus } from './nativeStartup'
+import { checkNativeStartupStatus, storeUpgradeText, upgradeStoreAtStart } from './nativeStartup'
 import {
     createSyncExitCoordinator,
     type SyncExitDrainAdapter,
@@ -168,6 +169,8 @@ import {
     type RetainableReplacementFence,
 } from './storage/retainableReplacementFence'
 
+const NATIVE_GENERATION_EXIT_CLOSE_MILLIS = 1_500
+const NATIVE_GENERATION_EXIT_END_MILLIS = 5_000
 const appWindow = isTauri ? getCurrentWebviewWindow() : null
 let disposeLifecycleCommitListeners: (() => void) | undefined
 let disposeMacosLifecycle: (() => void) | undefined
@@ -238,6 +241,22 @@ export async function loadData() {
         }
 
         await transition('persistent-storage', language.risuNest.startup.storage)
+        if (isTauri) {
+            let upgrading = false
+            await upgradeStoreAtStart((progress) => {
+                // A start that stops while the format switches names the switch.
+                if (!upgrading) {
+                    upgrading = true
+                    stage = 'store-upgrade'
+                    markBootStage(stage)
+                }
+                LoadingStatusState.text = storeUpgradeText(language.risuNest.startup, progress)
+            })
+            if (upgrading) {
+                stage = 'persistent-storage'
+                markBootStage(stage)
+            }
+        }
         const storeCompaction = isTauri
             ? await compactRequestedStoreAtStart((text) => { LoadingStatusState.text = text })
             : null
@@ -287,6 +306,16 @@ export async function loadData() {
         if (recoveredNativeFileJobs.libraryRestoreCommitted) holdServerSyncAfterRestore()
         const recoveredNativeRestoreJobs =
             recoveredNativeFileJobs.pendingRestoreAcknowledgements
+        // Loading the working set can take over a generation native still runs, which needs the hold too.
+        if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
+        configurePersistentDataRuntime({
+            nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal, onProviderStart) => {
+                const { serveNativeMcpPage } = await import('./process/mcp/nativeMcp')
+                if (!signal.aborted) serveNativeMcpPage()
+                const { handoffNativePluginHost } = await import('./process/nativePluginHost')
+                await handoffNativePluginHost(ticket, signal, onProviderStart)
+            }, alertError) : null,
+        })
         const runtime = getPersistentDataRuntime()
         const { flush: flushLifecycle, flushForLifecycle } = createLifecycleFlush({
             runtime,
@@ -297,10 +326,11 @@ export async function loadData() {
             releaseIdleTransformerModels,
             suspendDisplayWork,
         })
-        const resolvePersistentWorkingSet = () => bootstrapPersistentDatabase({
+        const resolvePersistentWorkingSet = (trace?: StoreOperationTrace) => bootstrapPersistentDatabase({
             store: runtime.store,
+            trace,
             onPhase: async (phase, locale) => {
-                if (locale) changeLanguage(locale)
+                if (locale) await changeLanguage(locale)
                 await transition(
                     phase === 'storage' ? 'persistent-storage' : phase === 'compatibility'
                         ? 'plugin-compatibility-data' : 'persistent-database',
@@ -316,7 +346,11 @@ export async function loadData() {
             ),
         })
         stage = 'persistent-database'
-        const local = await resolvePersistentWorkingSet()
+        const startup = generationDiagnostics.storeOperation('startup')
+        const local = await resolvePersistentWorkingSet(startup).catch((error: unknown) => {
+            startup.failed(error)
+            throw error
+        })
         // The web build has no OS vault, so it keeps the account token in
         // localStorage. A native install holds it in the vault alone.
         const nativeCredentialVault = isTauri ? createNativeAccountCredentialVault() : null
@@ -366,6 +400,7 @@ export async function loadData() {
             },
         })
         installPersistentWorkingSet(local.database)
+        startup.phase('settled', local.revision)
         performance.mark('boot:local-data-ready')
         const uncachedNativeAccountStorage: AccountStorageCache = {
             getItem: async () => null,
@@ -517,6 +552,8 @@ export async function loadData() {
         })
         let officialReconcilePublish = false
         if (!excluded('account')) await transition('account-bootstrap', language.risuNest.startup.account)
+        // Account startup initializes the working set, so a start without it must do so itself.
+        if (excluded('account')) await initializeActiveWorkingSet(local.database)
         const accountBootstrap = excluded('account') ? { officialEnabled: false } : await initializeOfficialAccountBootstrap({
             isTauri,
             local,
@@ -525,7 +562,7 @@ export async function loadData() {
             readRemoteDatabase: () => accountStorage.readItem('database/database.bin', {
                 progress: (value) => {
                     LoadingStatusState.text =
-                        `Loading Remote Save File ${(value * 100).toFixed(2)}%`
+                        language.loadingRemoteSave.replace('{0}', (value * 100).toFixed(2))
                 },
             }),
             markers: localStorage,
@@ -701,8 +738,13 @@ export async function loadData() {
         let heldExitRevision: number | undefined
         let heldExitFence: RetainableReplacementFence | undefined
         let selectedExitDrain: SyncExitDrainAdapter | null = null
+        const closeNativeGenerationsForExit = () =>
+            runtime.closeNativeGenerations(NATIVE_GENERATION_EXIT_CLOSE_MILLIS)
         const syncExitCoordinator = createSyncExitCoordinator({
             async acquireEditFence() {
+                await closeNativeGenerationsForExit()
+                // The page still takes in the end of a closed send, and the fence is refused until then.
+                await nativeGenerationReleased(NATIVE_GENERATION_EXIT_END_MILLIS)
                 const token = await runtime.capturePersistentMutationToken(
                     'normal-exit-fence',
                     { publishOfficial: false },
@@ -714,7 +756,10 @@ export async function loadData() {
                 heldExitFence = fence
                 return fence
             },
-            flushLocal: () => runtime.flushPendingDataLocally('normal-exit'),
+            flushLocal: async () => {
+                await closeNativeGenerationsForExit()
+                await runtime.flushPendingDataLocally('normal-exit')
+            },
             checkpointLocal: async () => {
                 if (!isTauri) return
                 const { checkpointNativePersistentStore } = await import(
@@ -962,7 +1007,6 @@ export async function loadData() {
             alertNormal(language.risuNest.backup.restoreInterrupted)
             await waitAlert()
         }
-        if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
         if (isTauri) {
           schedulePeriodicNativeSnapshot();
           installIOSPersistenceLifecycle((reason) => flushLifecycle(reason, true), {
@@ -993,6 +1037,8 @@ export async function loadData() {
     } catch (error) {
         console.error('RisuNest startup failed', error)
         const failure = classifyBootFailure(error, stage)
+        // A refused or rolled-back upgrade can be retried without crash recovery.
+        if (isStoreUpgradeRefusal(error)) await finishBoot()
         bootFailure.set(failure)
         // The classified store failures are explained by the startup panel, so
         // an extra error modal on top of it would only get in the way. Anything

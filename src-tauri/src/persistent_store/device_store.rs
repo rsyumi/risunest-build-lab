@@ -25,7 +25,7 @@ pub(crate) mod sections;
 /// The complete set of settings this device file holds. A key outside it is a
 /// caller mistake, so both directions reject it rather than storing a row no
 /// reader will ever ask for.
-pub(crate) const DEVICE_SETTING_KEYS: [&str; 23] = [
+pub(crate) const DEVICE_SETTING_KEYS: [&str; 24] = [
     "accountst",
     "ignoreRisuAuth",
     "dosync",
@@ -49,6 +49,7 @@ pub(crate) const DEVICE_SETTING_KEYS: [&str; 23] = [
     "official-account.asset-continuation.v1",
     "sync-conflict-backups.index.v1",
     "native-file-restore-receipts.v1",
+    "native-server-receive-receipt.v1",
 ];
 
 /// The largest batch a single settings read may ask for.
@@ -287,6 +288,9 @@ pub(crate) struct DeviceStore {
     pub(super) plugin_writes: plugin_values::sessions::WriteSessions,
     pub(super) plugin_parts: plugin_values::structure::PartUploads,
     pub(super) plugin_read_epoch: String,
+    /// Whether the library was ever connected. The persistent store shares it with every store it
+    /// opens; a device store opened alone cannot tell and keeps queueing.
+    pub(super) ever_connected: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl DeviceStore {
@@ -312,7 +316,7 @@ impl DeviceStore {
             }
         }
         connection.execute_batch("CREATE TEMP TABLE plugin_remote_sequences(owner TEXT NOT NULL, space TEXT NOT NULL, key TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(owner,space,key))")?;
-        Ok(Self { connection, plugin_writes: Default::default(), plugin_parts: Default::default(), plugin_read_epoch: Uuid::new_v4().to_string() })
+        Ok(Self { connection, plugin_writes: Default::default(), plugin_parts: Default::default(), plugin_read_epoch: Uuid::new_v4().to_string(), ever_connected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)) })
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -449,6 +453,12 @@ impl DeviceStore {
         Ok(())
     }
 
+    /// Check after acquiring the write lock: the first binding may have completed while we waited.
+    fn local_transaction(&mut self) -> StoreResult<(Transaction<'_>, bool)> {
+        let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Ok((tx, self.ever_connected.load(std::sync::atomic::Ordering::Acquire)))
+    }
+
     pub(crate) fn transaction(&mut self) -> StoreResult<Transaction<'_>> {
         Ok(self
             .connection
@@ -578,15 +588,17 @@ pub(crate) fn begin_mutation_remote(tx: &Transaction<'_>) -> StoreResult<i64> {
     Ok(revision)
 }
 
-pub(crate) fn finish_mutation(tx: &Transaction<'_>) -> StoreResult<()> {
+pub(crate) fn finish_mutation(tx: &Transaction<'_>, publishes: bool) -> StoreResult<()> {
     let stamp: String=tx.query_row("SELECT stamp FROM lww_device_context WHERE singleton=1",[],|row|row.get(0))?;
-    super::lww::capture_device_changes(tx,&serde_json::from_str(&stamp)?)?;
+    super::lww::capture_device_changes(tx,&serde_json::from_str(&stamp)?,publishes)?;
     tx.execute("DELETE FROM lww_device_context",[])?;
     finish_mutation_remote(tx)
 }
 
 pub(crate) fn finish_mutation_remote(tx: &Transaction<'_>) -> StoreResult<()> {
     tx.execute("DELETE FROM device_change_context", [])?;
+    // Only the mutation that wrote the change rows reads them.
+    tx.execute("DELETE FROM device_changes", [])?;
     Ok(())
 }
 

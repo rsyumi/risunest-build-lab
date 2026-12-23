@@ -1,8 +1,20 @@
 use super::{error, wire, Change, PersistentStore, StageReceive, StoreResult};
 use crate::asset_repository::PayloadCas;
+use crate::persistent_store::value_parts::dependencies_are_controls;
 use crate::server_sync::SyncError;
 use risunest_sync_wire::{descriptor::try_visit_reference_tree, unit::UnitValue};
 use rusqlite::OptionalExtension;
+
+impl Change {
+    pub(crate) fn has_body_references(&self) -> bool {
+        match &self.value {
+            UnitValue::Inline { .. } => matches!(self.key.components()[0].as_str(), "asset" | "inlay"),
+            UnitValue::Object { descriptor, .. } => !dependencies_are_controls(&self.key, descriptor)
+                && (!descriptor.dependencies.is_empty() || descriptor.dependency_root.is_some() || descriptor.relation_root.is_some()),
+            UnitValue::Deleted => false,
+        }
+    }
+}
 
 impl PersistentStore {
     /// A deferred drain or another receive may project staged rows from a previous session.
@@ -17,15 +29,20 @@ impl PersistentStore {
         ).optional()?;
         if let Some(body) = body {
             let page: StageReceive = serde_json::from_str(&body)?;
-            let cas = PayloadCas::new(self.repository_root())?;
-            for change in &page.changes {
-                if !self.server_change_media_is_local(&cas, change)? { return Ok(Some(page.header.request_id)); }
-            }
+            if !self.server_receive_media_is_local(&page)? { return Ok(Some(page.header.request_id)); }
         }
         Ok(None)
     }
 
-    fn server_change_media_is_local(&self, cas: &PayloadCas, change: &Change) -> StoreResult<bool> {
+    pub(crate) fn server_receive_media_is_local(&self, page: &StageReceive) -> StoreResult<bool> {
+        let cas = PayloadCas::new(self.repository_root())?;
+        for change in &page.changes {
+            if !self.server_change_media_is_local(&cas, change)? { return Ok(false); }
+        }
+        Ok(true)
+    }
+
+    pub(in crate::persistent_store) fn server_change_media_is_local(&self, cas: &PayloadCas, change: &Change) -> StoreResult<bool> {
         let parts = change.key.components();
         let kind = parts[0].as_str();
         match &change.value {
@@ -36,7 +53,7 @@ impl PersistentStore {
                     None => Ok(true),
                 }
             }
-            UnitValue::Object { descriptor, .. } if !matches!(kind, "messages" | "plugin-local") => {
+            UnitValue::Object { descriptor, .. } if !dependencies_are_controls(&change.key, descriptor) => {
                 // A local archive transition snapshots this device's character and keeps
                 // the sender's shared image references alongside that local archive.
                 if kind == "archive" && self.incoming_archive_transition(change)?.is_some() {
