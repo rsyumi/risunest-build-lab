@@ -208,7 +208,7 @@ pub(super) mod generation {
             respond("307 Temporary Redirect", &[("Location", "/same")], vec![], End::Finish),
             respond("307 Temporary Redirect", &[("Location", &target_url)], vec![], End::Finish),
         ]).await;
-        let mut cloud = CloudRequest::new(CLOUD_TEST_KEY);
+        let mut cloud = CloudRequest::new(CLOUD_TEST_KEY).unwrap();
         cloud.use_loopback(&server.origin, None);
         let prepared = turn("Synthetic character", "Synthetic user");
         let result = run_config(&prepared, &server.origin, Some(&cloud), false, Some(Think::Level(ThinkLevel::High)), Stop::Never).await;
@@ -237,7 +237,7 @@ pub(super) mod generation {
             respond("307 Temporary Redirect", &[("Location", &format!("/hop/{hop}"))], vec![], End::Finish)
         }).collect()).await;
         let prepared = turn("Synthetic character", "Synthetic user");
-        let mut cloud = CloudRequest::new("");
+        let mut cloud = CloudRequest::new("").unwrap();
         cloud.use_loopback(&server.origin, None);
         let result = run_config(&prepared, &server.origin, Some(&cloud), false, None, Stop::Never).await;
         assert!(matches!(result.outcome.settlement, Settlement::Failed(Failure::Network { stage: Stage::Headers })));
@@ -269,7 +269,7 @@ pub(super) mod generation {
             first.as_bytes()[..emoji].to_vec(), first.as_bytes()[emoji..escape].to_vec(), after_escape,
         ], End::Finish)]).await;
         let prepared = turn("Synthetic character", "Synthetic user");
-        let mut cloud = CloudRequest::new(CLOUD_TEST_KEY);
+        let mut cloud = CloudRequest::new(CLOUD_TEST_KEY).unwrap();
         cloud.use_loopback(&server.origin, None);
         let result = run_config(&prepared, &server.origin, Some(&cloud), true, None, Stop::Never).await;
         assert!(matches!(result.outcome.settlement, Settlement::Normal));
@@ -301,7 +301,7 @@ pub(super) mod generation {
         let reply = || buffered_reply(r#"{"message":{"content":"reply"}}"#);
         let server = serve(|_, _| vec![reply(), reply()]).await;
         let prepared = turn("Synthetic character", "Synthetic user");
-        let mut cloud = CloudRequest::new(CLOUD_TEST_KEY);
+        let mut cloud = CloudRequest::new(CLOUD_TEST_KEY).unwrap();
         cloud.use_loopback(&server.origin, None);
         let parameters = json!([["header::Cookie","session=synthetic"]]).to_string();
         for target in [None, Some(&cloud)] {
@@ -342,7 +342,7 @@ pub(super) mod generation {
             respond("200 OK", &[], body(json!({"message":{"content":"Cloud can answer."}})), End::Finish),
         ]).await;
         let prepared = turn("Synthetic character", "Synthetic user");
-        let mut cloud = CloudRequest::new(&format!("  {key}  "));
+        let mut cloud = CloudRequest::new(&format!("  {key}  ")).unwrap();
         cloud.use_loopback(&server.origin, None);
         let result = run_config(&prepared, &server.origin, Some(&cloud), false, None, Stop::Never).await;
         let Settlement::Failed(Failure::Http { status_code: 403, error: Value::Null, message, .. }) = result.outcome.settlement
@@ -359,24 +359,10 @@ pub(super) mod generation {
             else { panic!("expected redacted plain HTTP error"); };
         assert_eq!(message.as_unicode(), Some("Text [redacted]"));
 
-        let mut short = CloudRequest::new("a");
+        let mut short = CloudRequest::new("a").unwrap();
         short.use_loopback(&server.origin, None);
         let result = run_config(&prepared, &server.origin, Some(&short), false, None, Stop::Never).await;
         assert_eq!(result.snapshots, [json!("Cloud can answer.")]);
-    }
-
-    #[tokio::test]
-    async fn a_cloud_key_no_header_can_hold_ends_the_request_before_it_is_sent() {
-        let server = serve(|_, _| Vec::new()).await;
-        let prepared = turn("Synthetic character", "Synthetic user");
-        for streaming in [false, true] {
-            let mut cloud = CloudRequest::new("synthetic\nkey");
-            cloud.use_loopback(&server.origin, None);
-            let result = run_config(&prepared, &server.origin, Some(&cloud), streaming, None, Stop::Never).await;
-            assert!(matches!(result.outcome.settlement,
-                Settlement::Failed(Failure::Type { stage: Stage::Request, operation: "header-value" })));
-        }
-        assert!(server.requests().is_empty());
     }
 
     fn transport_fixture() -> Json {

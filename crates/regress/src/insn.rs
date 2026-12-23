@@ -99,9 +99,6 @@ pub enum Insn {
     /// Match the next character against the bracket contents, stored at the given index in the CompiledRegex.
     Bracket(usize),
 
-    /// Fail unless the next character is in the bracket contents at the given index, without consuming it.
-    PeekBracket(usize),
-
     /// A simple bitmap bracket for ASCII.
     /// It contains a bitmap of the range [0, 127].
     AsciiBracket(AsciiBitmap),
@@ -214,8 +211,4 @@ pub struct CompiledRegex {
 
     // Flags controlling matching.
     pub flags: api::Flags,
-
-    // What a controlled search can leave out.
-    #[cfg(all(feature = "std", feature = "utf16"))]
-    pub(crate) hints: crate::hints::SearchHints,
 }

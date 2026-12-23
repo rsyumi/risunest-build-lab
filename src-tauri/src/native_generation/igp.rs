@@ -5,14 +5,13 @@ use super::{
     cbs::{self, Draws},
     emotion,
     host_port::HostPort,
-    inputs::{effective_settings, PreparationError, PreparationSnapshot},
+    inputs::{effective_settings, unsupported, PreparationError, PreparationSnapshot},
     ollama_decode::Cancellation,
     ollama_transport::TransportLimits,
     owner_response::{descriptor, stage_error, Refusal},
     preparation_effects::saved_text,
     prepare,
 };
-use super::request_triggers::RequestView;
 use risunest_ir::{
     chat::PromptMessage,
     chat_ml::parse_chat_ml,
@@ -30,13 +29,16 @@ pub(super) fn enabled(root: &Value) -> bool {
     }
 }
 
-fn resolve(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    emotion::request_plan("emotion", Overrides::default(), snapshot, db, user_agent)
+fn resolve(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, user_agent: &str) -> Result<AuxPlan, PreparationError> {
+    emotion::request_plan("emotion", Overrides::default(), snapshot, db, user_agent, budget)
 }
 
-pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
     if !enabled(db) { return Ok(()); }
-    resolve(snapshot, db, "")?;
+    if db["igpPrompt"].as_str().is_some_and(|prompt| cbs::uses_unavailable_registration(prompt, snapshot.host.as_ref())) {
+        return Err(unsupported("cbs"));
+    }
+    resolve(snapshot, db, budget, "")?;
     Ok(())
 }
 
@@ -74,8 +76,7 @@ pub(super) fn prepare(snapshot: &PreparationSnapshot, budget: &Budget, draws: &D
         Ok(Some(SubRequest { mode: Text::from_str("emotion", budget)?, messages, options: Ir::Undefined, collect_plugin_stream: false }))
     };
     let Some(request) = build().map_err(stage_error)? else { return Ok(None); };
-    let mut plan = resolve(snapshot, &db, user_agent).map_err(failure)?;
-    plan.capture_conversation(snapshot, draws, RequestView::default(), budget).map_err(failure)?;
+    let plan = resolve(snapshot, &db, budget, user_agent).map_err(failure)?;
     let names = prepare::names(snapshot, &db, budget).map_err(failure)?;
     let user_name = Text::from_str(&names.user_name, budget).map_err(|error| stage_error(error.into()))?;
     Ok(Some(Request { plan, request, user_name }))

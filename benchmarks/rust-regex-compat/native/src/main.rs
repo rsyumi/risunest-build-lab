@@ -50,7 +50,7 @@ struct Envelope { request_id: u64, request: Value }
 struct Session { plan: CompiledPlan, input: Vec<u16>, generation: u64 }
 fn failed(error: Failure) -> Value {
     let status = match error.kind {
-        FailureKind::EngineRejected => "engineRejected",
+        FailureKind::Unsupported => "unsupported", FailureKind::EngineRejected => "engineRejected",
         FailureKind::ResourceLimit => "resourceLimit", FailureKind::Cancelled => "cancelled",
         FailureKind::DeadlineExceeded => "deadlineExceeded",
     };
@@ -140,7 +140,7 @@ fn dispatch(request: Request, session: &mut Option<Session>, next_generation: &m
             response["route"] = json!(CONTROLLED_ROUTE);
             response["constructorControlled"] = json!(false);
             response["usage"] = json!({ "workUnits": usage.work_units,
-                "peakAllocationBytes": usage.peak_allocation_bytes,
+                "chargedAllocationBytes": usage.charged_allocation_bytes,
                 "requestedBytes": usage.requested_bytes, "observedBytes": usage.observed_bytes,
                 "observationOverflow": usage.requested_bytes.is_none() || usage.observed_bytes.is_none(),
                 "lastReservation": usage.last_reservation.map(|r| json!({ "requestedBytes": r.requested_bytes, "observedBytes": r.observed_bytes, "excessBytes": r.excess_bytes })),

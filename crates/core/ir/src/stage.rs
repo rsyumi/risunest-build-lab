@@ -10,7 +10,6 @@
 
 use crate::budget::{Budget, Error, OwnedVec};
 use crate::chat::{copy_value, MessageRole, PromptMessage, Role};
-use crate::clock::LocalDate;
 use crate::provider::{HttpRequestSpec, ProviderFailure, ProviderOutput};
 use crate::text::Text;
 use crate::value::Value;
@@ -277,16 +276,9 @@ pub enum HostRequest {
     /// The plugin provider's `tokenizerFunc`.
     PluginTokenizer { text: Text },
     Llm(SubRequest),
-    /// Requests the host may run at the same time, started in this order within the limits of their setting. The reply is
-    /// the one to the first request, and [`Self::LlmNext`] asks for the reply to each following one.
-    LlmBatch(Vec<SubRequest>),
-    LlmNext,
     /// DistilBART's `runSummarizer(text)`. The host returns the unmodified summary as `HostReply::Value(Value::Text(_))`
     /// or the stringified inference error as `HostReply::Failed`.
     LocalSummary { text: Text },
-    /// One summary by a chat model that runs in the page (`chatCompletion`, `src/ts/process/webllm.ts`). The host returns
-    /// the model's text as `HostReply::Value(Value::Text(_))` or the stringified error as `HostReply::Failed`.
-    LocalChat { model: Text, messages: Vec<PromptMessage> },
     Embed(EmbedRequest),
     Conversation(ConversationRead),
     /// A network call the stage built itself, sent as plain `fetch` sends it, such as the `countTokens` POST of
@@ -344,8 +336,6 @@ pub enum PageCall {
     Confirm(Value),
     /// Generate an inlay for the captured character. Only v2 stores "null" on a false result.
     Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool },
-    /// `sayTTS(character, text)` of the selected character, answered once the speech started.
-    Speak(Text),
     /// Copy the invocation character's or live persona's avatar to an inlay.
     GetMainImage { persona: bool },
 }
@@ -361,8 +351,8 @@ impl HostRequest {
             Self::Lua { .. } => HostKind::Lua,
             Self::PluginHook { .. } => HostKind::PluginHook,
             Self::PluginTokenizer { .. } => HostKind::PluginTokenizer,
-            Self::Llm(_) | Self::LlmBatch(_) | Self::LlmNext => HostKind::Llm,
-            Self::LocalSummary { .. } | Self::LocalChat { .. } => HostKind::LocalSummary,
+            Self::Llm(_) => HostKind::Llm,
+            Self::LocalSummary { .. } => HostKind::LocalSummary,
             Self::Embed(_) => HostKind::Embed,
             Self::Conversation(_) => HostKind::Conversation,
             Self::Http(_) => HostKind::Http,
@@ -505,8 +495,6 @@ pub trait ScopedTextProcessor: TextProcessor {
     /// not publish the overlay; callers retain their previous trigger ID and completed earlier effects.
     fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget)
         -> Result<Text, StageError>;
-    /// The clock and zone the date functions of this CBS read.
-    fn local_date(&self) -> Option<&dyn LocalDate> { None }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -516,16 +504,9 @@ pub struct PatternMatch {
 }
 
 pub trait Pattern {
-    /// `RegExp.prototype.exec` with `lastIndex` set to `last_index`, which the caller keeps. Only a global or sticky
-    /// pattern takes one other than 0.
-    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
-        budget.work(input.len_units())?;
-        let _charge = budget.reserve_owned(input.len_units().saturating_mul(2))?;
-        self.exec_units(&input.units().collect::<Vec<_>>(), last_index, budget)
-    }
-    /// [`Self::exec`] over the UTF-16 units of the text, for a caller that steps through one text. The searches from
-    /// index 0 on count as one operation.
-    fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError>;
+    /// `RegExp.prototype.exec` with `lastIndex` set to `last_index`; as in JS, it is ignored unless the pattern is
+    /// global or sticky. The caller keeps `lastIndex`.
+    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError>;
     /// Named groups as `(name, group index)` in pattern order.
     fn group_names(&self) -> &[(Text, usize)];
 }

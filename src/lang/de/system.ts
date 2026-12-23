@@ -140,7 +140,6 @@ export const system = {
         waiting: "Die Plugins werden nach Abschluss der Synchronisierung geladen.",
         loadNow: "Plugins laden",
         syncUnfinished: "Die Plugins wurden nicht geladen, da die Synchronisierung nicht abgeschlossen werden konnte.",
-        notReady: "Einige Plugins sind noch nicht bereit und wurden ausgelassen.",
         requestRefused: "Laden Sie die Plugins und versuchen Sie es erneut.",
         reloadOnInput: "Klicken Sie auf den Bildschirm, um die Plugins neu zu laden.",
     },
@@ -166,7 +165,6 @@ export const system = {
         unsupported: "Die Antwort konnte nicht generiert werden, da dieser Chat Einstellungen oder Inhalte enthält, die beim Generieren in der App nicht unterstützt werden. Deaktivieren Sie in den RisuNest-Einstellungen unter „Leistung“ die Option „Antworten in der App generieren“ und versuchen Sie es erneut.",
         requestHeader: "Die Nachricht konnte nicht gesendet werden, da ein Anfrage-Header einen Namen oder Wert enthält, der nicht gesendet werden kann.",
         interaction: "Der Trigger oder die Schaltfläche konnte nicht ausgeführt werden, da Einstellungen oder Inhalte enthalten sind, die in der App nicht unterstützt werden. Deaktivieren Sie in den RisuNest-Einstellungen unter „Leistung“ die Option „Antworten in der App generieren“ und versuchen Sie es erneut.",
-        continueReroll: "Die Antwort konnte nicht fortgesetzt werden, weil ihre Neugenerierung nicht abgeschlossen wurde. Öffnen Sie den Chat erneut und versuchen Sie es noch einmal.",
         receiveInterrupted: "Die Nachricht konnte nicht gesendet werden, da die Synchronisierung nicht abgeschlossen wurde. Verbinden Sie die Synchronisierung erneut oder trennen Sie die Verbindung, und versuchen Sie es dann noch einmal.",
     },
     displayRecovery: {

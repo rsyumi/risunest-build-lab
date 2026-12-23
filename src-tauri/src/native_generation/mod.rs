@@ -7,7 +7,6 @@ pub(crate) mod prepare;
 mod profile;
 pub(crate) mod lua_admission;
 pub(crate) mod lua_lore;
-mod lua_models;
 mod lua_tokens;
 pub(crate) mod preparation_effects;
 pub(crate) mod preparation_owner;
@@ -20,21 +19,13 @@ mod tool_entries;
 mod tools;
 mod rng;
 mod memory;
-pub(crate) mod paid_memory;
 mod triggers;
-pub(crate) use lore::KeyPatterns;
-/// A pattern whose search keeps ways back for 2,000 groups at every `a`, more than a search may hold for 3,000 of them.
-#[cfg(test)]
-pub(crate) fn stuck_pattern() -> String { format!("(?:{}a)*[b-z]", "()".repeat(2000)) }
-pub(crate) use triggers::Patterns;
-pub(crate) mod request_triggers;
+mod request_triggers;
 pub(crate) mod interaction;
-pub(crate) mod redraw;
 pub(crate) mod service;
 pub(crate) mod owner;
 mod owner_response;
 mod output_count;
-mod output_hosts;
 mod live_output;
 #[cfg(test)]
 mod owner_tests;
@@ -63,7 +54,6 @@ mod openai_transport;
 mod tool_records;
 mod chat_template;
 mod text_template_transport;
-pub(crate) mod page_model;
 mod horde_transport;
 mod novelai_transport;
 mod novellist_transport;

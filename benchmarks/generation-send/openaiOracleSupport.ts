@@ -1,7 +1,6 @@
 import { expect } from 'vitest'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { setImmediate as immediate, setTimeout as delay } from 'node:timers/promises'
-import { isDeepStrictEqual } from 'node:util'
 import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { alertStore, selectedCharID } from '../../src/ts/stores.svelte'
@@ -108,19 +107,6 @@ export async function storedRecords() {
         character: { ...(await store.readCharacter('character'))!.value, chats: [conversation] },
     }
     return JSON.parse(JSON.stringify(prepareNativePersistenceValue(records))) as { root: RecordValue; preset: RecordValue; character: RecordValue }
-}
-
-type Records = Awaited<ReturnType<typeof storedRecords>>
-
-/** The stored fields that differ between two reads, as `record.field`. */
-export function changedFields(before: Records, after: Records) {
-    const split = (records: Records) => {
-        const { chats, ...character } = records.character as RecordValue & { chats: RecordValue[] }
-        return { root: records.root, preset: records.preset, character, conversation: chats[0] } as Record<string, RecordValue>
-    }
-    const [from, to] = [split(before), split(after)]
-    return Object.keys(from).flatMap(record => [...new Set([...Object.keys(from[record]), ...Object.keys(to[record])])]
-        .filter(field => !isDeepStrictEqual(from[record][field], to[record][field])).map(field => `${record}.${field}`))
 }
 
 export async function storedConversation() {

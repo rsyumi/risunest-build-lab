@@ -21,9 +21,10 @@
 
 use crate::cache::{PatternCache, PatternLimits, ResultCache, ResultLimits};
 use crate::directives::{self, Directive, MoveMatch};
-use crate::engine::{regress_engine, CompileError, CompiledPattern, MatchLimits, DEFAULT_MATCH_LIMITS};
+use crate::engine::{regress_engine, CompileError, CompiledPattern, DEFAULT_MATCH_LIMITS};
 use crate::replacement::UnitMatch;
 use crate::script::{self, ascii, has_cbs_syntax, has_cbs_syntax_str, mode_name, CustomScript, Held, PlanEntry, Units16};
+use regex_compat_experimental::js::MatchLimits;
 use risunest_ir::budget::Budget;
 use risunest_ir::profile::EngineClass;
 use risunest_ir::stage::{
@@ -32,7 +33,6 @@ use risunest_ir::stage::{
 };
 use risunest_ir::{Text, Value};
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
@@ -79,9 +79,6 @@ pub struct ScriptRunnerConfig {
     /// Leaves out a rule this engine declines, as one that fails, and keeps the input text when its CBS declines. For an
     /// owner without another engine; [`RunReport::declined`] tells it.
     pub skip_declined: bool,
-    /// Skips a rule whose pattern is past the compile limits, as one whose search is past the match limits. Without it
-    /// the run declines before its first host request.
-    pub skip_limited: bool,
     pub match_limits: MatchLimits,
     pub pattern_limits: PatternLimits,
     /// The length of the selected chat's `message` array over the whole conversation, which `@@inject` indexes
@@ -95,7 +92,7 @@ impl ScriptRunnerConfig {
         Self {
             scripts, capture_context: false, display_recovery: false, lua_listeners: false, plugin_hooks: PluginHooks::default(),
             emotions: None, dynamic_assets: false, dynamic_assets_edit_display: false, result_cache: true,
-            preserve_unserved_output: false, skip_declined: false, skip_limited: false, match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None,
+            preserve_unserved_output: false, skip_declined: false, match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None,
         }
     }
 }
@@ -185,7 +182,7 @@ struct KeyPart {
 
 /// The execution plan and cache key parts of one mode, kept while the scripts are unchanged like
 /// `getRegexExecutionPlan`'s plan cache.
-struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart>, runs_again: bool }
+struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart>, uses_conversation: bool }
 
 impl ModePlan {
     fn build(scripts: &[CustomScript], mode: ScriptMode, budget: &Budget) -> Result<Self, StageError> {
@@ -202,8 +199,8 @@ impl ModePlan {
             after_chat.push(if script.able_flag { 49 } else { 48 });
             KeyPart { cbs_pattern: cbs.then(|| script.pattern.units().collect()), before_chat, after_chat }
         }).collect();
-        let runs_again = entries.iter().any(directives::runs_again);
-        Ok(Self { entries, key, runs_again })
+        let uses_conversation = entries.iter().any(directives::uses_conversation);
+        Ok(Self { entries, key, uses_conversation })
     }
 }
 
@@ -268,12 +265,10 @@ enum Source { Text(Text), Other, Failed(Vec<u16>) }
 
 type DisplayTrigger<P> = fn(&mut P, &Text, &Budget) -> Result<Option<Text>, StageError>;
 
-/// The rules and trigger patterns a limit stopped, shared by the runs of one send or by every display: they stay out of
-/// the later rows, stream updates and searches.
+/// One send's editoutput timeouts, shared by its stream previews and final response.
 #[derive(Default)]
 pub struct OutputLimits {
     skipped: OnceLock<Mutex<Vec<OutputRule>>>,
-    told: AtomicBool,
     notice: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -281,53 +276,27 @@ pub struct OutputLimits {
 struct OutputRule {
     pattern: Vec<u16>,
     flags: String,
-    /// `None` for a pattern that no script holds.
-    replacement: Option<Vec<u16>>,
+    replacement: Vec<u16>,
     actions: Vec<Vec<u16>>,
 }
-
-/// The rules that [`OutputLimits`] keeps, as many as the page's `RegexTimeoutMemory`.
-const MAX_SKIPPED: usize = 128;
 
 impl OutputLimits {
     pub fn new(notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Self { Self { notice, ..Self::default() } }
 
-    fn holds(&self, find: impl FnMut(&OutputRule) -> bool) -> bool {
-        self.skipped.get().is_some_and(|rules| rules.lock().unwrap().iter().any(find))
-    }
-
-    fn push(&self, rule: OutputRule) {
-        let mut rules = self.skipped.get_or_init(Mutex::default).lock().unwrap();
-        if rules.len() == MAX_SKIPPED { rules.remove(0); }
-        rules.push(rule);
-        drop(rules);
-        self.tell();
-    }
-
     fn skipped(&self, entry: &PlanEntry) -> bool {
-        self.holds(|rule| rule.pattern == entry.pattern && rule.flags == entry.flags
-            && rule.replacement.as_ref() == Some(&entry.replacement) && rule.actions == entry.actions)
+        self.skipped.get().is_some_and(|rules| rules.lock().unwrap().iter().any(|rule|
+            rule.pattern == entry.pattern && rule.flags == entry.flags && rule.replacement == entry.replacement && rule.actions == entry.actions))
     }
 
     fn record(&self, entry: &PlanEntry) {
-        self.push(OutputRule { pattern: entry.pattern.clone(), flags: entry.flags.clone(),
-            replacement: Some(entry.replacement.clone()), actions: entry.actions.clone() });
-    }
-
-    /// Whether [`Self::record_pattern`] was given this pattern.
-    pub fn skips_pattern(&self, pattern: &[u16], flags: &str) -> bool {
-        self.holds(|rule| rule.replacement.is_none() && rule.pattern == pattern && rule.flags == flags)
-    }
-
-    /// Leaves out a pattern that no script holds.
-    pub fn record_pattern(&self, pattern: &[u16], flags: &str) {
-        self.push(OutputRule { pattern: pattern.to_vec(), flags: flags.to_owned(), replacement: None, actions: Vec::new() });
-    }
-
-    /// Gives the notice, once for these limits.
-    pub fn tell(&self) {
-        if self.told.swap(true, Ordering::Relaxed) { return; }
-        if let Some(notice) = &self.notice { notice(); }
+        let mut rules = self.skipped.get_or_init(Mutex::default).lock().unwrap();
+        let first = rules.is_empty();
+        rules.push(OutputRule { pattern: entry.pattern.clone(), flags: entry.flags.clone(),
+            replacement: entry.replacement.clone(), actions: entry.actions.clone() });
+        drop(rules);
+        if first {
+            if let Some(notice) = &self.notice { notice(); }
+        }
     }
 }
 
@@ -430,6 +399,22 @@ impl<P: TextProcessor> Runner<P> {
     }
 
     /// The declines a run can show before its first host request.
+    /// Compiles static patterns and visits runnable entries in execution order, without parsing CBS or serving hosts.
+    /// Empty patterns and syntax-error rules cannot execute. Dynamic patterns are visited without compilation.
+    pub fn admit_static(&mut self, mode: ScriptMode, chat_index: i64, budget: &Budget,
+        mut validate: impl FnMut(&PlanEntry) -> Result<(), StageError>) -> Result<(), StageError> {
+        if !matches!(self.phase, Phase::Idle) { return Err(invalid("script-runner-busy")); }
+        self.admit(mode, chat_index, budget)?;
+        let Some(plan) = &self.plans[mode_slot(mode)] else { return Ok(()) };
+        for entry in &plan.entries {
+            if entry.pattern.is_empty() { continue; }
+            if !entry.dynamic_pattern && matches!(self.patterns.get_or_compile(&entry.pattern, &entry.flags, budget)?.0,
+                Err(CompileError::Syntax)) { continue; }
+            validate(entry)?;
+        }
+        Ok(())
+    }
+
     fn admit(&mut self, mode: ScriptMode, chat_index: i64, budget: &Budget) -> Result<(), StageError> {
         if (mode == ScriptMode::EditDisplay && self.config.display_recovery) || self.config.scripts.is_empty() { return Ok(()); }
         let assets = mode == ScriptMode::EditOutput || (mode == ScriptMode::EditDisplay && self.config.dynamic_assets_edit_display);
@@ -445,7 +430,7 @@ impl<P: TextProcessor> Runner<P> {
             // A `<cbs>` pattern exists only after CBS parses it.
             if entry.dynamic_pattern { continue; }
             match patterns.get_or_compile(&entry.pattern, &entry.flags, budget)?.0 {
-                Err(CompileError::Unsupported(declined)) if !config.skip_declined && !config.skip_limited => return Err(unsupported(declined)),
+                Err(CompileError::Unsupported(declined)) if !config.skip_declined => return Err(unsupported(declined)),
                 _ => {}
             }
         }
@@ -465,7 +450,7 @@ impl<P: TextProcessor> Runner<P> {
         let Self { config, processor, cache, patterns, report, plans, .. } = self;
         let config: &ScriptRunnerConfig = config;
         let has_scripts = !recovery && !config.scripts.is_empty();
-        let empty = ModePlan { entries: Vec::new(), key: Vec::new(), runs_again: false };
+        let empty = ModePlan { entries: Vec::new(), key: Vec::new(), uses_conversation: false };
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
         let state = RunState { context, prompt_index, effects, emotion_changed: false, repeated: false, messages, stale };
         let mut run = Run { config, processor, patterns, report, budget, mode, state, output_limits: self.output_limits.as_deref() };
@@ -479,7 +464,7 @@ impl<P: TextProcessor> Runner<P> {
         if let Some(key) = &key {
             if let Some(hit) = cache.get(&key.data) {
                 // What such a rule reads or writes can have changed since.
-                if plan.runs_again { run.state.repeated = true; } else {
+                if plan.uses_conversation { run.state.repeated = true; } else {
                     let text = Text::from_units(hit, budget)?;
                     run.report.cache_hit = true;
                     return Ok(Step::Done(ScriptOutput { text, emotion_changed: false, effects: run.state.effects }));
@@ -728,7 +713,9 @@ impl<P: TextProcessor> Run<'_, P> {
         let declined = self.config.skip_declined && matches!(error, StageError::Unsupported(_));
         if !declined && !skips_rule(&error) { return Err(error); }
         self.report.declined |= declined;
-        if let (Some(limits), StageError::Limit(_)) = (self.output_limits, &error) { limits.record(entry); }
+        if self.mode == ScriptMode::EditOutput && matches!(error, StageError::Limit(_)) {
+            if let Some(limits) = self.output_limits { limits.record(entry); }
+        }
         self.report.skipped.push(SkippedRule { rule: entry.source_index, mode: self.mode, error });
         Ok(())
     }
@@ -874,7 +861,9 @@ impl<P: TextProcessor> Run<'_, P> {
     /// `executeScript` for one plan entry.
     fn execute(&mut self, entry: &PlanEntry, data: &mut Data, chat_index: i64) -> Result<Outcome, StageError> {
         if entry.pattern.is_empty() { return Ok(Outcome::Keep); }
-        if self.output_limits.is_some_and(|limits| limits.skipped(entry)) { return Ok(Outcome::Keep); }
+        if self.mode == ScriptMode::EditOutput && self.output_limits.is_some_and(|limits| limits.skipped(entry)) {
+            return Ok(Outcome::Keep);
+        }
         let budget = self.budget;
         let pattern = if entry.dynamic_pattern {
             let mut pattern = self.parse_pattern(&entry.pattern)?;
@@ -885,8 +874,14 @@ impl<P: TextProcessor> Run<'_, P> {
         let compiled: Arc<CompiledPattern> = match compiled {
             Ok(compiled) => compiled,
             Err(CompileError::Syntax) => return Err(invalid("regex-syntax")),
-            Err(CompileError::Unsupported(name)) if self.config.skip_limited => {
-                return Err(StageError::Limit(Cow::Borrowed(if name == "regex_nesting_depth" { "regex-nesting-depth" } else { name })));
+            // Only the expanded pattern can reach a compile limit after dispatch.
+            Err(CompileError::Unsupported(name)) if self.mode == ScriptMode::EditOutput && entry.dynamic_pattern => {
+                let limit = match name {
+                    "regex-pattern-units" | "regex-alternation-depth" | "regex-compiled-bytes" => name,
+                    "regex_nesting_depth" => "regex-nesting-depth",
+                    _ => return Err(unsupported(name)),
+                };
+                return Err(StageError::Limit(Cow::Borrowed(limit)));
             }
             Err(CompileError::Unsupported(name)) => return Err(unsupported(name)),
         };
@@ -925,7 +920,7 @@ impl<P: TextProcessor> Run<'_, P> {
                 let input = data.text(budget)?.copy(budget)?;
                 let edit = Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(input) });
                 // Later rules in the same operation read the edited chat through CBS.
-                if self.mode != ScriptMode::EditInput { self.processor.apply(&edit, budget)?; }
+                if matches!(self.mode, ScriptMode::EditDisplay | ScriptMode::EditProcess) { self.processor.apply(&edit, budget)?; }
                 self.state.effects.push(edit);
                 Ok(Outcome::Data(replaced))
             }
@@ -1258,14 +1253,6 @@ mod tests {
             }
             return false;
         }
-        // Every rule runs, in an order of its own.
-        if boolean(field(run, "anyOrder")) {
-            let sorted = |text: Vec<u16>| { let mut text = text; text.sort_unstable(); text };
-            let actual = sorted(observed.outcome.unwrap().text.units().collect());
-            if actual == sorted(units(&string(field(result, "data").unwrap()))) { tally.matched_runs += 1; return true; }
-            tally.mismatches.push(format!("{label}: other rules ran: {}", String::from_utf16_lossy(&actual)));
-            return false;
-        }
         for event in &runner.report().emotions { apply_emotion(emotions, event); }
         if let Ok(output) = &observed.outcome { apply_message_effects(messages, &output.effects); }
         let actual = match &observed.outcome {
@@ -1436,10 +1423,11 @@ mod tests {
         let at = |input: &str, chat_index: i64| ScriptRequest { mode: ScriptMode::EditOutput, input: Text::from_str(input, &budget).unwrap(),
             chat_index, conditions: CbsConditions::default() };
         let one = |pattern: &str, out: &str, flag: &str| vec![plain(pattern, out, ScriptMode::EditOutput, flag, &budget)];
-        let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
+        let order = || (0..64).map(|index| plain("$", "x", ScriptMode::EditOutput, if index == 3 { "g<order x>" } else { "g" }, &budget)).collect::<Vec<_>>();
         // `@@inject` declines when the configuration does not give the message count.
-        let cases: [(&dyn Fn() -> Vec<CustomScript>, i64, &str); 2] = [
-            (&|| one("b", "@@inject", ""), 0, "@@inject"), (&|| one(&nested, "X", "g"), -1, "regex_nesting_depth")];
+        let cases: [(&dyn Fn() -> Vec<CustomScript>, i64, &str); 3] = [
+            (&|| one("b", "@@inject", ""), 0, "@@inject"), (&|| one("a", "X", "gv"), -1, "unicode_sets"),
+            (&order, -1, "script-order-nan")];
         for (scripts, chat_index, name) in cases {
             for (lua, hooks) in [(true, 0), (false, 1)] {
                 let mut config = ScriptRunnerConfig::new(scripts());
@@ -1625,12 +1613,12 @@ mod tests {
         let output = finish(cbs.resume(lua_writes(vec![set(0.0, "L", &budget), variable()]), &budget));
         assert_eq!(lossy(&output.text), "X");
         assert_eq!(output.effects.iter().map(describe).collect::<Vec<_>>(), ["set 0 L", "var lua", "var call1-none", "set 0 Xb"]);
-        assert_eq!(cbs.processor().applied, ["set 0 L", "var lua", "set 0 Xb"]);
-        // A write the processor refuses fails the run only where a rule would read or write after it.
-        let mut cbs_free = runner(vec![plain("b", "B", ScriptMode::EditOutput, "", &budget)], true);
+        assert_eq!(cbs.processor().applied, ["set 0 L", "var lua"]);
+        // A write the processor refuses fails the run only where CBS would read after it.
+        let mut cbs_free = runner(vec![plain("b", "@@inject", ScriptMode::EditOutput, "", &budget)], true);
         let output = finish(cbs_free.resume(lua_writes(vec![set(0.0, "L", &budget), variable()]), &budget));
-        assert_eq!(lossy(&output.text), "aB");
-        assert_eq!(output.effects.iter().map(describe).collect::<Vec<_>>(), ["set 0 L", "var lua"]);
+        assert_eq!(lossy(&output.text), "a");
+        assert_eq!(output.effects.iter().map(describe).collect::<Vec<_>>(), ["set 0 L", "var lua", "set 0 ab"]);
         let mut refused = runner(scripts(), true);
         assert_eq!(refused.resume(lua_writes(vec![set(0.0, "L", &budget)]), &budget).unwrap_err(),
             StageError::Invalid(Cow::Borrowed("effect-after-host")));
@@ -1715,10 +1703,10 @@ mod tests {
     fn a_search_limit_skips_its_rule_and_later_rules_run() {
         let budget = budget();
         let scripts = vec![plain("(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget), plain("!", "?", ScriptMode::EditOutput, "", &budget),
-            plain("(a|b)*[c-z]", "Y", ScriptMode::EditOutput, "", &budget)];
+            plain("(a|b)*c", "Y", ScriptMode::EditOutput, "", &budget)];
         let mut config = ScriptRunnerConfig::new(scripts);
-        // The first rule tries every way to divide a short run; the third keeps an entry for every character.
-        config.match_limits = MatchLimits { work_units: 100_000, allocation_bytes: 1 << 16, ..DEFAULT_MATCH_LIMITS };
+        // Allocation is charged cumulatively as the backtrack stack grows; the first rule stays shallow and runs out of work.
+        config.match_limits = MatchLimits { work_units: 100_000, allocation_bytes: 1 << 20, lookaround_depth: 16 };
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
         let input = format!("{}{}", catastrophic(), "ab".repeat(2000));
         let output = finish(runner.run(request(ScriptMode::EditOutput, &input, &budget), &budget));
@@ -1795,25 +1783,18 @@ mod tests {
     }
 
     #[test]
-    fn a_compile_limit_declines_or_skips_its_rule_and_a_syntax_error_skips_it() {
+    fn a_compile_limit_declines_and_a_syntax_error_skips_its_rule() {
         let budget = budget();
         let words = (0..300).map(|index| format!("w{index}")).collect::<Vec<_>>().join("|");
         let scripts = |first: &str| vec![plain(first, "X", ScriptMode::EditOutput, "", &budget), plain("(", "X", ScriptMode::EditOutput, "", &budget),
             plain("w1", "Y", ScriptMode::EditOutput, "", &budget)];
         // JavaScript runs the long pattern, so the run declines before the Lua listeners.
-        let limited = |skip: bool| {
-            let mut config = ScriptRunnerConfig::new(scripts(&words));
-            config.pattern_limits.compile.max_pattern_units = 64;
-            config.lua_listeners = !skip;
-            config.skip_limited = skip;
-            Runner::new(config, NoCbs, ResultLimits::NORMAL)
-        };
-        let mut runner = limited(false);
+        let mut config = ScriptRunnerConfig::new(scripts(&words));
+        config.pattern_limits.compile.max_pattern_units = 64;
+        config.lua_listeners = true;
+        let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
         assert_eq!(runner.run(request(ScriptMode::EditOutput, "w1 w2", &budget), &budget).unwrap_err(), unsupported("regex-pattern-units"));
         assert!(runner.report().engines.is_empty());
-        let mut runner = limited(true);
-        assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "w1 w2", &budget), &budget)).text), "Y w2");
-        assert_eq!(skipped(&runner), [(0, StageError::Limit(Cow::Borrowed("regex-pattern-units"))), (1, invalid("regex-syntax"))]);
         let mut runner = Runner::new(ScriptRunnerConfig::new(scripts("w2")), NoCbs, ResultLimits::NORMAL);
         assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "w1 w2", &budget), &budget)).text), "Y X");
         assert_eq!(skipped(&runner), [(1, invalid("regex-syntax"))]);
@@ -1862,7 +1843,6 @@ mod tests {
         let run = |pattern: &'static str, scripts| {
             let mut config = ScriptRunnerConfig::new(scripts);
             config.pattern_limits.compile.max_pattern_units = 4;
-            config.skip_limited = true;
             let mut runner = Runner::new(config, Prints(pattern), ResultLimits::NORMAL);
             runner.set_output_limits(limits.clone());
             lossy(&finish(runner.run(request(mode, "ab!", &budget), &budget)).text)
@@ -1929,60 +1909,21 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_rule_stays_out_of_the_other_rows_of_the_prompt() {
+    fn static_admission_visits_only_executable_rules_without_running_cbs_or_hosts() {
         let budget = budget();
-        let mode = ScriptMode::EditProcess;
-        let mut config = ScriptRunnerConfig::new(vec![plain("(?:a+)+$", "X", mode, "", &budget), plain("!", "?", mode, "", &budget)]);
-        config.match_limits = MatchLimits { work_units: 100_000, ..DEFAULT_MATCH_LIMITS };
+        let mut config = ScriptRunnerConfig::new(vec![
+            plain("(", "invalid", ScriptMode::EditOutput, "", &budget),
+            plain("", "empty", ScriptMode::EditOutput, "", &budget),
+            plain("seed", "safe", ScriptMode::EditOutput, "", &budget),
+        ]);
+        config.lua_listeners = true;
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
-        runner.set_output_limits(Arc::new(OutputLimits::new(None)));
-        assert_eq!(lossy(&finish(runner.run(request(mode, "aa", &budget), &budget)).text), "X");
-        let stuck = catastrophic();
-        assert_eq!(lossy(&finish(runner.run(request(mode, &stuck, &budget), &budget)).text), stuck.replace('!', "?"));
-        assert_eq!(lossy(&finish(runner.run(request(mode, "aaa!", &budget), &budget)).text), "aaa?");
-        assert_eq!(lossy(&finish(runner.run(request(mode, "aaa", &budget), &budget)).text), "aaa");
-    }
-
-    #[test]
-    fn a_long_plan_with_an_order_that_is_no_number_runs_every_rule() {
-        let budget = budget();
-        let scripts = (0..70).map(|index| plain("$", "x", ScriptMode::EditOutput, if index == 3 { "g<order x>" } else { "g" }, &budget)).collect();
-        let mut runner = Runner::new(ScriptRunnerConfig::new(scripts), NoCbs, ResultLimits::NORMAL);
-        assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "a", &budget), &budget)).text), format!("a{}", "x".repeat(70)));
-    }
-
-    /// The value of every macro, which a listener changes between two runs.
-    struct Changing(&'static str);
-    impl TextProcessor for Changing {
-        fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-            let text = lossy(input);
-            let shown = match (text.find("{{"), text.rfind("}}")) {
-                (Some(start), Some(end)) => format!("{}{}{}", &text[..start], self.0, &text[end + 2..]),
-                _ => text,
-            };
-            Ok(TextOutput { text: Text::from_str(&shown, budget)?, effects: Vec::new() })
-        }
-        fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
-    }
-
-    #[test]
-    fn a_rule_that_can_read_the_conversation_runs_again_for_the_same_text() {
-        let budget = budget();
-        let text = |value: &str| Text::from_str(value, &budget).unwrap();
-        for (out, second) in [("{{getvar::x}}", "a2"), ("{{random::{{getvar::x}}}}", "a2"), ("{{rollp::6}}", "a2"),
-            ("{{random::1::2}}", "a1"), ("{{random}}", "a1"), ("{{ Rand_int::1::2}}", "a1")] {
-            let mut config = ScriptRunnerConfig::new(vec![plain("b", out, ScriptMode::EditOutput, "", &budget),
-                plain("a", "@@emo happy", ScriptMode::EditOutput, "", &budget)]);
-            config.emotions = Some(vec![(text("happy"), text("happy.png"))]);
-            let mut runner = Runner::new(config, Changing("1"), ResultLimits::NORMAL);
-            let mut runs = Vec::new();
-            for value in ["1", "2"] {
-                runner.processor().0 = value;
-                let output = finish(runner.run(request(ScriptMode::EditOutput, "ab", &budget), &budget));
-                runs.push((lossy(&output.text), runner.report().emotions.len()));
-            }
-            assert_eq!(runs, [("a1".into(), 1), (second.into(), 0)], "{out}");
-        }
+        let mut visited = Vec::new();
+        runner.admit_static(ScriptMode::EditOutput, 4, &budget, |entry| { visited.push(entry.source_index); Ok(()) }).unwrap();
+        assert_eq!(visited, [2]);
+        assert!(runner.report().engines.is_empty());
+        // Static inspection did not start a run: the first actual request can still yield the Lua listener.
+        assert!(matches!(runner.run(request(ScriptMode::EditOutput, "seed", &budget), &budget).unwrap(), Step::NeedsHost(HostRequest::Lua { .. })));
     }
 
     #[test]

@@ -262,7 +262,6 @@ export const languageKorean = {
     "errors": {
         urlOpenFailed: 'URL을 열지 못했습니다.',
         "toomuchtoken": "에러: 요청에 필요한 최소 토큰이 최대 토큰보다 큽니다.",
-        chatTooLong: "채팅이 너무 길어 메시지를 보내지 못했습니다. 이전 메시지를 삭제하거나 새 채팅에서 다시 시도해주세요.",
         "unknownModel": "에러: 알수없는 모델 선택됨",
         "httpError": "요청 에러:",
         unexpectedToolUse: "모델이 제공되지 않은 도구를 요청했습니다.",

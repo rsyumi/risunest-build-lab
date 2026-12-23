@@ -2,14 +2,12 @@
 //! LiveDisplayScripts owns the selected conversation and yields the Lua listeners and plugin hooks to the caller.
 
 use crate::asset_lists::{AssetLists, AssetOwner};
-use crate::native_generation::Patterns;
 use crate::native_script::lua_thread::display::{self, DisplayLua, Listen, ListenerRow, Listening, Progress, VariableObserver};
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::History;
 use crate::render_display_cbs::{complete_history, DisplayCbs, DisplayHost, DisplayPrepared, DisplayRecords, DisplayRow};
 use crate::script_records;
 use risunest_cbs_experimental::cbs::processor::HistoryRead;
-use risunest_ir::clock::LocalDate;
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, LuaReply, LuaView, PageCall, ScopedTextProcessor,
     ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TextContext, TextOutput, TextProcessor, TextScope, TextVariables,
@@ -22,7 +20,8 @@ use risunest_records::root::{copy, is_text, Root};
 use risunest_records::{preset::Preset, settings::Settings};
 use risunest_regex::cache::ResultLimits;
 use risunest_regex::directives;
-use risunest_regex::runner::{OutputLimits, Runner, ScriptRunnerConfig};
+use risunest_regex::engine::JsPatternEngine;
+use risunest_regex::runner::{Runner, ScriptRunnerConfig};
 use risunest_regex::script;
 use risunest_render::StyleOutcome;
 use risunest_triggers::{input::{RandomIds, TriggerInput}, runner::TriggerRun};
@@ -30,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, LazyLock, Mutex};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 /// The WebView state the pass reads besides the stored records, sampled by the request.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -73,26 +72,14 @@ pub(crate) struct DisplayScriptOutput {
     skipped: Vec<&'static str>,
     /// A listener ran out of time.
     timed_out: bool,
-    /// A regex script went past a limit and was left out.
-    regex_timed_out: bool,
 }
 
 impl DisplayScriptOutput {
     fn text(text: Text) -> Self {
         Self { text, effects: Vec::new(), emotions: Vec::new(), reads: WireReads::default(), dynamic_assets: false, variables: Vec::new(),
-            skipped: Vec::new(), timed_out: false, regex_timed_out: false }
-    }
-
-    /// The `text` the scripts had made before `error` left the rest of them out.
-    fn without_scripts(text: Text, error: &StageError) -> Self {
-        Self { skipped: vec!["regex"], regex_timed_out: matches!(error, StageError::Limit(_)), ..Self::text(text) }
+            skipped: Vec::new(), timed_out: false }
     }
 }
-
-/// The rules and trigger patterns a limit stopped in a display: no later row waits for them again.
-static LIMITS: LazyLock<Arc<OutputLimits>> = LazyLock::new(Arc::default);
-
-pub(crate) fn display_limits() -> Arc<OutputLimits> { LIMITS.clone() }
 
 fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
     let mut emotions = Vec::new();
@@ -100,8 +87,7 @@ fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &B
         if let Some(image) = &event.image { emotions.push((event.name.copy(budget)?, image.copy(budget)?)); }
     }
     let skipped = if runner.report().declined { vec!["regex"] } else { Vec::new() };
-    let regex_timed_out = runner.report().skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_)));
-    Ok(DisplayScriptOutput { effects: output.effects, emotions, skipped, regex_timed_out, ..DisplayScriptOutput::text(output.text) })
+    Ok(DisplayScriptOutput { effects: output.effects, emotions, skipped, ..DisplayScriptOutput::text(output.text) })
 }
 
 fn starts_with(value: &[u16], prefix: &str) -> bool {
@@ -373,9 +359,7 @@ impl<R: Rng + Send> DisplayScripts<R> {
         let mut cbs = DisplayCbs::new(records, host, rng, budget)?;
         if let Some(history) = &history { cbs.set_history(history.clone(), None); }
         let text = DisplayText { cbs, messages, prepared, lazy: history.is_some(), index: None, role: None, first_message: false };
-        let mut runner = Runner::new(config, text, ResultLimits::NORMAL);
-        runner.set_output_limits(display_limits());
-        Ok(Self { runner, live, history, dynamic_assets, stored, greeting })
+        Ok(Self { runner: Runner::new(config, text, ResultLimits::NORMAL), live, history, dynamic_assets, stored, greeting })
     }
 
     /// What [`live_dependencies`] found for the conversation.
@@ -493,8 +477,6 @@ struct LiveText<R> {
     /// The text of the last step that ran, for a pass that loads the messages it reads.
     latest: Option<Text>,
     skipped: Vec<&'static str>,
-    /// A limit stopped a pattern of the display trigger.
-    regex_stopped: bool,
     reads: Arc<Mutex<DisplayReads>>,
 }
 
@@ -569,21 +551,17 @@ impl<R: Rng + Send + Clone> LiveText<R> {
         let mut input = crate::native_generation::trigger_input(&self.input, &self.modules, budget)?;
         if let Some(history) = self.cbs.history() { load_trigger(&mut input, &self.input, &self.modules, history, &self.reads, budget)?; }
         input.previous_trigger_id = self.previous_id.as_ref().map(|id| id.copy(budget)).transpose()?;
-        Self::run_trigger(input, &mut self.cbs, data, &mut self.regex_stopped, budget)
+        Self::run_trigger(input, &mut self.cbs, data, budget)
     }
 
-    fn run_trigger(input: TriggerInput, cbs: &mut DisplayCbs<R>, data: &Text, regex_stopped: &mut bool, budget: &Budget)
-        -> Result<Option<Text>, StageError> {
+    fn run_trigger(input: TriggerInput, cbs: &mut DisplayCbs<R>, data: &Text, budget: &Budget) -> Result<Option<Text>, StageError> {
         let request = TriggerRequest {
             mode: TriggerMode::Display, display_mode: true, display: Some(data.copy(budget)?), manual_name: None,
             trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
         };
         let rng = cbs.rng().clone();
-        let patterns = Patterns::new(Some(display_limits()));
-        let stopped = patterns.stopped();
-        let step = TriggerRun::new(input, cbs, DisplayTokens, patterns, rng, RandomIds(OsEntropy)).run(request, budget);
-        *regex_stopped |= stopped.load(Ordering::Relaxed);
-        match step {
+        let mut run = TriggerRun::new(input, cbs, DisplayTokens, JsPatternEngine::default(), rng, RandomIds(OsEntropy));
+        match run.run(request, budget) {
             Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
             Ok(Step::Done(_)) => Err(StageError::Invalid("display-effect".into())),
             Ok(Step::NeedsHost(_)) => Err(StageError::Invalid("display-host".into())),
@@ -621,10 +599,9 @@ impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
         let reads = Arc::default();
         DisplayReads::observe(&reads, &mut cbs);
         if let Some(history) = history { cbs.set_history(history, None); }
-        let text = LiveText { input, modules, previous_id, cbs, latest: None, skipped: Vec::new(), regex_stopped: false, reads };
+        let text = LiveText { input, modules, previous_id, cbs, latest: None, skipped: Vec::new(), reads };
         // A trigger starting with triggerlua or triggercode can have display effects even under another event.
-        let mut runner = Runner::new(config, text, ResultLimits::NORMAL).with_display_trigger(LiveText::trigger);
-        runner.set_output_limits(display_limits());
+        let runner = Runner::new(config, text, ResultLimits::NORMAL).with_display_trigger(LiveText::trigger);
         Ok(Self { runner, published_lua: 0, live, dynamic_assets })
     }
 
@@ -772,8 +749,6 @@ pub(crate) enum WireScriptStep {
         skipped: Vec<&'static str>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         timed_out: bool,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        regex_timed_out: bool,
     },
 }
 
@@ -795,7 +770,7 @@ impl WireScriptStep {
                 }
                 let emotions = output.emotions.iter().map(|(name, image)| (WireText::of(name), WireText::of(image))).collect();
                 Self::Done { text: WireText::of(&output.text), edits, emotions, reads: output.reads, dynamic_assets: output.dynamic_assets,
-                    variables: output.variables, skipped: output.skipped, timed_out: output.timed_out, regex_timed_out: output.regex_timed_out }
+                    variables: output.variables, skipped: output.skipped, timed_out: output.timed_out }
             }
         })
     }
@@ -940,8 +915,8 @@ struct DetachedTrigger {
 }
 
 impl DetachedTrigger {
-    fn run(self, input: &mut PromptInput, message: &Value, text: &Text, reads: &Arc<Mutex<DisplayReads>>, regex_stopped: &mut bool,
-        budget: &Budget) -> Result<Option<Text>, StageError> {
+    fn run(self, input: &mut PromptInput, message: &Value, text: &Text, reads: &Arc<Mutex<DisplayReads>>, budget: &Budget)
+        -> Result<Option<Text>, StageError> {
         let Self { mut messages, mut history, host } = self;
         match &mut history {
             Some(history) => { history.push(message, budget)?; }
@@ -961,7 +936,7 @@ impl DetachedTrigger {
         }
         // Both the trigger and its CBS already have a detached full history including the reply.
         trigger.transient_display = true;
-        LiveText::run_trigger(trigger, &mut cbs, text, regex_stopped, budget)
+        LiveText::run_trigger(trigger, &mut cbs, text, budget)
     }
 }
 
@@ -997,7 +972,6 @@ impl ScopedTextProcessor for ListenerCbs {
         let mut variables = ObservedVariables { variables: scope.variables, observe: &self.observe };
         (&mut self.cbs).process_scoped(input, context, TextScope { variables: &mut variables, trigger_id: scope.trigger_id }, budget)
     }
-    fn local_date(&self) -> Option<&dyn LocalDate> { self.cbs.local_date() }
 }
 
 /// Where a pass runs its row's Lua listeners.
@@ -1080,7 +1054,7 @@ impl DisplayPass {
                 return self.settle(Some(step), budget);
             }
             PassKind::Capture { scripts, input, trigger } => {
-                let (mut replacement, mut skipped, mut regex_stopped) = (None, Vec::new(), false);
+                let (mut replacement, mut skipped) = (None, Vec::new());
                 if matches!(row, DisplayScriptRow::Transient(_)) && (trigger.is_some() || scripts.live.names.contains(&"repeat-back")) {
                     let processor = scripts.runner.processor();
                     if processor.prepared.as_ref().is_some_and(|p| p.total != processor.messages.len()) {
@@ -1091,7 +1065,7 @@ impl DisplayPass {
                 if let (DisplayScriptRow::Transient(message), Some(detached)) = (row, trigger.take()) {
                     let lazy = detached.history.is_some();
                     self.reads.lock().unwrap().untracked = true;
-                    replacement = match detached.run(input, message, text, &self.reads, &mut regex_stopped, budget) {
+                    replacement = match detached.run(input, message, text, &self.reads, budget) {
                         Err(error) if leaves_out(&error, lazy) => {
                             skipped.push("display-trigger");
                             None
@@ -1105,13 +1079,12 @@ impl DisplayPass {
                 }
                 let mut output = match scripts.run(row, text, budget) {
                     Err(error) if leaves_out(&error, scripts.history.is_some()) => {
-                        DisplayScriptOutput::without_scripts(text.copy(budget)?, &error)
+                        DisplayScriptOutput { skipped: vec!["regex"], ..DisplayScriptOutput::text(text.copy(budget)?) }
                     }
                     output => output?,
                 };
                 skipped.append(&mut output.skipped);
                 output.skipped = skipped;
-                output.regex_timed_out |= regex_stopped;
                 Step::Done(output)
             }
         };
@@ -1199,7 +1172,8 @@ impl DisplayPass {
         // A failed read of the store ends the pass, for the page to ask again while that repeats nothing.
         if !(self.ran || live.leaves_out(&error)) || budget.check().is_err() { return Err(error); }
         let Some(text) = live.latest.take() else { return Err(error) };
-        Ok(self.report(Step::Done(DisplayScriptOutput::without_scripts(text, &error))))
+        live.skipped.push("regex");
+        Ok(self.report(Step::Done(DisplayScriptOutput::text(text))))
     }
 
     /// The writes the listeners made that no answer has carried yet.
@@ -1256,9 +1230,7 @@ impl DisplayPass {
                 output.timed_out = self.timed_out;
                 output.dynamic_assets = match &mut self.kind {
                     PassKind::Live(pass) => {
-                        let text = pass.runner.processor();
-                        output.regex_timed_out |= std::mem::take(&mut text.regex_stopped);
-                        let mut skipped = std::mem::take(&mut text.skipped);
+                        let mut skipped = std::mem::take(&mut pass.runner.processor().skipped);
                         skipped.append(&mut output.skipped);
                         output.skipped = skipped;
                         pass.dynamic_assets

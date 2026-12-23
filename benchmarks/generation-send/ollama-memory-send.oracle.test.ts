@@ -39,7 +39,6 @@ import { tokenize } from '../../src/ts/tokenizer'
 import { safeStructuredClone } from '../../src/ts/safeStructuredClone'
 import { getContextProvider } from '../../src/ts/process/memory/contextualEmbedding'
 import { hypaCacheKeys, hypaEmbeddingIdentity } from '../../src/ts/process/memory/hypaCacheKey'
-import { createHypaV3Preset } from '../../src/ts/process/memory/hypav3'
 import { getDeviceSettings, updateDeviceSettings } from '../../src/ts/storage/deviceSettings'
 import { getHypaEmbeddingCache } from '../../src/ts/storage/hypaEmbeddingCache'
 import { getRuntimePerformanceProfile, setRuntimePerformanceProfile } from '../../src/ts/runtimePerformanceProfile'
@@ -128,19 +127,6 @@ async function activate(base: Base, entry: Entry, retainEmbeddings = false) {
     return runtime
 }
 
-/** The preset numbers a row clears. The settings screen stores a cleared field as `null`. */
-function clearedNumbers(entry: Entry) {
-    const [preset] = (entry.root?.hypaV3Presets ?? []) as { settings: RecordValue }[]
-    return Object.keys(preset?.settings ?? {}).filter(field => preset.settings[field] === null)
-}
-async function storeClearedNumbers(fields: string[], label: string) {
-    const settings = getDatabase().hypaV3Presets[0].settings as unknown as RecordValue
-    for (const field of fields) settings[field] = null
-    await immediate()
-    await getPersistentDataRuntime().flushPendingDataLocally(label)
-    await reload(`${label}-reload`)
-}
-
 interface LocalReference {
     id: string
     trace: { phase: Step['phase']; body: string }[]
@@ -155,43 +141,25 @@ async function checkVoyageV3(
     const db = databaseFor(base, remote)
     db.hypaV3Presets[0].settings.summaryChunkSeparator = '\\.\\s+'
     const root = { ...remote.root, hypaV3Presets: db.hypaV3Presets, hypaModel: 'voyageContext3', voyageApiKey: 'synthetic-voyage-token' }
-    const experimental = db.hypaV3Presets[0].settings.useExperimentalImpl
-    const producer = experimental ? 'hypa-v2' as const : 'hypa-v3-group' as const
-    const { summaries } = db.characters[0].chats[0].hypaV3Data!
-    const groups = summaries.map(summary => summary.text.split(/\.\s+/))
-    // One group request replaces the document requests, and every chunk of a summary takes that summary's vector.
-    const lengths = summaries.map(summary => summary.text.split('\n\n').length)
-    const vectors: number[][] = []
-    let requests = 0
-    while (vectors.length < lengths.reduce((sum, length) => sum + length)) vectors.push(...remote.steps[requests++].vectors!)
-    const documents = groups.map((group, i) => group.map(() => vectors[lengths.slice(0, i).reduce((sum, length) => sum + length, 0)]))
-    const trace = reference.trace.slice(requests)
-    const steps = remote.steps.slice(requests)
-    const inputsOf = (body: string) => [JSON.parse(body).input as string | string[]].flat()
+    const groups = db.characters[0].chats[0].hypaV3Data!.summaries.map(summary => summary.text.split('. '))
     const provider = getContextProvider(root.hypaModel)!
     const identity = hypaEmbeddingIdentity(root.hypaModel)
     const keys = await hypaCacheKeys(groups.flatMap(group => group.map(content => ({
-        producer, content, identity, contextSuffix: provider.getCacheKeySuffix(group),
+        producer: 'hypa-v3-group' as const, content, identity, contextSuffix: provider.getCacheKeySuffix(group),
     }))))
-    const cachedVectors = documents.flat()
-    if (experimental) for (const [index, { phase, body }] of trace.entries()) {
-        if (phase !== 'embedding') continue
-        keys.push(...await hypaCacheKeys(inputsOf(body).map(content => ({ producer, content, identity, contextSuffix: provider.getCacheKeySuffix() }))))
-        cachedVectors.push(...steps[index].vectors!)
-    }
+    const documents = groups.map((group, i) => group.map(() => remote.steps[0].vectors![i]))
     const store = getPersistentDataStore()
     for (const warm of [false, true]) {
-        const id = `${remote.id}-voyage-${warm ? 'warm' : 'cold'}`
+        const id = warm ? 'hypav3-voyage-warm' : 'hypav3-voyage-cold'
         const runtime = await activate(base, { ...remote, root, id }, warm)
         alerts.errors.length = 0
-        // The experimental mode caches its queries too.
-        let position = !warm ? 0 : experimental ? trace.length : 1
+        let position = warm ? 1 : 0
         serve(async (input, init) => {
             const index = position++
-            const expected = trace[index - 1]
-            const step = steps[index - 1]
-            if (index > trace.length || init?.method !== 'POST') throw new Error(`${id}: unexpected provider request`)
-            if (expected?.phase === 'main') {
+            const expected = reference.trace[index]
+            const step = remote.steps[index]
+            if (!expected || init?.method !== 'POST') throw new Error(`${id}: unexpected provider request`)
+            if (expected.phase === 'main') {
                 expect(String(input), id).toBe(hostedEndpoint)
                 expect(init.body, id).toBe(expected.body)
                 return Response.json({ model: 'synthetic-memory-model', done: true,
@@ -199,18 +167,18 @@ async function checkVoyageV3(
             }
             expect(String(input), id).toBe('https://api.voyageai.com/v1/contextualizedembeddings')
             expect(new Headers(init.headers).get('authorization') === 'Bearer ' + root.voyageApiKey, id).toBe(true)
-            const inputs = index === 0 ? groups : inputsOf(expected.body).map(text => [text])
+            const inputs = index === 0 ? groups : [[JSON.parse(expected.body).input]]
             expect(init.body, id).toBe(JSON.stringify({
                 model: 'voyage-context-3', inputs, input_type: index === 0 ? 'document' : 'query',
             }))
-            const reply = index === 0 ? documents : step.vectors!.map(vector => [vector])
-            return Response.json({ data: reply.map(group => ({ data: group.map(embedding => ({ embedding })) })) })
+            const vectors = index === 0 ? documents : [step.vectors!]
+            return Response.json({ data: vectors.map(group => ({ data: group.map(embedding => ({ embedding })) })) })
         })
         resetScriptCache()
         const reservation = reserveGeneration()
         expect(reservation, id).not.toBeNull()
         await expect(sendChat({ historyLimit: false }, reservation!).finally(() => reservation!.release()), id).resolves.toBe(true)
-        expect(position, id).toBe(trace.length + 1)
+        expect(position, id).toBe(reference.trace.length)
         expect(alerts.errors, id).toEqual([])
         await runtime.flushPendingDataLocally(`${id}-persist`)
         await reload(`${id}-reopen`)
@@ -218,7 +186,7 @@ async function checkVoyageV3(
         expect(memory(saved), id).toEqual(reference.afterReloadStored)
         expect((await vectorStore.keys()).sort(), id).toEqual([...keys].sort())
         const cached = await getHypaEmbeddingCache().read(keys)
-        expect(keys.map(key => Array.from(cached.get(key)?.vector ?? [])), id).toEqual(cachedVectors)
+        expect(keys.map(key => Array.from(cached.get(key)?.vector ?? [])), id).toEqual(documents.flat())
     }
 }
 
@@ -496,7 +464,6 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
         const previousSettings = entry.historyLimit ? getDeviceSettings() : null
         try {
             const runtime = await activate(base, entry)
-            if (clearedNumbers(entry).length) await storeClearedNumbers(clearedNumbers(entry), `memory-send-${entry.id}-cleared`)
             alerts.errors.length = 0
             expect(getDatabase().aiModel).toBe('ollama-hosted')
             expect(getDatabase().subModel).toBe(entry.preset?.subModel ?? 'ollama-hosted')
@@ -508,20 +475,7 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
             for (const hooks of [pluginV2.replacerbeforeRequest, pluginV2.replacerafterRequest, pluginV2.chatOutput]) expect(hooks.size).toBe(0)
             if (entry.plugin) observation.pluginTape = await recordSubrequestPlugin(entry.plugin)
             // The send reads the row's settings, so a decline row's setting survives normalization and the preset mirror.
-            const cleared = clearedNumbers(entry)
-            const settings = structuredClone({ ...entry.root, ...entry.preset })
-            for (const field of cleared) delete (settings.hypaV3Presets as { settings: RecordValue }[])[0].settings[field]
-            expect(getDatabase(), entry.id).toMatchObject(settings)
-            if (cleared.length) {
-                // The store keeps the cleared fields. The load gives the working copy their defaults.
-                const stored = (await store.readRoot()).value.hypaV3Presets[0].settings as unknown as RecordValue
-                const loaded = getDatabase().hypaV3Presets[0].settings as unknown as RecordValue
-                const defaults = createHypaV3Preset().settings as unknown as RecordValue
-                for (const field of cleared) {
-                    expect(stored[field], `${entry.id}: ${field}`).toBeNull()
-                    expect(loaded[field], `${entry.id}: ${field}`).toBe(defaults[field])
-                }
-            }
+            expect(getDatabase(), entry.id).toMatchObject({ ...entry.root, ...entry.preset })
             const before = (await store.readConversation('character', 'conversation'))!.value
             observation.before = memory(before)
             // These are the actual hosted model's cl100k counts, never stand-in policy counts.
@@ -720,15 +674,11 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
                 // Summaries the row stores before the send stay first; the send appends its own.
                 const stored = before.hypaV3Data?.summaries.length ?? 0
                 if (stored) expect(saved.hypaV3Data?.summaries.slice(0, stored), entry.id).toEqual(before.hypaV3Data!.summaries)
-                // Several summaries cover one message each.
-                const several = entry.summaryCount > 1
                 expect(saved.hypaV3Data?.summaries.slice(stored).map(summary => summary.text), entry.id)
-                    .toEqual(several ? entry.steps.slice(0, entry.summaryCount).map(step => step.content)
-                        : entry.summaryCount ? ['Synthetic summary A.'] : [])
+                    .toEqual(entry.summaryCount ? ['Synthetic summary A.'] : [])
                 expect(saved.lastMemory, entry.id).toBe(before.lastMemory)
                 expect(saved.hypaV3Data?.summaries.slice(stored).map(summary => summary.chatMemos), entry.id)
-                    .toEqual(several ? entry.summaryMemos!.map(memo => [memo])
-                        : entry.summaryCount ? [entry.summaryMemos ?? ['memory-message-1', 'memory-message-2']] : [])
+                    .toEqual(entry.summaryCount ? [entry.summaryMemos ?? ['memory-message-1', 'memory-message-2']] : [])
                 if (main) expect(main.jsonMemory, entry.id).toEqual(memory(saved))
             } else {
                 // Hanurai and HypaV2 leave `lastMemory` alone; Hanurai stores nothing in the conversation.
@@ -786,10 +736,8 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
     const references = results as LocalReference[]
     const reference = references.find(entry => entry.id === 'supa-summary-success')!
     const supa = { entry: set.cases.find(entry => entry.id === reference.id)!, reference }
-    for (const id of ['hypav3-remote-similarity-picks-middle', 'hypav3-remote-similarity-picks-middle-greeting', 'hypav3-experimental-remote-ranked']) {
-        const ranked = references.find(entry => entry.id === id)!
-        await checkVoyageV3(base, set.cases.find(entry => entry.id === id)!, ranked, handler => { fetchHandler = handler })
-    }
+    const ranked = references.find(entry => entry.id === 'hypav3-remote-similarity-picks-middle')!
+    await checkVoyageV3(base, set.cases.find(entry => entry.id === ranked.id)!, ranked, handler => { fetchHandler = handler })
     for (const id of ['hypav2-remote-embedding', 'legacy-hypa-ranked-stored-resume', 'hanurai-remote-embedding']) {
         const reference = references.find(entry => entry.id === id)!
         await checkLocalInference(base, set.cases.find(entry => entry.id === id)!, reference, handler => { fetchHandler = handler }, supa)

@@ -18,7 +18,6 @@ use super::{
     novellist_transport::{self, NovelListConfig},
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Previewed, Refusal, ReplyProgress, StreamPreview},
-    paid_memory::PaidMemory,
     preparation_effects::PreparedVariablePlan,
     prepare::{unescape_messages, PreparedOllamaTurn, RequestSchema},
     tool_driver::{FollowUps, ToolCallRecords, ToolLoopSettings, ToolSession},
@@ -34,7 +33,6 @@ use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use async_trait::async_trait;
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
 use risunest_providers::common::attempts::Next;
-use risunest_regex::runner::OutputLimits;
 use std::{cell::Cell, sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
 use super::{aux_request, cbs, commands, emotion, gemini_images, igp, inputs, output_count, preparation_effects, preparation_owner, prepare, provider_http, request_triggers, rng, tool_driver, tool_entries, triggers};
@@ -141,12 +139,9 @@ pub(crate) struct OwnerHost {
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     speech: Option<owner_response::SpeechSink>,
-    regex_limits: Option<Arc<OutputLimits>>,
-    pub(super) redraw: Option<super::redraw::RedrawSink>,
+    regex_notice: Option<Arc<dyn Fn() + Send + Sync>>,
     process_emotions: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
     hypa_progress: Option<HypaProgressSink>,
-    #[cfg(test)]
-    pub(super) openai_test_url: Option<String>,
 }
 
 impl OwnerHost {
@@ -176,17 +171,9 @@ impl OwnerHost {
     }
 
     pub(super) fn with_regex_notice(mut self, notice: Arc<dyn Fn() + Send + Sync>) -> Self {
-        self.regex_limits = Some(Arc::new(OutputLimits::new(Some(notice))));
+        self.regex_notice = Some(notice);
         self
     }
-
-    pub(super) fn with_redraw(mut self, sink: super::redraw::RedrawSink) -> Self {
-        self.redraw = Some(sink);
-        self
-    }
-
-    /// The rules that a limit stopped in this send, which its later stages leave out as well.
-    pub(super) fn regex_limits(&self) -> Option<Arc<OutputLimits>> { self.regex_limits.clone() }
 
     pub(super) fn with_process_emotions(mut self, sink: Arc<dyn Fn(Vec<String>) + Send + Sync>) -> Self {
         self.process_emotions = Some(sink);
@@ -212,8 +199,8 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None, regex_limits: None, redraw: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
-            lua_request: None, ban_updates: None, #[cfg(test)] openai_test_url: None })
+            speech: None, regex_notice: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
+            lua_request: None, ban_updates: None })
     }
 }
 
@@ -374,8 +361,6 @@ struct Entry {
     stream_pending: bool,
     // Kept until the output is proved or a rowless settlement succeeds, including a deferred settlement.
     tool_calls: Option<Arc<ToolCallRecords>>,
-    // Kept for a preparation that is settled after its driver is gone.
-    paid_memory: Option<Arc<PaidMemory>>,
     requested_hard: Option<CancelReason>,
     pending: Option<Pending>,
 }
@@ -496,21 +481,15 @@ impl Lifecycle {
         let id = uuid::Uuid::new_v4().to_string();
         registry.entries.push(Entry { scope: scope.clone(), owner: owner.clone(), lifecycle_id: id.clone(), live: Arc::downgrade(&live),
             cancel: cancel.clone(), hard_cancel: hard_cancel.clone(), reason: None, phase, output_lua: false, watch_bans: true,
-            stream: None, stream_pending: false, tool_calls: None, paid_memory: None, requested_hard: None, pending: None });
+            stream: None, stream_pending: false, tool_calls: None, requested_hard: None, pending: None });
         Ok(Self { scope, ticket: owner.ticket.clone(), id, live: Some(live), cancel, hard_cancel })
     }
     pub(super) fn observe_execution(&self, store: &PersistentStore) -> StoreResult<bool> {
         let owned = store.generation_execution(&self.ticket)?.is_some_and(|execution| execution.lifecycle_id == self.id);
         if owned {
-            if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
-                entry.phase = LifecyclePhase::Ready;
-                entry.paid_memory = None;
-            }
+            if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.phase = LifecyclePhase::Ready; }
         }
         Ok(owned)
-    }
-    pub(super) fn retain_paid_memory(&self, paid: Arc<PaidMemory>) {
-        if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.paid_memory = Some(paid); }
     }
     pub(super) fn flush_preparing(&self, store: &mut PersistentStore) -> StoreResult<Option<crate::persistent_store::generation::PreparingOwnership>> {
         flush_preparing(store, &self.scope, &self.ticket, &self.id)
@@ -830,9 +809,6 @@ pub(crate) fn resolve_owner(store: &mut PersistentStore, ticket: &Ticket) -> Sto
         } else {
             if live { return store.generation_status(ticket); }
             flush_preparing(store, &scope, ticket, &id)?;
-            let paid = registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket && entry.lifecycle_id == id)
-                .and_then(|entry| entry.paid_memory.clone());
-            if let Some(paid) = paid { super::paid_memory::store_paid(store, &owner, &id, &paid, true)?; }
             let settled = if matches!(&pending, Some(Pending::PreparingHard)) {
                 store.generation_settle_preparing_hard(&owner, &id)
             } else { store.generation_settle_preparing_lost(&owner, &id) };

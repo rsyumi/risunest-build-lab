@@ -542,7 +542,6 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
         let mut database = expected.get("database").unwrap_or(baseline).clone();
         database["ollamaURL"] = json!(server.origin);
         let mut harness = sampled(setup_database(database), handlers, u32::from(after_request.is_some()));
-        harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost { screen_width: 1024, ..page_cbs() });
         if continuing { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
         let before = harness.messages();
         let mut ready = harness.ready().await;
@@ -623,9 +622,11 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
         let rows = harness.messages();
         let start = before.len() - usize::from(continuing);
         assert_eq!(&rows[..start], &before[..start], "{id}");
-        // Native keeps the last processed text when a streamed chain fails where TS stores that snapshot unprocessed
-        // (accepted `stream-processing-fallback`).
+        // Native keeps CBS it cannot evaluate in the stored row where TS evaluates it (accepted `reply-cbs-deferred`), and
+        // keeps the last processed text when a streamed chain fails where TS stores that snapshot unprocessed (accepted
+        // `stream-processing-fallback`).
         let written = match id {
+            "deferred-cbs" => json!([entries[0]["result"]]),
             "stream-throw" | "stream-throw-last" => json!([entries[entries.len() - 2]["result"]]),
             _ => expected["written"].clone(),
         };
@@ -678,7 +679,7 @@ async fn editoutput_owner_matches_the_typescript_ollama_oracle() {
 }
 
 #[tokio::test]
-async fn continue_stores_the_text_editoutput_returns() {
+async fn continue_keeps_deferred_cbs_added_by_editoutput() {
     super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let listener = r#"listenEdit("editOutput", function(id, value)
         setChatVar(id, "prior", getChatData(id, -1))
@@ -760,7 +761,7 @@ async fn continue_stores_the_text_editoutput_returns() {
             assert_eq!(harness.conversation()["scriptstate"]["$prior"], "Edited preview");
             assert_eq!(harness.messages()[0]["data"], "Question edited");
         }
-        let edited = "Base continued. Edited by the plugin.";
+        let edited = "Base continued. {{setvar::mood::lost}}{{screenwidth}}";
         assert!(answer(&port, consumer, id, &json!({"ok":true,"value":edited}).to_string()).await.is_none());
         let execution = finish(owner).await;
         assert_eq!(phase(&execution), Phase::Completed, "streamed={streamed} preview={preview}: {:?}", execution.diagnostic);
