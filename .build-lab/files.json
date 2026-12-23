@@ -21717,8 +21717,8 @@
     {
       "path": "src/ts/bootstrap.recoveryExclusions.test.ts",
       "mode": "100644",
-      "bytes": 46785,
-      "sha256": "c7b177b269f87183f96115a080aab5d266631ba69cb81f6370ab31e77b20ae21"
+      "bytes": 47589,
+      "sha256": "4924adca3b1905892c0fa0ced4cc5beedfaee0a725768415c85dc755917fd628"
     },
     {
       "path": "src/ts/bootstrap.testSupport.ts",
@@ -21729,8 +21729,8 @@
     {
       "path": "src/ts/bootstrap.ts",
       "mode": "100644",
-      "bytes": 56674,
-      "sha256": "8c9b939959c8489948be312ebe65d47bba57fd8a33c3cd8b41c3a7e0ebca66bf"
+      "bytes": 56782,
+      "sha256": "0c004e67d4c8a0bd1fbb8e518bd4f3d879fb30d7824997b7b51913159732b7ff"
     },
     {
       "path": "src/ts/bufferCrypto.ts",
@@ -34065,8 +34065,8 @@
     {
       "path": "tests/native/app-run/androidChecks.mjs",
       "mode": "100644",
-      "bytes": 24124,
-      "sha256": "72899cf827c1e4fcb9fefdc0e232247bbef56cfc11bde49a15d399d70226ef2d"
+      "bytes": 27521,
+      "sha256": "547277041094d37b1394a50a959bad76f350e6d2e67f3ebd55bd83e46297630f"
     },
     {
       "path": "tests/native/app-run/app.mjs",

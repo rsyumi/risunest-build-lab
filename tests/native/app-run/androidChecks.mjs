@@ -281,6 +281,71 @@ const inline = [
     }],
 ]
 
+/** Asks the page for the end as the second press of Back does, also while a dialog of the page is open. */
+async function leaves(s) {
+    await s.app.collect()
+    s.app.wanted = true
+    const { exited } = s.app, from = Date.now()
+    await s.app.evaluate(() => { window.dispatchEvent(new CustomEvent('risu-native-lifecycle', { detail: { reason: 'exit', ackToken: 'app-run' } })) })
+    if (!await Promise.race([exited, delay(40_000)])) {
+        const dialogs = await s.app.evaluate(() => __appRun.modals().map(__appRun.text)).catch(String)
+        s.app.kill()
+        await exited
+        throw new Error(`the app stays open: ${JSON.stringify(dialogs)}`)
+    }
+    const ms = Date.now() - from
+    s.app.socket.close()
+    s.provider.release()
+    await s.app.launch()
+    await s.ready()
+    return ms
+}
+async function leftReply(s, before, question, label, next) {
+    const { message } = await s.conversation('long', 'long-a')
+    unchanged(message, before)
+    assert.equal(message[before.length]?.data, question)
+    assert.ok(message.length <= before.length + 2 && total(message, label) <= 1, `stored: ${JSON.stringify(added(message, before))}`)
+    const { request } = await exchange(s, { question: `After ${label}.`, label: next })
+    return { stored: added(message, before), request }
+}
+
+const closing = [
+    ['9.16 the app closes right after Stop', async s => {
+        const before = await heldReply(s, 'Question to stop.', 'STOPPEDCLOSE')
+        const done = s.expect()
+        await s.stop()
+        const ms = await leaves(s)
+        await done()
+        return { ms, ...await leftReply(s, before, 'Question to stop.', 'STOPPEDCLOSE', 'AFTERSTOPCLOSE') }
+    }],
+    ['9.17 the app closes while a script of the reply waits for an answer', async s => {
+        await s.at('dialogs', 'dialogs-chat')
+        const before = (await s.conversation('dialogs', 'dialogs-chat')).message
+        s.plans.push({ parts: ['WAITINGSCRIPT ', 'and ', 'end.'], delayMs: 40 })
+        const done = s.expect()
+        await s.submit('Ask me and wait.')
+        await s.dialog('Keep the synthetic reply?', undefined, 60_000)
+        const ms = await leaves(s)
+        await done()
+        const { message } = await s.conversation('dialogs', 'dialogs-chat')
+        unchanged(message, before)
+        assert.deepEqual(added(message, before).map(({ data }) => data.trim()), ['Ask me and wait.', 'WAITINGSCRIPT and end.'])
+        const { request } = await exchange(s, { character: 'second', chat: 'second-c', question: 'After the script.', label: 'AFTERSCRIPT' })
+        return { ms, request }
+    }],
+    ['9.18 the app closes during a reply on a busy device', async s => {
+        const before = await heldReply(s, 'Question of the busy device.', 'BUSYDEVICE')
+        const done = s.expect()
+        const busy = s.app.shell(`for i in 1 2 3 4 5 6; do timeout 60 sh -c 'while :; do :; done' & done
+            for i in 1 2; do timeout 60 sh -c "while :; do dd if=/dev/zero of=/data/local/tmp/app-run-$i bs=1M count=200 conv=fsync 2>/dev/null; done" & done; wait; rm -f /data/local/tmp/app-run-*`, 0).catch(() => {})
+        await delay(3_000)
+        const ms = await leaves(s)
+        await busy
+        await done()
+        return { ms, ...await leftReply(s, before, 'Question of the busy device.', 'BUSYDEVICE', 'AFTERBUSY') }
+    }],
+]
+
 const phone = [
     ['9.8 a send, a reroll and a stop on the screen of a phone', async s => {
         const width = await s.app.evaluate('innerWidth')
@@ -410,5 +475,6 @@ export const androidGroups = groups => [
         // Image input. Without it the page loads a model from the network that describes the picture of the history.
         enableCustomFlags: true, customFlags: [0] } }), checks: inline },
     { id: 'starts', short: true, checks: starts },
+    { id: 'closing', short: true, checks: closing },
     { id: 'phone', short: true, display: 'phone', checks: phone },
 ]
