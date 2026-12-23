@@ -345,6 +345,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
     }
 }
 
+#[cfg(test)]
 pub(super) async fn generate(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool) {
     generate_with_tools(messages, config, None, limits, context, sink).await

@@ -4036,218 +4036,6 @@ fn reconciled_archive_units_restore_on_a_peer_using_the_existing_receive_path() 
 
 
 #[test]
-fn recorded_receive_recovers_both_partitions_and_released_held_keys_after_interruption() {
-    let (dir, mut store) = store();
-    let held = change(&["character", "missing", "name"], 10, serde_json::json!("held remote name"));
-    assert_eq!(receive(&mut store, "older-held-page", vec![held.clone()], vec![]).held_keys, vec![held.key.clone()]);
-    let header = Header { binding_authority: 0.into(), request_id: "recorded-partitions".into() };
-    let changes = vec![
-        change(&["exists", "character", "missing"], 11, serde_json::json!({"type":"character"})),
-        change(&["plugin", "synthetic", "setting"], 11, serde_json::json!("library value")),
-        change(&["plugin-local", "synthetic", "string", "setting"], 11, serde_json::json!("device value")),
-    ];
-    store.lww_stage_receive(&StageReceive { header: header.clone(), changes, progress: Progress { kind: "server".into(), cursor: 2.into(), writer_id: None }, admitted_time_upper_ms: 100.into() }).unwrap();
-    let request = ApplyReceive { header: header.clone(), generating: vec![] };
-    store.device_store().unwrap().connection().execute_batch("CREATE TEMP TRIGGER fail_receive_receipt BEFORE INSERT ON device_settings WHEN NEW.key='native-server-receive-receipt.v1' BEGIN SELECT RAISE(ABORT,'synthetic partition interruption'); END").unwrap();
-    assert!(store.lww_apply_receive_recorded(&request).is_err());
-    let committed_revision = store.revision().unwrap();
-    assert_eq!(store.read_character("missing", None).unwrap().unwrap().value["name"], "held remote name");
-    drop(store);
-    let mut store = PersistentStore::open(dir.path()).unwrap();
-    let result = store.lww_apply_receive_recorded(&request).unwrap();
-    assert_eq!(result.revision, committed_revision);
-    assert!(result.affected_keys.contains(&held.key));
-    assert!(result.affected_keys.contains(&unit_key(&["plugin-local", "synthetic", "string", "setting"]).unwrap()));
-    assert_eq!(result.plugin_storage_changed_keys, vec![unit_key(&["plugin", "synthetic", "setting"]).unwrap()]);
-    assert!(result.held_keys.is_empty());
-    store.lww_finish_receive(&header).unwrap();
-    drop(store);
-    let mut store = PersistentStore::open(dir.path()).unwrap();
-    assert_eq!(serde_json::to_value(store.lww_apply_receive_recorded(&request).unwrap()).unwrap(), serde_json::to_value(&result).unwrap());
-    assert_eq!(store.revision().unwrap(), committed_revision);
-    let wrong = Header { request_id: "other-page".into(), ..header.clone() };
-    store.clear_native_receive_receipt(&wrong).unwrap();
-    assert!(read_native_receive_receipt(&store.connection, false, &header).unwrap().is_some());
-    store.device_store().unwrap().connection().execute("DELETE FROM device_settings WHERE key=?1", [NATIVE_RECEIVE_RECEIPT_SETTING]).unwrap();
-    let partial = store.lww_apply_receive_recorded(&request).unwrap();
-    assert!(partial.current_state_recovery_required);
-    assert_eq!(partial.revision, committed_revision);
-    store.clear_native_receive_receipt(&header).unwrap();
-    assert!(read_native_receive_receipt(&store.connection, false, &header).unwrap().is_none());
-    assert!(read_native_receive_receipt(store.device_store().unwrap().connection(), true, &header).unwrap().is_none());
-    let recovered = store.lww_apply_receive_recorded(&request).unwrap();
-    assert!(recovered.current_state_recovery_required);
-    assert_eq!(recovered.revision, committed_revision);
-    assert!(recovered.affected_keys.is_empty());
-    assert_eq!(store.read_character("missing", None).unwrap().unwrap().value["name"], "held remote name");
-}
-
-#[test]
-fn recorded_receive_noop_keeps_revisions_and_preserves_deferred_result_on_retry() {
-    let (_dir, mut store) = store();
-    create_conversation(&mut store, "char", "chat");
-    let time = store.lww_clock_state().unwrap().issued.unwrap().physical_ms.0 + 1;
-    let messages = Change { key: unit_key(&["messages", "char", "chat"]).unwrap(), stamp: stamp(time), value: incoming_message_value(&store, "char", "chat", "deferred recorded message") };
-    let header = Header { binding_authority: 0.into(), request_id: "recorded-deferred".into() };
-    store.lww_stage_receive(&StageReceive { header: header.clone(), changes: vec![messages.clone()], progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
-    let revision = store.revision().unwrap();
-    let request = ApplyReceive { header: header.clone(), generating: vec![MessageLocator { character_id: "char".into(), conversation_id: "chat".into(), start: None }] };
-    let result = store.lww_apply_receive_recorded(&request).unwrap();
-    assert_eq!(result.revision, revision);
-    assert_eq!(result.deferred_keys, vec![messages.key]);
-    assert!(result.affected_keys.is_empty());
-    let retry = store.lww_apply_receive_recorded(&ApplyReceive { header: header.clone(), generating: vec![] }).unwrap();
-    let mut replay = result.clone();
-    replay.current_state_recovery_required = true;
-    assert_eq!(serde_json::to_value(retry).unwrap(), serde_json::to_value(replay).unwrap());
-    assert_eq!(store.revision().unwrap(), revision);
-    store.lww_finish_receive(&header).unwrap();
-    let drained = store.lww_drain_deferred(&ApplyReceive { header: Header { request_id: "drain-recorded".into(), ..header }, generating: vec![] }).unwrap();
-    assert!(!drained.affected_keys.is_empty());
-    assert!(drained.deferred_keys.is_empty());
-}
-
-
-#[test]
-fn recorded_receive_recovers_archive_effect_after_its_separate_commit() {
-    let (_source_directory, mut source) = store();
-    let (directory, mut target) = store();
-    create_conversation(&mut source, "char", "chat");
-    create_conversation(&mut target, "char", "chat");
-    clear_outbox(&mut source);
-    source.archive_character("char", source.revision().unwrap(), 10).unwrap();
-    copy_objects(&source, &target);
-    let archive = source.lww_read_outbox(0.into(), 100).unwrap().entries.remove(0);
-    let time = device_store::now_ms().unwrap() as u64 + 100_000;
-    receive(&mut target, "before-recorded-restore", vec![Change { key: archive.key.clone(), stamp: stamp(time), value: archive.value }], vec![]);
-    let header = Header { binding_authority: 0.into(), request_id: "recorded-restore".into() };
-    target.lww_stage_receive(&StageReceive { header: header.clone(), changes: vec![Change { key: archive.key.clone(), stamp: stamp(time + 1), value: UnitValue::Deleted }], progress: Progress { kind: "server".into(), cursor: 2.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
-    target.connection.execute_batch("CREATE TEMP TRIGGER fail_library_receive_receipt BEFORE UPDATE ON app_kv WHEN NEW.key='native-server-receive-receipt.v1' AND json_type(NEW.value,'$.result')='object' BEGIN SELECT RAISE(ABORT,'synthetic post-archive interruption'); END").unwrap();
-    let request = ApplyReceive { header, generating: vec![] };
-    assert!(target.lww_apply_receive_recorded(&request).is_err());
-    assert!(target.read_conversation("char", "chat", None).unwrap().is_some());
-    let revision = target.revision().unwrap();
-    drop(target);
-    let mut target = PersistentStore::open(directory.path()).unwrap();
-    let result = target.lww_apply_receive_recorded(&request).unwrap();
-    assert_eq!(result.revision, revision);
-    assert_eq!(result.affected_keys, vec![archive.key]);
-    let mut replay = result.clone();
-    replay.current_state_recovery_required = true;
-    assert_eq!(serde_json::to_value(target.lww_apply_receive_recorded(&request).unwrap()).unwrap(), serde_json::to_value(replay).unwrap());
-}
-
-#[test]
-fn recorded_receive_recovers_a_foreign_archive_after_library_partition_interruption() {
-    for interrupted in [false, true] {
-        let (directory, mut target) = store();
-        create_conversation(&mut target, "char", "chat");
-        target.commit(&WorkingSetCommit {
-            expected_revision: target.revision().unwrap(),
-            conversations: Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange {
-                character_id: "char".into(), conversation_id: "chat".into(), start: 0, delete_count: 0,
-                messages: vec![
-                    serde_json::json!({"chatId":"first","role":"user","data":"retained question"}),
-                    serde_json::json!({"chatId":"second","role":"char","data":"retained answer","futureField":{"keep":true}}),
-                ], conversation: None, configured_index: None, patch: None,
-            }]), ..Default::default()
-        }).unwrap();
-        let expected = target.read_conversation("char", "chat", None).unwrap().unwrap().value;
-        target.archive_character("char", target.revision().unwrap(), 10).unwrap();
-        assert!(target.archive_preview("char", None).unwrap().archived);
-        let archive_key = unit_key(&["archive", "char"]).unwrap();
-        let time = device_store::now_ms().unwrap() as u64 + 100_000;
-        // The earlier receive stopped after staging, before it could restore the archive.
-        target.lww_stage_receive(&StageReceive {
-            header: Header { binding_authority: 0.into(), request_id: "foreign-archive-page".into() },
-            changes: vec![Change { key: archive_key.clone(), stamp: stamp(time), value: UnitValue::Deleted }],
-            progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None },
-            admitted_time_upper_ms: u64::MAX.into(),
-        }).unwrap();
-        let lease = target.acquire_revision(target.revision().unwrap()).unwrap().lease;
-        let baseline = target.read_native_receive_evidence(&lease).unwrap();
-        target.release_revision(&lease).unwrap();
-        let own = change(&["plugin", "page", "key"], time + 1, serde_json::json!("received"));
-        let header = Header { binding_authority: 0.into(), request_id: "current-non-archive-page".into() };
-        target.lww_stage_receive(&StageReceive {
-            header: header.clone(), changes: vec![own.clone()],
-            progress: Progress { kind: "server".into(), cursor: 2.into(), writer_id: None },
-            admitted_time_upper_ms: u64::MAX.into(),
-        }).unwrap();
-        let request = ApplyReceive { header: header.clone(), generating: vec![] };
-        if interrupted {
-            target.device_store().unwrap().connection().execute_batch("CREATE TEMP TRIGGER fail_receive_receipt BEFORE INSERT ON device_settings WHEN NEW.key='native-server-receive-receipt.v1' BEGIN SELECT RAISE(ABORT,'synthetic post-library interruption'); END").unwrap();
-            assert!(target.lww_apply_receive_recorded_with_baseline(&request, Some(&baseline)).is_err());
-        } else {
-            let result = target.lww_apply_receive_recorded_with_baseline(&request, Some(&baseline)).unwrap();
-            assert!(!result.current_state_recovery_required);
-            assert!(result.affected_keys.contains(&archive_key));
-            assert!(result.affected_keys.contains(&own.key));
-        }
-        let committed_revision = target.revision().unwrap();
-        assert!(committed_revision > baseline.identity.revision);
-        assert!(!target.archive_preview("char", None).unwrap().archived);
-        assert_eq!(target.read_conversation("char", "chat", None).unwrap().unwrap().value, expected);
-        assert_eq!(target.read_plugin_storage("page", "key", None).unwrap().unwrap().value, serde_json::json!("received"));
-        drop(target);
-        let mut target = PersistentStore::open(directory.path()).unwrap();
-        // The foreign archive key is not owned by this page's durable receipt.
-        // A retry must request current-state reconstruction instead of replaying only that receipt.
-        for _ in 0..2 {
-            let result = target.lww_apply_receive_recorded_with_baseline(&request, Some(&baseline)).unwrap();
-            assert!(result.current_state_recovery_required);
-            assert_eq!(result.revision, committed_revision);
-            assert_eq!(target.revision().unwrap(), committed_revision);
-            assert!(!target.archive_preview("char", None).unwrap().archived);
-            assert_eq!(target.read_conversation("char", "chat", None).unwrap().unwrap().value, expected);
-            assert_eq!(target.read_plugin_storage("page", "key", None).unwrap().unwrap().value, serde_json::json!("received"));
-        }
-        target.lww_finish_receive(&header).unwrap();
-    }
-}
-
-#[test]
-fn recorded_receive_provenance_distinguishes_own_changes_from_unrelated_native_writes() {
-    for intervening in ["none", "library", "device", "hypa", "old-evidence"] {
-        let (_dir, mut store) = store();
-        store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
-        let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
-        let mut baseline = store.read_native_receive_evidence(&lease).unwrap();
-        if intervening == "old-evidence" { baseline.device_revision = None; }
-        if intervening == "library" {
-            receive(&mut store, "native-library-write", vec![change(&["plugin", "unrelated", "key"], 10, serde_json::json!("native"))], vec![]);
-        } else if intervening == "device" {
-            receive(&mut store, "native-device-write", vec![change(&["plugin-local", "unrelated", "string", "key"], 10, serde_json::json!("native"))], vec![]);
-            assert_eq!(store.device_store().unwrap().read_plugin_device_value("unrelated", "string", "key").unwrap().as_deref(), Some("native"));
-        }
-        if intervening == "hypa" {
-            store.device_store_mut().unwrap().write_hypa_embeddings(&[device_store::hypa::HypaEmbeddingWrite {
-                cache_key: "a".repeat(64), producer: "synthetic".into(), model: "synthetic".into(), endpoint: None,
-                preprocess_version: 1, dimensions: 1, vector: 1.0f32.to_le_bytes().to_vec(), metadata: None,
-            }]).unwrap();
-            assert_eq!(store.device_store().unwrap().read_hypa_embeddings(&["a".repeat(64)]).unwrap()[0].vector,
-                Some(1.0f32.to_le_bytes().to_vec()));
-            assert_eq!(crate::persistent_store::receive_evidence::device_fence(store.device_store().unwrap().connection()).unwrap(), baseline.device_plugins);
-        }
-        let own = change(&["plugin", "page", "key"], 11, serde_json::json!("received"));
-        let own_device = change(&["plugin-local", "page", "string", "key"], 11, serde_json::json!("received-device"));
-        let header = Header { binding_authority: 0.into(), request_id: "observed-page".into() };
-        store.lww_stage_receive(&StageReceive { header: header.clone(), changes: vec![own.clone(), own_device.clone()],
-            progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: 100.into() }).unwrap();
-        let result = store.lww_apply_receive_recorded_with_baseline(&ApplyReceive { header, generating: vec![] }, Some(&baseline)).unwrap();
-        assert_eq!(result.current_state_recovery_required, intervening != "none", "{intervening}");
-        assert_eq!(result.plugin_storage_changed_keys, vec![own.key, own_device.key]);
-        assert_eq!(store.read_plugin_storage("page", "key", None).unwrap().unwrap().value, serde_json::json!("received"));
-        assert_eq!(store.device_store().unwrap().read_plugin_device_value("page", "string", "key").unwrap().as_deref(), Some("received-device"));
-        assert_ne!(result.native_device_plugin_fence.as_ref(), Some(&baseline.device_plugins));
-        let current = store.acquire_revision(result.revision).unwrap().lease;
-        assert_eq!(result.native_device_plugin_fence, Some(store.read_native_receive_evidence(&current).unwrap().device_plugins));
-        store.release_revision(&current).unwrap();
-        store.release_revision(&lease).unwrap();
-    }
-}
-
-#[test]
 fn receive_evidence_keeps_decimal_device_revision_and_rejects_stale_or_released_library_lease() {
     let (_dir, mut store) = store();
     store.device_store().unwrap().connection().execute("UPDATE plugin_gc_state SET revision=9007199254740993 WHERE singleton=1", []).unwrap();
@@ -4260,72 +4048,6 @@ fn receive_evidence_keeps_decimal_device_revision_and_rejects_stale_or_released_
     assert!(matches!(store.read_native_receive_evidence(&lease), Err(StoreError::RevisionConflict { .. })));
     store.release_revision(&lease).unwrap();
     assert!(matches!(store.read_native_receive_evidence(&lease), Err(StoreError::SnapshotReleased)));
-}
-
-#[test]
-fn recorded_receive_detects_device_write_after_its_partition_commits() {
-    let (directory, mut store) = store();
-    store.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins, true).unwrap();
-    let mut peer = PersistentStore::open(directory.path()).unwrap();
-    let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
-    let baseline = store.read_native_receive_evidence(&lease).unwrap();
-    let header = Header { binding_authority: 0.into(), request_id: "device-gap-page".into() };
-    store.lww_stage_receive(&StageReceive { header: header.clone(), changes: vec![change(&["plugin", "page", "key"], 11, serde_json::json!("received"))],
-        progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: 100.into() }).unwrap();
-    crate::persistent_store::receive_evidence::test_hooks::set_after_device(move || {
-        peer.device_store_mut().unwrap().write_plugin_device_values("other", &[
-            device_store::plugin_values::PluginDeviceMutation::Set { space: "string".into(), key: "key".into(), value: "native".into() },
-        ]).unwrap();
-    });
-    let result = store.lww_apply_receive_recorded_with_baseline(&ApplyReceive { header, generating: vec![] }, Some(&baseline)).unwrap();
-    assert!(result.current_state_recovery_required);
-    assert_ne!(result.native_device_plugin_fence, Some(baseline.device_plugins));
-    assert_eq!(store.read_plugin_storage("page", "key", None).unwrap().unwrap().value, serde_json::json!("received"));
-    assert_eq!(store.device_store().unwrap().read_plugin_device_value("other", "string", "key").unwrap().as_deref(), Some("native"));
-    store.release_revision(&lease).unwrap();
-}
-
-#[test]
-fn recorded_receive_archive_revision_chain_rejects_a_foreign_commit_between_steps() {
-    for intervening in [false, true] {
-        let (_source_directory, mut source) = store();
-        let (directory, mut target) = store();
-        for owner in ["first", "second"] {
-            create_conversation(&mut source, owner, "chat");
-            create_conversation(&mut target, owner, "chat");
-        }
-        clear_outbox(&mut source);
-        for owner in ["first", "second"] {
-            source.archive_character(owner, source.revision().unwrap(), 10).unwrap();
-        }
-        copy_objects(&source, &target);
-        let archives = source.lww_read_outbox(0.into(), 100).unwrap().entries;
-        assert_eq!(archives.len(), 2);
-        let time = device_store::now_ms().unwrap() as u64 + 100_000;
-        let peer = intervening.then(|| PersistentStore::open(directory.path()).unwrap());
-        let lease = target.acquire_revision(target.revision().unwrap()).unwrap().lease;
-        let baseline = target.read_native_receive_evidence(&lease).unwrap();
-        let header = Header { binding_authority: 0.into(), request_id: "archive-provenance-page".into() };
-        target.lww_stage_receive(&StageReceive { header: header.clone(), changes: archives.iter().map(|archive| Change { key: archive.key.clone(), stamp: stamp(time), value: archive.value.clone() }).collect(),
-            progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
-        if let Some(mut peer) = peer {
-            crate::persistent_store::receive_evidence::test_hooks::set_after_archive(move || {
-                // A foreign writer does not participate in the new admission File protocol.
-                let header = Header { binding_authority: peer.lww_binding_authority().unwrap(), request_id: "foreign-library-write".into() };
-                let input = WorkingSetCommit { expected_revision: peer.revision().unwrap(), request_id: Some(header.request_id.clone()),
-                    unit_mutations: Some(vec![mutation(&["plugin", "other", "key"], serde_json::json!("native"))]), ..Default::default() };
-                let stamp = peer.reserve_commit_only_stamp(&header).unwrap();
-                let digest = commit_intent_digest(&input).unwrap();
-                commit::commit_lww(&mut peer.connection, &input, &[], &header, &stamp, &digest).unwrap();
-            });
-        }
-        let result = target.lww_apply_receive_recorded_with_baseline(&ApplyReceive { header, generating: vec![] }, Some(&baseline)).unwrap();
-        assert_eq!(result.current_state_recovery_required, intervening);
-        for archive in &archives { assert!(result.affected_keys.contains(&archive.key)); }
-        for owner in ["first", "second"] { assert!(target.archive_preview(owner, None).unwrap().archived); }
-        if intervening { assert_eq!(target.read_plugin_storage("other", "key", None).unwrap().unwrap().value, serde_json::json!("native")); }
-        target.release_revision(&lease).unwrap();
-    }
 }
 
 
@@ -6174,12 +5896,11 @@ fn remote_messages(store: &PersistentStore, character: &str, conversation: &str,
     remote_change(store, &["messages", character, conversation], incoming_message_value(store, character, conversation, text))
 }
 
-fn receive_unlisted(store: &mut PersistentStore, id: &str, changes: Vec<Change>, recorded: bool) -> StoreResult<ApplyResult> {
+fn receive_unlisted(store: &mut PersistentStore, id: &str, changes: Vec<Change>) -> StoreResult<ApplyResult> {
     let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: id.into() };
     store.lww_stage_receive(&StageReceive { header: header.clone(), changes,
         progress: Progress { kind: "server".into(), cursor: 1.into(), writer_id: None }, admitted_time_upper_ms: u64::MAX.into() }).unwrap();
-    let request = ApplyReceive { header: header.clone(), generating: vec![] };
-    let result = if recorded { store.lww_apply_receive_recorded(&request) } else { store.lww_apply_receive(&request) }?;
+    let result = store.lww_apply_receive(&ApplyReceive { header: header.clone(), generating: vec![] })?;
     store.lww_finish_receive(&header).unwrap();
     Ok(result)
 }
@@ -6201,33 +5922,31 @@ fn message_texts(store: &PersistentStore, character: &str, conversation: &str) -
 #[test]
 fn journal_protection_defers_a_running_target_and_settles_it_by_stamp_after_the_run() {
     use crate::native_generation::operation::{Checkpoint, Phase};
-    for recorded in [false, true] {
-        for newer in [false, true] {
-            let (_dir, mut store) = store();
-            create_conversation(&mut store, "char", "chat");
-            create_conversation(&mut store, "char", "other");
-            let (target, other) = (unit_key(&["messages", "char", "chat"]).unwrap(), unit_key(&["messages", "char", "other"]).unwrap());
-            let ticket = native_reserve(&mut store, "char", "chat");
-            let owner = native_start(&mut store, &ticket);
-            let output = Checkpoint { sequence: 1, text: "native output".into() };
-            let early = newer.then(|| store.generation_checkpoint(&owner, &output).unwrap());
-            let changes = vec![remote_messages(&store, "char", "chat", "remote reply"), remote_messages(&store, "char", "other", "remote other")];
-            let received = receive_unlisted(&mut store, "during-run", changes, recorded).unwrap();
-            let checkpoint = match early { Some(status) => status, None => store.generation_checkpoint(&owner, &output).unwrap() };
-            // The deferred row leaves the fence alone, so the run keeps its reply.
-            assert_eq!((checkpoint.phase, checkpoint.checkpoint.0), (Phase::Running, 1), "recorded {recorded}, newer {newer}");
-            assert_eq!(received.deferred_keys, vec![target.clone()]);
-            assert!(received.affected_keys.contains(&other));
-            assert_eq!(message_texts(&store, "char", "other"), ["remote other"]);
-            assert_eq!(drain_unlisted(&mut store, "drain-while-running").unwrap().deferred_keys, vec![target.clone()]);
-            assert_eq!(message_texts(&store, "char", "chat"), ["native output"]);
-            assert_eq!(store.generation_finish(&owner, false).unwrap().phase, Phase::Completed);
-            let drained = drain_unlisted(&mut store, "drain-after-run").unwrap();
-            assert!(drained.deferred_keys.is_empty());
-            assert_eq!(message_texts(&store, "char", "chat"), [if newer { "remote reply" } else { "native output" }]);
-            // An older remote row loses, and this device's reply stays queued to overwrite the other device.
-            assert_eq!(pushed_keys(&store).unwrap().contains(&target), !newer);
-        }
+    for newer in [false, true] {
+        let (_dir, mut store) = store();
+        create_conversation(&mut store, "char", "chat");
+        create_conversation(&mut store, "char", "other");
+        let (target, other) = (unit_key(&["messages", "char", "chat"]).unwrap(), unit_key(&["messages", "char", "other"]).unwrap());
+        let ticket = native_reserve(&mut store, "char", "chat");
+        let owner = native_start(&mut store, &ticket);
+        let output = Checkpoint { sequence: 1, text: "native output".into() };
+        let early = newer.then(|| store.generation_checkpoint(&owner, &output).unwrap());
+        let changes = vec![remote_messages(&store, "char", "chat", "remote reply"), remote_messages(&store, "char", "other", "remote other")];
+        let received = receive_unlisted(&mut store, "during-run", changes).unwrap();
+        let checkpoint = match early { Some(status) => status, None => store.generation_checkpoint(&owner, &output).unwrap() };
+        // The deferred row leaves the fence alone, so the run keeps its reply.
+        assert_eq!((checkpoint.phase, checkpoint.checkpoint.0), (Phase::Running, 1), "newer {newer}");
+        assert_eq!(received.deferred_keys, vec![target.clone()]);
+        assert!(received.affected_keys.contains(&other));
+        assert_eq!(message_texts(&store, "char", "other"), ["remote other"]);
+        assert_eq!(drain_unlisted(&mut store, "drain-while-running").unwrap().deferred_keys, vec![target.clone()]);
+        assert_eq!(message_texts(&store, "char", "chat"), ["native output"]);
+        assert_eq!(store.generation_finish(&owner, false).unwrap().phase, Phase::Completed);
+        let drained = drain_unlisted(&mut store, "drain-after-run").unwrap();
+        assert!(drained.deferred_keys.is_empty());
+        assert_eq!(message_texts(&store, "char", "chat"), [if newer { "remote reply" } else { "native output" }]);
+        // An older remote row loses, and this device's reply stays queued to overwrite the other device.
+        assert_eq!(pushed_keys(&store).unwrap().contains(&target), !newer);
     }
 }
 
@@ -6296,7 +6015,7 @@ fn journal_protection_ignores_reserved_ended_and_retargeted_records() {
             assert!(store.generation_status(&ticket).unwrap().phase.terminal() == (case == "ended"), "{case}");
         }
         let remote = remote_messages(&store, "char", "chat", "remote reply");
-        let received = receive_unlisted(&mut store, case, vec![remote], false).unwrap();
+        let received = receive_unlisted(&mut store, case, vec![remote]).unwrap();
         assert!(received.deferred_keys.is_empty(), "{case}");
         assert_eq!(message_texts(&store, "char", "chat"), ["remote reply"], "{case}");
         commit_local_message(&mut store, "char", "chat", "local edit");
@@ -6327,7 +6046,7 @@ fn journal_protection_of_a_dead_session_lasts_until_recovery() {
     let active = store.generation_active().unwrap();
     assert!(matches!(active.as_slice(), [run] if run.phase == Phase::Running), "{active:?}");
     let remote = remote_messages(&store, "char", "chat", "remote reply");
-    let received = receive_unlisted(&mut store, "dead-session", vec![remote], false).unwrap();
+    let received = receive_unlisted(&mut store, "dead-session", vec![remote]).unwrap();
     assert_eq!(received.deferred_keys, vec![target.clone()]);
     assert!(!pushed_keys(&store).unwrap().contains(&target));
     assert_eq!(drain_unlisted(&mut store, "before-recovery").unwrap().deferred_keys, vec![target.clone()]);
@@ -6356,7 +6075,7 @@ fn journal_protection_fails_closed_on_an_unreadable_journal() {
         let outcomes = (
             drain_unlisted(&mut store, "nothing-deferred").map(|drained| drained.deferred_keys.is_empty()),
             pushed_keys(&store).map(|pushed| pushed.contains(&language)),
-            receive_unlisted(&mut store, "no-messages", vec![remote_language], false).map(|received| received.affected_keys.contains(&language)),
+            receive_unlisted(&mut store, "no-messages", vec![remote_language]).map(|received| received.affected_keys.contains(&language)),
         );
         assert!(matches!(outcomes, (Ok(true), Ok(true), Ok(true))), "{code}: {outcomes:?}");
         assert_eq!(json_value(&read_unit(&store.connection, &language).unwrap().unwrap().1).unwrap(), Some(serde_json::json!("remote language")), "{code}");
@@ -6421,7 +6140,7 @@ fn the_first_renderer_open_releases_a_stuck_effect_record_of_an_earlier_process(
         assert!(!pushed_keys(&store).unwrap().contains(&target));
         assert!(store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap().entries.iter().any(|entry| entry.key == target));
         let remote = remote_messages(&store, "character", "conversation", "remote reply");
-        assert_eq!(receive_unlisted(&mut store, "while-stuck", vec![remote], false).unwrap().deferred_keys, vec![target.clone()]);
+        assert_eq!(receive_unlisted(&mut store, "while-stuck", vec![remote]).unwrap().deferred_keys, vec![target.clone()]);
         let (revision, statics) = (store.revision().unwrap(), store.read_root(None).unwrap().value["statics"].clone());
         drop(store);
 

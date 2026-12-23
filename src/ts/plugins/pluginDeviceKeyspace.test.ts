@@ -12,11 +12,11 @@ import {
     createBrowserPluginDeviceBackend,
     getPluginDeviceKeyspace,
     invalidatePluginDeviceKeyspaces,
-    fenceUnknownPluginDeviceStorageRemoteChanges,
     type PluginDeviceBackend,
     type PluginDeviceMutation,
     type PluginDeviceSpace,
 } from './pluginDeviceKeyspace'
+import { fenceUnknownPluginDeviceStorageRemoteChanges } from './pluginStorageProtection'
 import { SafeLocalPluginStorage } from './pluginSafeClass'
 import { deletePluginDataItems, type PluginDataItem } from './pluginDataInventory'
 import { pluginDeviceStorage } from './pluginDeviceStorage'

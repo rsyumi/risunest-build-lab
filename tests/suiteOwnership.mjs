@@ -147,11 +147,9 @@ export const nodeAppTests = [
   'src/ts/process/memory/hypaEmbeddingCacheUse.test.ts',
   'src/ts/process/memory/memoryPrefetch.test.ts',
   'src/ts/process/memory/taskRateLimiter.test.ts',
-  'src/ts/process/nativeRegexBatch.test.ts',
   'src/ts/process/presetChain.test.ts',
   'src/ts/process/promptHistory.test.ts',
   'src/ts/process/regexExecutionPlan.test.ts',
-  'src/ts/process/regexSafePlan.test.ts',
   'src/ts/process/regexWorkerClient.test.ts',
   'src/ts/process/request/anthropic.bedrock.test.ts',
   'src/ts/process/request/openAI/requests.responses.test.ts',
@@ -360,8 +358,6 @@ export const nodeAppTests = [
 const nodeAppTestSet = new Set(nodeAppTests)
 export const harnessVitestTests = [
   `benchmarks/${testSuffix}`,
-  'src/ts/process/regexSafePlan.differential.test.ts',
-  'src/ts/process/regexSafePlan.profile.test.ts',
 ]
 export const nodeTestExceptions = [
   'crates/sync-wire/tests/golden.test.mjs',
