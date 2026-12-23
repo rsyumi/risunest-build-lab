@@ -90,8 +90,13 @@ async function rootField(s, field) {
 
 /** How many messages of a seeded chat the page's own heap still holds. */
 async function held(s, prefix) {
-    const { usedSize, found } = await s.app.heap(tokenPattern(prefix))
-    return { heapMB: Math.round(usedSize / 1e6), held: found.size }
+    const { usedSize, found, retainers } = await s.app.heap(tokenPattern(prefix))
+    const result = { heapMB: Math.round(usedSize / 1e6), held: found.size }
+    return found.size < 400 ? result : { ...result, by: retainers(token(prefix, 700)) }
+}
+function holdsLittle(s, { held, by }, when) {
+    // The TypeScript route keeps the results of its scripts for up to 1,000 texts.
+    assert.ok(held < (s.route === 'native' ? 400 : 1_400), `the page holds ${held} messages ${when}: ${by?.join(' | ')}`)
 }
 
 /** Turns the wheel over the chat; the chat loads older messages only for the user's own scrolling. */
@@ -103,14 +108,14 @@ async function wheel(s, deltaY) {
     await s.app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: 0, deltaY })
     await delay(200)
 }
-async function editMessage(s, index, text) {
+async function editMessage(s, index, text, character = 'long', chat = 'long-a') {
     const editor = `[data-chat-index="${index}"] textarea`
     await s.press(index, '.button-icon-edit')
     await until(() => s.app.evaluate(value => __appRun.all(value).length === 1, editor), 'the editor')
     await s.do('fill', editor, text)
     await s.press(index, '.button-icon-edit')
     await s.shown(text.split(' ')[0])
-    return s.stored('long', 'long-a', value => value[index].data === text, 'the edited message')
+    return s.stored(character, chat, value => value[index].data === text, 'the edited message')
 }
 
 async function scrollUp(s, wanted) {
@@ -185,6 +190,11 @@ async function heldReply(s, question, label) {
     await until(() => request.held, 'the held stream')
     await s.shown(label)
     return message
+}
+
+/** Another chat than the answered one is paged in during a native reply. */
+function noWholeRead(s, mark) {
+    assert.equal(s.app.ipc.slice(mark).filter(({ command }) => command === 'pds_read_conversation').length, 0, 'whole chats read')
 }
 
 const sends = [
@@ -287,7 +297,9 @@ const sends = [
         assert.ok(last(message).data.startsWith('AFTERWARDS'), 'the first part stays')
         await s.shown('CONTINUED')
         const { counts } = await s.ranOnRoute(mark)
-        return { stored: last(message).data, counts }
+        const after = await held(s, 'A')
+        holdsLittle(s, after, 'after the reply')
+        return { stored: last(message).data, counts, ...after }
     }],
     ['2.9 reroll with variants', async s => {
         await s.at('long', 'long-a')
@@ -313,7 +325,9 @@ const sends = [
         const { message } = await s.stored('long', 'long-a', value => last(value).data.startsWith('VARIANTTWO'), 'the second variant')
         const requests = s.main().length
         const { counts } = await s.ranOnRoute(marks)
-        return { requests, variants: Object.keys(last(message)), pages: await s.app.evaluate(() => __appRun.all('[aria-label="Response candidates"]').map(__appRun.text)), counts }
+        const after = await held(s, 'A')
+        holdsLittle(s, after, 'after the variants')
+        return { requests, variants: Object.keys(last(message)), pages: await s.app.evaluate(() => __appRun.all('[aria-label="Response candidates"]').map(__appRun.text)), counts, ...after }
     }],
     ['2.10 the settings change during a send', async s => {
         await s.at('long', 'long-a')
@@ -348,10 +362,30 @@ const sends = [
         await until(() => request.held, 'the held stream')
         const native = s.route === 'native'
         const done = s.expect()
+        const leaving = s.mark()
         await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
         // The app core goes on with a send whose chat is closed; the TypeScript route keeps the chat open.
         const notice = native ? null : await s.dialog('Wait until the current response finishes.')
-        if (native) await s.shown('C0029z')
+        let there
+        if (native) {
+            await s.shown('C0029z')
+            await scrollUp(s, 5)
+            noWholeRead(s, leaving)
+            there = await held(s, 'A')
+            holdsLittle(s, there, 'of the chat it left')
+            // Back in the answered chat the reply is shown as far as it got, below messages that load as before.
+            await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
+            await s.shown('LEFTCHAT')
+            const replies = async () => (await s.rows()).filter(({ text }) => text.includes('LEFTCHAT')).length
+            assert.equal(await replies(), 1)
+            await scrollUp(s, before.length - 150)
+            await scrollDown(s)
+            assert.equal(await replies(), 1)
+            const again = s.mark()
+            await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
+            await s.shown('C0029z')
+            noWholeRead(s, again)
+        }
         s.provider.release()
         const { message } = await s.stored('long', 'long-a', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
         // The store is ahead of the page now, so a click may have to read again.
@@ -365,9 +399,40 @@ const sends = [
         await done()
         await s.shown('LEFTCHAT')
         assert.equal(total(message, 'LEFTCHAT'), 1)
+        if (native) noWholeRead(s, mark)
         await editMessage(s, message.length - 2, 'EDITEDQUESTION after the return.')
         assert.equal((await s.conversation('second', 'second-c')).message.length, 30, 'the other chat stays as it was')
-        return { notice, closed: request.closed, opening }
+        if (!native) return { notice, closed: request.closed }
+        const after = await held(s, 'A')
+        holdsLittle(s, after, 'after the reply')
+        return { closed: request.closed, opening, there, after }
+    }],
+    ['2.18 another long chat is edited beside a reply and answered after it', async s => {
+        // The TypeScript route keeps the chat open until its reply has ended.
+        if (s.route !== 'native') return { skipped: true }
+        const other = (await s.conversation('scripted', 'scripted-long')).message
+        const before = await heldReply(s, 'Question eighteen.', 'BESIDE')
+        const done = s.expect()
+        const mark = s.mark()
+        await s.app.evaluate(() => document.querySelector('[data-char-id="scripted"]').click())
+        await s.shown(token('D', 1999))
+        await scrollUp(s, 1900)
+        await editMessage(s, 1900, 'EDITEDBESIDE a reply.', 'scripted', 'scripted-long')
+        await s.press(1901, '.button-icon-remove')
+        await s.dialog('Remove this message?', () => s.choose('YES'))
+        const expected = other.map((value, index) => index === 1900 ? { ...value, data: 'EDITEDBESIDE a reply.' } : value).toSpliced(1901, 1)
+        const { message: during } = await s.stored('scripted', 'scripted-long', value => value.length === expected.length, 'one message less')
+        unchanged(during, expected)
+        noWholeRead(s, mark)
+        s.provider.release()
+        const { message } = await s.stored('long', 'long-a', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
+        unchanged(message, before)
+        await s.idle()
+        await done()
+        const result = await exchange(s, { character: 'scripted', chat: 'scripted-long', question: 'Beside the other.', label: 'ANSWEREDBESIDE',
+            evaluated: text => text.replace(/\{\{lastmessageid\}\}.*$/, '1999 of -1 bright') })
+        assert.equal((await s.conversation('long', 'long-a')).message.length, message.length, 'the first chat stays as it was')
+        return { request: result.request, ...await held(s, 'D') }
     }],
     ['2.16 a reload in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
@@ -388,7 +453,9 @@ const sends = [
         unchanged(message, before)
         if (native) await s.shown('RELOADED')
         const { request } = await exchange(s, { question: 'After the reload.', label: 'AFTERRELOAD' })
-        return { running: running.length, live, stored: last(message).data, request }
+        const after = await held(s, 'A')
+        if (native) holdsLittle(s, after, 'after the reply')
+        return { running: running.length, live, stored: last(message).data, request, after }
     }],
     ['2.17 the app closes in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question seventeen.', 'CLOSEDAPP')
@@ -471,14 +538,16 @@ const display = [
         const mark = s.mark()
         const ms = await s.openCharacter('scripted', token('D', 1999))
         await until(async () => (await s.rows()).find(({ index }) => index === 1999)?.text.includes('lua 2000'), 'the listener on the last message')
-        await until(async () => (await s.rows()).every(({ index, text }) => index < 0 || text.includes('lua 2000')), 'the listener on every shown message')
-        const rows = await s.rows()
+        const rows = await until(async () => {
+            const shown = await s.rows()
+            return shown.every(({ index, text }) => index < 0 || text.includes('lua 2000')) && shown
+        }, 'the listener on every shown message')
         const text = rows.find(({ index }) => index === 1999).text
         assert.match(text, /mood is calm\s+1999 of 1999 bright/)
         for (const { index, text } of rows) if (index >= 0) assert.ok(text.includes(token('D', index)) && text.includes('lua 2000'), `message ${index}: ${text.slice(-80)}`)
         const evidence = await s.evidence(mark)
         const heap = await held(s, 'D')
-        if (s.route === 'native') assert.ok(heap.held < 400, `the page holds ${heap.held} of 2,000 messages`)
+        if (s.route === 'native') holdsLittle(s, heap, 'of 2,000')
         return { ms, text: text.slice(-80), counts: evidence.counts, reads: evidence.reads, display: evidence.display, ...heap }
     }],
     ['3.2 a background with CBS', async s => {
@@ -631,6 +700,24 @@ const edits = [
         const prompt = JSON.stringify(s.main()[from].body.messages)
         assert.ok(prompt.includes('Long Talk speaks at length.'), 'the next send uses the new description')
         return { at, ...result }
+    }],
+    ['4.5 a command that works on the whole chat', async s => {
+        await s.at('long', 'long-a')
+        const before = (await s.conversation('long', 'long-a')).message
+        const from = s.main().length
+        const mark = s.mark()
+        await s.submit('/send COMMANDNOTE without a reply.')
+        const { message } = await s.stored('long', 'long-a', value => value.length === before.length + 1, 'the message of the command')
+        unchanged(message, before)
+        assert.deepEqual([last(message).role, last(message).data], ['user', 'COMMANDNOTE without a reply.'])
+        await s.shown('COMMANDNOTE')
+        await s.idle()
+        const wholeReads = s.app.ipc.slice(mark).filter(({ command }) => command === 'pds_read_conversation').length
+        await delay(5_000)
+        const after = await held(s, 'A')
+        holdsLittle(s, after, 'after the command')
+        assert.equal(s.main().length, from, 'no provider request')
+        return { wholeReads, ...after }
     }],
     ['4.4 everything is there after a restart', async s => {
         await delay(1_000)
@@ -821,17 +908,20 @@ const localTools = [
 ]
 
 /**
- * The process ends inside a receive, which the reply of a send starts. The next start finishes it, stores an edit and
- * closes.
+ * The process ends inside a receive, which the reply of a send starts for a row that waits. The next start finishes it,
+ * stores an edit and closes.
  */
 async function interrupted(s, command, answered, question, name, whileEnded) {
     await s.at('second', 'second-c')
     const from = s.main().length
-    s.plans.push({ parts: words(`${name}BEFORE`, 4) })
+    s.plans.push({ parts: words(`${name}BEFORE`, 4), holdAfter: 2 })
     const done = s.expect()
-    const { reached } = await s.app.endAt(command, answered)
     await s.submit(question)
-    await s.request(from)
+    const request = await s.request(from)
+    await until(() => request.held, 'the held stream')
+    leaveReceivedRow(s)
+    const { reached } = await s.app.endAt(command, answered)
+    s.provider.release()
     await reached
     whileEnded?.()
     const mark = s.mark()
@@ -892,6 +982,15 @@ const receives = [
         return result
     }],
 ]
+/** Leaves a row of an earlier receive to clear away, because the app receives nothing when no row waits. */
+function leaveReceivedRow(s) {
+    const library = new DatabaseSync(join(s.app.data, 'persistent', 'persistent.sqlite'), { timeout: 10_000 })
+    try {
+        library.prepare(`INSERT INTO lww_receive_rows VALUES('earlier','["root","language"]','{}','{}','done')`).run()
+    } finally {
+        library.close()
+    }
+}
 /** Takes the library's own record of the kept receive away, as a damaged file would. */
 function damageReceive(s) {
     const library = new DatabaseSync(join(s.app.data, 'persistent', 'persistent.sqlite'))
