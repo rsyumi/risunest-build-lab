@@ -15,7 +15,7 @@ use risunest_ir::stage::{
 use risunest_ir::{Budget, Limits, OwnedVec, Text, Value as Ir};
 use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
-use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages, TriggerWait};
+use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
 use risunest_records::{preset::Preset, root::Root, settings::Settings};
 use risunest_tokenizer::counter::google::{Answer, GoogleCloud};
 use serde::Serialize;

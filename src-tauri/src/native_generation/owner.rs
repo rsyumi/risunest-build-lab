@@ -27,7 +27,7 @@ use super::{
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
-    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision, WaitedMessages},
+    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
     PersistentStore, StoreError, StoreResult,
 };
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
@@ -132,10 +132,9 @@ impl OwnerLimits {
     }
 }
 
-/// What the page learns during a preparation: queued memory work, or the revision that a waiting start trigger stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum HypaProgress { Summary(usize), Similarity(usize), Stored(i64) }
+pub(super) enum HypaProgress { Summary(usize), Similarity(usize) }
 
 pub(super) type HypaProgressSink = Arc<dyn Fn(Option<HypaProgress>) + Send + Sync>;
 
@@ -264,7 +263,7 @@ pub(super) fn segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, work: imp
     tokio::task::spawn_blocking(move || run_segment(&*access, work))
 }
 
-pub(super) fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
+fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     let mut work = Some(work);
     let mut output = None;
     access.segment(&mut |store| if let Some(work) = work.take() { output = Some(work(store)); })?;

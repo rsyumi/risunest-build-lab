@@ -511,7 +511,7 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
     let captured = field(capture, "character").filter(|c| !matches!(c, Json::Null));
     let character = list(field(db, "characters").unwrap()).get(selected).map(|c| {
         let captured = captured.unwrap();
-        let lore = |key: &str| AssetEntries::Loaded(values(field(captured, key), budget).unwrap_or_default());
+        let lore = |key: &str| values(field(captured, key), budget).unwrap_or_default();
         let chat = &list(field(c, "chats").unwrap())[number(field(c, "chatPage").unwrap()) as usize];
         let mut variables = HashMap::new();
         if let Some(Json::Obj(state)) = field(chat, "scriptstate") {
@@ -583,7 +583,7 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
         trigger_id: optional_text(field(snapshot, "triggerId")),
         viewport: (number(field(viewport, "width").unwrap()) as u32, number(field(viewport, "height").unwrap()) as u32),
         modules,
-        module_lorebooks: values(field(capture, "moduleLorebooks"), budget).into_iter().map(AssetEntries::Loaded).collect(),
+        module_lorebooks: values(field(capture, "moduleLorebooks"), budget).unwrap_or_default(),
         model_info: Some(value(field(capture, "modelInfo").unwrap(), budget)),
         language: optional_text(field(capture, "language")),
         platform: Platform {
