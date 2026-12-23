@@ -7,20 +7,6 @@ pub(crate) async fn host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket,
     exchange_port(app, ticket, consumer, serve, holding, answer, wait_ms, ExchangeLane::Plugin).await
 }
 
-/// The page can no longer serve its plugins, so the reply goes on as it does when its page is gone and keeps its text.
-/// `Idle` tells that the reply could still have asked the page.
-pub(crate) async fn release_host<R: Runtime>(app: AppHandle<R>, ticket: Ticket) -> StoreResult<HostExchange> {
-    blocking(&app, move |store| {
-        let scope = owner::scope(store)?;
-        let report = service::owner_status(store, &ticket)?;
-        let port = registry().find(&scope, &ticket).and_then(|operation| operation.host_port.clone());
-        let Some(port) = port.filter(|port| !port.is_closed()) else { return Ok(HostExchange::Closed) };
-        port.close();
-        let ended = report.status.phase.terminal() || report.cancel_decision.is_some();
-        Ok(if ended { HostExchange::Closed } else { HostExchange::Idle })
-    }).await
-}
-
 pub(crate) async fn request_patch<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String,
     holding: DecimalU64, patch: GenerationRequestPatch) -> StoreResult<i64> {
     let consumer = host_consumer(&consumer)?;

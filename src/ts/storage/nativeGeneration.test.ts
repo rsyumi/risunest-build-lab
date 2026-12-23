@@ -328,20 +328,6 @@ describe('native generation facade', () => {
         expect(report.mock.calls).toEqual([['Plugin sandbox terminated']])
     })
 
-    it.each([false, true])('leaves a lost plugin to the notice of the failed handoff (failed=%s)', async failed => {
-        const report = vi.fn()
-        let end = () => {}
-        const port = createNativeGenerationPort(() => new Promise((resolve, reject) => {
-            end = failed ? () => reject(new Error('Synthetic lost exchange')) : resolve
-        }), report)
-        const handoff = port.handoffRestoredHost!(ticket, new AbortController().signal)
-        port.reportRestoredHostFailure?.(routeStatus({ ticket, phase: 'failed', failure: { category: 'plugin', stage: 'output', field: 'lost',
-            httpStatus: null, sdkMessage: 'Plugin sandbox terminated' } }))
-        end()
-        await handoff.catch(() => {})
-        expect(report.mock.calls).toEqual(failed ? [] : [['Plugin sandbox terminated']])
-    })
-
     it.each(['http', 'sdk', 'network', 'type', 'decode', 'plugin'] as const)('shows the trimmed thrown-error message for a %s failure', (category) => {
         const failure = { field: null, stage: 'body', httpStatus: null, sdkMessage: '  model x not found\n' }
 

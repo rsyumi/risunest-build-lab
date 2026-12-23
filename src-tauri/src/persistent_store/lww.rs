@@ -622,6 +622,20 @@ fn quarantine_disposition(library: &Connection, device: &Connection, request_id:
     Ok(QuarantineDisposition::Delete)
 }
 
+/// Deletes an unfinished intent that the library holds whole or not at all. A native generation attempt that waits on an
+/// unapplied one is cleared, and `end_stale` ends its send.
+fn delete_intent(tx: &Connection, library: &Connection, request_id: &str, disposition: QuarantineDisposition, end_stale: bool) -> StoreResult<()> {
+    tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [request_id])?;
+    tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [request_id])?;
+    tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [request_id])?;
+    if disposition == QuarantineDisposition::KeepReceipt {
+        return close_intent(tx, request_id, keeps_receipts(library)?);
+    }
+    tx.execute("DELETE FROM lww_new_device_authorizations WHERE request_id=?1", [request_id])?;
+    tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [request_id])?;
+    super::generation::settle_unapplied_attempt(tx, library, request_id, end_stale)
+}
+
 impl Intent<'_> {
     fn for_commit(input: &WorkingSetCommit, aliases: &[super::AssetAlias]) -> Self {
         // Older readers ignore unknown commit fields, so guarded deletes need a kind they reject.
@@ -904,6 +918,9 @@ fn stamp_wall_ms(_db: &Connection) -> StoreResult<u64> {
     device_store::now_ms()?.try_into().map_err(error)
 }
 
+/// The wall clock of a stored stamp, in milliseconds.
+pub(super) fn stamp_time(stamp: &str) -> StoreResult<u64> { Ok(serde_json::from_str::<Stamp>(stamp)?.physical_ms.0) }
+
 pub(super) fn reserve_stamp(db: &Connection) -> StoreResult<Stamp> {
     let state = clock_state(db)?;
     let stamp = wire(issue_stamp(
@@ -989,6 +1006,19 @@ pub(super) fn receive_projection(db: &Connection, change: &Change, was_unproject
         && read_unit(db, &change.key)?.is_none_or(|(_, value)| !matches!(value, UnitValue::Deleted));
     let update_unit = decision == LwwDecision::ApplyRemote || new_retirement;
     Ok(ReceiveProjection { update_unit, project: update_unit || (was_unprojected && decision == LwwDecision::Identical) })
+}
+/// Makes the chat of `key` again when its unit is here and the library has lost it. Earlier versions could apply
+/// an old archive beside the restore of a character that had just arrived, which took the chats that came with it.
+pub(super) fn restore_lost_chat(tx: &Transaction<'_>, generation: &str, key: &UnitKey) -> StoreResult<Option<UnitKey>> {
+    let p = key.components();
+    if !matches!(p[0].as_str(), "conversation" | "messages")
+        || super::query::record_exists(tx, generation, super::query::conversation_owner(&p[1], &p[2]))? {
+        return Ok(None);
+    }
+    let chat = unit_key(&["exists", "conversation", &p[1], &p[2]])?;
+    let Some((_, value)) = read_unit(tx, &chat)? else { return Ok(None) };
+    projection::apply_received(tx, generation, &chat, &value)?;
+    Ok(Some(chat))
 }
 pub(super) fn apply_receive_projection(db: &Transaction<'_>, generation: &str, request_id: &str,
     change: &Change, plan: &ReceiveProjection, binding: DecimalU64) -> StoreResult<bool> {
@@ -2384,16 +2414,7 @@ impl PersistentStore {
         }
         let disposition = quarantine_disposition(library, &tx, request_id, &body, &digest)?;
         if disposition == QuarantineDisposition::Unfinished { return Err(error("intent-partially-applied")); }
-        tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [request_id])?;
-        tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [request_id])?;
-        tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [request_id])?;
-        if disposition == QuarantineDisposition::KeepReceipt {
-            close_intent(&tx, request_id, keeps_receipts(library)?)?;
-        } else {
-            tx.execute("DELETE FROM lww_new_device_authorizations WHERE request_id=?1", [request_id])?;
-            tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [request_id])?;
-            super::generation::settle_unapplied_attempt(&tx, library, request_id, true)?;
-        }
+        delete_intent(&tx, library, request_id, disposition, true)?;
         tx.commit()?;
         self.invalidate_message_object_roots();
         Ok(true)
@@ -3409,6 +3430,9 @@ impl PersistentStore {
                 }
                 v
             };
+            // The newest row of a key goes first, so an older one changes nothing: an archive removes the chats of
+            // a character that has just arrived, and the restore after it would not bring them back.
+            changes.sort_by(|(_, a, _), (_, b, _)| a.key.as_str().cmp(b.key.as_str()).then_with(|| b.stamp.cmp(&a.stamp)));
             changes.sort_by_key(|(_, c, _)| {
                 if c.key.components()[0] == "exists" {
                     0
@@ -3474,6 +3498,7 @@ impl PersistentStore {
                     {
                         continue;
                     }
+                    if plan.project { result.affected_keys.extend(restore_lost_chat(&tx, &generation, &change.key)?); }
                     if apply_receive_projection(&tx, &generation, &id, &change, &plan, current_authority)? {
                         result.plugin_storage_changed_keys.push(change.key.clone());
                     }
@@ -3603,17 +3628,16 @@ impl PersistentStore {
         if superseded.is_empty() {
             return Ok(());
         }
-        let mut proofs = BTreeSet::new();
-        for db in [&self.connection, self.device_store()?.connection()] {
-            let mut statement = db.prepare(
-                "SELECT DISTINCT request_id FROM lww_receive_rows WHERE status IN ('held','deferred')",
-            )?;
-            for request_id in statement.query_map([], |r| r.get::<_, String>(0))? {
-                proofs.insert(request_id?);
-            }
-        }
         let device = self.device_store()?.connection();
-        for request_id in superseded.iter().filter(|id| !proofs.contains(*id)) {
+        for request_id in &superseded {
+            let mut waits = false;
+            for db in [&self.connection, device] {
+                // `+status` keeps the search on the rows of this one receive.
+                waits = waits || db.prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE request_id=?1 AND +status IN ('held','deferred'))",
+                )?.query_row([request_id], |r| r.get(0))?;
+            }
+            if waits { continue; }
             device.execute(
                 "DELETE FROM lww_receive WHERE request_id=?1 AND finished=1",
                 [request_id],

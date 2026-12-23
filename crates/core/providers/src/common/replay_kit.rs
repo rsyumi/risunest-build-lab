@@ -1,7 +1,7 @@
 //! Navigation of the committed oracle fixtures for the replay tests of every family.
 
 use risunest_ir::{json, Budget, OwnedVec, Text, Value};
-use risunest_ir::chat::PromptMessage;
+use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
 use sha2::{Digest, Sha256};
 use super::settings::{ParameterValues, SamplingSettings};
@@ -117,7 +117,36 @@ pub(crate) fn model_descriptor(model: &Jv, b: &Budget) -> ModelDescriptor {
     }
 }
 
-pub(crate) fn message(entry: &Jv, b: &Budget) -> PromptMessage { PromptMessage::from_request_value(to_value(entry, b), b).unwrap() }
+pub(crate) fn message(entry: &Jv, b: &Budget) -> PromptMessage {
+    let role = match entry.need("role").string().as_str() {
+        "system" => Role::System, "user" => Role::User, "assistant" => Role::Assistant, "function" => Role::Function,
+        other => panic!("role {other}"),
+    };
+    let mut result = PromptMessage::new(role, entry.need("content").text(b));
+    for (key, value) in entry.entries() {
+        match key.as_str() {
+            "role" | "content" => {}
+            "name" => result.name = Some(value.text(b)),
+            "memo" => result.memo = Some(value.text(b)),
+            "removable" => result.removable = Some(value.flag()),
+            "cachePoint" => result.cache_point = Some(value.flag()),
+            "attr" => result.attr = Some(value.list().iter().map(|item| item.text(b)).collect()),
+            "thoughts" => result.thoughts = Some(value.list().iter().map(|item| item.text(b)).collect()),
+            "multimodals" => result.multimodals = Some(value.list().iter().map(|item| Multimodal {
+                kind: match item.need("type").string().as_str() {
+                    "image" => MultimodalKind::Image, "video" => MultimodalKind::Video, "audio" => MultimodalKind::Audio, _ => MultimodalKind::Signature,
+                },
+                data: MultimodalData::Inline(item.need("base64").text(b)),
+                width: item.get("width").map(Jv::num),
+                height: item.get("height").map(Jv::num),
+                extra: Vec::new(),
+            }).collect()),
+            "tool_calls" | "tool_call_id" => result.extra.push((t(key, b), to_value(value, b))),
+            other => panic!("message field {other} is not mapped"),
+        }
+    }
+    result
+}
 
 pub(crate) fn parameter_values(entry: &Jv, names: [&str; 11]) -> ParameterValues {
     let n = |index: usize| entry.need(names[index]).num();

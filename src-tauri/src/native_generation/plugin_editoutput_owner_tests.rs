@@ -410,8 +410,9 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         assert_eq!(phase(&execution), Phase::Failed);
         assert_eq!(evidence.failure, failure("store", Some("listener-commit"), Some("output")));
     } else {
-        assert_eq!((phase(&execution), evidence.cancel_decision), (Phase::Failed, None));
-        assert_eq!(evidence.failure, failure("plugin", Some("lost"), Some("output")));
+        assert_eq!((phase(&execution), evidence.cancel_decision), (Phase::Cancelled, None));
+        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().terminal,
+            Some(generation::TerminalDecision::Cancelled { reason: CancelReason::Authority }));
     }
     assert_eq!(harness.conversation()["scriptstate"]["$seen"], "B");
     let mut expected = before;

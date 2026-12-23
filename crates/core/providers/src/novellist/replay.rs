@@ -7,7 +7,7 @@ use crate::common::js::tests::budget;
 use crate::common::owner::{settle, BufferedReply, Progress, Settled};
 use crate::common::replay_kit::{parse, same_hash, t, to_value, Jv};
 use crate::common::BuildError;
-use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, json_text, messages, reply, s};
+use crate::text_completion::testkit::{assert_request, common, ids_of, json_text, messages, reply, s};
 use risunest_ir::provider::{FailureStage, ProviderCall, ResponseKind};
 use risunest_ir::json;
 
@@ -20,8 +20,8 @@ const EXPECTED: [&[u8]; 2] = [
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/novellist/responses.expected.json"),
 ];
 
-/// Returns `(sent, thrown, declined, replies, refused)`.
-fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) {
+/// Returns `(sent, declined, replies, refused)`.
+fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
     let b = budget();
     let fixture = parse(CASES[set], &b);
     let expected = parse(EXPECTED[set], &b);
@@ -29,7 +29,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
     let cases = fixture.need("cases").list();
     let records = expected.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    let (mut sent, mut thrown, mut declined, mut replies, mut refused) = (0, 0, 0, 0, 0);
+    let (mut sent, mut declined, mut replies, mut refused) = (0, 0, 0, 0);
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -51,12 +51,6 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
         let decline = entry.get("declines").map(Jv::string);
         let request = match build_request(&call, &inputs, &b) {
             Err(BuildError::Unsupported(found)) => { assert_eq!(Some(found.to_owned()), decline, "{id}: declined `{found}`"); declined += 1; continue; }
-            Err(BuildError::Thrown(text)) => {
-                assert!(result.need("requests").list().is_empty(), "{id}");
-                assert_thrown(&id, result.need("outcome"), &text);
-                thrown += 1;
-                continue;
-            }
             Err(other) => panic!("{id}: {other:?}"),
             Ok(request) => request,
         };
@@ -109,21 +103,21 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
         }
         replies += 1;
     }
-    (sent, thrown, declined, replies, refused)
+    (sent, declined, replies, refused)
 }
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
     let b = budget();
     assert!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines").is_empty());
-    assert_eq!(replay(0, false), (28, 3, 0, 0, 1));
+    assert_eq!(replay(0, false), (25, 0, 0, 1));
 }
 
 #[test]
 fn buffered_replies_match_the_typescript_outcomes() {
     let b = budget();
     assert_eq!(ids_of(parse(CASES[1], &b).need("cases").list(), "declines"), ["error-number-declines", "data-missing-throws", "json-null-throws"]);
-    assert_eq!(replay(1, true), (24, 0, 3, 21, 0));
+    assert_eq!(replay(1, true), (24, 3, 21, 0));
 }
 
 #[test]
@@ -143,7 +137,7 @@ fn stored_settings_build_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
     let expected = parse(EXPECTED[0], &b);
-    let (mut sent, mut thrown) = (0, 0);
+    let mut sent = 0;
     for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
         let id = entry.need("id").string();
         let model = entry.need("model").string();
@@ -164,19 +158,11 @@ fn stored_settings_build_the_typescript_requests() {
             model: projected.model_copy(&b).unwrap(), messages, sampling: Vec::new(), bias: Vec::new(),
             tools: Vec::new(), schema: None, stream: false, mode: t("model", &b),
         };
+        let built = build_request(&call, &projected.inputs(&char_name, &user_name), &b).unwrap();
         let requests = result.need("requests").list();
-        let built = match build_request(&call, &projected.inputs(&char_name, &user_name), &b) {
-            Err(BuildError::Thrown(text)) => {
-                assert!(requests.is_empty(), "{id}");
-                assert_thrown(&id, result.need("outcome"), &text);
-                thrown += 1;
-                continue;
-            }
-            built => built.unwrap(),
-        };
         assert_eq!(requests.len(), 1, "{id}: sent requests");
         assert_request(&id, &built.spec, &requests[0]);
         sent += 1;
     }
-    assert_eq!((sent, thrown), (22, 3));
+    assert_eq!(sent, 19);
 }
