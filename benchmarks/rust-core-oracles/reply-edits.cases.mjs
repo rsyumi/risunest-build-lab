@@ -335,13 +335,44 @@ end)`)], lua: `listenEdit('editRequest', function(id, value)
     return value
 end)` })
 add('output-wait-listener', listener('editOutput'))
+// The listener of the first choice waits, that of the second one and the trigger do not. A script no longer writes a
+// field that somebody else changed while it waited.
+const during = (body, before = '', second = '') => `listenEdit('editOutput', function(id, value)
+    if getChatVar(id, 'waiting') == 'yes' then
+        ${second}
+        return value .. ' ' .. getDescription(id) .. ' ' .. getPersonaDescription(id) .. cbs(' {{char}} {{description}} {{persona}}')
+    end
+    ${before}
+    setChatVar(id, 'waiting', 'yes')
+    for i = 1, 100 do
+        sleep(id, 50):await()
+        ${picked(body)}
+    end
+    return value
+end)`
+const readByListener = (name) => `setChatVar(id, '${name}', table.concat({ getName(id), getDescription(id), getPersonaDescription(id), getAuthorsNote(id), getCharacterFirstMessage(id),
+            getBackgroundEmbedding(id), #getLoreBooks(id, 'Theirs'), #getLoreBooks(id, 'Their shared'), cbs('{{char}} {{description}} {{persona}} {{authornote}}') }, ' '))`
+const mineFirst = "setDescription(id, 'Mine.') setBackgroundEmbedding(id, 'Mine.')"
+const shown = { customscript: [{ comment: '', in: '(reply|Second)', out: '$1 {{description}} {{persona}}', type: 'editoutput' }] }
+add('output-wait-listener-fields', { ...local, during: theirs, character: shown, effects: [...readFields, set('cbs', '{{char}} {{description}} {{persona}} {{authornote}}'),
+    ...writeFields((name) => `{{getvar::${name}}} mine`)],
+    lua: `${during(`${readByListener('read')} setName(id, 'Mine') setCharacterFirstMessage(id, 'Mine.')`, mineFirst)}
+onOutput = function(id) ${readByListener('seen')} end` })
+add('output-wait-listener-fields-choices', { ...local, during: theirs, character: shown, replies: [{ multiline: ['First.', 'Second.'] }],
+    lua: during("upsertLocalLoreBook(id, 'Mine', 'mine', {})", mineFirst, "setName(id, 'Mine') setBackgroundEmbedding(id, 'Mine again.')") })
+add('output-wait-listener-lore', { ...local, during: theirs, lua: during("upsertLocalLoreBook(id, 'Mine', 'mine', {}) setChatVar(id, 'seen', tostring(#getLoreBooks(id, 'Theirs')))",
+    "upsertLocalLoreBook(id, 'First', 'mine', {})") })
+// The chat reads another persona than the selected one, which the button changes.
+add('output-wait-listener-persona', { ...local, during: theirs, character: shown, replies: [{ multiline: ['First.', 'Second.'] }],
+    root: { personas: [{ id: 'persona', name: 'User', personaPrompt: 'Selected persona.' }, { id: 'bound', name: 'Bound', personaPrompt: 'Bound persona.' }], selectedPersona: 'persona' },
+    conversation: { ...local.conversation, bindedPersona: 'bound' }, effects: [...readFields, set('cbs', '{{persona}}')], lua: during(readByListener('read')) })
 add('output-wait-listener-choices', { ...listener('editOutput'), replies: [{ multiline: ['First.', 'Second.'] }] })
 add('output-wait-listener-continue', { ...listener('editOutput'), continue: true, messages: continued, replies: [{ content: ' answer.' }] })
 // The listener writes nothing, so its second run finds only what the button wrote.
-add('output-wait-listener-silent', { during: 'wait', continue: true, messages: continued, pressed: pick, replies: [{ content: ' answer.' }], start: [set('waiting', 'yes')],
+add('output-wait-listener-silent', { during: 'wait', continue: true, messages: continued, pressed: [write('v2SetCharacterDesc', 'Theirs.'), ...pick], replies: [{ content: ' answer.' }], start: [set('waiting', 'yes')],
     lua: `listenEdit('editOutput', function(id, value)
     for i = 0, 100 do
-        if getChatVar(id, 'picked') == 'yes' then return value .. ' ' .. getChatVar(id, 'shared') .. (i == 0 and ' at once' or '') end
+        if getChatVar(id, 'picked') == 'yes' then return value .. ' ' .. getChatVar(id, 'shared') .. ' ' .. getDescription(id) .. (i == 0 and ' at once' or '') end
         sleep(id, 50):await()
     end
 end)` })

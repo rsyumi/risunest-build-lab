@@ -262,6 +262,11 @@ async fn failing(ids: &[&'static str], differs: impl Fn(&str, &mut Value)) -> Ve
 
 // A lorebook that the send and another writer changed keeps the entries of both. TypeScript drops one side.
 fn keeps_both_lorebooks(id: &str, expected: &mut Value) {
+    if id == "output-wait-listener-lore" {
+        let (_, own) = recorded("output-wait-lore-own");
+        let own = own["records"]["localLore"].as_array().unwrap()[1..].to_vec();
+        expected["records"]["localLore"].as_array_mut().unwrap().extend(own);
+    }
     if !id.ends_with("-wait-lore-own") { return; }
     let (_, pressed) = recorded(&id.replace("-own", "-pressed"));
     let theirs = pressed["records"]["localLore"].as_array().unwrap().iter().find(|entry| entry["comment"] == "Theirs").unwrap().clone();
@@ -315,6 +320,7 @@ async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
         "output-wait-lore-pressed", "output-wait-lore-own", "output-wait-lore-lacking", "output-wait-lore-failed", "output-wait-note-pressed",
         "output-wait-moved", "output-wait-moved-front", "output-wait-moved-twice", "output-wait-own-cut", "output-wait-continue",
         "output-wait-listener", "output-wait-listener-choices", "output-wait-listener-continue", "output-wait-listener-silent",
+        "output-wait-listener-fields", "output-wait-listener-fields-choices", "output-wait-listener-lore", "output-wait-listener-persona",
         "output-wait-fields-extended", "output-wait-script-extended"], |id, expected| {
         keeps_both_lorebooks(id, expected);
         makes_the_cut(id, expected);

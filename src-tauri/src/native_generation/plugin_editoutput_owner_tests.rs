@@ -385,7 +385,7 @@ async fn interrupt_lua_choices(lose_ack: bool) {
     let consumer = uuid::Uuid::new_v4();
     let id = open_choice_dialog(&port, consumer, "B").await;
     // What the listener wrote before its dialog is stored, and what it writes after it once it ends.
-    assert_eq!(harness.conversation()["scriptstate"], json!({"$seen":"B"}));
+    assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":"B"}));
     let before = harness.messages();
     assert_eq!(before[2]["data"], "A-Lua");
     assert!(before[2].get("responseVariants").is_none());
@@ -403,7 +403,7 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         }
     } else {
         open_choice_dialog(&port, consumer, "C").await;
-        assert_eq!(harness.conversation()["scriptstate"], json!({"$seen":"C","$answered":"B"}));
+        assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":"C","$answered":"B"}));
         assert_eq!(harness.messages()[0]["data"], edit);
         port.exchange(uuid::Uuid::new_v4(), false, None, None, Duration::ZERO).await.unwrap();
         finish(task).await
@@ -417,7 +417,7 @@ async fn interrupt_lua_choices(lose_ack: bool) {
         assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().terminal,
             Some(generation::TerminalDecision::Cancelled { reason: CancelReason::Authority }));
     }
-    assert_eq!(harness.conversation()["scriptstate"], json!({"$seen":if lose_ack { "B" } else { "C" },"$answered":"B"}));
+    assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$seen":if lose_ack { "B" } else { "C" },"$answered":"B"}));
     let mut expected = before;
     if !lose_ack { expected[0]["data"] = json!(edit); }
     assert_eq!(harness.messages(), expected);
