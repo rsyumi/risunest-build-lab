@@ -54,6 +54,12 @@ async function importPickedContent(
         if (!Number.isSafeInteger(picked.bytes) || picked.bytes < 0 || picked.bytes > MAX_METADATA_BYTES) {
             throw new NativeFileJobError('source-too-large', 'Content metadata exceeds the compatibility reader limit')
         }
+        if (destination === 'module') {
+            const { importNativeModuleJsonSource } = await import('../process/modules')
+            const result = await importNativeModuleJsonSource({ type: 'desktopPath', path: picked.path }, picked.name, context)
+            if (result !== undefined) return result
+        }
+        context.signal.throwIfAborted()
         const data = await readFile(picked.path)
         context.signal.throwIfAborted()
         if (data.byteLength > MAX_METADATA_BYTES) {
