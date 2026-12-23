@@ -2,24 +2,22 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { androidTarget } from '../../../benchmarks/support/androidTarget.mjs'
-import { AndroidApp } from './android.mjs'
-import { androidGroups } from './androidChecks.mjs'
 import { App } from './app.mjs'
+import { MacApp, SimulatorApp } from './apple/app.mjs'
+import { phoneChecks, PhoneSession } from './apple/phone.mjs'
 import { groups } from './checks.mjs'
 import { hookConsent } from './fixture.mjs'
 import { Session } from './session.mjs'
 
 const { values } = parseArgs({ options: {
-    binary: { type: 'string' }, output: { type: 'string' }, groups: { type: 'string' },
-    routes: { type: 'string', default: 'typescript,native' }, checks: { type: 'string' },
-    apk: { type: 'string' }, serial: { type: 'string' }, avd: { type: 'string' }, 'adb-port': { type: 'string', default: '5037' },
+    binary: { type: 'string' }, output: { type: 'string' }, groups: { type: 'string' }, bridge: { type: 'string' }, device: { type: 'string' },
+    routes: { type: 'string', default: 'typescript,native' },
 } })
-assert.ok(values.apk || process.platform === 'win32', 'The checks drive WebView2, or an Android emulator with --apk')
-assert.ok((values.binary || values.apk) && values.output, '--binary=<agent build> or --apk=<agent APK> --serial=<emulator> --avd=<disposable AVD>, --output=<new directory>')
-const binary = resolve(values.apk ?? values.binary)
-const target = values.apk && androidTarget(values)
-const available = target ? androidGroups(groups) : groups
+assert.ok(process.platform === 'win32' || process.platform === 'darwin', 'The checks drive WebView2 or WKWebView')
+assert.ok(values.binary && values.output, '--binary=<agent build> --output=<new directory>')
+assert.ok(process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m>')
+// On a simulator the binary is the identifier of the installed app.
+const binary = values.device ? values.binary : resolve(values.binary)
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
 const wanted = values.groups?.split(',')
@@ -43,10 +41,10 @@ function* logFiles(directory) {
 async function runGroup(route, group) {
     const directory = join(output, `${group.id}-${route}`)
     const profile = `agent-app-run-${group.id}-${route === 'native' ? 'n' : 't'}`.slice(0, 32)
-    const app = target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin }) : new App({ binary, profile, output: directory })
-    assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
-    const session = new Session(app, route)
-    session.narrow = group.display === 'phone'
+    const options = { binary, profile, output: directory, bridge: values.bridge && resolve(values.bridge), device: values.device }
+    const app = values.device ? new SimulatorApp(options) : process.platform === 'win32' ? new App(options) : new MacApp(options)
+    if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
+    const session = new (values.device ? PhoneSession : Session)(app, route)
     session.spans = []
     try {
         await session.start(origin => group.options?.(origin) ?? {})
@@ -55,11 +53,9 @@ async function runGroup(route, group) {
         record(route, group.id, `${group.id}: start`, 'fail', { error: describe(error) })
         app.kill()
         await session.provider?.close()
-        app.done?.()
         return
     }
     for (const [id, check] of group.checks) {
-        if (values.checks && !values.checks.split(',').includes(id.split(' ')[0])) continue
         const at = Date.now()
         const name = id.split(' ')[0]
         session.spans.push({ from: at, id })
@@ -79,7 +75,6 @@ async function runGroup(route, group) {
         }
     }
     const exit = await session.close().catch(error => ({ error: describe(error) }))
-    app.done?.()
     record(route, group.id, `6 ${group.id}: errors, panics and dialogs`, ...judge(session, exit, directory))
     writeFileSync(join(directory, 'ipc.json'), JSON.stringify(app.ipc.map(({ at, command, ms, bytes, answer, result, args }) =>
         ({ at, command, ms, bytes, answer, args: JSON.stringify(args)?.slice(0, 300), result: JSON.stringify(result)?.slice(0, 400) }))))
@@ -126,11 +121,13 @@ function judge(session, exit, directory) {
     const found = {
         exits: app.exits,
         failures: list(unexpected(app.failures), ({ kind, text }) => `${kind}: ${text}`),
-        console: list(unexpected(app.console).filter(({ type }) => ['error', 'exception', 'assert'].includes(type)), ({ text }) => text),
+        // After this warning every answer of the core takes a slower way.
+        console: list(unexpected(app.console).filter(({ type, text }) => ['error', 'exception', 'assert'].includes(type)
+            || text.startsWith('IPC custom protocol failed')), ({ text }) => text),
         dialogs: list(unexpected(app.dialogs).filter(({ text }) => !text.includes('To use RisuNest, accept') && !text.includes(hookConsent)), ({ text }) => text),
         refused: list(refused.filter(call => !raced(call)), ({ command, result }) => `${command}: ${JSON.stringify(result)?.slice(0, 300)}`),
         raced: list(refused.filter(raced), ({ command }) => command),
-        panics: logs.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => /panicked at|fatal runtime error|FATAL EXCEPTION/.test(line)).map(line => line.slice(0, 400))),
+        panics: logs.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => /panicked at|fatal runtime error/.test(line)).map(line => line.slice(0, 400))),
         warnings: list(app.console.filter(({ type }) => type === 'warning'), ({ text }) => text.slice(0, 300)).slice(0, 30),
         whileExpected: list(app.console.filter(({ at, type }) => expected(at) && ['error', 'exception'].includes(type)), ({ text }) => text.slice(0, 300)).slice(0, 20),
     }
@@ -138,15 +135,10 @@ function judge(session, exit, directory) {
     return [clean ? 'pass' : 'fail', { ...found, ...(exit?.error ? { error: exit.error } : {}) }]
 }
 
-if (target) {
-    const device = await new AndroidApp({ target, apk: binary, output }).prepare()
-    writeFileSync(join(output, 'device.json'), JSON.stringify(device))
-    console.log(JSON.stringify(device))
-}
 for (const route of values.routes.split(',')) {
-    for (const group of available) {
+    for (const group of values.device ? [{ id: 'phone', checks: phoneChecks }] : groups) {
         if (wanted && !wanted.includes(group.id)) continue
-        if (route === 'typescript' && !group.short && !wanted) continue
+        if (route === 'typescript' && !group.short && !wanted && !values.device) continue
         await runGroup(route, group)
     }
 }

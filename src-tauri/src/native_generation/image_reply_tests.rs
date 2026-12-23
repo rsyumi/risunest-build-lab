@@ -1,9 +1,9 @@
 //! The images of a reply are stored however large its body is.
-use super::{loopback::{serve, Reply}, output_harness, output_host, phase, vertex_send::bind_image_writer, view_hooks::bounded, Phase, USER_AGENT};
-use crate::native_generation::{aux_request, ollama_decode::Cancellation, owner::{OwnerExecution, OwnerLimits}};
+use super::{loopback::{serve, Reply}, output_harness, output_host, phase, vertex_send::bind_image_writer, view_hooks::{bounded, part}, Phase, USER_AGENT};
+use crate::native_generation::{aux_request, host_port::{HostExchange, HostPort}, ollama_decode::Cancellation, owner::{OwnerExecution, OwnerLimits}};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// A PNG cannot shorten noise, so this has about three bytes for each pixel.
 fn noise(mut seed: u32, side: u32) -> Vec<u8> {
@@ -27,13 +27,12 @@ fn painted(pictures: &[Vec<u8>]) -> Reply {
     Reply::Respond { status: "200 OK", body: json!({"candidates":[{"content":{"role":"model","parts":parts}}]}).to_string().into_bytes() }
 }
 
-/// Sends once to a model that the settings name an image model if `asked`. Returns the execution, the stored replies and
-/// the stored images.
-async fn send(pictures: &[Vec<u8>], limits: OwnerLimits, asked: bool) -> (OwnerExecution, Vec<Value>, Vec<Vec<u8>>) {
+/// Sends once to an image model. Returns the execution, the stored replies and the stored images.
+async fn send(pictures: &[Vec<u8>], limits: OwnerLimits) -> (OwnerExecution, Vec<Value>, Vec<Vec<u8>>) {
     let server = serve(vec![painted(pictures)]).await;
     let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":false,"requestRetrys":0,"risunestInlayFormat":"original"},
         "preset":{"aiModel":"reverse_proxy","customAPIFormat":5,"customProxyRequestModel":"gemini-synthetic","proxyKey":"synthetic-key",
-            "forceReplaceUrl":format!("{}/gemini", server.origin),"outputImageModal":asked}}));
+            "forceReplaceUrl":format!("{}/gemini", server.origin),"outputImageModal":true}}));
     let _app = bind_image_writer(&mut harness);
     let before = harness.messages().len();
     let ready = harness.ready().await;
@@ -55,17 +54,15 @@ fn small_limits() -> OwnerLimits {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_image_of_a_reply_is_stored_when_its_body_is_over_the_limit_of_a_text() {
-    for asked in [true, false] {
-        let mut pictures = [1, 2, 3].map(picture).to_vec();
-        let (execution, rows, mut stored) = send(&pictures, small_limits(), asked).await;
-        assert_eq!(phase(&execution), Phase::Completed, "asked={asked}: {:?}", execution.diagnostic);
-        assert_eq!(rows.len(), 1);
-        let text = rows[0]["data"].as_str().unwrap();
-        assert!(text.starts_with("Low tide.") && text.matches("{{inlayeddata::").count() == 3, "asked={asked}: {text}");
-        pictures.sort();
-        stored.sort();
-        assert!(stored == pictures, "asked={asked}: the stored images differ");
-    }
+    let mut pictures = [1, 2, 3].map(picture).to_vec();
+    let (execution, rows, mut stored) = send(&pictures, small_limits()).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    assert_eq!(rows.len(), 1);
+    let text = rows[0]["data"].as_str().unwrap();
+    assert!(text.starts_with("Low tide.") && text.matches("{{inlayeddata::").count() == 3, "{text}");
+    pictures.sort();
+    stored.sort();
+    assert!(stored == pictures, "the stored images differ");
 }
 
 // Ten images of 20 MB in one reply, whose body has 270 MB.
@@ -77,7 +74,7 @@ async fn ten_large_images_are_stored_with_little_more_memory_than_their_files() 
     let mut limits = OwnerLimits::production();
     limits.compat.max_owned_bytes = files + files / 4;
     let started = std::time::Instant::now();
-    let (execution, _, mut stored) = send(&pictures, limits, true).await;
+    let (execution, _, mut stored) = send(&pictures, limits).await;
     println!("{files} bytes of images in {:?}", started.elapsed());
     assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
     pictures.sort();
@@ -92,7 +89,7 @@ async fn a_reply_with_too_many_images_names_the_reply() {
     let mut held = small_limits();
     held.compat.max_owned_bytes = 1024 * 1024;
     for (label, limits) in [("body", wire), ("memory", held)] {
-        let (execution, rows, stored) = send(&vec![picture(1); 12], limits, true).await;
+        let (execution, rows, stored) = send(&vec![picture(1); 12], limits).await;
         assert_eq!((phase(&execution), rows.len(), stored.len()), (Phase::Failed, 0, 0), "{label}");
         let failure = execution.diagnostic.unwrap().failure;
         assert_eq!((failure.category.as_str(), failure.stage.as_deref()), ("limit", Some("body")), "{label}: {failure:?}");
@@ -115,22 +112,30 @@ async fn a_compatible_reply_that_carries_an_image_beside_its_text_is_stored() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_page_gets_a_large_image_with_the_reply_of_another_request() {
+async fn the_page_gets_a_large_image_of_another_request() {
     let picture = (0..13 * 1024 * 1024).map(|at: usize| (at * 7 + at / 251) as u8).collect::<Vec<_>>();
-    for flags in [json!([1]), json!([])] {
-        let server = serve(vec![painted(std::slice::from_ref(&picture))]).await;
-        let settings = json!({"subModel":"xcustom:::drawing","requestRetrys":0,"customModels":[{"id":"xcustom:::drawing","internalId":"drawing",
-            "format":5,"url":format!("{}/drawing", server.origin),"key":"synthetic-key","flags":flags}]});
-        let mut harness = output_harness(&server.origin, &json!({"root":settings,"preset":settings}));
-        let request: aux_request::Request = serde_json::from_value(json!({"requestId":"image","mode":"submodel","options":{},
-            "expectedRevision":harness.store.revision().unwrap(),"messages":[{"role":"user","content":"Paint."}],
-            "characterId":"character","conversationId":"conversation","host":output_host(false)})).unwrap();
-        assert!(!request.needs_host(), "the page serves no call for an image that may never come");
-        let prepared = request.capture(&mut harness.store, USER_AGENT).unwrap()
-            .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
-        let response = serde_json::to_value(bounded(prepared.execute(&Cancellation::new(), None)).await).unwrap();
-        let [image] = response["images"].as_array().map_or(&[][..], Vec::as_slice) else { panic!("{flags}: {}", response["result"]) };
-        assert!(STANDARD.decode(image["data"].as_str().unwrap()).unwrap() == picture, "{flags}: the page got another image");
-        assert_eq!(response["result"], format!("Low tide.\n\n{{{{inlayeddata::{}}}}}", image["key"].as_str().unwrap()), "{flags}");
-    }
+    let server = serve(vec![painted(std::slice::from_ref(&picture))]).await;
+    let settings = json!({"subModel":"xcustom:::drawing","requestRetrys":0,"customModels":[{"id":"xcustom:::drawing","internalId":"drawing",
+        "format":5,"url":format!("{}/drawing", server.origin),"key":"synthetic-key","flags":[1]}]});
+    let mut harness = output_harness(&server.origin, &json!({"root":settings,"preset":settings}));
+    let request: aux_request::Request = serde_json::from_value(json!({"requestId":"image","mode":"submodel","options":{"storesImages":true},
+        "expectedRevision":harness.store.revision().unwrap(),"messages":[{"role":"user","content":"Paint."}],
+        "characterId":"character","conversationId":"conversation","host":output_host(false)})).unwrap();
+    let prepared = request.capture(&mut harness.store, USER_AGENT).unwrap()
+        .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+    let port = Arc::<HostPort>::default();
+    let page = async {
+        let consumer = uuid::Uuid::new_v4();
+        let next = port.exchange(consumer, true, None, None, Duration::from_secs(60)).await.unwrap();
+        let HostExchange::Call { id, .. } = next else { panic!("the image was not offered: {next:?}") };
+        let call = serde_json::to_value(&next).unwrap()["call"].take();
+        port.exchange(consumer, true, Some(id), part(id, json!({"ok":true})), Duration::ZERO).await.unwrap();
+        call
+    };
+    let cancel = Cancellation::new();
+    let (response, call) = bounded(async { tokio::join!(prepared.execute(&cancel, Some(port.clone())), page) }).await;
+    assert_eq!(call["kind"], "storeInlay");
+    assert!(STANDARD.decode(call["data"].as_str().unwrap()).unwrap() == picture, "the page got another image");
+    let response = serde_json::to_value(response).unwrap();
+    assert_eq!(response["result"], format!("Low tide.\n\n{{{{inlayeddata::{}}}}}", call["key"].as_str().unwrap()));
 }

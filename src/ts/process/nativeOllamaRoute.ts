@@ -23,9 +23,8 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
-import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
+import { capturePreparingProviders, captureStartedHost, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
-import { storeReplyImage } from './nativeReplyImage'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
@@ -179,8 +178,6 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
             return hostFailure && !signal?.aborted && options.isPreparationTargetCurrent()
                 ? lostExchangeMessage(hostFailure.error) : undefined
         }
-        for (const image of result.images ?? []) await storeReplyImage(image, signal)
-        if (hidden || !current()) return
         if (result.name !== undefined) {
             const images = await readEmotionImages(runtime, target.characterId)
             if (hidden || !current()) return
@@ -712,7 +709,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
-            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+            // Native has no port for a view that asks the page for nothing, which ends its host at once.
+            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length || selectsImageModel()
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0

@@ -301,6 +301,8 @@ enum Fault {
     Admitted(oneshot::Sender<()>),
     // Commits, then loses the journal's resolution and the reply, as a crash after the library commit would.
     LoseReply,
+    // LoseReply at the commit after this many others, whichever segment holds it. The process ends there.
+    EndAtCommit(usize),
     // Interrupts after the intent is durable, then leaves it quarantined for exact recovery.
     InterruptedOffer,
     // Runs between the output snapshot and its commit, as another writer would.
@@ -393,6 +395,7 @@ impl OwnerStore for TestAccess {
                 "INSERT INTO lww_intent_failures(request_id,failures,error,quarantined) VALUES(?1,3,'synthetic',1)", [request_id]).unwrap();
             return Err(StoreError::Validation { message: "synthetic-interrupted-offer".into() });
         }
+        let ends_after = if let Some(Fault::EndAtCommit(others)) = &fault { Some(*others) } else { None };
         let lost = match fault {
             Some(Fault::Race(racer)) => {
                 generation::BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(racer as Box<dyn FnOnce()>));
@@ -402,7 +405,7 @@ impl OwnerStore for TestAccess {
                 lww::BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || { let _ = admitted.send(()); })));
                 None
             }
-            Some(Fault::LoseReply) => {
+            Some(Fault::LoseReply | Fault::EndAtCommit(_)) => {
                 let observer = store.open_native_job_store().unwrap();
                 let captured = Arc::new(Mutex::new(None));
                 let slot = captured.clone();
@@ -421,7 +424,16 @@ impl OwnerStore for TestAccess {
         lww::BEFORE_HELD_COMMIT.with(|hook| hook.borrow_mut().take());
         generation::BEFORE_CHECKPOINT_COMMIT.with(|hook| hook.borrow_mut().take());
         if let Some(captured) = lost {
-            let issued = captured.lock().unwrap().take().expect("the lost segment committed output");
+            let issued = captured.lock().unwrap().take();
+            if let Some(others) = ends_after {
+                let mut faults = self.faults.lock().unwrap();
+                if others > 0 || issued.is_none() {
+                    faults.push_front(Some(Fault::EndAtCommit(others - usize::from(issued.is_some()))));
+                    return Ok(());
+                }
+                faults.extend((0..32).map(|_| Some(Fault::Unavailable)));
+            }
+            let issued = issued.expect("the lost segment committed output");
             store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?1 WHERE key=?2", [issued.as_str(), JOURNAL_KEY]).unwrap();
             return Err(StoreError::Validation { message: "synthetic-lost-reply".into() });
         }

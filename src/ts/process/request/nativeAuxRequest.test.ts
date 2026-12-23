@@ -329,6 +329,7 @@ it('runs only the Risu Access tools for a request that offers them', async () =>
 })
 
 it('stores the image a model answers with before the reply names it', async () => {
+    getDatabase().subModel = 'gemini-2.5-flash-image'
     const stored: [string, number[]][] = []
     let failure: Error | undefined
     configureActiveBlobStore(createStorageMutationGate(), {
@@ -338,12 +339,25 @@ it('stores the image a model answers with before the reply names it', async () =
             return {}
         },
     } as unknown as BlobStore)
-    const drawn = { ...success, result: 'Low tide.\n\n{{inlayeddata::drawn}}' }
-    bridge(() => ({ ...drawn, images: [{ key: 'drawn', data: canvasPng.split(',')[1] }] }))
-    await expect(requestChatData(input(), 'submodel')).resolves.toStrictEqual(drawn)
+    const ask = async () => {
+        const answered = deferred<unknown>()
+        let options: unknown
+        bridge(async request => {
+            options = request.options
+            return { ...success, result: await answered.promise }
+        }, undefined, ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'storeInlay', key: 'drawn', data: canvasPng.split(',')[1] } }
+            answered.resolve(JSON.parse(answer.text))
+            return { state: 'closed' }
+        })
+        const { result } = await requestChatData(input(), 'submodel')
+        return { result, options }
+    }
+    await expect(ask()).resolves.toMatchObject({ result: { ok: true }, options: { storesImages: true } })
     expect(stored).toEqual([['drawn', [...Buffer.from(canvasPng.split(',')[1], 'base64')]]])
     failure = new Error('synthetic full disk')
-    await expect(requestChatData(input(), 'submodel')).rejects.toThrow('synthetic full disk')
+    await expect(ask()).resolves.toMatchObject({ result: { ok: false, message: 'synthetic full disk' } })
 })
 
 it('lets a plugin model stream to runLLMModel through the native request', async () => {
