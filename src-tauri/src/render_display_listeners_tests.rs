@@ -334,9 +334,24 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
         assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hey."), &json!(["regex"])));
         assert_eq!(shown.get("regexTimedOut"), None);
 
-        let case = json!({"index":1, "text":format!("Hi. {}", "a".repeat(40)), "character":{"customscript":[rule("(a+)+b", "X"), rule("Hi", "Hey")]}, "lua":[]});
-        let shown = Page::open(&case).show(1, &case["text"]).value;
-        assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(format!("Hey. {}", "a".repeat(40))), &json!(true)));
+        let stuck = crate::native_generation::stuck_pattern();
+        let run = "a".repeat(3000);
+        let test = json!({"type":"v2RegexTest", "valueType":"value", "value":format!("{run}!"), "regexType":"value", "regex":stuck, "flagsType":"value", "flags":"",
+            "outputVar":"found", "indent":0});
+        let trigger = json!({"comment":"", "type":"display", "conditions":[], "effect":[test,
+            {"type":"v2SetDisplayState", "value":"found", "valueType":"var", "indent":0}]});
+        for (character, text, shows) in [
+            (json!({"customscript":[rule(&stuck, "X"), rule("Hi", "Hey")]}), format!("Hi. {run}"), format!("Hey. {run}")),
+            (json!({"triggerscript":[trigger]}), "Hi.".to_owned(), "0".to_owned()),
+        ] {
+            let case = json!({"index":1, "text":text, "character":character, "lua":[]});
+            let mut page = Page::open(&case);
+            // Only the first display waits for the limit and tells it.
+            for told in [json!(true), Value::Null] {
+                let shown = page.show(1, &case["text"]).value;
+                assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(shows), &told));
+            }
+        }
     });
 }
 

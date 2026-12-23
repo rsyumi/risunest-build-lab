@@ -904,9 +904,6 @@ fn stamp_wall_ms(_db: &Connection) -> StoreResult<u64> {
     device_store::now_ms()?.try_into().map_err(error)
 }
 
-/// The wall clock of a stored stamp, in milliseconds.
-pub(super) fn stamp_time(stamp: &str) -> StoreResult<u64> { Ok(serde_json::from_str::<Stamp>(stamp)?.physical_ms.0) }
-
 pub(super) fn reserve_stamp(db: &Connection) -> StoreResult<Stamp> {
     let state = clock_state(db)?;
     let stamp = wire(issue_stamp(

@@ -166,6 +166,7 @@ export const system = {
         unsupported: "No se pudo generar la respuesta porque este chat usa ajustes o contenido no compatibles con la generación en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
         requestHeader: "No se pudo enviar el mensaje porque un encabezado de la solicitud tiene un nombre o un valor que no se puede enviar.",
         interaction: "No se pudo ejecutar el activador o el botón porque usa ajustes o contenido no compatibles con la ejecución en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
+        continueReroll: "No se pudo continuar la respuesta porque su regeneración no terminó. Vuelve a abrir el chat e inténtalo de nuevo.",
         receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Vuelve a conectar la sincronización o desconéctala e inténtalo de nuevo.",
     },
     displayRecovery: {

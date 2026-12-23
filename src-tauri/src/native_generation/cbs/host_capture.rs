@@ -126,18 +126,18 @@ impl HostCapture {
     }
 
     /// The provider whose tokenizer options `encode` reads for the base model of `preset`.
-    pub(in crate::native_generation) fn tokenizer_provider(&self, preset: &serde_json::Value) -> Option<&PluginProvider> {
+    pub(in crate::native_generation) fn tokenizer_provider(&self, preset: &serde_json::Value, root: &serde_json::Value) -> Option<&PluginProvider> {
         let provider = self.provider();
         if super::inputs::base_model(preset) != "custom" { return provider; }
-        let name = PluginProvider::current_name(preset);
+        let name = PluginProvider::current_name(preset, root);
         provider.into_iter().chain(self.plugins.iter().flat_map(|plugins| &plugins.tokenizers))
             .find(|provider| provider.registered && provider.name == name)
     }
 
-    pub(in crate::native_generation) fn provider_for(&self, id: &str, preset: &serde_json::Value) -> Option<&PluginProvider> {
+    pub(in crate::native_generation) fn provider_for(&self, id: &str, preset: &serde_json::Value, root: &serde_json::Value) -> Option<&PluginProvider> {
         let plugins = self.plugins.as_ref()?;
         plugins.request_provider.iter().chain(&plugins.provider).chain(&plugins.fallback_providers)
-            .filter(|provider| provider.matches_model(id, preset))
+            .filter(|provider| provider.matches_model(id, preset, root))
             // A V3 model and the legacy custom target can share a registered name.
             .min_by_key(|provider| provider.model.is_some())
     }
@@ -243,14 +243,14 @@ pub(crate) struct PluginProvider {
 }
 
 impl PluginProvider {
-    // Applying a preset that has no provider clears the current one.
-    pub(in crate::native_generation) fn current_name(preset: &serde_json::Value) -> &str {
-        preset["currentPluginProvider"].as_str().unwrap_or_default()
+    // setPreset keeps the current provider when the preset omits it.
+    pub(in crate::native_generation) fn current_name<'a>(preset: &'a serde_json::Value, root: &'a serde_json::Value) -> &'a str {
+        preset["currentPluginProvider"].as_str().or_else(|| root["currentPluginProvider"].as_str()).unwrap_or_default()
     }
 
-    pub(in crate::native_generation) fn matches_model(&self, id: &str, preset: &serde_json::Value) -> bool {
+    pub(in crate::native_generation) fn matches_model(&self, id: &str, preset: &serde_json::Value, root: &serde_json::Value) -> bool {
         if id == "custom" {
-            Self::current_name(preset) == self.name
+            Self::current_name(preset, root) == self.name
         } else {
             self.model_for(id).is_some()
         }

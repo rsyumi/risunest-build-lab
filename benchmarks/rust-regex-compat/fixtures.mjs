@@ -143,7 +143,7 @@ export function controlledBounds() {
     const groups = '()'.repeat(32)
     return [
         { id: 'dispatch-backtracking', rules: [rule('(?:a|aa)+$')], input: [...input, 33], limits: { work_units: 128 }, abort: 'WorkLimit' },
-        { id: 'candidate-scan', rules: [rule('z')], input: units('a'.repeat(16)), limits: { work_units: 40 }, abort: 'WorkLimit' },
+        { id: 'candidate-scan', rules: [rule('z')], input: units('a'.repeat(16)), limits: { work_units: 12 }, abort: 'WorkLimit' },
         { id: 'greedy-scan', rules: [rule('a+')], input, limits: { work_units: 32 }, abort: 'WorkLimit' },
         { id: 'minimum-scan', rules: [rule('a{64}')], input, limits: { work_units: 32 }, abort: 'WorkLimit' },
         { id: 'lazy-maximum-scan', rules: [rule('a*?')], input, limits: { work_units: 32 }, abort: 'WorkLimit' },

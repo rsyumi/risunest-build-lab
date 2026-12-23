@@ -421,7 +421,7 @@ impl std::fmt::Debug for ReadyOllama {
 impl ReadyOllama {
     pub(in crate::native_generation) fn set_output_notice(&mut self, host: &OwnerHost) {
         self.response.set_output_notices(host.output_listener_notice.clone(), host.output_trigger_notice.clone());
-        if let Some(notice) = &host.regex_notice { self.response.set_regex_notice(notice.clone()); }
+        if let Some(limits) = host.regex_limits() { self.response.set_output_limits(limits); }
         self.response.set_speech(host.speech.clone());
         self.response.lua_request = host.lua_request.clone();
         // A script's model call reads the stored bans. The page can have stopped its updates by now.

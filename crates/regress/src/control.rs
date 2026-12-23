@@ -9,6 +9,8 @@ pub(crate) trait ExecutionPolicy<Input: InputIndexer>: Debug {
     type Error;
     fn charge(&mut self, units: usize) -> Result<(), Self::Error>;
     fn reserve<T>(&mut self, values: &mut Vec<T>, additional: usize) -> Result<(), Self::Error>;
+    /// Drops what `reserve` made room for.
+    fn release<T>(&mut self, values: Vec<T>);
     fn enter_lookaround(&mut self) -> Result<(), Self::Error>;
     fn leave_lookaround(&mut self);
     fn backref<Dir: Direction>(&mut self, input: &Input, dir: Dir,
@@ -27,6 +29,8 @@ impl<Input: InputIndexer> ExecutionPolicy<Input> for Unbounded {
         values.reserve(additional);
         Ok(())
     }
+    #[inline(always)]
+    fn release<T>(&mut self, _: Vec<T>) {}
     #[inline(always)]
     fn enter_lookaround(&mut self) -> Result<(), Infallible> { Ok(()) }
     #[inline(always)]
@@ -56,7 +60,7 @@ mod checked {
     #[derive(Clone, Copy, Debug)]
     pub struct MatchLimits {
         pub work_units: u64,
-        /// Cumulative full capacity reservations, without refunds.
+        /// Bytes that the vectors of a search may hold at once. While one grows, its old copy comes on top.
         pub allocation_bytes: usize,
         pub lookaround_depth: usize,
     }
@@ -69,15 +73,16 @@ mod checked {
         pub excess_bytes: usize,
     }
 
-    /// Conservative accounting. These values are neither live nor peak heap usage.
+    /// Conservative accounting, not heap usage.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct MatchUsage {
         pub work_units: u64,
-        pub charged_allocation_bytes: usize,
-        /// Sum of requested bytes for completed reservations, excluding failed attempts.
+        /// The most bytes that the vectors of a search held at once.
+        pub peak_allocation_bytes: usize,
+        /// Sum of the bytes that completed reservations asked for, excluding failed attempts.
         /// None means this cumulative observation overflowed usize.
         pub requested_bytes: Option<usize>,
-        /// Sum of actual capacities for completed reservations.
+        /// Sum of the bytes that completed reservations added.
         /// None means this cumulative observation overflowed usize.
         pub observed_bytes: Option<usize>,
         pub last_reservation: Option<ReservationObservation>,
@@ -91,7 +96,7 @@ mod checked {
         fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { formatter.write_str("Pulse") }
     }
 
-    /// Reusable cumulative budget with sticky terminal errors.
+    /// Reusable budget with sticky terminal errors. Its work adds up over the searches it serves.
     ///
     /// Polls cancellation, the pulse and deadlines at entry/exit, reservations and at most
     /// 64 charged actions apart. Allocation and native scheduling can still stall.
@@ -116,7 +121,7 @@ mod checked {
             Self { limits, remaining_work: limits.work_units,
                 remaining_allocation: limits.allocation_bytes, cancel, pulse: None, deadline,
                 terminal: None, until_poll: 64,
-                usage: MatchUsage { work_units: 0, charged_allocation_bytes: 0,
+                usage: MatchUsage { work_units: 0, peak_allocation_bytes: 0,
                     requested_bytes: Some(0), observed_bytes: Some(0), last_reservation: None,
                     active_lookaround_depth: 0, maximum_lookaround_depth: 0 },
                 #[cfg(test)] progress: None }
@@ -169,8 +174,18 @@ mod checked {
                 return self.fail(MatchAbort::AllocationBudget);
             };
             self.remaining_allocation = remaining;
-            self.usage.charged_allocation_bytes = self.limits.allocation_bytes - remaining;
+            self.usage.peak_allocation_bytes = self.usage.peak_allocation_bytes.max(self.limits.allocation_bytes - remaining);
             Ok(())
+        }
+        /// Runs a search and gives back what its vectors held.
+        pub(crate) fn search<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+            let remaining = self.remaining_allocation;
+            let found = run(self);
+            self.remaining_allocation = remaining;
+            found
+        }
+        pub(crate) fn release<T>(&mut self, values: Vec<T>) {
+            self.remaining_allocation += values.capacity() * core::mem::size_of::<T>();
         }
         fn observe(&mut self, requested: usize, observed: usize) -> Result<(), MatchAbort> {
             let excess = observed.saturating_sub(requested);
@@ -180,19 +195,29 @@ mod checked {
                 requested_bytes: requested, observed_bytes: observed, excess_bytes: excess });
             self.allocate(excess)
         }
+        /// Makes room for `additional` values. A vector at least doubles where the budget has the bytes for it, so
+        /// that filling it copies each value a constant number of times.
+        #[inline(always)]
         pub(crate) fn reserve<T>(&mut self, values: &mut Vec<T>, additional: usize) -> Result<(), MatchAbort> {
+            if additional <= values.capacity() - values.len() { return Ok(()); }
+            self.grow(values, additional)
+        }
+        #[inline(never)]
+        fn grow<T>(&mut self, values: &mut Vec<T>, additional: usize) -> Result<(), MatchAbort> {
             self.check()?;
-            let Some(capacity) = values.len().checked_add(additional) else {
+            let Some(needed) = values.len().checked_add(additional) else {
                 return self.fail(MatchAbort::AllocationBudget);
             };
-            if capacity <= values.capacity() { return Ok(()); }
-            let Some(bytes) = capacity.checked_mul(core::mem::size_of::<T>()) else {
+            let (held, size) = (values.capacity(), core::mem::size_of::<T>());
+            let affordable = held.saturating_add(self.remaining_allocation / size.max(1));
+            let capacity = held.saturating_mul(2).min(affordable).max(needed);
+            let Some(bytes) = (capacity - held).checked_mul(size) else {
                 return self.fail(MatchAbort::AllocationBudget);
             };
             self.charge(values.len())?;
             self.allocate(bytes)?;
-            if values.try_reserve_exact(additional).is_err() { return self.fail(MatchAbort::AllocationFailure); }
-            let Some(actual) = values.capacity().checked_mul(core::mem::size_of::<T>()) else {
+            if values.try_reserve_exact(capacity - values.len()).is_err() { return self.fail(MatchAbort::AllocationFailure); }
+            let Some(actual) = (values.capacity() - held).checked_mul(size) else {
                 self.usage.observed_bytes = None;
                 return self.fail(MatchAbort::AllocationBudget);
             };
@@ -258,7 +283,7 @@ mod checked {
 
         #[test]
         fn anchored_search_tries_only_the_start() {
-            let regex = crate::Regex::new("a.*b").unwrap();
+            let regex = crate::Regex::new(r"(?=a).*[b\d]").unwrap();
             let input = [97u16; 4096];
             let mut anchored = MatchBudget::new(limits(), None, None);
             assert!(regex.find_at_ucs2_controlled(&input, 0, &mut anchored).unwrap().is_none());
@@ -297,7 +322,7 @@ mod checked {
             let mut bytes: Vec<u8> = Vec::new();
             assert_eq!(failure.reserve(&mut bytes, usize::MAX), Err(MatchAbort::AllocationFailure));
             assert_eq!(bytes.capacity(), 0);
-            assert_eq!(failure.usage().charged_allocation_bytes, usize::MAX);
+            assert_eq!(failure.usage().peak_allocation_bytes, usize::MAX);
             assert_eq!(failure.usage().requested_bytes, Some(0));
             assert_eq!(failure.usage().observed_bytes, Some(0));
             let mut budget = MatchBudget::new(MatchLimits { allocation_bytes: 8, ..limits() }, None, None);
@@ -306,7 +331,7 @@ mod checked {
             assert_eq!(budget.observe(8, 16), Err(MatchAbort::AllocationBudget));
             assert_eq!(budget.usage().observed_bytes, Some(16));
             assert_eq!(budget.usage().last_reservation.unwrap().excess_bytes, 8);
-            assert_eq!(budget.usage().charged_allocation_bytes, 8);
+            assert_eq!(budget.usage().peak_allocation_bytes, 8);
             budget.usage.observed_bytes = Some(usize::MAX);
             let _ = budget.observe(0, 1);
             assert_eq!(budget.usage().observed_bytes, None);
@@ -318,7 +343,9 @@ mod checked {
     impl<Input: crate::indexing::ControlledInput> ExecutionPolicy<Input> for Checked<'_, '_> {
         type Error = MatchAbort;
         fn charge(&mut self, units: usize) -> Result<(), MatchAbort> { self.0.charge(units) }
+        #[inline(always)]
         fn reserve<T>(&mut self, values: &mut Vec<T>, additional: usize) -> Result<(), MatchAbort> { self.0.reserve(values, additional) }
+        fn release<T>(&mut self, values: Vec<T>) { self.0.release(values); }
         fn enter_lookaround(&mut self) -> Result<(), MatchAbort> { self.0.enter() }
         fn leave_lookaround(&mut self) { self.0.leave(); }
         fn backref<Dir: Direction>(&mut self, input: &Input, dir: Dir,

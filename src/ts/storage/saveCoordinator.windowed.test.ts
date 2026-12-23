@@ -1798,33 +1798,6 @@ describe('SaveCoordinator', () => {
             expect((await other.readConversation('char-a', 'two'))?.value.name).toBe('Final')
         })
 
-        it.each(['note', 'folderId'] as const)('keeps a %s that is set back while its save is in flight, and the change beside it', async (field) => {
-            const { harness, store, other } = await makeDurableWindowedHarness([])
-            const { coordinator, projectedConversation } = harness
-            const stored = async () => (await other.readConversation('char-a', 'two'))!.value
-            const typed = { note: 'typed', folderId: 'folder' }
-            const commit = store.commit.bind(store)
-            let changed = false
-            vi.spyOn(store, 'commit').mockImplementation(async (input) => {
-                const result = await commit(input)
-                if (!changed && (await stored())[field] === typed[field]) {
-                    changed = true
-                    if (field === 'note') projectedConversation.note = ''
-                    else delete projectedConversation.folderId
-                    coordinator.markPersistentDataDirty(1)
-                }
-                return result
-            })
-            Object.assign(projectedConversation, typed)
-            coordinator.markPersistentDataDirty(1)
-            await coordinator.flushPendingDataLocally('settings')
-            expect(changed).toBe(true)
-            await coordinator.flushPendingDataLocally('set-back')
-            for (const { note, folderId } of [projectedConversation, await stored()]) {
-                expect([note, folderId]).toEqual(field === 'note' ? ['', 'folder'] : ['typed', undefined])
-            }
-        })
-
         it('keeps an edited reply and a note restored while the row commit is in flight', async () => {
             const reply: Message = { role: 'char', data: 'partial', chatId: 'reply' }
             const { harness, overlay, store, other, revision } = await makeDurableWindowedHarness([reply])

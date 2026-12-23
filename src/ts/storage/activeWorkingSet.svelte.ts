@@ -1369,14 +1369,6 @@ export class ActiveWorkingSet {
         }
     }
 
-    /** Ends the open editors whose message a reply replaced, so that an older draft cannot overwrite the reply. */
-    releaseReplacedMessageEditors(): void {
-        for (const controller of this.windowedControllers) {
-            const row = controller.editorRow?.()
-            if (row && !holdsShownText(row.message, controller.chat.message[0])) controller.release()
-        }
-    }
-
     adoptWindowedJournalRevision(plan: WindowedJournalRebasePlan): void {
         const state = this.selectedConversationState
         if (state?.kind !== 'windowed' || state.authority.sessionToken !== plan.authority.sessionToken) {
@@ -2770,10 +2762,6 @@ export class ActiveWorkingSet {
                 settle++
             ) {
                 await this.dependencies.coordinator.flushPendingData(flushReason)
-            }
-            if (persisted && persisted.revision > this.dependencies.coordinator.revision) {
-                // Another writer, such as a running send, stored a revision the page has not adopted.
-                await this.dependencies.coordinator.adoptObservedRevision?.(persisted.revision)
             }
             owner = this.followPromotedConversation(state, target)
             if ('complete' in owner) return owner.complete

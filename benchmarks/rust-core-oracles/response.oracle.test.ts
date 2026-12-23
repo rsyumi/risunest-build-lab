@@ -113,7 +113,6 @@ import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, g
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { CharEmotion, selectedCharID } from '../../src/ts/stores.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
-import { activeRerollConversations } from '../../src/ts/durableReroll'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
@@ -320,15 +319,11 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${id}: generation already reserved`)
         let send: { returned: boolean } | { error: string }
-        const chat = getDatabase().characters[0].chats[0]
-        // The record of a case belongs to a reroll that is running. The send would end any other record first.
-        activeRerollConversations.set(chat.rerollRecovery ? [chat.id!] : [])
         try {
             send = { returned: await sendChat({ historyLimit: false, continue: entry.continue === true }, reservation) }
         } catch (error) {
             send = { error: error instanceof Error ? error.message : String(error) }
         } finally {
-            activeRerollConversations.set([])
             reservation.release()
         }
         expect(isGenerationReserved(), id).toBe(false)
