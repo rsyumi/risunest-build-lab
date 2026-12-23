@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "dialogs",
+      "lowLevelAccess": false,
+      "answers": [
+        "안녕",
+        "1",
+        false,
+        true
+      ],
+      "code": "onStart = async(function(id)\n  alertNormal(id, \"notice\")\n  alertError(id, \"warning\")\n  local input = alertInput(id, \"name\"):await()\n  local choice = alertSelect(id, {\"first\", \"second\"}):await()\n  local no = alertConfirm(id, \"skip?\"):await()\n  local yes = alertConfirm(id, \"save?\"):await()\n  setChatVar(id, \"result\", table.concat({type(input), input, type(choice), choice, type(no), tostring(no), type(yes), tostring(yes)}, \"/\"))\nend)"
+    },
+    {
+      "id": "dropped",
+      "lowLevelAccess": false,
+      "answers": [
+        "ignored"
+      ],
+      "code": "onStart = async(function(id)\n  alertInput(id, \"discarded\")\n  alertNormal(id, \"after\")\n  setChatVar(id, \"result\", \"done\")\nend)"
+    },
+    {
+      "id": "denied",
+      "lowLevelAccess": false,
+      "answers": [],
+      "code": "onStart = async(function(id)\n  alertError(\"bad\", \"error\")\n  alertNormal(\"bad\", \"notice\")\n  local a = alertInput(\"bad\", \"name\")\n  local b = alertSelect(\"bad\", {\"first\", \"second\"})\n  local c = alertConfirm(\"bad\", \"save?\")\n  local d = similarity(id, \"needle\", {\"other\"}):await()\n  assert(setBackgroundEmbedding(id, \"한글😀\"))\n  assert(getBackgroundEmbedding(\"bad\") == nil)\n  local digest = hash(\"bad\", getBackgroundEmbedding(id)):await()\n  setChatVar(id, \"result\", table.concat({type(a), type(b), type(c), type(d), digest}, \"/\"))\nend)"
+    },
+    {
+      "id": "tokens",
+      "aiModel": "gpt4o",
+      "lowLevelAccess": false,
+      "answers": [],
+      "code": "local function count(id)\n  local n = getTokens(id, \"안녕하세요 세계! お誕生日おめでとう\"):await()\n  assert(type(n) == \"number\")\n  return string.format(\"tokens=%d\", n)\nend\nonStart = async(function(id)\n  assert(getTokens(\"bad\", \"denied\"):await() == nil)\n  setChatVar(id, \"result\", count(id))\nend)\nlistenEdit(\"editRequest\", function(id, messages)\n  messages[#messages].content = count(id)\n  return messages\nend)\nlistenEdit(\"editOutput\", function(id, text)\n  return text .. \" \" .. count(id)\nend)"
+    },
+    {
+      "id": "similarity",
+      "lowLevelAccess": true,
+      "answers": [],
+      "embeddings": [
+        [
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0.5,
+            0.5
+          ]
+        ],
+        [
+          [
+            1,
+            0
+          ]
+        ]
+      ],
+      "code": "onStart = async(function(id)\n  local ranked = similarity(id, \"needle\", {\"far\", \"near§one\", \"middle,two\"}):await()\n  setChatVar(id, \"result\", type(ranked) .. \":\" .. table.concat(ranked, \"/\"))\nend)"
+    }
+  ]
+}

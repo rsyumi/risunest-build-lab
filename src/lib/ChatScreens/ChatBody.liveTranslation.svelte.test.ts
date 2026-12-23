@@ -95,7 +95,8 @@ describe('live row translation around a generation', () => {
         expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
     })
 
-    function mountLiveRow(message: string, settings: Partial<ReturnType<typeof liveDatabase>> = {}) {
+    function mountLiveRow(message: string, settings: Partial<ReturnType<typeof liveDatabase>> = {},
+        live?: { streamingThoughtMode: 'recent', rawStreamingText: string }) {
         const database = { ...liveDatabase(), ...settings }
         DBState.db = database as unknown as typeof DBState.db
         const props = $state({
@@ -109,23 +110,35 @@ describe('live row translation around a generation', () => {
             retranslate: false,
             modelShortName: '',
             parserProjection: liveProjection(database) as never,
+            ...live,
         })
         mounted = mount(ChatBody, { target, props })
         return props
     }
 
-    test('translates a streamed reply once, after the generation ends', async () => {
+    // A native reply streams in its own live body, which the stored row replaces before the generation ends. Each
+    // route streams its own text, since a live row shows a translation made earlier this session.
+    test.each(['TypeScript', 'native'] as const)('translates a streamed %s reply once, after the generation ends', async (route) => {
         doingChat.set(true)
-        const row = mountLiveRow('A')
+        const native = route === 'native'
+        const final = `A ${route} reply that streams`
+        const row = mountLiveRow('A', {}, native ? { streamingThoughtMode: 'recent', rawStreamingText: 'A' } : undefined)
         await vi.waitFor(() => expect(target.textContent).toBe('A'))
-        for (const snapshot of ['A reply', 'A reply that streams']) {
+        for (const snapshot of [`A ${route} reply`, final]) {
             row.msgDisplay = snapshot
+            if (native) row.rawStreamingText = snapshot
             await vi.waitFor(() => expect(target.textContent).toBe(snapshot))
         }
         expect(f.fetch).not.toHaveBeenCalled()
+        if (native) {
+            await unmount(mounted!)
+            mountLiveRow(final)
+            await vi.waitFor(() => expect(target.textContent).toBe(final))
+            expect(f.fetch).not.toHaveBeenCalled()
+        }
 
         doingChat.set(false)
-        await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that streams)'))
+        await vi.waitFor(() => expect(target.textContent).toBe(`KO(${final})`))
         expect(f.fetch).toHaveBeenCalledOnce()
     })
 
@@ -133,6 +146,16 @@ describe('live row translation around a generation', () => {
         mountLiveRow('reply shown translated')
         expect(await waitForDisplayRendersIdle({ timeoutMs: 5_000 })).toBe(true)
         expect(target.textContent).toBe('KO(reply shown translated)')
+    })
+
+    test('translates the cached display result without regenerating its key', async () => {
+        const { setLLMCache } = await import('src/ts/translator/translator')
+        await setLLMCache('first display', 'matching translation')
+        await setLLMCache('second display', 'different translation')
+        f.parse.mockResolvedValueOnce('first display')
+        mountLiveRow('second display', { translatorType: 'llm', autoTranslateCachedOnly: true })
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 5_000 })).toBe(true)
+        expect(target.textContent).toBe('matching translation')
     })
 
     test('keeps a translated row as it is when a generation it did not render in ends', async () => {
@@ -150,10 +173,33 @@ describe('live row translation around a generation', () => {
         expect(f.fetch).toHaveBeenCalledOnce()
     })
 
+    test('retries capture parsing before translation but reports a failed translation without sending again', async () => {
+        const database = liveDatabase()
+        DBState.db = database as unknown as typeof DBState.db
+        const character = database.characters[0]
+        const captureContext = { ...liveProjection(database).context, settings: database, character }
+        const failure = new Error('translation reply lost')
+        f.parse.mockRejectedValueOnce(new Error('temporary parse failure'))
+        f.fetch.mockRejectedValue(failure)
+        const onCaptureError = vi.fn()
+        const onCaptureSettled = vi.fn()
+        mounted = mount(ChatBody, {
+            target,
+            props: {
+                msgDisplay: 'captured reply', translated: true, translating: false, retranslate: false,
+                character: character as never, idx: 0, role: 'char', modelShortName: '',
+                captureContext: captureContext as never, onCaptureError, onCaptureSettled,
+            },
+        })
+        await vi.waitFor(() => expect(onCaptureError).toHaveBeenCalledWith(expect.any(Number), failure))
+        expect(onCaptureSettled).not.toHaveBeenCalled()
+        expect(f.fetch).toHaveBeenCalledTimes(1)
+    })
+
     test('shows a row untranslated when its translation request fails', async () => {
         const translationRequests = vi.fn(async (_url: string | URL) => { throw new TypeError('Load failed') })
         vi.stubGlobal('fetch', translationRequests)
-        f.parse.mockImplementation(async (value: string) => `rendered ${value}`)
+        f.parse.mockImplementationOnce(async (value: string) => `rendered ${value}`)
         mountLiveRow('reply the translator cannot reach', { translatorType: 'google' })
 
         await vi.waitFor(() => expect(target.textContent).toBe('rendered reply the translator cannot reach'))

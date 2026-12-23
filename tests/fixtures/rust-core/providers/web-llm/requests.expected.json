@@ -1,0 +1,421 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/providers-web-llm.oracle.test.ts",
+  "fixtureSha256": "ea922c365cd76313f16d502a8fad827a312a28f76a663f75b0df6c3176920eea",
+  "tsSourceSha256": {
+    "src/ts/process/request/request.ts": "4db75f1ebbb43f141b1da2e0dcedede0a541b132fcc306721c0e1505aeaf9d93",
+    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
+    "src/ts/process/stringlize.ts": "f0877476b33d0e65ed41f320a626cf8a374986afc1dd215a21494fba5add9679",
+    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
+    "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "listed",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>system\nStay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    },
+    {
+      "id": "unlisted",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>user\nsystem: You are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>user\nsystem: Stay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Synthetic/small-model",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Synthetic/small-model"
+          }
+        ]
+      }
+    },
+    {
+      "id": "second-separator",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>user\nsystem: You are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>user\nsystem: Stay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Synthetic/small",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Synthetic/small:::model"
+          }
+        ]
+      }
+    },
+    {
+      "id": "no-repository",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>user\nsystem: You are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>user\nsystem: Stay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "caller-limits",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>system\nStay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.4,
+              "max_new_tokens": 120,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parameters-not-applied",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>system\nStay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parameters-applied",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>system\nStay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.25,
+              "max_new_tokens": 300,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95,
+              "num_beams": 3,
+              "do_sample": true,
+              "bad_words_ids": [
+                [
+                  1,
+                  2
+                ]
+              ],
+              "prefix": "plain"
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    },
+    {
+      "id": "custom-flags",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>assistant\nNote: Stay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    },
+    {
+      "id": "empty-reply",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": ""
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>system\nStay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    },
+    {
+      "id": "no-reply",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": ""
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>system\nStay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    },
+    {
+      "id": "reply-with-a-speaker",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>system\nStay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    },
+    {
+      "id": "reply-with-a-system-line",
+      "result": {
+        "preview": {
+          "type": "success",
+          "result": "{\"error\":\"Preview body is not supported for WebLLM\"}"
+        },
+        "outcome": {
+          "type": "success",
+          "result": "The hall is dark."
+        },
+        "runs": [
+          {
+            "prompt": "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>system\nStay brief.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n",
+            "model": "Xenova/opt-350m",
+            "config": {
+              "temperature": 0.8,
+              "max_new_tokens": 300,
+              "top_k": 20,
+              "top_p": 0.9,
+              "repetition_penalty": 1.15,
+              "typical_p": 0.95
+            }
+          }
+        ],
+        "counts": [
+          {
+            "text": "Hello there",
+            "model": "Xenova/opt-350m"
+          }
+        ]
+      }
+    }
+  ]
+}
