@@ -24,6 +24,7 @@ import {
     applyPluginDatabaseUpdate,
     createProductionPluginDatabaseAccess,
     createProductionPluginChatOutputProjector,
+    type PluginDatabaseAccess,
     linkPluginQueryAbortSignals,
     type PluginCompleteCharacter,
     type PluginFullObjectCallContext,
@@ -567,6 +568,33 @@ describe('plugin unit writes with read provenance', () => {
         submitted.message.push({ role: 'user', data: 'Mutation after admission' })
         await writing
         expect(harness.commitPersistentUnitIntent).toHaveBeenCalledWith('plugin-setChatToIndex', [{ key: '["conversation","active","active-chat-a","name"]', type: 'set', value: 'Edited dormant chat' }], [], [])
+        expect(harness.releasedLeases.every(release => release.mock.calls.length === 1)).toBe(true)
+    })
+
+    it.each([
+        { setter: 'a chat', key: '["conversation","active","active-chat-a","name"]',
+            write: (access: PluginDatabaseAccess, { characters: [character] }: Database) => access.setChatToIndex(0, 0, { ...character.chats[0], name: 'Edited' }, callContext()) },
+        { setter: 'a character', key: '["character","active","name"]',
+            write: (access: PluginDatabaseAccess, { characters: [character] }: Database) => access.setCharacterToIndex(0, { ...character, name: 'Edited' }, callContext()) },
+        { setter: 'the characters of the database', key: '["character","active","name"]',
+            write: (access: PluginDatabaseAccess, { characters: [character, ...others] }: Database) => access.setDatabase({ characters: [{ ...character, name: 'Edited' }, ...others] }, ['characters']) },
+        { setter: 'the presets of the database', key: '["preset","default","name"]',
+            write: (access: PluginDatabaseAccess, { botPresets: [preset, ...others] }: Database) => access.setDatabase({ botPresets: [{ ...preset, name: 'Edited' }, ...others] }, ['botPresets']) },
+    ])('admits a no-read write of $setter over a revision that a running send stored', async ({ key, write }) => {
+        const harness = createHarness({ unitIntent: true, revisionAdmission: true })
+        const database = makeFullObjectDatabase()
+        database.botPresets = [{ id: 'default', name: 'Default' }] as Database['botPresets']
+        harness.compatibilityDatabase.characters = [createCatalogCharacterStub({ id: 'active', name: 'Stub', type: 'character', configuredIndex: 0, recentAt: 0, trashed: false, conversationCount: 2 })]
+        harness.pinnedDatabases.push(database)
+        vi.mocked(harness.store.readRevision).mockResolvedValue(5)
+        const acquire = vi.mocked(harness.store.acquireRevision)
+        const pinned = acquire.getMockImplementation()!
+        acquire.mockImplementation(async revision => {
+            if (revision !== 5) throw new RevisionConflictError(revision, 5)
+            return pinned(revision)
+        })
+        await write(harness.access, structuredClone(database))
+        expect(harness.commitPersistentUnitIntent.mock.calls.at(-1)?.[1]).toEqual([{ key, type: 'set', value: 'Edited' }])
         expect(harness.releasedLeases.every(release => release.mock.calls.length === 1)).toBe(true)
     })
 

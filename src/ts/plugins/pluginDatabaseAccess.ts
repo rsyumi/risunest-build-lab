@@ -867,6 +867,14 @@ export function createPluginDatabaseAccess(
             local?.release()
         }
     }
+    // The page's revision, or the present one when another writer, such as a running send, stored a revision the page has not adopted.
+    const acquireAdmissionReader = (): Promise<ScopedRevisionLease> => {
+        const revision = dependencies.getPersistentRevision()
+        return dependencies.store.acquireRevision(revision).catch(error => {
+            if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
+            return acquireCurrentRevisionReader()
+        })
+    }
     const captureCharacterAdmission = (characterId: string, characterIndex?: number): Promise<unknown> => {
         const live = dependencies.getCompatibilityDatabase().characters?.find(value => value.chaId === characterId)
         const hydratedDetail = Boolean(live && !isWorkingSetCharacterStub(live))
@@ -881,11 +889,8 @@ export function createPluginDatabaseAccess(
             return character
         }
         if (admission && hydratedDetail && admission.chats.every(chat => hydratedChats.has(chat.id))) return project(admission)
-        const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision)
-        return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
-            assertPinnedRevision(revision, reader.revision, 'Plugin admission')
+        return acquireAdmissionReader().then(reader => withPersistentRevisionLease(reader, async reader => {
             dependencies.assertPersistentMutationAllowed(authority)
             const target = characterIndex === undefined ? { characterId } : await resolvePinnedCharacterTarget(reader, characterIndex)
             if (!target) return {}
@@ -928,14 +933,8 @@ export function createPluginDatabaseAccess(
                 captured.set(character.chaId, dependencies.snapshot(conversation))
             }
         }
-        const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision).catch(error => {
-            // Another writer, such as a running send, stored a revision the page has not adopted.
-            if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
-            return acquireCurrentRevisionReader()
-        })
-        return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
+        return acquireAdmissionReader().then(reader => withPersistentRevisionLease(reader, async reader => {
             dependencies.assertPersistentMutationAllowed(authority)
             const target = await resolvePinnedCharacterTarget(reader, characterIndex)
             dependencies.assertPersistentMutationAllowed(authority)
@@ -948,7 +947,7 @@ export function createPluginDatabaseAccess(
                 const persisted = await reader.readConversation(target.characterId, conversationId)
                 dependencies.assertPersistentMutationAllowed(authority)
                 if (persisted) {
-                    assertPinnedRevision(revision, persisted.revision, 'Plugin conversation admission')
+                    assertPinnedRevision(reader.revision, persisted.revision, 'Plugin conversation admission')
                     conversation = dependencies.snapshot(persisted.value)
                 }
             }
@@ -965,11 +964,8 @@ export function createPluginDatabaseAccess(
         const captured = admissionDatabase(submitted) as unknown as Record<string, any>
         const needsPinned = ['characters', 'botPresets', 'pluginCustomStorage'].some(key => Object.hasOwn(submitted, key))
         if (!needsPinned) return Promise.resolve(captured)
-        const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = dependencies.store.acquireRevision(revision)
-        return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
-            assertPinnedRevision(revision, reader.revision, 'Plugin database admission')
+        return acquireAdmissionReader().then(reader => withPersistentRevisionLease(reader, async reader => {
             dependencies.assertPersistentMutationAllowed(authority)
             if (Object.hasOwn(submitted, 'characters')) {
                 const characters: PluginCompleteCharacter[] = []
@@ -993,12 +989,12 @@ export function createPluginDatabaseAccess(
             }
             if (Object.hasOwn(submitted, 'botPresets')) {
                 const catalog = await reader.queryPresets()
-                assertPinnedRevision(revision, catalog.revision, 'Plugin preset admission')
+                assertPinnedRevision(reader.revision, catalog.revision, 'Plugin preset admission')
                 const presets: unknown[] = []
                 for (const item of catalog.items) {
                     const preset = await reader.readPreset(item.id)
                     if (!preset) throw new PluginReadBaselineError('target')
-                    assertPinnedRevision(revision, preset.revision, 'Plugin preset admission')
+                    assertPinnedRevision(reader.revision, preset.revision, 'Plugin preset admission')
                     presets.push(dependencies.snapshot(preset.value))
                 }
                 captured.botPresets = presets

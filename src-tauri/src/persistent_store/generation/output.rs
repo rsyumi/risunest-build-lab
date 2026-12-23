@@ -241,7 +241,7 @@ impl PersistentStore {
                 if record.preparation.as_ref().is_some_and(|value| value.reroll_attempt.is_some()) {
                     let index = output_index(record);
                     if !send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], &tail) { return Ok(None); }
-                    units.push(reroll_mutation(&store.connection, record, &mut snapshot.conversation, &keys, next, index, Some(&tail))?);
+                    units.push(reroll_mutation(&store.connection, record, &mut snapshot.conversation, &keys, next, index, id)?);
                     written.insert(ListenerUnit::Reroll);
                 }
             }
@@ -389,12 +389,13 @@ impl PersistentStore {
                 self.generation_replace_record(&owner.ticket, &previous, &next)?;
                 return Ok(status(&owner.ticket, &next));
             }
-            let rerolling = previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
-            if rerolling && (continuing && previous.checkpoint == 0 || replacing_choice || igp_append)
-                && !existing.as_ref().is_some_and(|row| send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], row)) {
-                return self.checkpoint_stale(owner, &previous, closing);
-            }
-            let written = existing.as_ref().filter(|_| rerolling).cloned();
+            let replacing_reroll = (continuing && previous.checkpoint == 0 || replacing_choice || igp_append)
+                && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
+            let predecessor = if replacing_reroll {
+                let Some(row) = existing.as_ref().filter(|row| send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], row))
+                else { return self.checkpoint_stale(owner, &previous, closing); };
+                row["chatId"].as_str().map(str::to_owned)
+            } else { None };
             let mut message = if let Some(row) = existing {
                 let expected = if previous.checkpoint > 0 { Some(output_message_id(&previous)) }
                     else { previous.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref()) };
@@ -502,9 +503,10 @@ impl PersistentStore {
             // Only the mutations left after checking originals need adoption. Reroll and tool calls are added below.
             let records_written = units.iter().flatten().map(UnitMutation::key)
                 .filter(|key| ![&keys.variables, &keys.note, &keys.note_preset].contains(key)).map(|key| key.as_str().to_owned()).collect();
-            if !empty_choices && !reply_removed && rerolling {
+            if !empty_choices && !reply_removed
+                && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some()) {
                 units.get_or_insert_with(Vec::new).push(reroll_mutation(&self.connection, &previous, &mut snapshot.conversation, &keys,
-                    &mut message, index, written.as_ref())?);
+                    &mut message, index, predecessor.as_deref())?);
             }
             let tools = info.filter(|info| previous.needs_tool_calls(&info.tool_calls));
             if let Some(info) = tools {

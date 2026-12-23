@@ -4659,7 +4659,8 @@ export class SaveCoordinator {
     }
 
     private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote',
-        queued?: ConversationEdits): void {
+        queued?: ConversationEdits, captured?: WindowedMetadata): void {
+        const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
         // A closed app can leave a streaming flag saved. This document's own replies decide the state.
@@ -4667,22 +4668,22 @@ export class SaveCoordinator {
             stored = { ...stored }
             restoreStreamingConversationState(stored as Chat)
         }
-        // The open conversation already holds what a local save stored, or a newer edit, which can equal the old value.
-        const resident = origin === 'local' ? undefined
-            : this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
+        const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
+            // A user can restore the old value while the captured prefix is being written.
+            const base = captured ?? old
             // Reapply the in-flight keys first, then merge newer edits against that
             // prefix. A newer delete or restoration can equal the old baseline.
             const prefix = queued && { set: [], delete: [], scriptstate: queued }
             const merged = prefix
-                ? mergeWindowedMetadata(withConversationPatch(old, prefix), local, withConversationPatch(stored, prefix))
-                : mergeWindowedMetadata(old, local, stored)
+                ? mergeWindowedMetadata(withConversationPatch(base, prefix), local, withConversationPatch(stored, prefix))
+                : mergeWindowedMetadata(base, local, stored)
             if (origin === 'patch' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) {
                 const map = (resident.scriptstate ??= {})
                 writeVariables(map, variableEdits(variableMap(local.scriptstate) ? local.scriptstate : {}, merged.scriptstate))
                 if (merged.scriptstate === stored.scriptstate) stored = { ...stored, scriptstate: captureVariables(resident) as Chat['scriptstate'] }
-            } else if (variableMap(stored.scriptstate)) {
+            } else if (!localCommit && variableMap(stored.scriptstate)) {
                 resident.scriptstate = stored.scriptstate
                 const snapshot = captureVariables(resident) as Chat['scriptstate']
                 if (variableMap(merged.scriptstate) && merged.scriptstate !== stored.scriptstate) {
@@ -4691,10 +4692,10 @@ export class SaveCoordinator {
                 stored = { ...stored, scriptstate: snapshot }
             }
             for (const key of Object.keys(resident)) {
-                if (key !== 'message' && !Object.hasOwn(merged, key)) delete resident[key]
+                if (key !== 'message' && (!localCommit || key !== 'scriptstate') && !Object.hasOwn(merged, key)) delete resident[key]
             }
             for (const key of Object.keys(merged)) {
-                if (key === 'scriptstate' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) continue
+                if (key === 'scriptstate' && (localCommit || (variableMap(stored.scriptstate) && variableMap(merged.scriptstate)))) continue
                 if (!canonicalValuesEqual(resident[key], merged[key])) resident[key] = safeStructuredClone(merged[key])
             }
         }
@@ -4786,7 +4787,7 @@ export class SaveCoordinator {
                     if (changed && this.dependencies.officialPublisher) this.deferPublication(durable)
                     const activation = this.pendingWindowedActivationChange?.change.conversation
                     if (activation && metadataChanged) activation.after = mergeWindowedMetadata(expectedMetadata, localMetadata, activation.after)
-                    this.installWindowedMetadata(baseline, metadata, 'local')
+                    this.installWindowedMetadata(baseline, metadata, 'local', undefined, journalMetadata ? selected : undefined)
                     if (patch) this.dependencies.onLiveUnitsCommitted?.(conversationPatchKeys(conversations))
                     await this.prepareWindowedRevision(durable)
                     if (changed) this.dependencies.onLocalRevision?.(durable, overlay.storedCount)

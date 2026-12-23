@@ -4154,13 +4154,16 @@ describe('ordinary native Send', () => {
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
         execution?: string; ran?: boolean; interrupted?: boolean
-        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'stalledRecovery' }>([
+        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' | 'stalledRecovery' | 'replyLimit' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
         { name: 'a context limit in preparation', failure: { category: 'context-limit', stage: 'preparation', field: null }, message: 'toomuchtoken' },
         { name: 'an unsupported request', failure: { category: 'unsupported', stage: 'request', field: 'max-tokens-form' }, ran: true },
         { name: 'a request header limit', failure: { category: 'limit', stage: null, field: 'request-header-bytes' }, ran: true },
+        { name: 'a reply over a limit', failure: { category: 'limit', stage: 'body', field: 'work' }, ran: true, message: 'replyLimit' },
+        { name: 'output scripts over a limit', failure: { category: 'limit', stage: 'output', field: 'owned-bytes' }, ran: true, message: 'replyLimit' },
+        { name: 'a Lua output script over a limit', failure: { category: 'unsupported-output', stage: 'output', field: 'lua-host-limit' }, ran: true, message: 'replyLimit' },
         { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
@@ -4169,6 +4172,7 @@ describe('ordinary native Send', () => {
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
+        { name: 'a Continue of an unfinished reroll', reservation: 'invalid:continue-reroll', message: 'continueReroll' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
         { name: 'a chat whose last send could not be settled', execution: 'target-active', message: 'stalledRecovery' },
     ])('presents $name in the app language without sending again', async ({ failure, reservation, execution, ran, interrupted, message }) => {
@@ -4204,49 +4208,6 @@ describe('ordinary native Send', () => {
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
-    })
-
-    // Vitest resolves './index.svelte' to the browser entry, so the entry of the native builds is named here.
-    it.each((['index.svelte', 'index.svelte.native'] as const).flatMap(entry =>
-        (['complete', 'limited', 'windowed'] as const).flatMap(history =>
-            (['ordinary', 'continue'] as const).map(intent => ({ entry, history, intent })))),
-    )('ends an unfinished reroll and keeps its edited reply before $entry reserves $intent ($history)', async ({ entry, history, intent }) => {
-        const h = await fixture(history === 'windowed' ? {} : { messageCount: 2 })
-        if (history === 'limited') {
-            const device = await import('../storage/deviceSettings')
-            device.updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1.5 })
-        }
-        const lease = await h.runtime.acquireCompleteConversation('test-unfinished-reroll')
-        let edited: Message, start: number
-        try {
-            const chat = h.current.selected().chats[h.current.selected().chatPage]
-            start = chat.message.length - 1
-            edited = safeStructuredClone(chat.message[start])
-            chat.rerollRecovery = {
-                attemptId: 'synthetic-attempt', phase: 'generating', startIndex: start, anchorId: chat.message[start - 1].chatId,
-                original: [{ role: 'char', data: 'Synthetic former reply', chatId: 'former' }], responseCount: 1,
-                outputs: { [edited.chatId!]: { ...edited, data: 'Synthetic unfinished reply' } },
-                firstOutput: { id: edited.chatId!, offset: 0 },
-            }
-            await h.runtime.flushPendingDataLocally('test-unfinished-reroll')
-        } finally { lease.release() }
-        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.conversation.rerollRecovery).toBeDefined()
-
-        let reserved: Chat | undefined
-        h.options.onReserve = async () => { reserved = (await h.current.raw.readConversation(characterId, conversationId))!.value }
-        const { sendChat } = entry === 'index.svelte' ? await import('./index.svelte') : await import('./index.svelte.native')
-        const sending = sendChat({ nativeIntent: 'ordinary', historyLimit: history !== 'complete', continue: intent === 'continue' })
-        await h.pending()
-
-        expect(reserved!.rerollRecovery).toBeUndefined()
-        expect(reserved!.message).toHaveLength(start + 1)
-        const kept = reserved!.message[start]
-        expect(kept.data).toBe(edited.data)
-        expect(kept.responseVariants!.candidates.map(candidate => candidate.messages.map(row => row.data)))
-            .toEqual([['Synthetic former reply'], [edited.data]])
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-        expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
     it.each([false, true])('distinguishes the MultiGen tool conflict from a thrown listing error (conflict=%s)', async conflict => {

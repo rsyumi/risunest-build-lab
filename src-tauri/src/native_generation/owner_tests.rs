@@ -72,6 +72,8 @@ mod text_plain_send;
 mod cohere_send;
 #[path = "reply_edits_tests.rs"]
 mod reply_edits;
+#[path = "sequence_tests.rs"]
+mod sequences;
 #[path = "view_hooks_tests.rs"]
 mod view_hooks;
 #[path = "tool_lists_tests.rs"]
@@ -98,6 +100,14 @@ mod aux_forms;
 mod history_modes;
 #[path = "send_errors_tests.rs"]
 mod send_errors;
+#[path = "stream_length_tests.rs"]
+mod stream_length;
+#[path = "image_reply_tests.rs"]
+mod image_reply;
+#[path = "aux_limits_tests.rs"]
+mod aux_limits;
+#[path = "local_ollama_tests.rs"]
+mod local_ollama;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -297,6 +307,7 @@ enum Fault {
     InterruptedOffer,
     // Runs between the output snapshot and its commit, as another writer would.
     Race(Box<dyn FnOnce() + Send>),
+    Steps(sequences::Steps),
 }
 
 struct TestAccess {
@@ -356,6 +367,11 @@ impl OwnerStore for TestAccess {
     fn segment(&self, work: &mut dyn FnMut(&mut PersistentStore)) -> StoreResult<()> {
         let _hooks = PreparingHooks;
         let fault = self.faults.lock().unwrap().pop_front().flatten();
+        if let Some(Fault::Steps(steps)) = fault {
+            let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
+            steps.run(|| work(&mut store));
+            return Ok(());
+        }
         if let Some(Fault::Unavailable) = fault { return Err(StoreError::Validation { message: "synthetic-store-unavailable".into() }); }
         let fault = match fault {
             Some(Fault::Hold { entered, release }) => { let _ = entered.send(()); release.recv().unwrap(); None }
@@ -2538,7 +2554,7 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         ("dialog-stop", None),
         ("checkpoint-failure", None),
         ("complete", None),
-        ("host", Some("function onOutput(id) setChatVar(id, 'seen', 'late') alertNormal(id, 'late') end")),
+        ("host", Some("onOutput = async(function(id) setChatVar(id, 'seen', 'late') alertInput(id, 'late'):await() setChatVar(id, 'seen', 'never') end)")),
         ("init", Some("function onOutput(id) end error('Synthetic initialization error')")),
     ] {
         let terminal = Arc::new(Notify::new());
@@ -2609,8 +2625,9 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "complete" => (Phase::Completed, "Edited First reply.", None),
             "stop" => (Phase::Cancelled, "First", None),
             "dialog-stop" => (Phase::Cancelled, "First reply.", None),
-            // The page function arrived with the changed card, so the handler ends at its call and keeps what it set before.
-            "host" => (Phase::Failed, "First reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
+            // The page function arrived with the changed card and this send has no page, so the call raises in the handler,
+            // which keeps what it set before.
+            "host" => (Phase::Completed, "First reply.", None),
             "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
             _ => unreachable!(),
         };
@@ -2646,9 +2663,11 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         }
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
-        let expected_notices = if case == "complete" {
-            vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }]
-        } else { Vec::new() };
+        let expected_notices = match case {
+            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }],
+            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into() }],
+            _ => Vec::new(),
+        };
         assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
         assert_eq!(server.requests().len(), 1, "{case}");
     }
@@ -6629,10 +6648,10 @@ async fn a_buffered_output_trigger_reads_the_name_and_description_its_lua_wrote(
 }
 
 #[tokio::test]
-async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
+async fn buffered_output_lua_keeps_record_writes_when_it_runs_out_of_memory() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    // A string flag in place of a boolean fails the host call after the description was acknowledged.
-    let writes = "setDescription(id, 'Kept description.') upsertLocalLoreBook(id, 'entry', 'text', {alwaysActive='true'})";
+    let writes = "setDescription(id, 'Kept description.') upsertLocalLoreBook(id, 'entry', 'text', {alwaysActive='true'}) \
+        local held = {} while true do held[#held + 1] = string.rep('x', 1000000) .. #held end";
     for (site, code) in [
         ("listener", format!("listenEdit('editOutput', function(id, value) {writes} return value end)")),
         ("trigger", format!("function onOutput(id) {writes} end")),
@@ -6643,14 +6662,12 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
         let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
-        assert_eq!(phase(&execution), Phase::Failed, "{site}: {:?}", execution.diagnostic);
-        let category = if site == "trigger" { "invalid" } else { "unsupported-output" };
-        assert_eq!(harness.evidence(&ticket).failure,
-            failure(category, Some("lua-host-args:upsertLocalLoreBook"), Some("output")), "{site}");
+        assert_eq!(phase(&execution), Phase::Completed, "{site}: {:?}", execution.diagnostic);
         assert_output_row_at(&harness, &ticket, &execution, "Synthetic reply.", if site == "trigger" { 2 } else { 1 });
         let records = output_records(&harness.store);
-        assert_eq!(records["desc"], "Kept description.", "{site} record before host failure");
-        assert_eq!(records["localLore"], json!([]), "{site}");
+        assert_eq!(records["desc"], "Kept description.", "{site}");
+        assert_eq!(records["localLore"].as_array().map(|entries| entries.iter().map(|entry| (&entry["comment"], &entry["alwaysActive"]))
+            .collect::<Vec<_>>()), Some(vec![(&json!("entry"), &json!("true"))]), "{site}");
         assert_eq!(server.requests().len(), 1, "{site}");
     }
 }
@@ -6739,7 +6756,7 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
         } else {
             assert_eq!(phase(&execution), Phase::Failed);
             let reason = if expected.is_some() { failure("limit", Some("output-bytes"), Some("output")) }
-                else { failure("limit", Some("formatted-output-bytes"), None) };
+                else { failure("limit", Some("formatted-output-bytes"), Some("body")) };
             assert_eq!(harness.evidence(&ticket).failure, reason);
         }
         if let Some(text) = expected {
@@ -7247,7 +7264,9 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
         ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
-        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
+        // This send never had a page for dialogs. The alert is not shown and nothing waits for it.
+        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", None),
+        // The local model went with the page.
         (search, "MiniLM", Some("embedding-host")),
         // The custom model has no URL, which raises inside the handler.
         (search, "custom", None),
@@ -7311,7 +7330,8 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         } else {
             assert_eq!(phase(&execution), Phase::Completed, "{path:?}");
             // The reply is stored once more after its handler.
-            assert_output_row_at(&harness, &ticket, &execution, "{reply} (escaped)", if model.is_some() { 2 } else { 1 });
+            let handler = value.to_string().contains("onOutput");
+            assert_output_row_at(&harness, &ticket, &execution, "{reply} (escaped)", if handler { 2 } else { 1 });
             let follow_up = if path == ["root", "autoContinueMinTokens"] {
                 let count = crate::native_tokenizer::count_generation_text(
                     risunest_tokenizer::tiktoken::Encoding::Cl100kBase, "{reply} (escaped)").unwrap();
@@ -8485,7 +8505,10 @@ async fn async_preparing_resolves_a_real_variables_receipt_and_retains_unknown_r
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))).unwrap();
             let original_quarantine = quarantine(&harness.store);
             assert_eq!(original_quarantine, (3, "synthetic".into(), 1));
-            assert!(harness.store.generation_effects_evidence(&ticket).unwrap().is_none());
+            // The page takes over what the send had stored before the commit that was given up.
+            let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
+            assert!(!evidence.receipts.is_empty());
+            assert!(evidence.receipts.iter().all(|receipt| receipt.request_id != request && receipt.revision <= revision));
             assert!(matches!(service::resolve_owner(&mut harness.store, &ticket), Err(StoreError::CommitBusy)));
             assert!(harness.store.generation_status(&ticket).unwrap().pending_commit);
             assert_eq!(journal(&harness.store), original_journal);
@@ -8494,7 +8517,7 @@ async fn async_preparing_resolves_a_real_variables_receipt_and_retains_unknown_r
             assert_eq!(quarantine(&harness.store), original_quarantine);
             assert_eq!(harness.store.revision().unwrap(), revision);
             assert_eq!(harness.conversation(), before);
-            assert!(harness.store.generation_effects_evidence(&ticket).unwrap().is_none());
+            assert_eq!(harness.store.generation_effects_evidence(&ticket).unwrap().unwrap(), evidence);
             assert_eq!(harness.evidence(&ticket), original_owner);
             assert!(owner::registered(&owner::scope(&harness.store).unwrap(), &ticket));
             assert!(original_owner.owned);
