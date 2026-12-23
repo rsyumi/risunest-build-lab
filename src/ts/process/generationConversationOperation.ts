@@ -92,14 +92,8 @@ function replaceTrackedOutput(
     operation: GenerationConversationOperation,
     replace: () => boolean,
 ): boolean {
-    const replacedId = operation.messageId
-    const recovery = chat.rerollRecovery
-    if (recovery?.phase === 'generating' && replacedId && recovery.firstOutput?.id === replacedId && replacedId !== message.chatId) {
-        const owned = recovery.outputs[replacedId]
-        if (!message.chatId || !owned || JSON.stringify(operation.snapshot()) !== JSON.stringify(owned)) return false
-    }
     // The row mutation records the recovery metadata too, so stage the new anchor before writing it.
-    const restore = trackRerollOutput(chat, message, operation.absoluteIndex, replacedId)
+    const restore = trackRerollOutput(chat, message, operation.absoluteIndex, operation.messageId)
     let replaced = false
     try {
         replaced = replace()

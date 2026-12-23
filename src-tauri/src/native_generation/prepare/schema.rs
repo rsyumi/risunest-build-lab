@@ -17,7 +17,11 @@ impl std::fmt::Debug for RequestSchema {
 
 impl RequestSchema {
     pub(in crate::native_generation) fn capture(settings: &Settings<'_>, text: &SharedText, budget: &Budget) -> Result<Option<Self>, StageError> {
-        if !settings.truthy("jsonSchemaEnabled", budget)? { return Ok(None); }
+        if !settings.truthy("jsonSchemaEnabled", budget)? {
+            // Stop strings read the same context.
+            if !settings.truthy("localStopStrings", budget)? { return Ok(None); }
+            return Ok(Some(Self { text: text.clone(), schema: None, extract: None }));
+        }
         Ok(Some(Self {
             text: text.clone(),
             schema: settings.text("jsonSchema", budget)?,
@@ -50,6 +54,10 @@ impl RequestSchema {
             if current.get(key).is_none() { apply(key, &Value::Null)?; }
         }
         Ok(())
+    }
+
+    pub(in crate::native_generation) fn render(&mut self, input: &Text, budget: &Budget) -> Result<Text, StageError> {
+        Ok(self.text.process(input, &risunest_ir::stage::TextContext::default(), budget)?.text)
     }
 
     pub(in crate::native_generation) fn resolve(&mut self, send_schema: bool, preview: bool, budget: &Budget)

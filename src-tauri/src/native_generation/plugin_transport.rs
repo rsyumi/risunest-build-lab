@@ -1,7 +1,7 @@
 use super::{
     cbs::PluginProvider,
     host_port::{HostAnswer, HostPort, ProviderReply},
-    inputs::{unsupported, PreparationError},
+    inputs::{budget_error, PreparationError},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::diagnostic,
 };
@@ -17,16 +17,18 @@ pub(super) struct PluginConfig {
 }
 
 impl PluginConfig {
-    pub(super) fn capture(source: &dyn Source, budget: &Budget, model: &str, mode: &'static str, provider: &PluginProvider)
+    /// Without a captured provider the page answers that the selected one is missing.
+    pub(super) fn capture(source: &dyn Source, budget: &Budget, model: &str, mode: &'static str, provider: Option<&PluginProvider>)
         -> Result<Self, PreparationError> {
-        let flags = if model == "custom" {
-            let id = Text::from_str(model, budget).map_err(|_| unsupported("requestBudget"))?;
-            catalog::describe(&id, source, budget).map_err(super::profile::build_error)?.flags
+        let flags = if let Some(record) = provider.and_then(|provider| provider.model_for(model)) {
+            PluginProvider::flags(record)
         } else {
-            PluginProvider::flags(provider.model_for(model).ok_or_else(|| unsupported("model"))?)
+            let id = Text::from_str(model, budget).map_err(budget_error)?;
+            catalog::describe(&id, source, budget).map_err(super::profile::build_error)?.flags
         };
-        let projected = Projected::capture(source, flags, budget).map_err(|_| unsupported("requestBudget"))?.with_mode(mode);
-        Ok(Self { name: provider.name.clone(), registered: provider.registered, projected })
+        let projected = Projected::capture(source, flags, budget).map_err(budget_error)?.with_mode(mode);
+        let name = provider.map_or_else(|| super::preparation_effects::saved_text(&projected.current_provider), |provider| provider.name.clone());
+        Ok(Self { name, registered: provider.is_some_and(|provider| provider.registered), projected })
     }
 
     pub(super) fn retained_bytes(&self) -> usize { self.name.len() + self.projected.retained_bytes() }
@@ -106,7 +108,7 @@ pub(super) async fn start_request<'a>(messages: Vec<PromptMessage>, config: &Plu
     let argument = if config.registered {
         config.projected.argument(messages, budget).map_err(|error| build_failure(error, config, budget))?
     } else { Value::Null };
-    let mut reply = port.provider(name, argument, read_stream, &context.cancel, budget).map_err(failure)?;
+    let mut reply = port.provider_in_turn(name, argument, read_stream, &context.cancel, budget).await.map_err(failure)?;
     match receive(&mut reply, budget, false).await? {
         Unit::Success(text) => Ok(Reply::Buffered(text)),
         Unit::Open { chunked: false } if read_stream => Err(failure(HostAnswer::Invalid)),

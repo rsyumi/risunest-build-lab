@@ -141,7 +141,7 @@ impl ReadyOllama {
                 ReadyConfig::Compatible { provider: CompatibleProvider::Cohere(config), .. } => config.set_test_origin(origin),
                 ReadyConfig::Compatible { provider: CompatibleProvider::NovelAi(config), .. } => config.set_test_origin(origin),
                 ReadyConfig::Compatible { provider: CompatibleProvider::NovelList(config), .. } => config.set_test_origin(origin),
-                ReadyConfig::Compatible { provider: CompatibleProvider::Echo(_), .. } => {}
+                ReadyConfig::Compatible { provider: CompatibleProvider::Echo(_) | CompatibleProvider::Unbuilt(_), .. } => {}
                 _ => panic!("unexpected fallback test provider"),
             }
         }

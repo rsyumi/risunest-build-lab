@@ -172,6 +172,8 @@ async fn exchange_with_idle(request: HttpRequestSpec, limits: TransportLimits, c
 pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportLimits, context: &TransportContext, source: &str,
     stream_idle: Option<Duration>) -> Result<OpenResponse, Failure> {
     if wire.url().scheme() == "data" { return data_response(wire.url()); }
+    #[cfg(test)]
+    crate::platform_tls::loopback::assert_local(wire.url());
     let cancel = &context.cancel;
     let idle = stream_idle.map(|local| if local_stream_url(wire.url()) { local } else { DEFAULT_STREAM_IDLE });
     let redirects = match source {

@@ -1,5 +1,5 @@
 use super::{
-    inputs::{truth, unsupported, PreparationError, PreparationSnapshot},
+    inputs::{budget_error, truth, PreparationError, PreparationSnapshot},
     memory_http::poll_response_finish,
     ollama_decode::{self as decode, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline},
     prepare::{ir_value, PreparedOllamaTurn, PREPARATION_LIMITS},
@@ -33,16 +33,15 @@ pub(super) fn additional(db: &serde_json::Value) -> Result<Option<Value>, super:
     if !super::inputs::truth(&db["applyAdditionalParamsToAll"]) || super::inputs::array(&db["additionalParams"]).is_empty() {
         return Ok(None);
     }
-    let refusal = |_| super::inputs::unsupported("requestBudget");
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(std::sync::atomic::AtomicBool::new(false))).map_err(refusal)?;
-    ir_value(&db["additionalParams"], 0, &budget).map(Some).map_err(refusal)
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(std::sync::atomic::AtomicBool::new(false))).map_err(super::inputs::budget_error)?;
+    ir_value(&db["additionalParams"], 0, &budget).map(Some).map_err(super::inputs::budget_error)
 }
 
 const CLOUD_HOST: &str = "https://ollama.com";
 const CLOUD_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(super) struct CloudRequest {
-    authorization: Option<HeaderValue>,
+    authorization: Option<String>,
     #[cfg(test)]
     loopback: Option<Url>,
     #[cfg(test)]
@@ -50,23 +49,14 @@ pub(super) struct CloudRequest {
 }
 
 impl CloudRequest {
-    pub(super) fn new(key: &str) -> Result<Self, Failure> {
-        let authorization = if key.is_empty() {
-            None
-        } else {
-            let invalid = || Failure::Type { stage: Stage::Request, operation: "header-value" };
-            let mut value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| invalid())?;
-            value.to_str().map_err(|_| invalid())?;
-            value.set_sensitive(true);
-            Some(value)
-        };
-        Ok(Self {
-            authorization,
+    pub(super) fn new(key: &str) -> Self {
+        Self {
+            authorization: (!key.is_empty()).then(|| format!("Bearer {key}")),
             #[cfg(test)]
             loopback: None,
             #[cfg(test)]
             timeout: None,
-        })
+        }
     }
 
     fn endpoint(&self, limits: TransportLimits, budget: &Budget) -> Result<(Url, Charge), Failure> {
@@ -86,12 +76,10 @@ impl CloudRequest {
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.authorization.as_ref().map_or(0, |header| header.as_bytes().len())
+        self.authorization.as_ref().map_or(0, String::len)
     }
 
-    fn authorization(&self) -> Option<&str> {
-        self.authorization.as_ref().map(|header| header.to_str().expect("validated Cloud Authorization"))
-    }
+    fn authorization(&self) -> Option<&str> { self.authorization.as_deref() }
 
     #[cfg(test)]
     pub(super) fn use_loopback(&mut self, origin: &str, timeout: Option<Duration>) {
@@ -424,11 +412,10 @@ pub(super) fn message_format(snapshot: &PreparationSnapshot, cloud: bool, budget
     use super::profile::{build_error, ProviderRecords, ProviderSource};
     if !truth(&snapshot.preset["enableCustomFlags"]) { return Ok(None); }
     let fields = ["enableCustomFlags", "customFlags", "systemContentReplacement", "systemRoleReplacement"];
-    let limit = |_| unsupported("requestBudget");
     let records = ProviderRecords::capture(snapshot, &fields, budget)?;
     let settings = records.settings(budget)?;
-    let source = ProviderSource::new(&settings, &fields, budget).map_err(|_| unsupported("requestBudget"))?;
-    let id = Text::from_str(if cloud { "ollama-cloud" } else { "ollama-hosted" }, budget).map_err(limit)?;
+    let source = ProviderSource::new(&settings, &fields, budget).map_err(budget_error)?;
+    let id = Text::from_str(if cloud { "ollama-cloud" } else { "ollama-hosted" }, budget).map_err(budget_error)?;
     MessageFormat::project(&id, &source, budget).map(Some).map_err(build_error)
 }
 
@@ -1158,6 +1145,8 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
             }))
     };
     let client = builder.build().map_err(|_| Failure::Network { stage: Stage::Request })?;
+    #[cfg(test)]
+    crate::platform_tls::loopback::assert_local(&url);
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
         .header(USER_AGENT, agent).headers(headers).body(bytes);
     let send = async {

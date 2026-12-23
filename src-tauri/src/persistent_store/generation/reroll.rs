@@ -8,7 +8,7 @@ struct Segment {
     digest: String,
 }
 
-fn output_position(db: &Connection, target: &Target, id: &str) -> StoreResult<Option<i64>> {
+pub(super) fn output_position(db: &Connection, target: &Target, id: &str) -> StoreResult<Option<i64>> {
     let (first, last): (Option<i64>, Option<i64>) = db.query_row(
         "SELECT MIN(message_index), MAX(message_index) FROM messages
          WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND message_id=?4",
@@ -23,6 +23,21 @@ fn reroll_anchor(db: &Connection, target: &Target, recovery: &Value) -> StoreRes
     let (Some(id), Some(offset)) = (first["id"].as_str(), first["offset"].as_i64()) else { return Ok(None) };
     if id.is_empty() || offset < 0 { return Ok(None); }
     Ok(output_position(db, target, id)?.map(|position| (position, position - offset)))
+}
+
+/// Where the attempt replaces from now, for the first reply at `index`. A recorded index can be older than the messages.
+pub(super) fn reroll_start(db: &Connection, record: &Record, recovery: &Value, index: i64) -> StoreResult<Option<i64>> {
+    if let Some(id) = recovery["anchorId"].as_str().filter(|id| !id.is_empty()) {
+        if let Some(anchor) = output_position(db, &record.target, id)? { return Ok(Some((anchor + 1).min(index))); }
+    }
+    // Without rows of its own before the reply, the attempt starts at the reply.
+    Ok(record.preparation.as_ref().is_some_and(|value| value.edited_count.is_none()).then_some(index))
+}
+
+// Messages before the anchor may come and go. A row between it and the first reply belongs to another writer.
+fn follows_anchor(db: &Connection, target: &Target, recovery: &Value, start: i64) -> StoreResult<bool> {
+    let anchor = match recovery["anchorId"].as_str().filter(|id| !id.is_empty()) { Some(id) => output_position(db, target, id)?, None => None };
+    Ok(anchor.map(|index| index + 1).or_else(|| recovery["startIndex"].as_i64()) == Some(start))
 }
 
 // A plugin can move the entire range and edit the independent following rows.
@@ -58,12 +73,13 @@ impl PersistentStore {
     }
 
     fn reroll_segment(&self, target: &Target, lease: &str, revision: i64, recovery: &Value, end: i64) -> StoreResult<Segment> {
-        let start = recovery["startIndex"].as_i64().unwrap_or(end).min(end);
+        let db = self.read_view(Some(lease))?.0;
+        let start = reroll_anchor(db, target, recovery)?.map(|(_, start)| start).or_else(|| recovery["startIndex"].as_i64()).unwrap_or(end).clamp(0, end.max(0));
         let count = usize::try_from(end - start + 1).map_err(|_| invalid("reroll-anchor"))?;
         let index = usize::try_from(start).map_err(|_| invalid("reroll-anchor"))?;
         let lease = GenerationLease { token: lease.to_owned(), revision };
         // Read only through the paid reply. A later append is outside the replacement.
-        let rows = self.generation_projection_rows(target, &lease, index, count, count, usize::MAX)?
+        let rows = self.generation_projection_rows(target, &lease, index, count, usize::MAX)?
             .map_err(|_| invalid("history-gap"))?;
         let digest = segment_digest(recovery, &rows)?;
         Ok(Segment { start, rows, digest })
@@ -110,7 +126,7 @@ impl PersistentStore {
             let fence = capture_fence(db, target, metadata.value.total_messages)?;
             let anchor = reroll_anchor(db, target, &recovery)?;
             let range = match anchor {
-                Some((first, start)) if recovery["startIndex"].as_i64() == Some(start)
+                Some((first, start)) if follows_anchor(db, target, &recovery, start)?
                     && recovery["firstOutput"]["id"].as_str().is_some_and(|id| recovery["outputs"].get(id).is_some())
                     && fence.character == record.fence.character && fence.conversation == record.fence.conversation =>
                     store.reroll_range(record, claim, lease, metadata.revision, &recovery, first)?,

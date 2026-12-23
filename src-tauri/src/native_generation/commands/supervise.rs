@@ -153,10 +153,23 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |notice| {
             update_operation(&scope, &ticket, claim_id, |operation| {
-                // The initiating renderer presents one transient notice per listener phase.
                 if operation.run != Run::Running { return false; }
+                let notice = match notice {
+                    RequestListenerNotice::Trigger { name, message } => {
+                        // A trigger in a loop, or a preparation that starts again, repeats its error.
+                        let text = handler_error(&name, &message);
+                        if operation.tool_alerts.len() >= MAX_SCRIPT_ALERTS || operation.tool_alerts.contains(&text) { return false; }
+                        operation.tool_alerts.push(text);
+                        return true;
+                    }
+                    notice => notice,
+                };
+                // The initiating renderer presents one transient notice per listener phase. An error, which names the
+                // fault, follows a time limit.
                 let slot = slot(&mut operation.lua_notices);
-                if slot.is_some() { return false; }
+                if matches!((&*slot, &notice), (Some(RequestListenerNotice::Error { .. }), _) | (Some(_), RequestListenerNotice::Timeout)) {
+                    return false;
+                }
                 *slot = Some(notice);
                 true
             });
@@ -172,6 +185,14 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
         Arc::new(move || update_operation(&scope, &ticket, claim_id, |operation| {
             if operation.run != Run::Running || operation.lua_notices.regex_timeout { return false; }
             operation.lua_notices.regex_timeout = true;
+            true
+        }))
+    });
+    let host = host.with_redraw({
+        let (scope, ticket) = (scope.clone(), ticket.clone());
+        Arc::new(move |row| update_operation(&scope, &ticket, claim_id, |operation| {
+            if operation.run != Run::Running { return false; }
+            operation.redraw.push(row);
             true
         }))
     });
@@ -191,6 +212,8 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
         }))
     };
     let mut host = host.with_speech(speech).with_inlays(app.clone()).with_inlay_writer(app.clone()).with_lua_request(app.clone());
+    #[cfg(test)]
+    { host.openai_test_url = app.try_state::<OpenAiTestUrl>().map(|url| url.inner().0.clone()); }
     let (embedding, plugins, mut renderer) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .map(|operation| {
             host.ban_updates = operation.ban_updates.as_ref().map(|slot| (slot.receiver.clone(), slot.renderer_reset.clone()));

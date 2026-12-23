@@ -1,8 +1,8 @@
 //! The tool entries of a send: the selected modules' `mcp.url` values that `connectMCPs`
-//! (`src/ts/process/mcp/mcp.ts`) tries to use, classified from the stored records before any effect. An entry kind
-//! without a native executor refuses the send under its own name, so TypeScript lists and runs it.
+//! (`src/ts/process/mcp/mcp.ts`) tries to use, classified from the stored records before any effect.
 
-use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
+use super::inputs::{PreparationError, PreparationSnapshot};
+use super::prepare::AdmissionStage;
 use super::profile::{Profile, SendTarget};
 use risunest_ir::json::parse_json_text;
 use risunest_ir::stage::StageError;
@@ -88,7 +88,7 @@ pub(super) fn entries(modules: &SelectedModules, registered: Option<&[String]>, 
     let mut entries: Vec<Entry> = Vec::new();
     for module in modules.records() {
         budget.work(1)?;
-        // `getModuleMcps`: a truthy `v.mcp?.url`. The module admission refuses a truthy URL that is not text.
+        // `getModuleMcps`: a truthy `v.mcp?.url`. A stored URL that is not text names no server.
         let Some(mcp) = module.get(b"mcp", budget)? else { continue };
         let Some(Value::Text(url)) = mcp.get(b"url", budget)? else { continue };
         if url.len_units() == 0 { continue; }
@@ -152,9 +152,8 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
     Ok(Some(if http { Kind::Remote { url: String::from_utf16_lossy(&client.units().collect::<Vec<_>>()) } } else { Kind::Unusable(NOT_HTTP) }))
 }
 
-/// Refuses a send whose selection holds an entry of a kind without a native executor, under the kind's name; returns
-/// the selection the send's tool owner starts from.
-pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, targets: &[SendTarget<'_>], preview: bool, budget: &Budget)
+/// The selection the send's tool owner starts from.
+pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, targets: &[SendTarget<'_>], stage: AdmissionStage, budget: &Budget)
     -> Result<ToolSelection, PreparationError> {
     let registered = snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).map(|report| report.mcp_ids.as_slice());
     let mut selection = selection(modules, registered, budget).map_err(|error| match error {
@@ -162,18 +161,20 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, t
         StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
         _ => PreparationError::Invalid("tool-entries".into()),
     })?;
-    // Bedrock sends still list selected clients before dispatch. Its previews need no tool data.
-    let bedrock_only = snapshot.is_bedrock_claude();
-    let page = snapshot.host.as_ref().is_some_and(|host| host.page_calls);
-    if preview && bedrock_only {
-        selection.entries.clear();
-    } else {
-        admit_entries(&selection.entries, page, registered.is_some(),
-            super::memory::graphmem_supported(&snapshot.root, page))?;
+    if let AdmissionStage::Preview { body } = stage {
+        // Only the request of a body preview shows tools, and only these transports write them. A later target is
+        // reached when an earlier one answers with a blank or a failure.
+        let shows_tools = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
+            Profile::OpenAiCompatible | Profile::Gemini => true,
+            Profile::Anthropic => !target.is_bedrock_claude(),
+            _ => false,
+        };
+        if !body || !targets.iter().any(shows_tools) { selection.entries.clear(); }
+        return Ok(selection);
     }
-    if !bedrock_only {
-        // The body a preview shows holds the listed tools.
-        if preview && selection.entries.iter().any(|entry| !matches!(entry.kind, Kind::Unusable(_))) { return Err(unsupported("tools.loop")); }
+    let page = snapshot.host.as_ref().is_some_and(|host| host.page_calls);
+    // A Bedrock send lists the selected clients too, but answers no call.
+    if !snapshot.is_bedrock_claude() {
         // The other transports list the tools and answer no call.
         let answers_calls = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
             Profile::OpenAiCompatible | Profile::Gemini => !selection.entries.is_empty(),
@@ -181,30 +182,11 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, t
             Profile::Anthropic => !target.streaming && !target.is_bedrock_claude(),
             _ => false,
         };
-        if !preview && page && !selection.call_only.is_empty() && targets.iter().any(answers_calls) {
+        if page && !selection.call_only.is_empty() && targets.iter().any(answers_calls) {
             selection.entries.push(Entry { key: RISU_ACCESS.to_owned(), kind: Kind::Internal(Internal::RisuAi) });
         }
     }
     Ok(selection)
-}
-
-fn admit_entries(entries: &[Entry], page: bool, reported: bool, graphmem_supported: bool) -> Result<(), PreparationError> {
-    for entry in entries {
-        let refusal = match entry.kind {
-            Kind::Remote { .. } | Kind::StdioCommand | Kind::Unusable(_) | Kind::Internal(Internal::Dice) => None,
-            Kind::Plugin if page && reported => None,
-            Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess) if page => None,
-            Kind::Plugin => Some(unsupported("tools.plugin")),
-            Kind::Internal(Internal::Fs) => Some(unsupported("tools.fs")),
-            Kind::Internal(Internal::RisuAi) => Some(unsupported("tools.risuai")),
-            Kind::Internal(Internal::AiAccess) => Some(unsupported("tools.aiaccess")),
-            Kind::Internal(Internal::GoogleSearch) => None,
-            Kind::Internal(Internal::GraphMem) if graphmem_supported => None,
-            Kind::Internal(Internal::GraphMem) => Some(unsupported("tools.graphmem")),
-        };
-        if let Some(refusal) = refusal { return Err(refusal); }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -229,15 +211,6 @@ mod tests {
 
     fn modules(urls: &[serde_json::Value]) -> serde_json::Value {
         urls.iter().enumerate().map(|(index, url)| json!({"id": format!("m{index}"), "mcp": {"url": url}})).collect()
-    }
-
-    fn refusal(urls: &[serde_json::Value], registered: Option<&[String]>) -> Option<String> {
-        let budget = budget();
-        let entries = entries(&selection(modules(urls), &budget), registered, &budget).unwrap();
-        admit_entries(&entries, true, registered.is_some(), true).err().map(|error| match error {
-            PreparationError::Unsupported(name) => name,
-            error => panic!("{error:?}"),
-        })
     }
 
     // What `connectMCPs` does with every form of `mcp.url`.
@@ -292,13 +265,11 @@ mod tests {
             let budget = budget();
             let found = entries(&selection(modules(&[json!(url)]), &budget), registered, &budget).unwrap();
             assert_eq!(found, kind.map(|kind| Entry { key: url.into(), kind }).into_iter().collect::<Vec<_>>(), "{url}");
-            assert_eq!(refusal(&[json!(url)], registered), None, "{url}");
         }
-        // Without a report a `plugin:` entry may be registered.
-        assert_eq!(refusal(&[json!("plugin:other")], None).as_deref(), Some("tools.plugin"));
         // Falsy URLs are filtered out.
         for url in [json!(null), json!(0), json!(false)] {
-            assert_eq!(refusal(&[url.clone()], registered), None, "{url}");
+            let budget = budget();
+            assert_eq!(entries(&selection(modules(&[url]), &budget), registered, &budget).unwrap(), []);
         }
     }
 
@@ -315,7 +286,6 @@ mod tests {
             Entry { key: "https://mcp.example.invalid".into(), kind: Kind::Remote { url: "https://mcp.example.invalid".into() } },
             Entry { key: urls[5].into(), kind: Kind::Remote { url: "https://stdio.example.invalid".into() } },
         ]);
-        assert_eq!(admit_entries(&found, true, true, true), Ok(()));
         // `v.mcp?.url` of an `mcp` that is no object is undefined.
         let text_mcp = selection(json!([{"id": "s", "mcp": "internal:dice"}]), &budget);
         assert!(entries(&text_mcp, Some(&[]), &budget).unwrap().is_empty());

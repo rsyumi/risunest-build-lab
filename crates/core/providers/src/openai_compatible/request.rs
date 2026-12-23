@@ -433,7 +433,8 @@ pub fn build_request(
         if let Some(entries) = settings.reverse_proxy_ooba_args.object() {
             for (key, value) in entries {
                 if matches!(value, risunest_ir::Value::Undefined | risunest_ir::Value::Null) { continue; }
-                if key.equals_ascii(b"__proto__") { return Err(BuildError::Unsupported("additional-parameter-prototype-key")); }
+                // Assigning to `body.__proto__` sets no property.
+                if key.equals_ascii(b"__proto__") { continue; }
                 js::set(&mut body, key.copy(budget)?, js::from_value(value, budget)?, budget)?;
             }
         }
