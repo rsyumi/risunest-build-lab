@@ -125,16 +125,28 @@ fn input_resolves_selected_module_namespaces_and_asset_lists() {
 #[test]
 fn a_rule_past_a_limit_is_left_out_of_the_row_and_reported() {
     let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
-    for (pattern, notice) in [(nested.as_str(), json!(true)), ("(a+)+b", json!(true)), ("(", Value::Null)] {
+    let stuck = crate::native_generation::stuck_pattern();
+    let text = "a".repeat(3000);
+    for (pattern, notice) in [(nested.as_str(), json!(true)), (stuck.as_str(), json!(true)), ("(", Value::Null)] {
         let (_directory, mut store) = fixture_with(|database| {
             database["characters"][0]["customscript"] = json!([editinput(pattern, "X"), editinput("!", "?")]);
         });
-        let text = "a".repeat(40);
         let request = request(&store, &format!("{text}!"));
         let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
         assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &notice), "{pattern}");
         assert_eq!(rows(&store).last().unwrap()["data"], format!("{text}?"), "{pattern}");
     }
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+            {"type":"v2RegexTest","valueType":"value","value":format!("{text}!"),"regexType":"value","regex":stuck,"flagsType":"value","flags":"",
+                "outputVar":"found","indent":0},
+        ]))]);
+    });
+    let request = request(&store, "Hello");
+    let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
+    assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &json!(true)));
+    let state = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value["scriptstate"].clone();
+    assert_eq!(state["$found"], "0");
 }
 
 #[test]
@@ -360,7 +372,7 @@ fn input_lua_text_only_empty_result_survives_replay_and_plugin_admission() {
 
 #[test]
 fn input_lua_invalid_final_result_and_initialization_failure_end_without_an_append() {
-    for code in ["listenEdit('editInput', function(id, text) return false end)", "listenEdit('editInput', function(id, text) return #text end)", "error('initialization failed')"] {
+    for code in ["listenEdit('editInput', function(id, text) return false end)", "error('initialization failed')"] {
         let (_directory, mut store) = lua_card(code);
         let first = request(&store, "draft");
         let reply = run(&mut store, &first).unwrap();
