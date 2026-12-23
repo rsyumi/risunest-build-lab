@@ -1,3 +1,4 @@
+import { untrack } from 'svelte'
 import type { ConversationWindowQuery } from './storage/persistentDataStore'
 import {
     classifyChatParserHistory,
@@ -239,7 +240,8 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
             throw new Error('Live display conversation changed during preparation')
         }
     }
-    const totalMessages = isMetadataOnlySelectedConversation(originalChat) ? authority!.totalMessages : originalChat.message.length
+    const whole = !isMetadataOnlySelectedConversation(originalChat)
+    const totalMessages = whole ? originalChat.message.length : authority!.totalMessages
     const prepareComplete = async (plan: ReturnType<typeof planChatParserHistory>, index: number) => {
         assertCurrent()
         if (!completeLease) {
@@ -298,7 +300,7 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
         plan = planChatParserHistory({ ...inputs, source: [inputs.source, parsedSource] })
     }
     try {
-        if (!isMetadataOnlySelectedConversation(originalChat)) {
+        if (whole) {
             historyAccess = captureResidentCbsHistory(originalChat.message, plan, chatID, historyDependencies)
             if (parsesHere) {
                 await parseFirst()
@@ -322,7 +324,8 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
                 const plan = planChatParserHistory({ source: text, indirections: inputs.indirections,
                     unsafeDependencies: complete ? ['regex-reparse'] : [] })
                 if ((plan.requiresFullHistory && !native) || completeLease) return await prepareComplete(plan, index)
-                if (!isMetadataOnlySelectedConversation(originalChat)) return captureResidentCbsHistory(originalChat.message, plan, index, historyDependencies)
+                // Looked up, because this function is kept after the chat was paged out.
+                if (whole) return captureResidentCbsHistory(untrack(getCurrentChat).message, plan, index, historyDependencies)
                 const windowed = createWindowedReader()
                 try {
                     return await prepareWindowed(plan, index, windowed.reader)

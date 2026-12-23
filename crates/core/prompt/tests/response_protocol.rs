@@ -599,8 +599,8 @@ fn malformed_stored_values_are_read_without_rewriting_untouched_data() {
 
     let recovery = field(stored, "rerollRecovery", &budget).unwrap();
     assert_eq!(json(field(recovery, "firstOutput", &budget).unwrap(), &budget), r#"{"id":"generation","offset":1}"#);
-    let outputs = field(recovery, "outputs", &budget).unwrap();
-    assert_eq!(json(outputs, &budget), format!(r#"{{"generation":{}}}"#, json(&rows[3], &budget)));
+    // The continued row never was an output of the reroll, so the record holds no copy of it.
+    assert_eq!(json(field(recovery, "outputs", &budget).unwrap(), &budget), r#"["stale"]"#);
     assert_eq!(json(stored, &budget), json(stage.conversation(), &budget));
 }
 

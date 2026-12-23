@@ -389,7 +389,6 @@ export const languageSpanish = {
         urlOpenFailed: "No se pudo abrir la URL.",
         "toomuchtoken": "Error: El mínimo requerido de tokens es mayor que el Tamaño Máximo del Contexto.",
         chatTooLong: "No se pudo enviar el mensaje porque este chat es demasiado largo. Elimina los mensajes más antiguos o inténtalo de nuevo en un chat nuevo.",
-        requestTooLarge: "No se pudo enviar la solicitud porque es demasiado grande. Acorta el chat o el texto, o reduce los archivos adjuntos a un máximo de 45 MB en total, e inténtalo de nuevo.",
         "unknownModel": "Error: Modelo seleccionado desconocido",
         "httpError": "Error: error en la solicitud:",
         unexpectedToolUse: "El modelo solicitó una herramienta que no se proporcionó.",
@@ -402,7 +401,7 @@ export const languageSpanish = {
         "networkFetchWeb": "Esto puede ser un error de CORS. Esto solo ocurre al usar la versión web debido a las limitaciones del navegador. Intenta usar la versión local de escritorio u otra versión de RisuNest.",
         "networkFetchPlain": "Puede que se haya producido un error en la solicitud. Prueba a desactivar «Enviar solicitudes directas» en la configuración.",
         "requestLogRemoved": "Este registro de solicitud ha sido eliminado.",
-        "requestLogRemovedDesc": "Los registros de solicitudes se eliminan al reiniciar o recargar la aplicación.",
+        "requestLogRemovedDesc": "Solo se conservan los registros de solicitudes más recientes. Se eliminan al reiniciar o recargar la aplicación.",
         "vertexAuthError": "Faltan los detalles de autenticación de Vertex AI.",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `No se pudieron restaurar los datos del almacenamiento frío de ${characterNames || "personajes desconocidos"}.${unresolvedCount > 0 ? ` No se pudieron asociar ${unresolvedCount} elemento(s) con un personaje.` : ""}\n\nSi continúa, ${unavailableCount} elemento(s) del almacenamiento frío seguirán sin estar disponibles y los datos de los personajes o chats afectados podrían perderse permanentemente.${includeQuestion ? "\n\n¿Continuar de todos modos con la restauración incompleta?" : ""}`

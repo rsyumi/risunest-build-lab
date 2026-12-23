@@ -97,6 +97,8 @@ export const interfaceText = {
         historyLimitMultiplierHelp: "Se cargan mensajes hasta alcanzar el múltiplo indicado del tamaño máximo de contexto configurado. Si usas HypaMemory, siempre se cargan los mensajes que aún no se han resumido. Aumenta este valor si algún módulo o plugin necesita más mensajes antiguos.",
         pluginOutputCurrentChatOnly: "Enviar a los plugins solo el historial del chat actual",
         pluginOutputCurrentChatOnlyHelp: "Al generar una respuesta, los plugins reciben solo el chat actual y se excluyen los demás chats de este personaje. Esto reduce el uso de memoria. Los plugins que leen otros chats podrían fallar.",
+        nativeOllamaGeneration: "Generar respuestas en la aplicación",
+        nativeOllamaGenerationHelp: "Se aplica a los ajustes compatibles de Ollama, Claude con conexión directa y Custom API en formato compatible con OpenAI o Anthropic Messages.",
     },
     ui: {
         title: "Interfaz",

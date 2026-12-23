@@ -32,9 +32,8 @@
     import { isCompositionKey, shortcutModifier } from "src/ts/hotkeyModifier";
 
     const warns = $derived(templateCheck(DBState.db, language))
-    // Null for blocks the tokenizer cannot read.
-    let tokens = $state<number | null>(0)
-    let extokens = $state<number | null>(0)
+    let tokens = $state(0)
+    let extokens = $state(0)
     let draggedIndex = $state(-1)
     let dragOverIndex = $state(-1)
     let openedItems = $state(new Set<PromptItem>())
@@ -61,7 +60,7 @@
                 const [fixed, exact] = await countTogether(db,
                     () => tokenizePreset(template, true, db),
                     () => tokenizePreset(template, false, db),
-                ).catch(() => [null, null])
+                )
                 if (!tokenizeQueued) {
                     tokens = fixed
                     extokens = exact
@@ -493,8 +492,8 @@
     </div>
     {/if}
 
-    <span class="text-textcolor2 text-sm mt-2">{tokens ?? '?'} {language.fixedTokens}</span>
-    <span class="text-textcolor2 mb-6 text-sm mt-2">{extokens ?? '?'} {language.exactTokens}</span>
+    <span class="text-textcolor2 text-sm mt-2">{tokens} {language.fixedTokens}</span>
+    <span class="text-textcolor2 mb-6 text-sm mt-2">{extokens} {language.exactTokens}</span>
 {:else}
     <h3 class="{mode === 'independent' ? 'mt-4' : 'mt-1'} pb-1 font-semibold text-textcolor border-b border-darkborderc">{language.risuNest.promptOptions.messages}</h3>
     <Check bind:check={DBState.db.promptSettings.sendChatAsSystem} name={language.sendChatAsSystem} className="mt-4"/>

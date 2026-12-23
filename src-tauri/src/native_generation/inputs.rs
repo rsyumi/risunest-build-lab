@@ -43,6 +43,8 @@ pub(crate) struct OllamaIntent {
 #[derive(Debug)]
 pub(crate) struct PreparedHypaV3Window {
     pub effective_memos: Vec<String>,
+    /// Whether the whole conversation's prompt starts with the greeting.
+    pub greeting: bool,
     /// Present when the stored suffix starts strictly after a saved summary.
     pub boundary_memo: Option<String>,
 }

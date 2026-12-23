@@ -27,6 +27,50 @@ export async function until(read, label, timeoutMs = 30_000) {
     }
 }
 
+/** The shortest strong paths from the roots of a heap snapshot to the strings that contain a token. */
+function retainers({ snapshot: { meta }, nodes, edges, strings }, token, limit = 3) {
+    const node = Object.fromEntries(meta.node_fields.map((name, index) => [name, index])), nodeSize = meta.node_fields.length
+    const edge = Object.fromEntries(meta.edge_fields.map((name, index) => [name, index])), edgeSize = meta.edge_fields.length
+    const edgeTypes = meta.edge_types[edge.type]
+    const count = nodes.length / nodeSize
+    const firstEdge = new Uint32Array(count + 1)
+    for (let index = 0; index < count; index++) firstEdge[index + 1] = firstEdge[index] + nodes[index * nodeSize + node.edge_count]
+    const via = new Int32Array(count).fill(-1), from = new Int32Array(count).fill(-1)
+    const queue = [0]
+    from[0] = 0
+    for (let head = 0; head < queue.length; head++) {
+        const parent = queue[head]
+        for (let index = firstEdge[parent]; index < firstEdge[parent + 1]; index++) {
+            const type = edgeTypes[edges[index * edgeSize + edge.type]]
+            if (type === 'weak') continue
+            if (type === 'internal') {
+                // The key of a weak map entry holds its value, the table does not.
+                const key = / part of key \(.*? @(\d+)\) ->/.exec(strings[edges[index * edgeSize + edge.name_or_index]])
+                if (key && Number(key[1]) !== nodes[parent * nodeSize + node.id]) continue
+            }
+            const child = edges[index * edgeSize + edge.to_node] / nodeSize
+            if (from[child] >= 0) continue
+            from[child] = parent
+            via[child] = index
+            queue.push(child)
+        }
+    }
+    const nameOf = index => strings[nodes[index * nodeSize + node.name]].slice(0, 60)
+    const paths = []
+    for (const target of queue) {
+        if (paths.length === limit) break
+        if (!nameOf(target).includes(token)) continue
+        const path = []
+        for (let index = target; index !== 0; index = from[index]) {
+            const at = via[index] * edgeSize
+            const type = edgeTypes[edges[at + edge.type]], name = edges[at + edge.name_or_index]
+            path.unshift(`${type === 'element' || type === 'hidden' ? `[${name}]` : `.${strings[name]}`} ${nameOf(index)}`)
+        }
+        paths.push(path.join(' > '))
+    }
+    return paths
+}
+
 async function freePort() {
     const server = createServer()
     await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept) })
@@ -252,11 +296,13 @@ export class App {
         await this.send('HeapProfiler.collectGarbage')
         const { usedSize } = await this.send('Runtime.getHeapUsage')
         const found = new Set()
+        const chunks = []
         let carry = ''
         const listen = this.socket.onmessage
         this.socket.onmessage = event => {
             const message = JSON.parse(String(event.data))
             if (message.method !== 'HeapProfiler.addHeapSnapshotChunk') { this.received(message); return }
+            chunks.push(message.params.chunk)
             const text = carry + message.params.chunk
             for (const match of text.matchAll(pattern)) found.add(match[1])
             carry = text.slice(-64)
@@ -264,7 +310,7 @@ export class App {
         try { await this.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false }, 180_000) }
         finally { this.socket.onmessage = listen }
         await this.send('HeapProfiler.disable')
-        return { usedSize, found }
+        return { usedSize, found, retainers: (token, limit) => retainers(JSON.parse(chunks.join('')), token, limit) }
     }
 
     profileExists() { return existsSync(dirname(this.data)) }
