@@ -12,19 +12,6 @@ const PARTIAL: &str = "\0partial";
 /// Whether `row` has to go through [`complete_rows`] before it is stored.
 pub(crate) fn is_partial(row: &Value) -> bool { row.get(PARTIAL).is_some() }
 
-/// Whether `row` holds a field that nothing reads.
-pub(crate) fn has_unread(row: &Value) -> bool {
-    row.as_object().is_some_and(|fields| fields.keys().any(|field| !is_read(field)))
-}
-
-/// `row` without the fields that nothing reads.
-pub(crate) fn without_unread(row: &Value) -> Value {
-    let Some(fields) = row.as_object() else { return row.clone() };
-    Value::Object(fields.iter().filter(|(field, _)| is_read(field)).map(|(field, value)| (field.clone(), value.clone())).collect())
-}
-
-fn is_read(field: &str) -> bool { field == PARTIAL || READ_FIELDS.contains(&field) }
-
 struct ReadField(Option<&'static str>);
 
 impl<'de> Deserialize<'de> for ReadField {
@@ -133,6 +120,11 @@ pub(crate) fn move_partial_row(fields: &mut Map<String, Value>, position: impl F
         Some(index) => { fields.insert(PARTIAL.to_owned(), index.into()); }
         None => { fields.shift_remove(PARTIAL); }
     }
+}
+
+/// Removes a field. The mark of a partial row stands for the fields that nothing read.
+pub(super) fn remove_field(fields: &mut Map<String, Value>, field: &str) {
+    if field == PARTIAL { fields.retain(|field, _| READ_FIELDS.contains(&field.as_str())); } else { fields.shift_remove(field); }
 }
 
 #[cfg(test)]

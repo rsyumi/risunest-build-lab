@@ -549,8 +549,7 @@ impl LuaRecords {
     fn capture(&mut self, snapshot: &PreparationSnapshot, slot: Option<Value>, budget: &Budget)
         -> Result<Arc<ConversationSnapshot>, StageError> {
         let history = &snapshot.history;
-        let messages = super::prepare::read_rows(snapshot, "");
-        let mut bytes = messages.iter().map(|row| &**row).chain(&slot).map(owned_value_bytes)
+        let mut bytes = history.messages.iter().chain(&slot).map(owned_value_bytes)
             .fold(owned_value_bytes(&history.conversation), usize::saturating_add);
         let default_greeting = history.conversation.is_object() && history.conversation["fmIndex"].is_null();
         if default_greeting {
@@ -563,7 +562,7 @@ impl LuaRecords {
         if default_greeting {
             records.conversation["fmIndex"] = super::prepare::greeting_index(snapshot);
         }
-        records.messages = messages.into_iter().map(Cow::into_owned).chain(slot).collect();
+        records.messages = history.messages.iter().cloned().chain(slot).collect();
         let records = Arc::new(records);
         self.cached = Some((records.clone(), charge));
         Ok(records)
@@ -804,8 +803,7 @@ pub(super) fn serve_timers(call: HostCall) -> Served<'static> {
 pub(super) fn answer<'a>(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, modules: &[(Text, bool)], budget: &Budget,
     request_listener_notice: Option<RequestListenerNoticeSink>, serve: &mut dyn FnMut(HostCall) -> Served<'a>)
     -> Result<(HostReply, bool), StageError> {
-    let notice = request_listener_notice.filter(|_| !matches!(request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. }));
-    answer_on(running(), request, snapshot, records, modules, budget, notice, true, serve)
+    answer_on(running(), request, snapshot, records, modules, budget, request_listener_notice, true, serve)
 }
 
 pub(crate) fn answer_input(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,

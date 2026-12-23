@@ -1,7 +1,6 @@
 //! The messages before a send's context that its own lorebook, triggers, scripts and texts read.
 
 use super::*;
-use crate::persistent_store::generation::{has_unread, without_unread};
 
 /// CBS functions that return messages by index or as a list, without the separators a name can hold.
 const CBS_ROWS: [&str; 7] = ["history", "messages", "userhistory", "usermessages", "charhistory", "charmessages", "previouschatlog"];
@@ -79,16 +78,6 @@ pub(crate) fn names_stored_rows<'a>(records: impl IntoIterator<Item = &'a Value>
         Value::Object(fields) => names_stored_rows(fields.values()),
         _ => false,
     })
-}
-
-/// The messages of `snapshot` as its scripts and `text` read them. The newest one is loaded whole, since a reply can
-/// change it, and what nothing reads of it can be larger than all the text.
-pub(crate) fn read_rows<'a>(snapshot: &'a PreparationSnapshot, text: &str) -> Vec<Cow<'a, Value>> {
-    let rows = &snapshot.history.messages;
-    let whole = !rows.iter().any(has_unread) || cbs_stored_rows(text)
-        || names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation])
-        || rows.iter().any(|row| row["data"].as_str().is_some_and(cbs_stored_rows));
-    rows.iter().map(|row| if whole || !has_unread(row) { Cow::Borrowed(row) } else { Cow::Owned(without_unread(row)) }).collect()
 }
 
 // Each name after `{{`, and whether an argument follows it.

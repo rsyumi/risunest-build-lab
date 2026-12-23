@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     native_generation::{inputs::{HistoryWindowRequest, PreparationError, SendMode}, operation::FollowUp, service::GenerationError},
-    persistent_store::{generation::test_rows::{add_unread, read_bytes}, StoreError},
+    persistent_store::generation::test_rows::{add_unread, read_bytes},
 };
 use serde_json::{json, Value};
 use std::process::Command;
@@ -84,13 +84,6 @@ async fn sends_over_an_unfinished_reroll_match_the_typescript_oracle() {
         for (index, (round, request)) in rounds.iter().zip(requests).enumerate() {
             harness.intent.target.expected_revision = harness.store.revision().unwrap();
             let reserved = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, parent.as_ref());
-            if id == "send-start-past-the-end-owned-auto" && index == 1 {
-                // The page ends the automatic rounds on this refusal and keeps the first reply.
-                assert!(matches!(reserved, Err(GenerationError::Store(StoreError::Validation { ref message }))
-                    if message == "native-generation:auto-continue-parent"), "{id}");
-                assert_eq!(harness.messages().last().unwrap()["data"], rounds[0]["rows"][1]["data"], "{id}");
-                break;
-            }
             let (ticket, ..) = reserved.unwrap_or_else(|error| panic!("{id} round {index}: admission failed: {error:?}"));
             let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
             let execution = finish(harness.execute(ready)).await;
@@ -325,35 +318,4 @@ async fn a_send_writes_heavy_messages_back_with_what_it_did_not_read() {
     let sent: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
     let sent = sent["messages"].to_string();
     assert!(sent.contains("Message 0.") && sent.contains("Edited before the request.") && !sent.contains("aaaa"));
-}
-
-/// The other candidates of the last message are larger than what a reply can use, and stay stored.
-#[tokio::test]
-async fn a_reply_after_a_message_with_heavy_candidates_is_processed_and_keeps_them() {
-    let mut limits = super::OwnerLimits::production();
-    limits.response.max_owned_bytes = 16 * 1024 * 1024;
-    let candidate = |id: &str| json!({ "id": id, "messages": [{ "role": "char", "data": "a".repeat(limits.response.max_owned_bytes / 2), "chatId": id }] });
-    let mut messages = json!([{ "role": "user", "data": "A question.", "chatId": "question" }, { "role": "char", "data": "A first", "chatId": "last" }]);
-    add_unread(&mut messages);
-    messages[1]["responseVariants"] = json!({ "groupId": "last", "selectedId": "first", "candidates": [candidate("first"), candidate("second")] });
-    let listener = json!([{ "comment": "", "type": "manual", "conditions": [], "effect": [{ "type": "triggerlua", "code": r#"
-        listenEdit("editOutput", function(id, text) return text .. " Edited by a listener." end)
-        function onOutput(id) setChat(id, 0, "Edited after the reply.") end"# }] }]);
-    for (continued, scripts) in [(true, json!([])), (true, listener.clone()), (false, listener)] {
-        let server = serve(vec![super::reply(r#"" reply.""#, None)]).await;
-        let mut harness = super::output_harness(&server.origin, &json!({ "character": { "triggerscript": scripts }, "messages": messages }));
-        if continued { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
-        let ready = harness.ready().await;
-        let execution = finish(harness.execute_with(ready, limits)).await;
-        assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-        let stored = harness.messages();
-        let texts: Vec<&str> = stored.iter().map(|row| row["data"].as_str().unwrap()).collect();
-        let edited = scripts != json!([]);
-        let (first, end) = if edited { ("Edited after the reply.", " Edited by a listener.") } else { ("A question.", "") };
-        let expected = if continued { vec![first.into(), format!("A first reply.{end}")] } else { vec![first.into(), "A first".into(), format!("reply.{end}")] };
-        assert_eq!(texts, expected);
-        // Without the candidates, which are too long to print.
-        assert!(stored[1]["responseVariants"] == messages[1]["responseVariants"], "{continued} {edited}");
-        assert_eq!(stored[1]["imported"], messages[1]["imported"]);
-    }
 }

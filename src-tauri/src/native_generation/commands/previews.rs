@@ -22,6 +22,29 @@ pub(crate) struct PreviewRequest {
     kind: super::preview::PreviewKind,
 }
 
+/// What the scripts of a preview report: the errors TypeScript shows, and whether one reached the time limit.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScriptNotices {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    errors: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    timed_out: bool,
+}
+
+impl ScriptNotices {
+    fn is_empty(&self) -> bool { self.errors.is_empty() && !self.timed_out }
+
+    fn raise(&mut self, notice: RequestListenerNotice) {
+        let text = match notice {
+            RequestListenerNotice::Timeout => { self.timed_out = true; return; }
+            RequestListenerNotice::Error { message } => handler_error("editRequest", &message),
+            RequestListenerNotice::Trigger { name, message } => handler_error(&name, &message),
+        };
+        if self.errors.len() < MAX_SCRIPT_ALERTS && !self.errors.contains(&text) { self.errors.push(text); }
+    }
+}
+
 /// A body preview holds the provider key as the TS preview does, so the reply has no `Debug` and is never logged.
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -30,25 +53,35 @@ pub(crate) enum Preview {
         prompt: Box<serde_json::value::RawValue>,
         #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
         process_emotions: Vec<String>,
+        #[serde(skip_serializing_if = "ScriptNotices::is_empty")]
+        scripts: ScriptNotices,
     },
     Body {
         body: String,
         #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
         process_emotions: Vec<String>,
+        #[serde(skip_serializing_if = "ScriptNotices::is_empty")]
+        scripts: ScriptNotices,
     },
     BodyHandled {
         #[serde(rename = "bodyHandled")]
         body_handled: bool,
+        #[serde(skip_serializing_if = "ScriptNotices::is_empty")]
+        scripts: ScriptNotices,
     },
     Stopped {
         stopped: bool,
         #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
         process_emotions: Vec<String>,
+        #[serde(skip_serializing_if = "ScriptNotices::is_empty")]
+        scripts: ScriptNotices,
     },
     Failure {
         failure: RouteFailure,
         #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
         process_emotions: Vec<String>,
+        #[serde(skip_serializing_if = "ScriptNotices::is_empty")]
+        scripts: ScriptNotices,
     },
     Unsupported { unsupported: String },
 }
@@ -118,6 +151,12 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
         let emotions = emotions.clone();
         Arc::new(move |names| { *emotions.lock().unwrap_or_else(PoisonError::into_inner) = names; })
     });
+    let scripts = Arc::new(Mutex::new(ScriptNotices::default()));
+    let raised: RequestListenerNoticeSink = {
+        let scripts = scripts.clone();
+        Arc::new(move |notice| scripts.lock().unwrap_or_else(PoisonError::into_inner).raise(notice))
+    };
+    let host = host.with_listener_notices(raised.clone(), raised.clone(), raised);
     // Preview hooks can save directly through the renderer without a generation ticket.
     let read_variables = |revision: i64| {
         let target = target.clone();
@@ -151,17 +190,18 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     };
     ensure_live()?;
     let process_emotions = std::mem::take(&mut *emotions.lock().unwrap_or_else(PoisonError::into_inner));
+    let scripts = std::mem::take(&mut *scripts.lock().unwrap_or_else(PoisonError::into_inner));
     Ok(match outcome {
         Outcome::Prompt(prompt) => {
             over(prompt.len())?;
-            Preview::Prompt { prompt: serde_json::value::RawValue::from_string(prompt).map_err(|_| invalid("preview-prompt"))?, process_emotions }
+            Preview::Prompt { prompt: serde_json::value::RawValue::from_string(prompt).map_err(|_| invalid("preview-prompt"))?, process_emotions, scripts }
         }
-        Outcome::Body(body) => { over(body.len())?; Preview::Body { body, process_emotions } }
-        Outcome::BodyHandled => Preview::BodyHandled { body_handled: true },
+        Outcome::Body(body) => { over(body.len())?; Preview::Body { body, process_emotions, scripts } }
+        Outcome::BodyHandled => Preview::BodyHandled { body_handled: true, scripts },
         Outcome::Limit => return Err(invalid("preview-limit")),
-        Outcome::Stopped => Preview::Stopped { stopped: true, process_emotions },
-        Outcome::Preparation(error) => Preview::Failure { process_emotions, failure: preparation_failure(&error, preparation_live_diagnostic(Some(error.clone())).as_ref()) },
-        Outcome::Request(diagnostic) => Preview::Failure { process_emotions, failure: preview_failure(diagnostic) },
+        Outcome::Stopped => Preview::Stopped { stopped: true, process_emotions, scripts },
+        Outcome::Preparation(error) => Preview::Failure { process_emotions, scripts, failure: preparation_failure(&error, preparation_live_diagnostic(Some(error.clone())).as_ref()) },
+        Outcome::Request(diagnostic) => Preview::Failure { process_emotions, scripts, failure: preview_failure(diagnostic) },
     })
 }
 

@@ -4,21 +4,21 @@
   "fixtureSha256": "8603c32f09b573a084445f3ec74deca294fa9ac04da9893610da102586f8f9a9",
   "tsSourceSha256": {
     "src/lib/ChatScreens/defaultChatInput.ts": "daec465ae78da6c8624aedc8b7c68ca27199daf413f10ea9c4c7128024dca25f",
-    "src/ts/conversationMutations.ts": "0352b03cf7e88f86de97b24789884bc0f4d295bdddc7392b9a785468c6bc24c8",
-    "src/ts/process/scripts.ts": "e0bc01c0285c5f3c64d7608aad3fa38d0886779c3e9076a07df394e609797c18",
+    "src/ts/conversationMutations.ts": "f40bad5f447873de90bd42acffb9128f57d4266a555b8cf02940fe3de92c9277",
+    "src/ts/process/scripts.ts": "b84cb0bb3f653e883311303c6e6ec35710841fb5ab8e6833e6978e5a8c9c3b85",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
-    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
-    "src/ts/parser/parser.svelte.ts": "cf1ef8bf480ad25318dbf9770ff0fda4e3d8847be1531b37f4190b90f7f1e93e",
+    "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
+    "src/ts/parser/parser.svelte.ts": "d3b5055970827e065309b8aca6b2b52b6f064967abdbb77ace135a44ea607ed2",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/process/index.svelte.ts": "05a5c4328f53b6750429834f9752f8486112b169145343deb422875b23c687be",
+    "src/ts/process/index.svelte.ts": "457458acf98ea125a3af733a4cbccf01d2f83011fdc1a5c1616dd52c17d3bff6",
     "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",
-    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
-    "src/ts/plugins/plugins.svelte.ts": "bb59ce45f6944981061880f8c384cc0281ed1be8a292c0e56fe0dbba3524dd89",
-    "src/ts/plugins/pluginDatabaseAccess.ts": "f71cfe4a09875f42f4de17b4e6428dbc714ae70755173f11d1ccb2fbb03bd906",
-    "src/ts/process/scriptings.ts": "043319001a1552e0fc3a497fa6fac4d87cab76eabb42f96285dc680c0661e966",
+    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
+    "src/ts/plugins/plugins.svelte.ts": "4cd6d08950133d5d4a7e1a58a4cf116b5f6304564f9c3ea3bbd53ea087a5eee7",
+    "src/ts/plugins/pluginDatabaseAccess.ts": "32a5223862986c2129f4f04f575e8465f0f1f6a89914ef7467d213a55b1f7e88",
+    "src/ts/process/scriptings.ts": "83357bcb4e1afc4e08da2305a6d59e4413ac15f6d9dec8ce33b7de9c3524bbdf",
     "src/ts/process/luaCodeWrapper.ts": "22c8f2a12159181924c5c6cf0417ea30a94e75fa01648bb29595e6aeaf1db567",
     "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
-    "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
+    "src/ts/process/scriptConversationAccess.ts": "13503fce23556ff67059b027c3735ef82416fab56974c184a73d422f5573b51e",
     "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29"
   },
   "node": "v24.12.0",
@@ -8310,10 +8310,12 @@
         "lua": {
           "text": "Keep:after",
           "luaInputTriggerNotice": {
-            "kind": "error"
+            "kind": "error",
+            "message": "[string \"...\"]:3: input boom"
           },
           "luaInputNotice": {
-            "kind": "error"
+            "kind": "error",
+            "message": "[string \"...\"]:5: edit boom"
           },
           "desc": "",
           "personaPrompt": "Synthetic persona.",
@@ -9191,9 +9193,9 @@
           }
         ],
         "scriptstate": {
-          "$count": "1",
           "$location": "Harbor",
-          "$note": "Harbor"
+          "$note": "Harbor",
+          "$count": "1"
         },
         "note": "",
         "emotions": [],
