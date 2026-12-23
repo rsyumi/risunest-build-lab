@@ -4,7 +4,6 @@ use crate::native_generation::ollama_transport_tests::generation::loopback;
 use crate::native_generation::operation::{Owner, Start, Target as GenerationTarget};
 use crate::native_script::input::{input_in, InputHost, InputPhase, InputPlugins, InputReply, InputRequest, Zone};
 use crate::native_script::input_host::{exchange, shared, HostEnd};
-use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
 
@@ -360,7 +359,6 @@ async fn every_press_does_what_the_typescript_press_did() {
             root["subModel"] = json!("ollama-hosted");
             root["botPresets"][0]["subModel"] = json!("ollama-hosted");
         }
-        if !prepare::cbs_stored_rows(&root.to_string()) { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let (_directory, store) = stored_database(root);
         let read = |store: &PersistentStore| (store.read_character("character", None).unwrap().unwrap().value, conversation(store));
         let (character_before, before) = read(&lock(&store));
@@ -372,8 +370,7 @@ async fn every_press_does_what_the_typescript_press_did() {
                 assert!(matches!(send_input(&mut store, text), InputReply::Committed { .. }), "{id}");
             }
         }
-        let (character, mut saved) = read(&store);
-        if before["message"][0].get("imported").is_some() { take_unread(&mut saved["message"], &before["message"]); }
+        let (character, saved) = read(&store);
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
         let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
         assert_eq!(others(&saved, &chat), others(&before, &chat), "{id}");
@@ -528,6 +525,24 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
     assert_eq!((end.text.as_deref(), end.listener_error.as_deref(), end.timed_out, end.stopped),
         (Some("Hello [next]"), Some("[string \"...\"]:2: edit boom"), false, false));
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trigger_search_past_a_limit_is_reported_and_the_trigger_goes_on() {
+    let _documents = DOCUMENTS.read().await;
+    let oracle = Oracle::read();
+    let (case, result) = oracle.find("input-dialogs");
+    let mut database = oracle.database(result);
+    database["characters"][0]["triggerscript"] = json!([{ "comment": "", "type": "input", "conditions": [], "effect": [
+        { "type": "v2RegexTest", "valueType": "value", "value": format!("{}!", "a".repeat(3000)), "regexType": "value",
+            "regex": crate::native_generation::stuck_pattern(), "flagsType": "value", "flags": "", "outputVar": "found", "indent": 0 },
+    ] }]);
+    let (_directory, store) = stored_database(database);
+    let (page, _, capture) = page(&store, case);
+    let reply = page.press(&Action::Input { text: "Hello".into() }, capture).await;
+    let end = ended(&reply);
+    assert_eq!((end.text.as_deref(), end.regex_timed_out, &end.error, &end.failed), (Some("Hello"), true, &None, &None));
+    assert_eq!(conversation(&lock(&store))["scriptstate"]["$found"], "0");
 }
 
 /// Stop during a dialog of a script lets it go on until its next call that can cost money, which is not made.
