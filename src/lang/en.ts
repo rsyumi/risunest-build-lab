@@ -238,8 +238,10 @@ export const languageEnglish = {
     errors: {
         urlOpenFailed: 'Could not open the URL.',
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
+        chatTooLong: "The message could not be sent because this chat is too long. Delete older messages or try again in a new chat.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
+        unexpectedToolUse: "The model requested a tool that was not provided.",
         noData: "The file is invalid, or it's data is corrupted.",
         onlyOneChat: "There must be least one chat",
         noUserIcon: "You must set your icon first.",
@@ -251,7 +253,7 @@ export const languageEnglish = {
             "This can be a CORS error. this only happens when using web version due to limitations of the browser. try using desktop local version, or other version of RisuNest.",
         networkFetchPlain: "This can be a plain fetch error. try disabling force plain fetch option in settings.",
         requestLogRemoved: "This request log was deleted.",
-        requestLogRemovedDesc: "Request logs are deleted when you restart or refresh the app.",
+        requestLogRemovedDesc: "Only the latest request logs are kept. They are deleted when you restart or refresh the app.",
         coldStorageIncompleteRestoreConfirm: (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `Cold storage data for ${characterNames || "unknown characters"} could not be restored.${unresolvedCount > 0 ? ` ${unresolvedCount} item(s) could not be linked to a character.` : ""}\n\nIf you continue, ${unavailableCount} cold storage item(s) will remain unavailable, and the affected character or chat data may be permanently lost.${includeQuestion ? "\n\nContinue with the incomplete restore anyway?" : ""}`,
     },
@@ -2043,6 +2045,7 @@ export const languageEnglish = {
         downloadThenConnect: "Download, then connect",
         downloadFailedNotConnected: "The files could not be downloaded, so the connection was not made. Try again, or connect without downloading.",
         previousStorageUnavailable: "Files kept only on the server or external storage used before could not be fetched, so sync stopped. Try again when it can be reached.",
+        disconnectServerFirst: "In Settings, select Disconnect under Personal sync server, then try connecting again.",
         registrationRevoked: "This device's registration was removed on the server, so it cannot sync. Register this device again on the server, then enter the new registration code.",
         registrationUsed: "This registration code has already been used. On the sync server, select 기기 등록 (Register device) to get a new code, then enter it here.",
         registrationUsedOnboarding: "This registration code has already been used. On the sync server, select 기기 등록 (Register device) to get a new code, then enter it here.",

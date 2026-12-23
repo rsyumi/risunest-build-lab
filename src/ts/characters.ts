@@ -11,15 +11,16 @@ import { language } from "../lang";
 import { isArchivedCharacter } from "./storage/workingSetCatalog";
 import { fillLorebookText } from "./storage/lorebookText";
 import { restoreArchivedCharacterWithConfirmation } from "./storage/characterArchive";
-import { checkNullish, findCharacterbyId, getUserName, selectMultipleFile, selectSingleFile, mapSelectedFiles, fileAccept } from "./util";
+import { checkNullish, findCharacterbyId, getUserName, selectSingleFile, fileAccept } from "./util";
 import { v4 as uuidv4, v4 } from 'uuid';
 import { DBState, MobileGUIStack, MobileSideBar, OpenRealmStore, selectedCharID } from "./stores.svelte";
 import { AppendableBuffer, changeChatTo, checkCharOrder, createChatCopyName, downloadFile, getFileSrc } from "./globalApi.svelte";
 import { updateInlayScreen } from "./process/inlayScreen";
-import { parseMarkdownSafe } from "./parser/parser.svelte";
+import { renderSafeMarkdown } from "./text/textService";
+import { parseMarkdownSafe } from "./text/webParser";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
-import { doingChat } from "./process/index.svelte";
+import { doingChat, isNavigationClosedByGeneration, isNavigationRefusedByGeneration, isSwitchWaitingForGeneration, navigationReopened } from "./process/generationState";
 import { importCharacter } from "./characterCards";
 import { PngChunk } from "./pngChunk";
 import {
@@ -33,7 +34,9 @@ import {
     fencePersistentNavigation,
     flushPendingData,
     getPersistentNavigationGeneration,
+    getPersistentStorageAuthorityEpoch,
     getSelectedConversationMode,
+    mutateCharacterDetailFields,
     mutatePersistentCharacterDetail,
     readPersistentCompleteCharacter,
     readPersistentConversation,
@@ -45,7 +48,7 @@ import { isConversationSummaryStub } from './storage/conversationResidency'
 import { isMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
 import { open } from './storage/fileSelection'
 import { readFile, open as openFile } from '@tauri-apps/plugin-fs'
-import { isTauriDesktop } from './platform'
+import { isTauri, isTauriAndroid, isTauriDesktop, isTauriIOS } from './platform'
 import { getPersistentDataStore } from './storage/persistentDataStoreFactory'
 import type { CharacterDetail } from './storage/persistentDataStore'
 import {
@@ -53,13 +56,17 @@ import {
     selectCharacterImageFile,
 } from './storage/characterImageFileRoute'
 import { importNativeJpegAsset } from './storage/nativeJpegAssetImport'
+import { NativeFileJobError } from './storage/nativeFileJobs'
 import { runContentImport } from './storage/contentImportOperation'
+import { selectStoredAssets } from './storage/nativeAssetSelection'
+import { captureStorageAuthority } from './storage/storageAuthorityCheck'
 import { SelectedConversationPromotionStaleError } from './storage/activeWorkingSet.svelte'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
 import { beginNavigationActivity } from './ui/navigationActivity'
 import { yieldToUi } from './ui/yieldToUi'
 import { estimateCharacterBytes } from './storage/conversationInsertPages'
 import { forgetDisplayRecovery } from './displayRecovery.svelte'
+import { duplicateNativeChat } from './storage/nativeChatDuplicate'
 
 export async function commitDetachedCharacter(
     character: character,
@@ -155,6 +162,7 @@ export async function getCharImage(loc:string, type:'plain'|'css'|'contain'|'lgc
 export async function selectCharImg(charIndex:number, check?: (character: CharacterDetail) => void) {
     const characterId = DBState.db.characters[charIndex]?.chaId
     if (!characterId) return
+    const checkAuthority = captureStorageAuthority()
     await selectCharacterImageFile(characterId, {
         isTauriDesktop,
         chooseDesktopPath: async () => {
@@ -186,11 +194,13 @@ export async function selectCharImg(charIndex:number, check?: (character: Charac
         chooseLegacyFile: async () => selectSingleFile(imageAliases, { image: true }),
         nativeImport: input => runContentImport(input.displayName, {}, options => importNativeJpegAsset(input, {
             ...options,
-            beforeStart: check ? async () => {
+            beforeStart: async () => {
+                checkAuthority()
+                if (!check) return
                 const current = await getPersistentDataStore().readCharacter(characterId)
                 if (!current) throw new Error('Character is unavailable')
                 check(current.value)
-            } : undefined,
+            },
         })),
         legacyImport: async (img) => {
             const type = imageFormatFromBytes(img)?.ext
@@ -219,8 +229,10 @@ export async function selectCharImg(charIndex:number, check?: (character: Charac
             } catch (error) {
                 console.error(error)
             }
+            checkAuthority()
             const imgp = await saveImage(img)
-            await mutatePersistentCharacterDetail(characterId, 'select-character-image', ({ character }) => {
+            checkAuthority()
+            await mutateCharacterDetailFields(characterId, 'select-character-image', ({ character }) => {
                 check?.(character)
                 archiveCurrentCharacterImage(character)
                 character.image = imgp
@@ -258,19 +270,15 @@ export const addingEmotion = writable(false)
 export async function addCharEmotion(charId:number) {
     const characterId = DBState.db.characters[charId]?.chaId
     if (!characterId || get(addingEmotion)) return
+    const checkAuthority = captureStorageAuthority()
     addingEmotion.set(true)
     try {
-        const failures: string[] = []
-        const selected = await selectMultipleFile(imageAliases, { image: true, failures })
-        if (!selected?.length) return
-        const images: [string, string][] = []
-        await mapSelectedFiles(selected, async f => {
-            const imgp = await saveImage(f.data)
-            images.push([stripImageExtension(f.name), imgp])
-        }, failures)
+        const images = await selectStoredAssets(imageAliases, { image: true })
         if (!images.length) return
-        await mutatePersistentCharacterDetail(characterId, 'add-character-emotions', ({ character }) => {
-            character.emotionImages.push(...images)
+        checkAuthority()
+        await mutateCharacterDetailFields(characterId, 'add-character-emotions', ({ character }) => {
+            character.emotionImages ??= []
+            for (const { name, key } of images) character.emotionImages.push([stripImageExtension(name), key])
         })
     } finally {
         addingEmotion.set(false)
@@ -313,6 +321,14 @@ function hideNameInExportedHtml(html: string, name: string) {
 }
 
 export async function exportChat(page:number){
+    const clickedCharacter = isTauri ? DBState.db.characters[get(selectedCharID)] : undefined
+    const clickedChatId = clickedCharacter?.chats[page]?.id
+    const clickedCharacterId = clickedCharacter?.chaId
+    const clickedCharacterName = clickedCharacter?.name
+    const authorityEpoch = isTauri ? getPersistentStorageAuthorityEpoch() : undefined
+    const fileName = (characterName: string, date: string, extension: string) =>
+        `${characterName}_${date}_chat`.replace(/[<>:"/\\|?*.,]/g, "") + extension
+
     // Translating every message can take long, so it holds the background task until the save step.
     let translation: MobileBackgroundTask | Promise<MobileBackgroundTask> | undefined
     const endTranslation = async () => {
@@ -324,8 +340,74 @@ export async function exportChat(page:number){
         let saved = false
 
         const mode = await alertSelect(['Export as JSON', "Export as TXT", "Export as HTML File", "Export as HTML Embed"])
+        const plainText = mode === '1'
+        if ((mode === '0' || plainText) && authorityEpoch !== undefined) {
+            if (!clickedCharacterId || !clickedChatId || clickedCharacterName === undefined) {
+                throw new Error('Chat was not found')
+            }
+            const suggestedName = fileName(clickedCharacterName, new Date().toJSON(), plainText ? '.txt' : '.json')
+            const userName = plainText ? getUserName() : undefined
+            const scope = plainText
+                ? {
+                    format: 'txt' as const,
+                    conversationId: clickedChatId,
+                    userName: chatDisplayName(userName),
+                }
+                : { conversationId: clickedChatId }
+            const { exportNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsExportRoute')
+            if (await exportNativeAllChatsFromPicker(clickedCharacterId, suggestedName, authorityEpoch, scope)) {
+                alertNormal(language.successExport)
+            }
+            return
+        }
+        const nativeHtml = mode === '2' && authorityEpoch !== undefined && (isTauriDesktop || isTauriAndroid || isTauriIOS)
+        const htmlUserName = nativeHtml ? chatDisplayName(getUserName()) : ''
         const doTranslate = (mode === '2' || mode === '3') ? (await alertSelect([language.translateContent, language.doNotTranslate])) === '0' : false
         const anonymous = (mode === '2' || mode === '3') ? ((await alertSelect([language.includePersonaName, language.hidePersonaName])) === '1') : false
+        const htmlChatParse = async (v: string, characterName: string, signal?: AbortSignal) => {
+            v = isTauri ? (await renderSafeMarkdown([v]))[0] : parseMarkdownSafe(v)
+
+            if(doTranslate){
+                // The managed file operation already holds the mobile background task.
+                if (!nativeHtml) translation ??= beginMobileBackgroundTask('export', undefined, true)
+                // Translation can return new markup, so it gets the same filter as parseMarkdownSafe.
+                const translated = await translateHTML(v, false, '', -1, false, undefined, signal)
+                signal?.throwIfAborted()
+                v = DOMPurify.sanitize(translated, exportedChatSanitizeConfig)
+            }
+
+            if(anonymous){
+                v = hideNameInExportedHtml(v, characterName)
+            }
+
+            return v
+        }
+
+        if (nativeHtml) {
+            if (!clickedCharacterId || !clickedChatId || clickedCharacterName === undefined) {
+                throw new Error('Chat was not found')
+            }
+            const { exportNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsExportRoute')
+            const suggestedName = fileName(clickedCharacterName, new Date().toJSON(), '.html')
+            const checkAuthority = () => {
+                if (getPersistentStorageAuthorityEpoch() !== authorityEpoch) {
+                    throw new NativeFileJobError('revision-conflict', language.risuSaveRevisionConflict)
+                }
+            }
+            await exportNativeAllChatsFromPicker(clickedCharacterId, suggestedName, authorityEpoch, {
+                format: 'html',
+                conversationId: clickedChatId,
+                userName: anonymous ? '×××' : htmlUserName,
+                async render(data, characterName, _index, _total, signal) {
+                    checkAuthority()
+                    const html = await htmlChatParse(data, characterName, signal)
+                    checkAuthority()
+                    return html
+                },
+            })
+            return
+        }
+
         const selectedID = get(selectedCharID)
         const db = DBState.db
         const char = db.characters[selectedID]
@@ -335,21 +417,6 @@ export async function exportChat(page:number){
         if (!chat) throw new Error('Chat was not found')
         const date = new Date().toJSON();
         const greeting = char.alternateGreetings?.[chat.fmIndex ?? char.firstMsgIndex ?? -1] ?? char.firstMessage
-        const htmlChatParse = async (v:string) => {
-            v = parseMarkdownSafe(v)
-
-            if(doTranslate){
-                translation ??= beginMobileBackgroundTask('export', undefined, true)
-                // Translation can return new markup, so it gets the same filter as parseMarkdownSafe.
-                v = DOMPurify.sanitize(await translateHTML(v, false, '', -1), exportedChatSanitizeConfig)
-            }
-
-            if(anonymous){
-                v = hideNameInExportedHtml(v, char.name)
-            }
-
-            return v
-        }
 
         if(mode === '0'){
             let folders = []
@@ -363,7 +430,7 @@ export async function exportChat(page:number){
                 folders: folders
             }), 'utf-8')
     
-            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.json', stringl)
+            saved = await downloadFile(fileName(char.name, date, '.json'), stringl)
     
         }
         else if(mode === '2'){
@@ -376,7 +443,7 @@ export async function exportChat(page:number){
                 const name = v.saying ? findCharacterbyId(v.saying).name : v.role === 'char' ? char.name : anonymous ? '×××' : getUserName()
                 chatContentHTML += `<div class="chat">
                     <h2>${escapeHtmlText(name)}</h2>
-                    <div>${await htmlChatParse(v.data)}</div>
+                    <div>${await htmlChatParse(v.data, char.name)}</div>
                 </div>`
             }
 
@@ -422,7 +489,7 @@ export async function exportChat(page:number){
                         <div class="container">
                             <div class="chat">
                                 <h2>${escapeHtmlText(char.name)}</h2>
-                                <div>${await htmlChatParse(greeting)}</div>
+                                <div>${await htmlChatParse(greeting, char.name)}</div>
                             </div>
                             ${chatContentHTML}
                         </div>
@@ -434,7 +501,7 @@ export async function exportChat(page:number){
 
 
             await endTranslation()
-            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', Buffer.from(doc, 'utf-8'))
+            saved = await downloadFile(fileName(char.name, date, '.html'), Buffer.from(doc, 'utf-8'))
         }
         else if(mode === '3'){
             //create a html table
@@ -446,7 +513,7 @@ export async function exportChat(page:number){
                 const name = v.saying ? findCharacterbyId(v.saying).name : v.role === 'char' ? char.name : anonymous ? '×××' : getUserName()
                 chatContentHTML += `<tr>
                     <td>${escapeHtmlText(name)}</td>
-                    <td>${await htmlChatParse(v.data)}</td>
+                    <td>${await htmlChatParse(v.data, char.name)}</td>
                 </tr>`
             }
 
@@ -458,7 +525,7 @@ export async function exportChat(page:number){
                     </tr>
                     <tr>
                         <td>${escapeHtmlText(char.name)}</td>
-                        <td>${await htmlChatParse(greeting)}</td>
+                        <td>${await htmlChatParse(greeting, char.name)}</td>
                     </tr>
                     ${chatContentHTML}
                 </table>
@@ -466,7 +533,7 @@ export async function exportChat(page:number){
             `
 
             await endTranslation()
-            offerHtmlClipboardExport(template, `${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', {
+            offerHtmlClipboardExport(template, fileName(char.name, date, '.html'), {
                 present: value => alertStore.set(value),
                 download: downloadFile,
                 success: copied => alertNormal(copied ? language.clipboardSuccess : language.successExport),
@@ -489,7 +556,7 @@ export async function exportChat(page:number){
 
             stringl = `--${char.name}\n${greeting}\n\n` + stringl
 
-            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
+            saved = await downloadFile(fileName(char.name, date, '.txt'), Buffer.from(stringl, 'utf-8'))
 
         }
         if (saved) alertNormal(language.successExport)
@@ -501,12 +568,58 @@ export async function exportChat(page:number){
     }
 }
 
+function chatDisplayName(value: unknown): string {
+    return value !== null && typeof value === 'object' ? '' : String(value)
+}
+
 export async function importChat(){
-    const dat =await selectSingleFile(['json','jsonl','txt','html'])
-    if(!dat){
-        return
-    }
     try {
+        const extensions = ['json', 'jsonl', 'txt', 'html']
+        let dat: { name: string; data: Uint8Array } | null
+        if (isTauri) {
+            const selected = DBState.db.characters[get(selectedCharID)]
+            if (!selected) return
+            const characterId = selected.chaId
+            const authorityEpoch = getPersistentStorageAuthorityEpoch()
+            const navigationGeneration = getPersistentNavigationGeneration()
+            const conversationId = selected.chats[selected.chatPage ?? 0]?.id
+            const targetIsCurrent = (epoch = authorityEpoch, generation = navigationGeneration) => {
+                const current = DBState.db.characters[get(selectedCharID)]
+                return current?.chaId === characterId && current.chats[current.chatPage ?? 0]?.id === conversationId &&
+                    getPersistentStorageAuthorityEpoch() === epoch && getPersistentNavigationGeneration() === generation
+            }
+            const canImport = () => {
+                if (!targetIsCurrent()) return false
+                if (!get(doingChat)) return true
+                alertToast(language.navigationBlockedWhileGenerating)
+                return false
+            }
+            const { importNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsImportRoute')
+            const picked = await importNativeAllChatsFromPicker(characterId, extensions, canImport, () => ({
+                userName: chatDisplayName(getUserName()),
+                characterName: chatDisplayName(DBState.db.characters[get(selectedCharID)].name),
+            }))
+            if (!picked) return
+            if (picked.kind === 'empty') {
+                alertError(language.errors.noData)
+                return
+            }
+            if (picked.kind === 'jsonl') {
+                // Installing the projection invalidates navigation once. Open only after releasing its write fence.
+                if (!targetIsCurrent(picked.authorityEpoch, navigationGeneration + 1) || get(doingChat)) return
+                if (await changeChatTo(picked.conversationId)) alertNormal(language.successImport)
+                return
+            }
+            if (picked.kind === 'imported') {
+                alertNormal(language.successImport)
+                return
+            }
+            if (!targetIsCurrent()) return
+            dat = picked
+        } else {
+            dat = await selectSingleFile(extensions)
+        }
+        if (!dat) return
         const selectedID = get(selectedCharID)
         const characterId = DBState.db.characters[selectedID].chaId
 
@@ -582,6 +695,7 @@ export async function importChat(){
                             chat.folderId = folderIdMap[chat.folderId]
                         }
                         chat.id = v4()
+                        chat.note ??= ''
                         // PocketRisu and RisuBard chats carry their preset binding and swipes in their own fields.
                         normalizePocketChat(chat, chat.id)
                     })
@@ -607,6 +721,7 @@ export async function importChat(){
                                 v.localLore = []
                             }
                             v.fmIndex ??= -1
+                            v.note ??= ''
                             return v
                         })))
                         return null
@@ -645,11 +760,11 @@ export async function importChat(){
             }
         }
         else if(dat.name.endsWith('html')){
-            const doc = new DOMParser().parseFromString(Buffer.from(dat.data).toString('utf-8'), 'text/html')
-            const chat = doc.querySelector('.idat').textContent
-            const json = JSON.parse(chat)
-            if(Array.isArray(json?.message) && typeof json.note === 'string' &&
-                typeof json.name === 'string' && Array.isArray(json.localLore)){
+            const doc = new DOMParser().parseFromString(new TextDecoder().decode(dat.data), 'text/html')
+            const chat = doc.querySelector('.idat')?.textContent
+            const json = chat ? JSON.parse(chat) : null
+            if (Array.isArray(json?.message) && typeof json.note === 'string' &&
+                typeof json.name === 'string' && Array.isArray(json.localLore)) {
                 json.id = v4()
                 const imported = await editSelectedChatList(characterId, 'import-chat', (character) => {
                     character.chats.unshift(json)
@@ -673,11 +788,23 @@ export async function exportAllChats() {
         const selectedID = get(selectedCharID)
         const db = getDatabase()
         const selected = db.characters[selectedID]
-        const char = selected
-            ? await readPersistentCompleteCharacter(selected.chaId, 'export-all-chats')
-            : null
+        if (!selected) throw new Error('Character was not found')
+        const fileName = (name: string) => {
+            const date = new Date().toISOString().replace(/[:.]/g, "-")
+            return `${name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json'
+        }
+        if (isTauri) {
+            const characterId = selected.chaId
+            const suggestedName = fileName(selected.name)
+            const authorityEpoch = getPersistentStorageAuthorityEpoch()
+            const { exportNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsExportRoute')
+            if (await exportNativeAllChatsFromPicker(characterId, suggestedName, authorityEpoch)) {
+                alertNormal(language.successExport)
+            }
+            return
+        }
+        const char = await readPersistentCompleteCharacter(selected.chaId, 'export-all-chats')
         if (!char) throw new Error('Character was not found')
-        const date = new Date().toISOString().replace(/[:.]/g, "-")
         const allChats = char.chats.map((chat) => exportedChat(db.authorNotePresets, chat))
         const allFolders = char.chatFolders
         const stringl = Buffer.from(JSON.stringify({
@@ -686,8 +813,7 @@ export async function exportAllChats() {
             data: allChats,
             folders: allFolders
         }), 'utf-8')
-        const saved = await downloadFile(`${char.name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json', stringl)
-        if (saved) alertNormal(language.successExport)
+        if (await downloadFile(fileName(char.name), stringl)) alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     }
@@ -709,7 +835,8 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
     updateInteraction?:boolean,
 } = {}){
     let cha = typeof(indexOrCharacter) === 'number' ? getCharacterByIndex(indexOrCharacter) : indexOrCharacter
-    if(cha.chats.length === 0){
+    const firstChatCreated = cha.chats.length === 0
+    if(firstChatCreated){
         cha.chats = [{
             message: [],
             note: '',
@@ -761,7 +888,8 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
         INTONATION_SCALE: 1,
         VOLUME_SCALE: 1
     }
-    if(cha.postHistoryInstructions){
+    // When a stored character is opened, a synced chat or its note can still be missing, and a note written now would replace the one that arrives.
+    if(cha.postHistoryInstructions && !(arg.updateInteraction && (firstChatCreated || cha.chats[cha.chatPage].note === undefined))){
         cha.chats[cha.chatPage].note = (cha.chats[cha.chatPage].note ?? '') + "\n" + cha.postHistoryInstructions
         cha.chats[cha.chatPage].note = cha.chats[cha.chatPage].note.trim()
         cha.postHistoryInstructions = null
@@ -1015,6 +1143,8 @@ export async function removeConfirmedCharacter(
                 targetId,
                 'character-removal',
                 ({ root, character }) => {
+                    // A retried write runs this again.
+                    from = undefined
                     if (onTrash) {
                         if (character.trashTime !== undefined) return
                         from = trashCharacterFromOrder(root, targetId, DBState.db.characters)
@@ -1073,7 +1203,10 @@ export async function addCharacter(arg:{
     try {
         const r = await alertAddCharacter()
         if(r === 'importFromRealm'){
-            if (!await deactivateActiveWorkingSet()) return
+            if (!await deactivateActiveWorkingSet()) {
+                blockedByGeneration()
+                return
+            }
             selectedCharID.set(-1)
             OpenRealmStore.set(true)
             finalStack = 0
@@ -1130,10 +1263,14 @@ export async function changeChar(index: number, arg:{
         get(selectedCharID) === index &&
         captureSelectedConversationTarget()?.characterId === chaId
     ){
+        if (isSwitchWaitingForGeneration()) beginNavigationActivity('character').finish()
         reseter()
         return true
     }
-    if (blockedByGeneration()) return false
+    if (target && isArchivedCharacter(target) ? isNavigationClosedByGeneration() : isNavigationRefusedByGeneration()) {
+        blockedByGeneration()
+        return false
+    }
     if(!chaId) return false
     if(isArchivedCharacter(target)){
         await restoreArchivedCharacterWithConfirmation(chaId)
@@ -1147,12 +1284,17 @@ export async function changeChar(index: number, arg:{
     try {
         reseter()
         await yieldToUi()
-        if (!isRestoreCurrent()) return false
-        if (!isRestoreCurrent()) return false
-        let expectedNavigationGeneration = restoreNavigationGeneration + 1
-        let exhaustedGeneration: number | undefined
+        if (!await navigationReopened(isRestoreCurrent)) {
+            if (isRestoreCurrent()) blockedByGeneration()
+            return false
+        }
+        let ownNavigationGeneration = restoreNavigationGeneration
+        const isActivationCurrent = () =>
+            activity.isCurrent() && getPersistentNavigationGeneration() === ownNavigationGeneration
+        let exhausted = false
         const activationOptions = {
-            onRetryExhausted: (generation: number) => { exhaustedGeneration = generation },
+            onNavigation: (generation: number) => { ownNavigationGeneration = generation },
+            onRetryExhausted: () => { exhausted = true },
             normalize: (candidate: character) => {
                 const formatted = applyHypaV3AlwaysToggleOn(characterFormatUpdate(candidate, {
                     updateInteraction: true,
@@ -1161,15 +1303,11 @@ export async function changeChar(index: number, arg:{
             },
         }
         let activated = await activateCharacter(chaId, activationOptions)
-        if (!activated && exhaustedGeneration === undefined) {
-            if (!activity.isCurrent() || getPersistentNavigationGeneration() !== expectedNavigationGeneration) return false
-            expectedNavigationGeneration += 1
+        if (!activated && !exhausted && await navigationReopened(isActivationCurrent)) {
             activated = await activateCharacter(chaId, activationOptions)
         }
         if (!activated) {
-            if (activity.isCurrent() && getPersistentNavigationGeneration() === (exhaustedGeneration ?? expectedNavigationGeneration)) {
-                alertToast(language.characterSelectionFailed)
-            }
+            if (isActivationCurrent()) alertToast(language.characterSelectionFailed)
             return false
         }
         if (!activity.isCurrent()) return false
@@ -1304,8 +1442,25 @@ export async function addNewChat(character: character): Promise<boolean> {
 }
 
 export async function duplicateChat(characterId: string, chatId: string): Promise<boolean> {
-    const selectedBeforeRead = getDatabase().characters[get(selectedCharID)]?.chaId
-    if (selectedBeforeRead !== characterId) return false
+    const selected = () => getDatabase().characters[get(selectedCharID)]
+    const character = selected()
+    if (character?.chaId !== characterId) return false
+    if (isTauri) {
+        if (get(doingChat)) {
+            alertToast(language.navigationBlockedWhileGenerating)
+            return false
+        }
+        const activeChatId = character.chats[character.chatPage ?? 0]?.id
+        try {
+            return await duplicateNativeChat(characterId, chatId, activeChatId, () => {
+                const current = selected()
+                return current?.chaId === characterId && current.chats[current.chatPage ?? 0]?.id === activeChatId && !get(doingChat)
+            }, changeChatTo)
+        } catch (error) {
+            if (!(error instanceof PersistentMutationFencedError)) alertError(error)
+            return false
+        }
+    }
     const source = await readPersistentConversation(characterId, chatId, 'duplicate-chat')
     if (!source) return false
     return editSelectedChatList(characterId, 'duplicate-chat', (character) => {

@@ -1,3 +1,4 @@
+import { hasCbsSyntax } from '../parser/cbsSyntax'
 import type { Chat, Message, customscript } from '../storage/database.svelte'
 import type { ConversationMessageMetadata } from '../storage/persistentDataStore'
 import { getRegexExecutionPlan } from './regexExecutionPlan'
@@ -72,7 +73,7 @@ export function planSummaryAwarePromptMetadata(
 
 function parserInert(message: Message): boolean {
     return typeof message.data === 'string'
-        && !message.data.includes('{{')
+        && !hasCbsSyntax(message.data)
         && !message.data.includes('}}')
         && !message.data.includes('<Thoughts>')
         && !message.data.includes('</Thoughts>')

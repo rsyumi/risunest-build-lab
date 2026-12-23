@@ -262,8 +262,10 @@ export const languageKorean = {
     "errors": {
         urlOpenFailed: 'URL을 열지 못했습니다.',
         "toomuchtoken": "에러: 요청에 필요한 최소 토큰이 최대 토큰보다 큽니다.",
+        chatTooLong: "채팅이 너무 길어 메시지를 보내지 못했습니다. 이전 메시지를 삭제하거나 새 채팅에서 다시 시도해주세요.",
         "unknownModel": "에러: 알수없는 모델 선택됨",
         "httpError": "요청 에러:",
+        unexpectedToolUse: "모델이 제공되지 않은 도구를 요청했습니다.",
         "noData": "올바른 파일이 아니거나 데이터가 손상됐습니다.",
         "onlyOneChat": "채팅이 하나 이상 필요합니다",
         "noUserIcon": "유저 아이콘이 없습니다.",
@@ -273,7 +275,7 @@ export const languageKorean = {
         "networkFetchWeb": "이것은 CORS 오류일 수 있습니다. 이는 브라우저의 제한으로 인해 웹 버전을 사용할 때만 발생합니다. 데스크톱 로컬 버전이나 다른 버전의 RisuNest를 사용해보세요.",
         "networkFetchPlain": "이것은 요청 오류일 수 있습니다. 설정에서 직접 요청 보내기 옵션을 비활성화해 보세요.",
         "requestLogRemoved": "요청 로그가 삭제되었습니다.",
-        "requestLogRemovedDesc": "요청 로그는 앱이 재시작되거나 새로고침되면 삭제됩니다.",
+        "requestLogRemovedDesc": "최근 요청 로그만 보관되며, 앱이 재시작되거나 새로고침되면 삭제됩니다.",
         "vertexAuthError": "Vertex AI 인증 정보가 누락되었습니다.",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `${characterNames || "알 수 없는 캐릭터"}의 콜드 스토리지 데이터를 복원하지 못했습니다.${unresolvedCount > 0 ? ` 캐릭터를 확인할 수 없는 항목이 ${unresolvedCount}개 있습니다.` : ""}\n\n계속하면 콜드 스토리지 항목 ${unavailableCount}개를 사용할 수 없으며, 해당 캐릭터 또는 채팅 데이터가 영구적으로 손실될 수 있습니다.${includeQuestion ? "\n\n그래도 불완전한 복원을 계속하시겠습니까?" : ""}`
@@ -1900,6 +1902,7 @@ export const languageKorean = {
         downloadThenConnect: "다운로드 후 연결",
         downloadFailedNotConnected: "파일을 다운로드하지 못해 연결하지 않았습니다. 다시 시도하거나 다운로드하지 않고 연결하세요.",
         previousStorageUnavailable: "이전에 연결한 서버나 외부 저장소에만 있는 파일을 가져오지 못해 동기화하지 못했습니다. 연결할 수 있을 때 다시 시도하세요.",
+        disconnectServerFirst: "설정의 개인 동기화 서버에서 연결 해제를 선택한 뒤 다시 연결하세요.",
         registrationRevoked: "서버에서 이 기기의 등록이 해제되어 동기화할 수 없습니다. 서버에서 이 기기를 새로 등록한 뒤 새 등록 코드를 입력하세요.",
         registrationUsed: "이미 사용한 등록 코드로는 연결할 수 없습니다. 동기화 서버에서 '기기 등록'을 눌러 새 등록 코드를 만들어 입력하세요.",
         registrationUsedOnboarding: "이미 사용한 등록 코드로는 연결할 수 없습니다. 동기화 서버에서 '기기 등록'을 눌러 새 등록 코드를 만들어 입력해주세요.",
