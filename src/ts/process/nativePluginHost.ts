@@ -2,12 +2,13 @@ import { get } from 'svelte/store'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { loadedStore } from '../stores.svelte'
 import {
-    isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, nativeGenerationProof,
-    retryNativeGenerationRead, type NativeGenerationTicket,
+    isUnknownNativeGenerationTicket, nativeGenerationHostExchange, nativeGenerationProof, retryNativeGenerationRead,
+    type NativeGenerationTicket,
 } from '../storage/nativeGeneration'
 import { documentConsumer, waitWhileLive, type HostSend } from './nativePluginHostWire'
 import type { NativeInferencePreparation, NativePluginHostOptions } from './nativePluginHostCalls'
 import { type NativePluginHost, startPump } from './nativePluginHostPump'
+import { lostExchangeMessage } from './nativeRefusalMessage'
 
 export { runBodyIntercepters } from './nativePluginHostCalls'
 export { captureNativePreviewHooks, serveNativePreview } from './nativePluginHostPreview'
@@ -20,6 +21,9 @@ interface NativeInferenceHost extends NativePluginHost {
 /** Supersedes the previous document before waiting for plugin startup to serve its pending call. */
 export async function handoffNativePluginHost(ticket: NativeGenerationTicket, signal: AbortSignal,
     onProviderStart?: NativePluginHostOptions['onProviderStart']): Promise<void> {
+    let closing = false
+    const close = () => { closing = true }
+    window.addEventListener('pagehide', close, { once: true })
     try {
         if (signal.aborted) return
         const request = { ticket, consumer: documentConsumer(), serve: false, waitMs: 0 }
@@ -34,50 +38,52 @@ export async function handoffNativePluginHost(ticket: NativeGenerationTicket, si
         const providerPins = new Map(pluginV2.providers)
         // The new document may have loaded before the first reply was committed. Only the initiating Send owns speech.
         let firstChoiceGuard: (() => boolean) | undefined
-        try {
-            const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
-            const runtime = getPersistentDataRuntime()
-            const epoch = runtime.getStorageAuthorityEpoch()
-            const navigation = runtime.getNavigationGeneration()
-            const heldTarget = () => runtime.getNativeGenerationGuards().find(entry =>
-                entry.ticket.epoch === ticket.epoch && entry.ticket.sequence === ticket.sequence
-                && entry.state === 'holding' && !entry.cancelled)
-            const target = heldTarget()
-            await startNativePluginHost(ticket, signal, {
-                providerPins, onProviderStart,
-                avatarTarget: target && {
-                    characterId: target.characterId,
-                    assertCurrent(preparing) {
-                        runtime.assertPersistentMutationAllowed(epoch)
-                        if (preparing || !heldTarget()) throw new Error('Lost native avatar owner')
-                    },
+        const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
+        const runtime = getPersistentDataRuntime()
+        const epoch = runtime.getStorageAuthorityEpoch()
+        const navigation = runtime.getNavigationGeneration()
+        const heldTarget = () => runtime.getNativeGenerationGuards().find(entry =>
+            entry.ticket.epoch === ticket.epoch && entry.ticket.sequence === ticket.sequence
+            && entry.state === 'holding' && !entry.cancelled)
+        const target = heldTarget()
+        await startNativePluginHost(ticket, signal, {
+            providerPins, onProviderStart,
+            avatarTarget: target && {
+                characterId: target.characterId,
+                assertCurrent(preparing) {
+                    runtime.assertPersistentMutationAllowed(epoch)
+                    if (preparing || !heldTarget()) throw new Error('Lost native avatar owner')
                 },
-                outputTarget: target && {
-                    characterId: target.characterId, conversationId: target.conversationId,
-                    isCurrent: () => runtime.getStorageAuthorityEpoch() === epoch && runtime.getNavigationGeneration() === navigation
-                        && !!heldTarget(),
-                },
-                async beforeNextChoice(text, live, listenerCommitted) {
-                    if (firstChoiceGuard && !listenerCommitted) return firstChoiceGuard
-                    const ownsOutput = () => !!heldTarget()
-                    const checkpoint = await retryNativeGenerationRead(() => nativeGenerationProof(ticket), live)
-                    live.throwIfAborted()
-                    if (!ownsOutput()) return ownsOutput
-                    if (checkpoint.at !== 'issued' || (text !== undefined && checkpoint.outputMessageId === null)) {
-                        throw new Error('Missing native generation checkpoint')
-                    }
-                    await runtime.adoptNativeGenerationCommit(checkpoint)
-                    if (text !== undefined) firstChoiceGuard = ownsOutput
-                    return ownsOutput
-                },
-            }).finished
-        }
-        catch (error) {
-            if (!signal.aborted) await nativeGenerationCancel(ticket, 'authority')
-            throw error
-        }
+            },
+            outputTarget: target && {
+                characterId: target.characterId, conversationId: target.conversationId,
+                isCurrent: () => runtime.getStorageAuthorityEpoch() === epoch && runtime.getNavigationGeneration() === navigation
+                    && !!heldTarget(),
+            },
+            async beforeNextChoice(text, live, listenerCommitted) {
+                if (firstChoiceGuard && !listenerCommitted) return firstChoiceGuard
+                const ownsOutput = () => !!heldTarget()
+                const checkpoint = await retryNativeGenerationRead(() => nativeGenerationProof(ticket), live)
+                live.throwIfAborted()
+                if (!ownsOutput()) return ownsOutput
+                if (checkpoint.at !== 'issued' || (text !== undefined && checkpoint.outputMessageId === null)) {
+                    throw new Error('Missing native generation checkpoint')
+                }
+                await runtime.adoptNativeGenerationCommit(checkpoint)
+                if (text !== undefined) firstChoiceGuard = ownsOutput
+                return ownsOutput
+            },
+        }).finished
     } catch (error) {
-        if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) throw error
+        // The next document serves a reply whose page is closing.
+        if (signal.aborted || closing || isUnknownNativeGenerationTicket(error)) return
+        // The core stops waiting for this page and keeps the reply. It answers `closed` for one that has ended or was stopped.
+        const ended = await retryNativeGenerationRead(() => nativeGenerationHostExchange({
+            ticket, consumer: documentConsumer(), serve: false, releasePlugins: true,
+        })).then(reply => reply.state === 'closed', isUnknownNativeGenerationTicket)
+        if (!ended) throw new Error(lostExchangeMessage(error))
+    } finally {
+        window.removeEventListener('pagehide', close)
     }
 }
 

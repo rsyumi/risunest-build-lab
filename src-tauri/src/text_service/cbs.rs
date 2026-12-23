@@ -1,16 +1,18 @@
 //! `risuChatParser` over a text the page holds, against stored records.
 
-use super::records::{Stored, TextRecords, TextTarget};
+use super::records::{TextRecords, TextTarget};
 use super::{optional, wire_units, MessageTime, TextHost};
 use crate::cbs_records;
 use crate::render_display::WireText;
+use crate::render_display_cbs::history::{CbsHistory, History, StoreAccess};
 use crate::render_display_cbs::{model_info, DisplayReadError};
 use risunest_cbs_experimental::cbs::processor::{text_units, Calculator, CallArgs, LocalTime, Platform, Processor, Snapshot, Source};
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Rng;
-use risunest_ir::stage::{CbsConditions, Chara, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
+use risunest_ir::stage::{CbsConditions, Chara, Effect, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{Budget, Text, Value};
+use risunest_records::edits::window_at_index;
 use risunest_records::{conversation::Conversation, persona, preset::Preset, root::Root, settings::Settings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -135,14 +137,16 @@ pub(super) struct CbsOptions {
 /// The CBS engine over one set of records.
 pub(super) struct TextCbs<R> {
     processor: Processor<Draws<R>>,
+    history: CbsHistory,
     draws: Draws<R>,
     reads: Arc<Mutex<VariableReads>>,
+    pub(super) needs_locale_time: bool,
 }
 
 impl<R: Rng + Send> TextCbs<R> {
     pub(super) fn new(records: &TextRecords, host: &TextHost, options: CbsOptions, draws: Draws<R>, budget: &Budget) -> Result<Self, StageError> {
         let input = &records.input;
-        let cbs_records::Records { mut user, mut database } = cbs_records::read(input, true, budget,
+        let cbs_records::Records { mut user, mut database } = cbs_records::read(input, Some(&records.lists), true, budget,
             |settings, model| model_info(model, Some(settings), host.plugin_model.as_ref(), budget))?;
         let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
         let bound = persona::bound(Root::new(&input.root)?, Conversation::new(&input.conversation)?, budget)?.is_some();
@@ -164,29 +168,27 @@ impl<R: Rng + Send> TextCbs<R> {
         let reads = Arc::new(Mutex::new(VariableReads::default()));
         let noted = reads.clone();
         processor.observe_variables(move |key| noted.lock().unwrap_or_else(PoisonError::into_inner).note(key));
-        processor.set_call(CallArgs { history_access: Some(records.history(budget)?), ..CallArgs::default() });
-        Ok(Self { processor, draws, reads })
+        Ok(Self { processor, history: CbsHistory::new(records.history.clone(), None), draws, reads, needs_locale_time: false })
     }
 
-    // Reads the whole conversation only once a call needs a message that was not read.
-    fn with_history<T>(&mut self, records: &mut TextRecords, stored: &mut impl Stored, budget: &Budget,
-        mut call: impl FnMut(&mut Processor<Draws<R>>) -> Result<T, StageError>) -> Result<T, DisplayReadError> {
+    // A parse that names a message not loaded yet keeps nothing, and runs again with more of them and the same draws.
+    fn parse<T>(&mut self, chat_index: i64, budget: &Budget, mut call: impl FnMut(&mut Processor<Draws<R>>) -> Result<T, StageError>)
+        -> Result<T, StageError> {
+        self.history.select(usize::try_from(chat_index).ok());
         let position = self.draws.position();
-        match call(&mut self.processor) {
-            Err(StageError::Unsupported(name)) if name == "history-unprepared" && !records.is_complete() => {
-                self.draws.rewind(position);
-                records.read_all(stored, budget)?;
-                self.processor.set_call(CallArgs { history_access: Some(records.history(budget)?), ..CallArgs::default() });
-                Ok(call(&mut self.processor)?)
+        loop {
+            if let Some(access) = self.history.access(budget)? {
+                self.processor.set_call(CallArgs { history_access: Some(access), ..CallArgs::default() });
             }
-            result => Ok(result?),
+            match call(&mut self.processor) {
+                Err(StageError::Unsupported(name)) if name == "history-unprepared" && self.history.widen() => self.draws.rewind(position),
+                result => return result,
+            }
         }
     }
 
-    pub(super) fn process(&mut self, text: &Text, context: &TextContext, records: &mut TextRecords, stored: &mut impl Stored,
-        budget: &Budget) -> Result<TextOutput, DisplayReadError> {
-        self.with_history(records, stored, budget, |processor| processor.process(text, context, budget))
-    }
+    /// The conversation as the texts so far left it.
+    pub(super) fn history(&self) -> &History { &self.history.rows }
 
     pub(super) fn draws(&self) -> Draws<R> { self.draws.clone() }
 
@@ -200,52 +202,28 @@ impl<R: Rng + Send> TextCbs<R> {
     }
 }
 
-/// The CBS of an engine that calls it for its own texts.
-pub(super) struct StageText<'a, S, R> {
-    pub(super) cbs: TextCbs<R>,
-    pub(super) records: &'a mut TextRecords,
-    pub(super) stored: &'a mut S,
-    /// A store failure, which the engine cannot carry.
-    failure: Option<DisplayReadError>,
-    pub(super) needs_locale_time: bool,
-}
-
-impl<'a, S: Stored, R: Rng + Send> StageText<'a, S, R> {
-    pub(super) fn new(cbs: TextCbs<R>, records: &'a mut TextRecords, stored: &'a mut S) -> Self {
-        Self { cbs, records, stored, failure: None, needs_locale_time: false }
-    }
-
-    fn kept<T>(&mut self, result: Result<T, DisplayReadError>) -> Result<T, StageError> {
-        result.map_err(|error| match error {
-            DisplayReadError::Stage(error) => error,
-            error => {
-                self.failure = Some(error);
-                StageError::Cancelled
-            }
-        })
-    }
-
-    /// The error of a run over this text: the store failure behind it, if one stopped it.
-    pub(super) fn error(&mut self, error: StageError) -> DisplayReadError { self.failure.take().unwrap_or(error.into()) }
-}
-
-impl<S: Stored, R: Rng + Send> TextProcessor for StageText<'_, S, R> {
+impl<R: Rng + Send> TextProcessor for TextCbs<R> {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-        let result = self.cbs.process(input, context, self.records, self.stored, budget);
-        self.needs_locale_time |= matches!(&result, Err(DisplayReadError::Stage(StageError::Unsupported(name))) if name == "locale-format");
-        self.kept(result)
+        let result = self.parse(context.chat_index, budget, |processor| processor.process(input, context, budget));
+        self.needs_locale_time |= matches!(&result, Err(StageError::Unsupported(name)) if name == "locale-format");
+        result
     }
 
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        let result = self.cbs.with_history(self.records, self.stored, budget, |processor| processor.apply(effect, budget));
-        self.kept(result)
+        let Effect::Message(edit) = effect else { return self.processor.apply(effect, budget) };
+        // The scripts of a text replace the data of its message and make no other edit.
+        let MessageEdit::SetData { index, data } = edit else { return Err(StageError::Unsupported("text-message".into())) };
+        match window_at_index(*index, 0, self.history.rows.len()) {
+            Some(index) => self.history.rows.set_data(index, data, budget),
+            None => Ok(()),
+        }
     }
 }
 
 /// The CBS of a trigger, which runs before another engine over the same records.
-pub(super) struct TriggerText<'a, 'b, S, R>(pub(super) &'a mut StageText<'b, S, R>);
+pub(super) struct TriggerText<'a, R>(pub(super) &'a mut TextCbs<R>);
 
-impl<S: Stored, R: Rng + Send> TextProcessor for TriggerText<'_, '_, S, R> {
+impl<R: Rng + Send> TextProcessor for TriggerText<'_, R> {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
         self.0.process(input, context, budget)
     }
@@ -253,20 +231,18 @@ impl<S: Stored, R: Rng + Send> TextProcessor for TriggerText<'_, '_, S, R> {
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> { self.0.apply(effect, budget) }
 }
 
-impl<S: Stored, R: Rng + Send> ScopedTextProcessor for TriggerText<'_, '_, S, R> {
+impl<R: Rng + Send> ScopedTextProcessor for TriggerText<'_, R> {
     fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
-        let StageText { cbs, records, stored, .. } = &mut *self.0;
         let TextScope { variables, trigger_id } = scope;
-        let result = cbs.with_history(records, &mut **stored, budget, |processor| {
+        self.0.parse(context.chat_index, budget, |processor| {
             processor.process_scoped(input, context, TextScope { variables: &mut *variables, trigger_id }, budget)
-        });
-        self.0.kept(result)
+        })
     }
 }
 
-impl<S, R: Rng + Send> Calculator for TriggerText<'_, '_, S, R> {
+impl<R: Rng + Send> Calculator for TriggerText<'_, R> {
     fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
-        self.0.cbs.processor.calc_string(expression, budget)
+        self.0.processor.calc_string(expression, budget)
     }
 }
 
@@ -278,37 +254,38 @@ pub(super) fn writes(effects: &[Effect], budget: &Budget) -> Result<Vec<(WireTex
 }
 
 /// The `time` of the message a text belongs to, as `new Date(message.time)` reads it.
-pub(super) fn message_time(records: &TextRecords, index: i64, budget: &Budget) -> Result<Option<f64>, StageError> {
-    let Some(row) = records.row(index) else { return Ok(None) };
-    Ok(row.get(b"time", budget)?.unwrap_or(&Value::Undefined).stored_number(budget)?)
+pub(super) fn message_time(history: &History, index: i64, budget: &Budget) -> Result<Option<f64>, StageError> {
+    let Some(index) = usize::try_from(index).ok().filter(|index| *index < history.len()) else { return Ok(None) };
+    Ok(history.value(index, budget)?.get(b"time", budget)?.unwrap_or(&Value::Undefined).stored_number(budget)?)
 }
 
-pub(super) fn evaluate<R: Rng + Send>(stored: &mut impl Stored, request: &TextCbsRequest, rng: R, budget: &Budget)
+pub(super) fn evaluate<R: Rng + Send>(store: &StoreAccess, request: &TextCbsRequest, rng: R, budget: &Budget)
     -> Result<TextCbsReply, DisplayReadError> {
-    let indices: Vec<i64> = request.texts.iter().map(CbsText::index).collect();
-    let mut records = TextRecords::read(stored, &request.target, &indices, budget)?;
+    let records = TextRecords::read(store, &request.target, budget)?;
+    records.settled(evaluate_texts(&records, request, rng, budget).map_err(Into::into))
+}
+
+fn evaluate_texts<R: Rng + Send>(records: &TextRecords, request: &TextCbsRequest, rng: R, budget: &Budget)
+    -> Result<TextCbsReply, StageError> {
     let options = CbsOptions { consistent_char: request.consistent_char, tokenize_accurate: request.tokenize_accurate };
-    let mut cbs = TextCbs::new(&records, &request.host, options, Draws::new(rng, Vec::new()), budget)?;
+    let mut cbs = TextCbs::new(records, &request.host, options, Draws::new(rng, Vec::new()), budget)?;
     let mut texts = Vec::with_capacity(request.texts.len());
     let mut message_times = Vec::new();
     for (position, text) in request.texts.iter().enumerate() {
         if let Some(time) = &text.message_time { cbs.set_message_time(time); }
-        let source = text.text.text(budget).map_err(StageError::from)?;
-        match cbs.process(&source, &text.context(budget)?, &mut records, stored, budget) {
+        match cbs.process(&text.text.text(budget)?, &text.context(budget)?, budget) {
             Ok(output) => {
                 let (reads, untracked) = cbs.take_reads();
                 texts.push(EvaluatedText { text: WireText::of(&output.text), writes: writes(&output.effects, budget)?, reads, untracked });
             }
-            Err(DisplayReadError::Stage(StageError::Unsupported(name))) if name == "locale-format" && text.message_time.is_none() => {
-                let Some(time) = message_time(&records, text.index(), budget)? else {
-                    return Err(StageError::Unsupported(name).into());
-                };
+            Err(StageError::Unsupported(name)) if name == "locale-format" && text.message_time.is_none() => {
+                let Some(time) = message_time(cbs.history(), text.index(), budget)? else { return Err(StageError::Unsupported(name)) };
                 message_times.push((position, time));
             }
             Err(error) => return Err(error),
         }
     }
-    budget.check().map_err(StageError::from)?;
-    Ok(if message_times.is_empty() { TextCbsReply::Texts { revision: records.revision, texts } }
+    budget.check()?;
+    Ok(if message_times.is_empty() { TextCbsReply::Texts { revision: records.revision(), texts } }
         else { TextCbsReply::MessageTimes { message_times } })
 }

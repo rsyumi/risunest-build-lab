@@ -105,7 +105,7 @@ vi.mock('./process/files/inlayProviderImage', async () => (await import('./boots
 
 import { getPersistentDataRuntime, configurePersistentDataRuntime, initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
 import { checkpointNativePersistentStore } from './storage/nativePersistentMaintenance'
-import { NativeGenerationGuard } from './storage/nativeGenerationGuard'
+import { NativeGenerationGuard, type NativeGenerationGuardCancelReason } from './storage/nativeGenerationGuard'
 import type { WorkingSetCommit } from './storage/persistentDataStore'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
 import { SaveCoordinator, makeStore, committedChanges, captureRoot, makeDatabase } from './storage/saveCoordinator.testSupport'
@@ -131,6 +131,7 @@ import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
 import { beginDisplayWork, installDisplayRecovery, isDisplayRecoveryMarked } from './displayRecovery.svelte'
 import { characterURLImport, registerOpenedFileImports } from './characterCards'
+import { allowNativeGenerationNavigation, isGenerationReserved, noteNativeSend, reserveGeneration } from './process/generationState'
 
 beforeEach(() => {
     vi.clearAllMocks()
@@ -595,11 +596,11 @@ describe('native generation normal exit', () => {
         const root = captureRoot(makeDatabase())
         let username = 'Stored input'
         let storedUsername = username
-        const cancellations: string[] = []
+        const cancellations: NativeGenerationGuardCancelReason[] = []
         let expireClose: (() => void) | undefined
         let closeBound: number | undefined
         const guard: NativeGenerationGuard = new NativeGenerationGuard({
-            cancel: (value) => { cancellations.push(value.sequence) },
+            cancel: (_ticket, reason) => { cancellations.push(reason) },
             adopt: async () => {},
             fence: () => save.markCommittedWorkingSetRefreshRequired(save.revision, new Error('Native close timed out')),
             clock: {
@@ -614,12 +615,12 @@ describe('native generation normal exit', () => {
                 return { revision: commit.expectedRevision + 1 }
             })),
             captureRoot: () => ({ ...root, username }), captureSelectedCharacter: () => null,
-            replaceDatabase: () => {}, nativeGenerationGuard: guard,
+            replaceDatabase: () => {}, nativeGenerationGuard: guard, isConversationOperationActive: isGenerationReserved,
         })
         save.initialize(1)
         const runtime = getPersistentDataRuntime()
         Object.assign(runtime, {
-            closeNativeGenerations: (bound: number) => guard.close(bound),
+            closeNativeGenerations: vi.fn((bound: number) => guard.close(bound)),
             flushPendingDataLocally: (reason: string) => save.flushPendingDataLocally(reason),
             capturePersistentMutationToken: save.capturePersistentMutationToken.bind(save),
             acquireDestructiveReplacementFence: async (token: Parameters<typeof save.acquireDestructiveReplacementFence>[0]) => {
@@ -638,7 +639,7 @@ describe('native generation normal exit', () => {
         const exit = real.createSyncExitCoordinator(dependencies)
         const ticket = { epoch: '1', sequence: '1' }
         return {
-            exit, save, guard, cancellations,
+            exit, save, guard, cancellations, runtime,
             get storedUsername() { return storedUsername },
             get closeBound() { return closeBound },
             holdEdit() {
@@ -656,7 +657,7 @@ describe('native generation normal exit', () => {
         else vi.mocked(checkpointNativePersistentStore).mockImplementationOnce(async () => { h.holdEdit() })
         const exiting = h.exit.requestExit()
         try {
-            await vi.waitFor(() => expect(h.cancellations).toEqual(['1']))
+            await vi.waitFor(() => expect(h.cancellations).toEqual(['lifecycle']))
             expect(h.storedUsername).toBe('Stored input')
             await h.settle()
             await expect(exiting).resolves.toBe('exit')
@@ -665,6 +666,30 @@ describe('native generation normal exit', () => {
             expect(h.save.pendingWorkingSetRefreshRevision).toBeNull()
         } finally {
             await h.settle()
+        }
+    })
+
+    it.each(['this page', 'an earlier page'] as const)('exits without a question once a closed send of %s has ended', async (origin) => {
+        const h = await exitHarness()
+        const reservation = reserveGeneration()!
+        if (origin === 'this page') noteNativeSend({ characterId: 'synthetic-character', conversationId: 'synthetic-chat' })
+        else allowNativeGenerationNavigation(reservation)
+        const phases: string[] = []
+        h.exit.subscribe((state) => { phases.push(state.phase) })
+        h.holdEdit()
+        const exiting = h.exit.requestExit()
+        try {
+            await vi.waitFor(() => expect(h.cancellations).toEqual(['lifecycle']))
+            await h.settle()
+            // The save closes once, and the fence closes again right before it asks for the library.
+            await vi.waitFor(() => expect(h.runtime.closeNativeGenerations).toHaveBeenCalledTimes(2))
+            setTimeout(() => reservation.release())
+            await vi.waitFor(() => expect(['complete', 'edit-blocked']).toContain(phases.at(-1)))
+            expect(phases).not.toContain('edit-blocked')
+            await expect(exiting).resolves.toBe('exit')
+        } finally {
+            reservation.release()
+            h.exit.decide('cancel-exit')
         }
     })
 
@@ -684,7 +709,7 @@ describe('native generation normal exit', () => {
         await vi.waitFor(() => expect(blocked).toBe(2))
         expect(h.exit.decide('cancel-exit')).toBe(true)
         await expect(exiting).resolves.toBe('cancelled')
-        expect(h.cancellations).toEqual(['1'])
+        expect(h.cancellations).toEqual(['lifecycle'])
         expect(h.save.pendingWorkingSetRefreshRevision).toBe(1)
         await expect(h.save.flushPendingDataLocally('after-cancel-exit')).rejects.toBeInstanceOf(PersistentMutationFencedError)
         expect(h.storedUsername).toBe('Stored input')

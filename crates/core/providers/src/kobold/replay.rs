@@ -7,7 +7,7 @@ use crate::common::js::tests::budget;
 use crate::common::owner::{settle, BufferedReply, Progress, Settled};
 use crate::common::replay_kit::{parse, same_hash, t, Jv};
 use crate::common::BuildError;
-use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply, s};
+use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply, s, threw_in_template};
 use risunest_ir::provider::{FailureStage, ProviderCall, ResponseKind};
 use risunest_ir::Budget;
 
@@ -26,7 +26,7 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Result<crate::com
     let settings = KoboldSettings {
         kobold_url: common.db.text("koboldURL", b), max_context: common.db.num("maxContext"), additional_params: common.additional_params,
     };
-    let prompt = result.need("prompts").list().first().map(|value| value.text(b)).unwrap_or_else(|| panic!("no rendered template"));
+    let prompt = result.need("prompts").list().first().expect("a rendered template").text(b);
     let max_tokens = entry.get("maxTokens").map(Jv::num).unwrap_or_else(|| common.db.num("maxResponse"));
     let call = ProviderCall {
         model: common.descriptor, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: common.mode,
@@ -48,6 +48,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
         let result = record.need("result");
+        if threw_in_template(&id, result) { thrown += 1; continue; }
         let built = build(&fixture, entry, result, &b);
         let outcome = result.need("outcome");
         let requests = result.need("requests").list();
@@ -107,7 +108,7 @@ fn request_bytes_match_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
     assert!(ids_of(fixture.need("cases").list(), "declines").is_empty());
-    assert_eq!(replay(0, false), (34, 4, 0, 0, 2));
+    assert_eq!(replay(0, false), (39, 5, 0, 0, 2));
 }
 
 #[test]

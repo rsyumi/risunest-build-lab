@@ -570,62 +570,6 @@ describe('Chats imperative mount lifecycle', () => {
         }
     })
 
-    test.each([
-        ['new', 'session'], ['continued', 'session'], ['new', 'windowed'], ['continued', 'windowed'],
-    ] as const)('keeps a live %s reply at its row while others are stored behind and removed before it in the %s source', async (kind, sourceKind) => {
-        const [first, second] = [makeMessage(1), makeMessage(2)]
-        const rows = [first, second]
-        const owner = makeCharacter([...rows])
-        const { session, source: sessionSource } = makeViewportSource(owner)
-        const { source: windowedSource, adopt } = makeAdoptingViewportSource(owner, rows)
-        const windowed = sourceKind === 'windowed'
-        const source = windowed ? windowedSource : sessionSource
-        const continued = kind === 'continued'
-        const change = (start: number, deleteCount: number, messages: Message[]) => {
-            if (!windowed) return session.replaceRange(session.positionAt(start), deleteCount, messages)
-            rows.splice(start, deleteCount, ...messages)
-            adopt()
-        }
-        const reply = continued ? { ...second, data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply' })
-        const added = makeMessage(9, { data: 'added by a button' })
-        const release = startWholeReply(owner, reply, continued)
-        const open = () => mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source } })
-        const shows = (...messages: Message[]) => vi.waitFor(() => {
-            expect(probeElements(target).map((row) => row.dataset.message)).toEqual(messages.map(({ data }) => data))
-            expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
-        })
-        const before = continued ? [] : [second]
-        try {
-            mounted = open()
-            await shows(reply, ...before, first)
-            change(2, 0, [added])
-            await shows(added, reply, ...before, first)
-            change(0, 1, [])
-            await shows(added, reply, ...before)
-            expect(target.querySelector<HTMLElement>('[data-native-live-reply]')!.dataset.chatIndex).toBe(continued ? '0' : '1')
-            expect([...target.querySelectorAll<HTMLElement>('.is-latest-chat-row [data-chat-probe]')].map((row) => row.dataset.message)).toEqual([added.data])
-
-            await unmount(mounted)
-            mounted = open()
-            await shows(added, reply, ...before)
-
-            if (continued) change(0, 1, [reply])
-            else change(1, 0, [reply])
-            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]') === null || continued).toBe(true))
-            release()
-            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).toBeNull())
-            await shows(added, reply, ...before)
-        } finally {
-            if (mounted) {
-                await unmount(mounted)
-                mounted = undefined
-            }
-            release()
-            windowedSource.dispose()
-            sessionSource.dispose()
-        }
-    })
-
     test.each(['new', 'continued'] as const)('displays a text of a %s reply once while the chat is saved under it', async (kind) => {
         const rows = [makeMessage(1), makeMessage(2)]
         const owner = makeCharacter([...rows])

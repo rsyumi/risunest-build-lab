@@ -726,6 +726,25 @@ async fn v3_base_image_reaches_the_overridden_openai_request() {
 }
 
 #[tokio::test]
+async fn a_send_holds_as_many_files_as_the_user_is_told() {
+    use super::{aux_request::tests::{parted_limits, PROMISED_FILES}, openai_transport::tests::completion};
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
+            "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
+        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}} {{inlay::photo}}"}]
+    }));
+    harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
+        mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
+    let ready = harness.ready().await;
+    let execution = finish(harness.execute_with(ready, parted_limits())).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
+    assert_eq!(files, 2, "{} bytes", requests[0].body.len());
+}
+
+#[tokio::test]
 #[ignore = "requires the fresh model settings TypeScript Send capture"]
 async fn live_model_settings_send_matches_fresh_typescript_oracle() {
     use openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply};
@@ -1238,7 +1257,9 @@ async fn fallback_send_matches_the_typescript_owner_oracle() {
         let execution = finish(task).await;
         let requests = server.requests();
         assert_eq!(requests.len(), expected.len(), "{id}: {execution:?}");
-        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts as usize, requests.len(), "{id}");
+        // A model claims its turn before its request is sent, also when no request can be built for it.
+        let turns = requests.len() + usize::from(result["thrown"].is_string());
+        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts as usize, turns, "{id}");
         for (request, wire) in requests.iter().zip(expected) {
             let origin = reqwest::Url::parse(wire["url"].as_str().unwrap()).unwrap().origin().ascii_serialization();
             assert_request(request, wire, &origin, id);
@@ -3115,9 +3136,9 @@ async fn streamed_send_deferred_terminal_does_not_claim_a_matching_closing_recei
 }
 
 #[tokio::test]
-async fn streamed_send_closing_keeps_an_edit_and_its_own_text() {
+async fn streamed_send_closing_refuses_a_changed_target_without_writing() {
     let server = serve(vec![Reply::Stream(vec![
-        (stream_line(&json!({"message":{"content":"Kept beside the edit."},"done":false})), None),
+        (stream_line(&json!({"message":{"content":"Kept in the old target."},"done":false})), None),
         (stream_line(&json!({"done":true})), Some(Arc::default())),
     ])]).await;
     let mut harness = setup(&server.origin, json!({}), None);
@@ -3127,18 +3148,17 @@ async fn streamed_send_closing_keeps_an_edit_and_its_own_text() {
     let task = harness.execute(ready);
     server.seen().await;
     let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    assert_eq!(&*live_text(&live).await, "Kept beside the edit.");
+    assert_eq!(&*live_text(&live).await, "Kept in the old target.");
     edit_first_message(&mut harness.store, "Edited while streaming.");
     let (revision, rows) = (harness.store.revision().unwrap(), harness.messages());
     service::cancel_generation_for(&mut harness.store, &ticket, CancelReason::Edit).unwrap();
     let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Cancelled);
+    assert_eq!(phase(&execution), Phase::Stale);
+    assert!(execution.output.is_none());
     let evidence = harness.evidence(&ticket);
     assert_eq!((evidence.status.checkpoint.0, evidence.dispatch, evidence.cancel_decision),
-        (1, DispatchState::Issued, Some(CancelReason::Edit)));
-    let stored = harness.messages();
-    assert_eq!((harness.store.revision().unwrap(), &stored[..rows.len()]), (revision + 1, &rows[..]));
-    assert_eq!((stored.len(), &stored[rows.len()]["data"]), (rows.len() + 1, &json!("Kept beside the edit.")));
+        (0, DispatchState::Issued, Some(CancelReason::Edit)));
+    assert_eq!((harness.store.revision().unwrap(), harness.messages()), (revision, rows));
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -5138,7 +5158,7 @@ async fn dup_restart_after_issued_interrupts_without_another_request() {
 }
 
 #[tokio::test]
-async fn a_reply_follows_a_foreign_message_and_variable_edit() {
+async fn edit_foreign_target_message_change_ends_stale_and_unrelated_variable_edit_survives() {
     for message_edit in [true, false] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""Reply after edits.""#, None))]).await;
@@ -5160,9 +5180,14 @@ async fn a_reply_follows_a_foreign_message_and_variable_edit() {
         release.notify_one();
         let execution = finish(task).await;
         assert_eq!(harness.conversation()["scriptstate"], variables);
-        assert_eq!(phase(&execution), Phase::Completed);
-        assert_output_row(&harness, &ticket, &execution, "Reply AFTER edits.");
-        assert_eq!(harness.messages()[0]["data"] == "Edited during the wait.", message_edit);
+        if message_edit {
+            assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Stale, true));
+            assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (3, Some("Edited during the wait.")));
+            assert_eq!(harness.evidence(&ticket).output, OutputState::None);
+        } else {
+            assert_eq!(phase(&execution), Phase::Completed);
+            assert_output_row(&harness, &ticket, &execution, "Reply AFTER edits.");
+        }
         assert_eq!(server.requests().len(), 1);
     }
 }
@@ -5374,7 +5399,7 @@ fn edit_first_message(store: &mut PersistentStore, data: &str) {
 }
 
 #[tokio::test]
-async fn a_target_edit_racing_the_output_commit_stays_before_the_reply() {
+async fn a_target_edit_racing_the_output_commit_ends_stale_without_a_failure_decision() {
     let server = serve(vec![reply(r#""Raced reply.""#, None)]).await;
     let mut harness = setup(&server.origin, json!({}), None);
     let ready = harness.ready().await;
@@ -5382,9 +5407,10 @@ async fn a_target_edit_racing_the_output_commit_stays_before_the_reply() {
     let mut racer = harness.store.open_native_job_store().unwrap();
     harness.output_faults(vec![None, Some(Fault::Race(Box::new(move || edit_first_message(&mut racer, "Edited in the race."))))]);
     let execution = finish(harness.execute(ready)).await;
-    assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Completed, true));
-    assert_output_row(&harness, &ticket, &execution, "Raced reply.");
-    assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (4, Some("Edited in the race.")));
+    assert_eq!((phase(&execution), execution.output.is_none(), execution.diagnostic.is_none()), (Phase::Stale, true, true));
+    let evidence = harness.evidence(&ticket);
+    assert_eq!((evidence.output, evidence.failure), (OutputState::None, None));
+    assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (3, Some("Edited in the race.")));
     assert_eq!(server.requests().len(), 1);
 }
 

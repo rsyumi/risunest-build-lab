@@ -345,9 +345,11 @@ impl HostPort {
     async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize,
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
-        let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
-            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_) |
-            HostCall::StoreInlay { .. } | HostCall::LocalChat { .. });
+        // A model that runs in the page can keep its thread, and so its polls, busy for any time. The owner still ends
+        // that wait when the document is replaced.
+        let model = matches!(call, HostCall::Embed { .. } | HostCall::InlayCaption(_) | HostCall::LocalSummary(_) | HostCall::LocalChat { .. });
+        let watch = !model && (self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::InlayImage(_) |
+            HostCall::AssetImage(_) | HostCall::StoreInlay { .. }));
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -1224,16 +1226,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn send_inlay_and_tool_calls_wait_through_active_polls_but_lose_a_silent_page() {
+    async fn send_inlay_and_tool_calls_wait_through_active_polls_but_only_a_model_outlasts_a_silent_page() {
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
-        for call in [
-            HostCall::InlayCaption(Text::from_str("photo", &budget).unwrap()),
-            HostCall::Mcp { entry: Text::from_str("plugin:synthetic", &budget).unwrap(), action: McpAction::List, in_round: false },
-            HostCall::Embed { model: Text::from_str("MiniLM", &budget).unwrap(),
-                texts: vec![Text::from_str("memory", &budget).unwrap()], phase: EmbeddingPhase::Tool },
+        let text = |value| Text::from_str(value, &budget).unwrap();
+        let embed = || HostCall::Embed { model: text("MiniLM"), texts: vec![text("memory")], phase: EmbeddingPhase::Tool };
+        for (call, model, after_reply) in [
+            (HostCall::InlayImage(text("photo")), false, false),
+            (HostCall::Mcp { entry: text("plugin:synthetic"), action: McpAction::List, in_round: false }, false, false),
+            (HostCall::InlayCaption(text("photo")), true, false),
+            (HostCall::LocalSummary(text("Two turns.")), true, false),
+            (HostCall::LocalChat { model: text("synthetic"), messages: Value::Array(OwnedVec::new(&budget).unwrap()) }, true, false),
+            (embed(), true, false),
+            (embed(), true, true),
         ] {
             let port = HostPort::default().with_mcp();
+            let port = if after_reply { port.follow_up() } else { port };
             let owner = port.call(call, &cancel, &budget);
             tokio::pin!(owner);
             started(owner.as_mut());
@@ -1244,7 +1252,13 @@ mod tests {
                 assert!(matches!(step(&port, DOCUMENT, false, Some(id), None).await, HostExchange::Idle));
             }
             tokio::time::advance(PARK * 4).await;
-            assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "silent page retained a host call");
+            if model {
+                started(owner.as_mut());
+                step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true,"value":"late"}"#))).await;
+                assert!(matches!(owner.await, HostAnswer::Value(_)), "a busy page lost its model call");
+            } else {
+                assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "silent page retained a host call");
+            }
         }
     }
 
