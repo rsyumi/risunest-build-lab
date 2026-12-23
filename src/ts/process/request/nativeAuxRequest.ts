@@ -9,18 +9,16 @@ import { waitForPluginStart } from '../../plugins/pluginStartWait'
 import { nativeGenerationHostInit, retryNativeEnd } from '../../storage/nativeGeneration'
 import { prepareNativePersistenceValue } from '../../storage/nativePersistenceValue'
 import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory'
-import { captureStartedHost, templateMonthNames } from '../nativeHostCapture'
+import { captureStartedHost, selectsImageModel, templateMonthNames } from '../nativeHostCapture'
 import { startNativeAuxHost } from '../nativePluginHost'
 import { lostExchangeMessage, unsupportedReplyMessage } from '../nativeRefusalMessage'
-import { storeReplyImage, type ReplyImage } from '../nativeReplyImage'
 import { selectRequestModel, type requestChatData, type requestDataResponse, type StreamResponseChunk } from './request'
 import { getAdditionalParameters, type ModelModeExtended } from './shared'
 
 type Buffered = Extract<requestDataResponse, { type: 'success' | 'fail' | 'multiline' }>
 /** A stream the provider finished: its whole text. The text so far went to the progress channel, if there is one. */
 type Finished = Buffered | { type: 'streaming', result: string }
-/** `images` holds what the reply names and the page did not store during the request. */
-type Reply = { unsupported: string } | { stale: true } | Finished & { images?: ReplyImage[] } | { type: 'fail', result: string, thrown: true }
+type Reply = { unsupported: string } | { stale: true } | Finished | { type: 'fail', result: string, thrown: true }
 
 const requestModes: readonly ModelModeExtended[] = ['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx']
 
@@ -152,6 +150,7 @@ async function sendNativeAux(
         }
         // A plugin model answers in this page. `requestChatDataMain` blocks only the models plugins register by ID.
         const pluginModel = direct && (selected === 'custom' || (!arg.blockPlugins && selected.startsWith('pluginmodel:::')))
+        const storesImages = selectsImageModel(selected, db)
         const request = {
             // A plugin can name any mode or none. `selected` is already the model of what it named.
             requestId: '', mode: requestModes.includes(mode) ? mode : 'submodel', expectedRevision,
@@ -168,6 +167,7 @@ async function sendNativeAux(
                 ...(onText && { acceptStream: true }),
                 // A nested call is never offered the tools of the conversation's MCP modules.
                 ...(arg.risuAccess && { risuAccess: true }),
+                ...(storesImages && { storesImages }),
                 ...(arg.schema && { schema: arg.schema }),
                 hasCurrentChar: !!arg.currentChar, banCharacterset,
             }, 'model request'),
@@ -177,7 +177,7 @@ async function sendNativeAux(
         const plugins = request.host.plugins
         // runLLMModel calls the provider directly, bypassing requestChatData's replacers and fallback list.
         const needsRequestHooks = !direct && (plugins?.replacerBeforeRequest || plugins?.replacerAfterRequest || plugins?.auxProviders?.length)
-        const needsHost = arg.risuAccess || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
+        const needsHost = arg.risuAccess || storesImages || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
         const progress = onText && new Channel<string>(text => { if (!cancelled) onText(text) })
         let reply: Reply
         for (let tries = 0; ; tries++) {
@@ -211,10 +211,7 @@ async function sendNativeAux(
             throw new Error('Invalid auxiliary model response')
         }
         if ('thrown' in reply) throw new Error(reply.result)
-        const { images = [], ...answer } = reply
-        arg.onNativeReply?.()
-        for (const image of images) await storeReplyImage(image)
-        return answer
+        return reply
     } catch (error) {
         if (cancelled) return ended()
         if (requestId) cancel()

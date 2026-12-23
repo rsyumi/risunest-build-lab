@@ -114,7 +114,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                 provider.offer_tools(&mut session.offered);
                 if let CompatibleProvider::Gemini(config) = provider {
                     config.clear_retry_request();
-                    config.store_images(context.plugin_port.as_ref(), plan.images.as_ref());
+                    config.store_images_on_page(context.plugin_port.as_ref());
                 }
                 provider.attempts()
             }

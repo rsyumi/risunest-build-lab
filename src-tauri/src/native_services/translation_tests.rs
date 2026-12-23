@@ -393,7 +393,9 @@ fn a_page_start_ends_the_sessions_and_drops_the_cache() {
     translated(&state, "Hello", "안녕", 0);
     let ServiceResponse::Need { session, .. } = start(&state, "Waiting", 0) else { panic!("no need") };
     let ServiceResponse::Need { session: later, .. } = start(&state, "Waiting too", 0) else { panic!("no need") };
+    let stopped_rules = crate::render_display_regex::display_limits();
     crate::reset_renderer_sessions(app.handle());
+    assert!(!std::sync::Arc::ptr_eq(&stopped_rules, &crate::render_display_regex::display_limits()));
     assert_eq!(resume(&state, session, "late"), ServiceResponse::Failed { failed: "services-session" });
     assert_eq!(cached(&state, "Hello", false, 0), None);
 

@@ -7440,6 +7440,42 @@ async fn multiline_lua_edits_the_first_answer_without_rewriting_its_variants() {
     }
 }
 
+// TS speaks every choice, then runs the output trigger, which here edits the reply after its dialog.
+#[tokio::test]
+async fn a_reply_is_spoken_before_the_output_trigger_that_waits_and_edits_it() {
+    use super::host_port::HostPort;
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let code = "onOutput = async(function(id) setChat(id, -1, alertInput(id, 'Question'):await()) end)";
+    for choices in [vec!["Only."], vec!["First.", "Second."]] {
+        let body = json!({"choices":choices.iter().enumerate()
+            .map(|(index, content)| json!({"index":index,"message":{"role":"assistant","content":content}})).collect::<Vec<_>>()});
+        let server = serve(vec![Reply::Respond { status: "200 OK", body: body.to_string().into_bytes() }]).await;
+        let mut harness = output_harness(&server.origin, &json!({
+            "root":{"genTime":choices.len(),"openAIKey":"synthetic-key","ttsAutoSpeech":true},"preset":{"aiModel":"gpt-5.5"},
+            "character":{"ttsMode":"webspeech","triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}
+        }));
+        harness.intent.host.as_mut().unwrap().page_calls = true;
+        let spoken = Arc::new(Mutex::new(Vec::new()));
+        let sink = spoken.clone();
+        harness.host = harness.host.clone().with_speech(Arc::new(move |text: String, streamed: bool| sink.lock().unwrap().push((text, streamed))));
+        let mut ready = harness.ready().await;
+        ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
+        let ticket = ready.ticket().clone();
+        let port = Arc::<HostPort>::default();
+        ready.attach_host_port(|| Some(port.clone()));
+        let task = harness.execute(ready);
+        let consumer = uuid::Uuid::new_v4();
+        let id = plugin_editoutput::open_choice_dialog(&port, consumer, "Question").await;
+        let expected: Vec<_> = choices.iter().map(|text| ((*text).to_owned(), false)).collect();
+        assert_eq!(*spoken.lock().unwrap(), expected);
+        assert!(matches!(harness.evidence(&ticket).output, OutputState::Committed(_)), "a status shows what is spoken only with a stored reply");
+        plugin_editoutput::answer(&port, consumer, id, r#"{"ok":true,"value":"Edited."}"#).await;
+        assert_eq!(phase(&finish(task).await), Phase::Completed);
+        assert_eq!(harness.messages().last().unwrap()["data"], "Edited.");
+        assert_eq!(*spoken.lock().unwrap(), expected);
+    }
+}
+
 #[tokio::test]
 async fn multiline_same_text_receipt_cannot_acknowledge_a_failed_refresh_before_on_output() {
     use super::host_port::HostPort;
