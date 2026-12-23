@@ -332,6 +332,11 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
         let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule(&long, "X"), rule("Hi", "Hey")]}, "lua":[]});
         let shown = Page::open(&case).show(1, &case["text"]).value;
         assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hey."), &json!(["regex"])));
+        assert_eq!(shown.get("regexTimedOut"), None);
+
+        let case = json!({"index":1, "text":format!("Hi. {}", "a".repeat(40)), "character":{"customscript":[rule("(a+)+b", "X"), rule("Hi", "Hey")]}, "lua":[]});
+        let shown = Page::open(&case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(format!("Hey. {}", "a".repeat(40))), &json!(true)));
     });
 }
 
@@ -664,7 +669,7 @@ fn a_result_past_the_memory_of_the_display_keeps_the_text_and_the_writes() {
         let shown = page.show(1, &json!("Hi."));
         assert_eq!(shown.value["text"], "Hi.");
         assert_eq!(shown.variables, [json!({"name":"mood", "value":"written"})]);
-        assert_eq!(shown.value["skipped"], json!(["regex"]));
+        assert_eq!((&shown.value["skipped"], &shown.value["regexTimedOut"]), (&json!(["regex"]), &json!(true)));
     });
 }
 

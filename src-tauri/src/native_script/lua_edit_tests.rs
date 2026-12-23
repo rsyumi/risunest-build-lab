@@ -1536,6 +1536,19 @@ fn windowed_lua_trigger_reads_absolute_positions_and_replaces_only_loaded_rows()
 }
 
 #[test]
+fn the_engine_limits_let_a_script_write_a_long_chat_back() {
+    let budget = budget();
+    let row = "x".repeat(1 << 20);
+    let records = snapshot(&json!((0..9).map(|index| json!({ "role": "user", "data": row, "chatId": format!("m{index}") })).collect::<Vec<_>>()), &json!({}));
+    let hour = Duration::from_secs(3600);
+    let mut host = LuaHost::new(super::lua_edit::LIMITS, Deadlines { listener: hour, user_started: hour }, 16).unwrap();
+    let code = "function onStart(id) local rows = getFullChat(id) rows[1].data = 'first' setFullChat(id, rows) return #getFullChat(id) .. getChatData(id, 0) end";
+    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
+    let HostReply::Lua(reply) = run_trigger(&mut host, &records, request, &budget).unwrap() else { panic!("Lua reply") };
+    assert_eq!(text_of(&reply.value), Some("9first"));
+}
+
+#[test]
 fn primitive_variables_and_noop_effects_match_on_store_and_overlay_sources() {
     let budget = budget();
     let records = snapshot(&json!([]), &json!({"$same":"same", "$remove":"old", "$integer":1, "$zero":0}));

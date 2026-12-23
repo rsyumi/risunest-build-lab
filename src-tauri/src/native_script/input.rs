@@ -14,7 +14,7 @@ use crate::native_generation::operation::{history_id_vacant, StoredHistory};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
-use crate::native_generation::prepare::{cbs_rows, PREPARATION_LIMITS};
+use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, PREPARATION_LIMITS};
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::service::{history_window_selector, GenerationError};
@@ -555,7 +555,9 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
         // A blank input runs no CBS and reads only the last row's role.
         let start = if request.blank() { total.saturating_sub(1) } else { 0 };
         let bytes = if cbs_rows(&request.text) { max_bytes } else { complete_bytes };
-        match store.generation_message_range(character_id, conversation_id, lease, start..total, bytes) {
+        let whole = cbs_stored_rows(&request.text)
+            || names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation]);
+        match store.generation_read_rows(character_id, conversation_id, lease, start..total, whole, bytes) {
             Ok(messages) => {
                 snapshot.history.messages = messages;
                 return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::persistent_store::{
     commands::{with_store, with_store_mut},
-    generation::CancelReason,
+    generation::{preparation_tests::with_sub_model, CancelReason},
     PersistentStore, PersistentStoreState, StoreResult,
 };
 use loopback::serve;
@@ -271,7 +271,7 @@ fn setup_character(origin: &str, root: Value, messages: Option<Value>, character
     let mut character = fixture["character"].clone();
     for (key, value) in character_fields.as_object().unwrap() { character[key] = value.clone(); }
     character["chats"] = json!([conversation]);
-    setup_database(database, fixture["preset"].clone(), character)
+    setup_database(database, with_sub_model(&root, fixture["preset"].clone()), character)
 }
 
 fn setup_database(database: Value, preset: Value, character: Value) -> Harness {
@@ -5485,7 +5485,7 @@ fn setup_reroll(origin: &str, settings: Value) -> Harness {
     data["conversation"]["rerollRecovery"] = json!({"attemptId":"reroll","phase":"generating",
         "startIndex":3,"anchorId":"message-c","original":[original],"responseCount":1,"outputs":{}});
     data["character"]["chats"] = json!([data["conversation"]]);
-    let harness = setup_database(data["root"].clone(), data["preset"].clone(), data["character"].clone());
+    let harness = setup_database(data["root"].clone(), with_sub_model(&settings, data["preset"].clone()), data["character"].clone());
     harness.state().claim_renderer_document("1-live").unwrap();
     harness
 }

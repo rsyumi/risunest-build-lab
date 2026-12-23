@@ -6,7 +6,7 @@ use super::{
 };
 use crate::persistent_store::{
     commands::{hypa::native_cache::{CacheOpened, NativeCache}, PersistentStoreState},
-    generation::{self, CancelReason, DispatchClaim, FailureDescriptor},
+    generation::{self, preparation_tests::with_sub_model, CancelReason, DispatchClaim, FailureDescriptor},
     lww, receive_batches, sync_selection::{BindingSelectionChange, SyncTarget}, ConversationMutation, PersistentStore, RootMutation, StoreError, StoreResult, WorkingSetCommit,
 };
 use loopback::{serve, Reply};
@@ -98,6 +98,14 @@ mod aux_forms;
 mod history_modes;
 #[path = "send_errors_tests.rs"]
 mod send_errors;
+#[path = "stream_length_tests.rs"]
+mod stream_length;
+#[path = "image_reply_tests.rs"]
+mod image_reply;
+#[path = "aux_limits_tests.rs"]
+mod aux_limits;
+#[path = "local_ollama_tests.rs"]
+mod local_ollama;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -449,7 +457,7 @@ fn setup_with(origin: &str, root: Value, messages: Option<Value>, conversations:
     chats.extend(conversations.iter().map(|id| { let mut chat = conversation.clone(); chat["id"] = json!(id); chat }));
     character["chats"] = json!(chats);
     database["characters"] = json!([character]);
-    database["botPresets"] = json!([fixture["preset"].clone()]);
+    database["botPresets"] = json!([with_sub_model(&root, fixture["preset"].clone())]);
     setup_database(database)
 }
 
@@ -6334,7 +6342,7 @@ fn output_harness(origin: &str, case: &Value) -> Harness {
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
     character["chats"] = json!([conversation]);
     database["characters"] = json!([character]);
-    database["botPresets"] = json!([patched("preset")]);
+    database["botPresets"] = json!([with_sub_model(&case["root"], patched("preset"))]);
     database["ollamaURL"] = json!(origin);
     let mut harness = setup_database(database);
     harness.intent.host = Some(output_host(case["startupExclusions"].as_array().is_some_and(|values| values.iter().any(|value| value == "regex"))));
@@ -6655,7 +6663,7 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
         } else {
             assert_eq!(phase(&execution), Phase::Failed);
             let reason = if expected.is_some() { failure("limit", Some("output-bytes"), Some("output")) }
-                else { failure("limit", Some("formatted-output-bytes"), None) };
+                else { failure("limit", Some("formatted-output-bytes"), Some("body")) };
             assert_eq!(harness.evidence(&ticket).failure, reason);
         }
         if let Some(text) = expected {
