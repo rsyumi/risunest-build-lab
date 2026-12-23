@@ -2314,7 +2314,7 @@ fn prepare_rows(db: &Connection, manifest: &Manifest) -> StoreResult<PreparedRow
     Ok(PreparedRows { rows, exhausted })
 }
 /// A peer write lock past the busy timeout is retryable contention, not a store failure.
-fn kernel_guard(db: &Connection) -> StoreResult<Transaction<'_>> {
+pub(super) fn kernel_guard(db: &Connection) -> StoreResult<Transaction<'_>> {
     Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(|error| match error {
         rusqlite::Error::SqliteFailure(ref code, _) if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => StoreError::CommitBusy,
         error => error.into(),

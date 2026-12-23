@@ -327,12 +327,13 @@ export function createProductionStateAdapter(options: {
             setDatabase(database)
             notifyPluginStorageAuthorityReplacement()
         },
-        restoreSelection(characterId, conversationId) {
+        restoreSelection(characterId, conversationId, keepArchived) {
             restoreStableWorkingSetSelection(
                 getDatabase(),
                 characterId,
                 conversationId,
                 (index) => selectedCharID.set(index),
+                keepArchived,
             )
         },
         publishCharacter(character) {
