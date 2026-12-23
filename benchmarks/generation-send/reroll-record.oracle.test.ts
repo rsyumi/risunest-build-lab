@@ -1,6 +1,5 @@
 import { afterAll, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
-import { activeRerollConversations } from '../../src/ts/durableReroll'
 import { recoverRerollMessages, type RerollRecovery } from '../../src/ts/responseVariants'
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
@@ -22,7 +21,7 @@ vi.mock('svelte/internal/client', async original => {
     } } satisfies typeof actual
 })
 
-/** One send over a conversation that holds the record of a reroll. */
+/** One send over a conversation whose reroll ended before it was settled. */
 type RecordCase = {
     id: string
     mode: 'ordinary' | 'continue'
@@ -51,19 +50,8 @@ function namer(known: Set<string>) {
     }
 }
 
-/** Recovery gives the candidates it builds generated IDs. */
-function withStableIds(value: Message[]): Message[] {
-    const names = new Map<string, string>()
-    return JSON.parse(JSON.stringify(value).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, id => {
-        if (!names.has(id)) names.set(id, `{settled-${names.size + 1}}`)
-        return names.get(id)!
-    }))
-}
-
-/** Sends while the reroll of the record runs, or after it ended without settling the record. */
-async function send(entry: RecordCase, running: boolean) {
-    const { mode, auto = false, messages, record, replies } = entry
-    const id = entry.id + (running ? '' : '-left')
+async function capture(entry: RecordCase) {
+    const { id, mode, auto = false, messages, record, replies } = entry
     const runtime = await installCase(databaseFor(base, {
         root: { usePlainFetch: true, useStreaming: false, requestRetrys: 0, removeIncompleteResponse: false,
             autoContinueChat: auto, autoContinueMinTokens: 0 },
@@ -81,7 +69,6 @@ async function send(entry: RecordCase, running: boolean) {
     expect(before.message, id).toEqual(messages)
     const bodies: string[] = []
     const rounds: Chat[] = []
-    let first: Chat | undefined
     const unexpected: string[] = []
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -91,23 +78,21 @@ async function send(entry: RecordCase, running: boolean) {
             unexpected.push(target)
             throw new Error('Unexpected request for ' + id)
         }
-        await runtime.flushPendingDataLocally('reroll-record-round-' + id)
-        const conversation = await storedConversation()
-        if (bodies.length) rounds.push(conversation)
-        else first = conversation
+        if (bodies.length) {
+            await runtime.flushPendingDataLocally('reroll-record-round-' + id)
+            rounds.push(await storedConversation())
+        }
         bodies.push(body)
         return Response.json(reply(replies[bodies.length - 1]))
     })
     const alerts = observeAlerts()
     resetScriptCache()
     let returned: boolean
-    activeRerollConversations.set(running ? ['conversation'] : [])
     try {
         returned = await sendChat({ continue: mode === 'continue', historyLimit: false })
         await runtime.flushPendingDataLocally('reroll-record-result-' + id)
         await alerts.drain()
     } finally {
-        activeRerollConversations.set([])
         fetch.mockRestore()
         alerts.unsubscribe()
     }
@@ -117,12 +102,7 @@ async function send(entry: RecordCase, running: boolean) {
     const reopened = createPersistentDataStore()
     await reopened.open()
     rounds.push((await reopened.readConversation('character', 'conversation'))!.value)
-    return { database, returned, requests: bodies.map((body, index) => ({ body, reply: reply(replies[index]) })), first: first!, rounds }
-}
 
-async function capture(entry: RecordCase) {
-    const { id, messages, record } = entry
-    const { database, returned, requests, rounds } = await send(entry, true)
     const name = namer(new Set([...messages, ...record.original, ...Object.values(record.outputs)].map(message => message.chatId!)))
     const rows = (values: Message[]) => values.map(({ chatId, role, data }) => ({ id: name(chatId), role, data }))
     const observed = rounds.map(conversation => {
@@ -142,21 +122,7 @@ async function capture(entry: RecordCase) {
             recoveredUntracked: rows(recoverRerollMessages({ ...conversation, rerollRecovery: record })),
         }
     })
-    const left = await send(entry, false)
-    // The send ends the reroll first and goes on from the reply that the chat shows.
-    const settled = withStableIds(left.first.message)
-    return {
-        database, returned, requests, rounds: observed,
-        left: {
-            settled, returned: left.returned, requests: left.requests,
-            rounds: left.rounds.map(conversation => {
-                expect(conversation.rerollRecovery, id).toBeUndefined()
-                return conversation.message.map(({ role, data, responseVariants }) => ({
-                    role, data, candidates: responseVariants?.candidates.map(candidate => candidate.messages.map(message => message.data)) ?? null,
-                }))
-            }),
-        },
-    }
+    return { database, returned, requests: bodies.map((body, index) => ({ body, reply: reply(replies[index]) })), rounds: observed }
 }
 
 afterAll(() => {
@@ -169,7 +135,6 @@ it('captures sends over the record of an unfinished reroll', async () => {
     const results = []
     for (const entry of set.cases) results.push(await capture(entry))
     settleOracle(set, compactRoots(results), {
-        generator: import.meta.url, tsSources: [...tsSources, 'src/ts/responseVariants.ts', 'src/ts/durableReroll.ts',
-            'src/ts/process/interruptedReroll.ts', 'src/ts/process/generationConversationOperation.ts'],
+        generator: import.meta.url, tsSources: [...tsSources, 'src/ts/responseVariants.ts', 'src/ts/process/generationConversationOperation.ts'],
     })
 }, 120_000)

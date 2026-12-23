@@ -63,37 +63,42 @@ pub(crate) fn admit(snapshot: &PreparationSnapshot, mode: SendMode, automatic: b
     let history = &snapshot.history;
     let recovery = &history.conversation["rerollRecovery"];
     if recovery.is_null() { return Ok(None); }
-    // A Continue of an output stays in the attempt, also when someone edited that output.
-    let attempt = generating_reroll(&history.conversation).filter(|_| target.is_none_or(|row|
-        row["chatId"].as_str().is_some_and(|id| !id.is_empty() && id.len() <= 512) && tracks_reroll_output(recovery, row)));
+    let attempt = generating_reroll(&history.conversation);
+    if let Some(row) = target {
+        let id = row["chatId"].as_str().filter(|id| !id.is_empty() && id.len() <= 512);
+        if let Some(attempt) = attempt.filter(|_| id.is_some() && tracked_reroll_predecessor(recovery, row, history.total() as i64 - 1)) {
+            return Ok(Some(RerollUse::Tracked(attempt)));
+        }
+        // Recovery finds the place of the original through the first output, which this Continue would replace.
+        if recovery["phase"] != "prepared" && id.is_some() && recovery["firstOutput"]["id"].as_str() == id {
+            return Err(PreparationError::Invalid("continue-reroll".into()));
+        }
+        return Ok(Some(RerollUse::Untracked(recovery)));
+    }
     Ok(Some(attempt.map_or(RerollUse::Untracked(recovery), RerollUse::Tracked)))
 }
 
-/// Whether the attempt stored this row. Another writer can have moved it since, or changed its fields.
-pub(crate) fn tracks_reroll_output(recovery: &Value, row: &Value) -> bool {
-    row["chatId"].as_str().is_some_and(|id| recovery["outputs"].get(id).is_some())
+/// An automatic replacement is the exact owned candidate at its original absolute position.
+pub(crate) fn tracked_reroll_predecessor(recovery: &Value, row: &Value, index: i64) -> bool {
+    let (Some(id), Ok(index), Some(start)) = (row["chatId"].as_str(), u64::try_from(index), recovery["startIndex"].as_u64()) else { return false; };
+    let first = &recovery["firstOutput"];
+    recovery["outputs"].get(id) == Some(row) && index >= start
+        && (first["id"].as_str() != Some(id) || first["offset"].as_u64().and_then(|offset| start.checked_add(offset)) == Some(index))
 }
 
-/// The first reply of an attempt goes `offset` rows after the place the attempt replaces from.
-pub(crate) fn awaits_first_reroll_output(recovery: &Value) -> bool {
-    !truth(&recovery["firstOutput"]) && recovery["outputs"].as_object().is_some_and(|outputs| outputs.is_empty())
-}
-
-/// The store supplies the exact final row and the stored row that it replaces, and takes both mutations under its output receipt.
-pub(crate) fn track_reroll(recovery: &mut Value, written: Option<&Value>, row: &Value, index: usize) -> Option<()> {
+pub(crate) fn replace_tracked_reroll(recovery: &mut Value, predecessor: &str, row: &Value, index: usize) -> Option<()> {
     let id = row["chatId"].as_str()?;
-    let mut output = None;
-    if let Some(predecessor) = written.and_then(|written| written["chatId"].as_str()) {
-        let outputs = recovery["outputs"].as_object_mut()?;
-        let recorded = if predecessor == id { outputs.get(id).cloned() } else { outputs.shift_remove(predecessor) };
-        // A row that goes on from an edited one holds that edit. The record keeps the row from before the edit, so a
-        // recovery does not take the new row for its own.
-        output = recorded.filter(|recorded| Some(recorded) != written);
-        if recovery["firstOutput"]["id"].as_str() == Some(predecessor) { recovery["firstOutput"]["id"] = id.into(); }
-    }
+    recovery["outputs"].as_object_mut()?.shift_remove(predecessor)?;
+    if recovery["firstOutput"]["id"].as_str() == Some(predecessor) { recovery["firstOutput"]["id"] = id.into(); }
+    track_reroll(recovery, row, index)
+}
+
+/// The store supplies the exact final row and takes both mutations under its output receipt.
+pub(crate) fn track_reroll(recovery: &mut Value, row: &Value, index: usize) -> Option<()> {
+    let id = row["chatId"].as_str()?;
     let start = recovery["startIndex"].as_f64()?;
     let first = &recovery["firstOutput"];
-    let new_first = awaits_first_reroll_output(recovery);
+    let new_first = !truth(first) && recovery["outputs"].as_object()?.is_empty();
     let first_offset = first["offset"].as_f64().filter(|_| first["id"].as_str() == Some(id));
     if let Some(placement) = risunest_prompt::response::tracked_reroll_placement(index, start, new_first, first_offset) {
         let number = |value| super::preparation_effects::stored(&Ir::Number(value)).expect("a number produces JSON");
@@ -102,6 +107,6 @@ pub(crate) fn track_reroll(recovery: &mut Value, written: Option<&Value>, row: &
         }
         recovery["startIndex"] = number(placement.start_index);
     }
-    recovery["outputs"].as_object_mut()?.insert(id.to_owned(), output.unwrap_or_else(|| row.clone()));
+    recovery["outputs"].as_object_mut()?.insert(id.to_owned(), row.clone());
     Some(())
 }

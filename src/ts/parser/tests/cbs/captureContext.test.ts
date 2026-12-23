@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { get, writable } from 'svelte/store'
+import { writable } from 'svelte/store'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { Database, Message, character, customscript } from '../../../storage/database.svelte'
 import type { ChatScreenshotRenderContext } from '../../../chatScreenshotRange'
@@ -75,7 +75,6 @@ vi.mock('../../../storage/persistentDataRuntime.svelte', async (importOriginal) 
 vi.mock('../../../process/request/request', () => ({ requestChatData: vi.fn() }))
 vi.mock('../../../translator/bergamotTranslator', () => ({ bergamotTranslate }))
 
-const { CharEmotion } = await import('../../../stores.svelte')
 const { ParseMarkdown, risuChatParser, trimMarkdown } = await import('../../parser.svelte')
 const { processScriptFull } = await import('../../../process/scripts')
 const {
@@ -443,11 +442,8 @@ test.each(['retained', 'first pass'])('fully loaded live displays survive a comm
     const lease = retained ?? await pending
     try {
         expect(lease?.projection?.parsedSource).toBe('Live previous')
-        const { prepareHistory } = lease!.projection!.context.parserContext
-        expect((await prepareHistory!('{{lastmessage}}', -1, false)).row(1)?.data).toBe('Live current')
-        // A display keeps no chat that the page has replaced since.
-        character.chats[0] = { ...character.chats[0], message: character.chats[0].message.map(({ role }) => ({ role, data: 'Loaded again' })) }
-        expect((await prepareHistory!('{{lastmessage}}', -1, false)).row(1)?.data).toBe('Loaded again')
+        const access = await lease!.projection!.context.parserContext.prepareHistory!('{{lastmessage}}', -1, false)
+        expect(access.row(1)?.data).toBe('Live current')
         expect(onStale).not.toHaveBeenCalled()
     } finally {
         lease?.release()
@@ -902,44 +898,6 @@ test('stores the display recovery record of the selected chat before a translati
     } finally {
         await installDisplayRecovery(null)
     }
-})
-
-test('records the pictures of the parts of a translated row once', async () => {
-    const owner = makeCharacter('Translation owner')
-    owner.chats[0].id = 'translated-pictures'
-    owner.emotionImages = [['happy', 'happy.png'], ['sad', 'sad.png']]
-    live.database = {
-        ...makeDatabase(owner, 'Translation owner'),
-        translatorType: 'bergamot', translator: 'ko', aiModel: 'gpt', htmlTranslation: false, combineTranslation: true,
-    } as Database
-    const presetRegex = ['happy', 'sad'].map((name) => ({ comment: '', in: name, out: `@@emo ${name}`, type: 'editdisplay' } as customscript))
-    const scriptContext = {
-        presetRegex, moduleRegexScripts: [], moduleAssets: [], dynamicAssets: false, dynamicAssetsEditDisplay: false,
-        parserContext: {
-            database: live.database, character: owner, userName: '', personaPrompt: '', modules: [], moduleLorebooks: [],
-            selectedCharID: 0, chatVariables: {}, globalChatVariables: {}, currentTime: 1,
-        },
-    }
-    const show = async () => {
-        for (let part = 0; part < 2; part++) bergamotTranslate.mockImplementationOnce(async (text) => text)
-        await translateHTML('<p>first happy<br>second sad</p>', false, owner, 0, false, { scriptContext })
-    }
-    const pictures = () => get(CharEmotion)[owner.chaId]?.map(([name]) => name)
-    await show()
-    expect(pictures()).toEqual(['happy', 'sad'])
-    await show()
-    expect(pictures()).toEqual(['happy', 'sad'])
-    // The background is drawn at the index of the greeting, with a text of its own.
-    const draw = (text: string, mode: 'back' | 'normal') => ParseMarkdown(text, owner, mode, -1, {}, { scriptContext })
-    await draw('happy background', 'back')
-    await draw('sad greeting', 'normal')
-    for (const count of [1, 2]) {
-        await draw(`background ${count}`, 'back')
-        await draw('happy background', 'back')
-        await draw('sad greeting', 'normal')
-        await show()
-    }
-    expect(pictures()).toEqual(['happy', 'sad', 'happy', 'sad'])
 })
 
 test('uses frozen CBS values after the live database, persona, variables, and modules change', () => {
