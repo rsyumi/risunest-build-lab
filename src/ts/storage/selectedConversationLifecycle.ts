@@ -221,6 +221,10 @@ export function writeVariables(state: Variables, edits: ConversationEdits) {
     }
 }
 
+export function isStoredMessageRow(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 const metadataOnlySelectedConversation = Symbol('metadataOnlySelectedConversation')
 
 export type MetadataOnlySelectedConversation = Chat & {

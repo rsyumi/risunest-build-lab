@@ -245,6 +245,22 @@ describe('history window metadata', () => {
         return { session, source, chat, controller }
     }
 
+    it('keeps tool receipts through a reply but rejects output after an unrelated edit', () => {
+        const { session, source, controller } = metadataHarness()
+        expect(controller.isCurrent()).toBe(true)
+        const record = { call: { id: 'first', name: 'lookup', arg: '{}' }, response: [{ type: 'text' as const, text: 'result' }] }
+        session.recordToolCall(record)
+        expect(controller.applyRange(2, 0, [message('reply')], 'append')).toBe(true)
+        expect(source.conversation.toolCalls).toEqual({ first: record })
+        const expectedMetadata = cloneConversationMetadata(source.conversation)
+        session.applyOperation({ expectedVersion: session.version, expectedMetadata, metadata: { ...expectedMetadata, name: 'New title' } })
+        session.recordToolCall({ ...record, call: { ...record.call, id: 'next' } })
+        expect(controller.applyRange(3, 0, [message('late')], 'append')).toBe(false)
+        expect(source.conversation.name).toBe('New title')
+        expect(source.conversation.message.at(-1)?.data).toBe('reply')
+        controller.release()
+    })
+
     it('copies the live values it takes, so later window edits stay in the window until written', () => {
         const { session, source, chat, controller } = metadataHarness()
         source.conversation.scriptstate = { $fromParser: 'live' }
