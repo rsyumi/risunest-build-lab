@@ -977,7 +977,7 @@ impl OverlayRecords<'_> {
     fn lore(&self) -> Result<LoreInput, String> {
         let budget = self.budget;
         let root = self.project("root", &["username", "templateDefaultVariables", "loreBookDepth", "loreBookToken"])?;
-        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables"])?;
+        let character = self.project("character", &["globalLore", "loreSettings", "defaultVariables", "firstMsgIndex"])?;
         let mut chat = self.project("conversation", &["localLore", "fmIndex"])?;
         let mut variables = match self.field("conversation", "scriptstate")? {
             Some(value @ Value::Object(_)) => value,
