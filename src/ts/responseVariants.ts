@@ -125,39 +125,30 @@ export interface RerollRecovery {
     followingIds?: string[]
 }
 
-export function trackRerollOutput(chat: Chat, message: Message, index?: number, replacedId?: string): (() => void) | undefined {
-    const previous = chat.rerollRecovery
-    if (previous?.phase === 'generating' && message.chatId) {
-        let recovery = previous
-        const first = previous.firstOutput
-        const row = index === undefined ? undefined : chat.message[toWindowIndex(chat, index)]
-        const written = replacedId && row?.chatId === replacedId ? row
-            : chat.message[uniqueMessageIndex(chat.message, replacedId)]
-        const recorded = replacedId ? previous.outputs[replacedId] : undefined
-        const owned = !written || isOwnedOutput(previous, written)
-        if (replacedId && first?.id === replacedId && replacedId !== message.chatId) {
-            const outputs = { ...previous.outputs }
-            delete outputs[replacedId]
-            recovery = { ...previous, firstOutput: { ...first, id: message.chatId }, outputs }
-        }
+export function trackRerollOutput(chat: Chat, message: Message, index?: number, previousId?: string): void {
+    const recovery = chat.rerollRecovery
+    if (recovery?.phase === 'generating' && message.chatId) {
         if (!recovery.firstOutput && Object.keys(recovery.outputs).length === 0) {
             // Rows that came or went before the anchor since the reroll began have moved the start.
             const anchor = uniqueMessageIndex(chat.message, recovery.anchorId)
             if (anchor >= 0) recovery.startIndex = toAbsoluteIndex(chat, anchor + 1)
             const position = index ?? toAbsoluteIndex(chat, chat.message.length)
             recovery.firstOutput = { id: message.chatId, offset: Math.max(0, position - recovery.startIndex) }
+        } else if (previousId && previousId !== message.chatId && recovery.firstOutput?.id === previousId) {
+            // A non-streaming continuation gives the same reply a new generation ID.
+            recovery.firstOutput.id = message.chatId
         }
         if (index !== undefined && recovery.firstOutput?.id === message.chatId) {
             recovery.startIndex = Math.max(0, index - recovery.firstOutput.offset)
         }
         // A continuation of a row that someone edited holds their text. The record keeps the text from before the edit,
         // so a recovery does not take the row for its own.
-        if (owned) recovery.outputs[message.chatId] = safeStructuredClone(message)
+        const row = index === undefined ? undefined : chat.message[toWindowIndex(chat, index)]
+        const written = previousId && row?.chatId === previousId ? row
+            : chat.message[uniqueMessageIndex(chat.message, previousId)]
+        const recorded = previousId ? recovery.outputs[previousId] : undefined
+        if (!written || isOwnedOutput(recovery, written)) recovery.outputs[message.chatId] = safeStructuredClone(message)
         else if (recorded) recovery.outputs[message.chatId] = recorded
-        if (recovery !== previous) {
-            chat.rerollRecovery = recovery
-            return () => { chat.rerollRecovery = previous }
-        }
     }
 }
 
@@ -282,20 +273,13 @@ function sameStoredMessage(left: Message, right: Message): boolean {
     return isEqual(JSON.parse(JSON.stringify(left)), JSON.parse(JSON.stringify(right)))
 }
 
-/** Whether the messages already hold the finished reroll as a further candidate of the former response. */
-function holdsFinishedReroll(messages: readonly Message[], recovery: RerollRecovery): boolean {
-    const former = recovery.original[recovery.responseCount - 1]?.responseVariants
-    return !!former && messages.some(({ responseVariants: shown }) =>
-        shown?.groupId === former.groupId && shown.candidates.length > former.candidates.length)
-}
-
 /**
  * The messages after an interrupted reroll. An unchanged partial reply gives way to the former response.
- * One that someone edited stays the current response beside the former one, and a finished reroll stays as it is.
+ * One that someone edited stays the current response beside the former one.
  */
 export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
-    if (!recovery || recovery.phase === 'prepared' || holdsFinishedReroll(chat.message, recovery)) return chat.message
+    if (!recovery || recovery.phase === 'prepared') return chat.message
     let start = rerollStart(chat, recovery)
     if (start < 0 && recovery.firstOutput) {
         // Older checkpoints kept the ID from before a continuation. Recover only
