@@ -3,8 +3,8 @@ import { approveLocalMCP, forgetLocalMCPApproval, type LocalMCPConfiguration } f
 import { getCurrentCharacter, getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
 import { assertPersistentMutationAllowed, commitPreparedUnitIntent, peekActiveConversationSession, subscribeActiveConversationViewportSource, waitForNativeGenerationTarget } from "src/ts/storage/persistentDataRuntime.svelte";
 import { generatingConversations } from "src/ts/storage/generatingConversationRegistry";
-import { MCPLoginRequiredError, type MCPClient, type MCPTool, type RPCToolCallContent } from "./mcplib";
-import { alertStore, selectedCharID } from "src/ts/stores.svelte";
+import { MCPClient, MCPLoginRequiredError, type JsonRPC, type MCPTool, type RPCToolCallContent } from "./mcplib";
+import { alertStore, DBState, selectedCharID } from "src/ts/stores.svelte";
 import type { RisuAccessTarget } from "./risuaccess/handler";
 import { getModuleMcps } from "../modules";
 import { alertError, alertInput, alertNormal, alertToast } from "src/ts/alert";
@@ -15,9 +15,10 @@ import { MCPClientLike } from "./internalmcp";
 import type { NativeHostCall } from "src/ts/storage/nativeGeneration";
 import { isTauriDesktop } from "src/ts/platform"
 import { joinAbortSignals, untilAborted } from "src/ts/abortSignals";
+import { sleep } from "src/ts/util";
 import { registeredCustomPluginMCPs } from "./pluginmcp";
-import { isPageClient, openRemoteMCP } from "./remoteClient";
-import { closeNativeStdio, NativeMCPClient, nativeMcpRoute, openNativeStdioMCP, selectNativeMCPs, thrown, type NativeOutage } from "./nativeMcp";
+import { spawnMCPProcess, writeMCPMessage } from "./stdio";
+import { closeNativeStdio, NativeMCPClient, nativeMcpRoute, openNativeStdioMCP, openRemoteMCP, pageStdio, releaseNativeStdio, releasePageStdio, selectNativeMCPs, thrown, type NativeOutage } from "./nativeMcp";
 
 export type MCPToolWithURL = MCPTool & {
     mcpURL: string;
@@ -33,6 +34,8 @@ const callOnlyMCPUrls = [
 const MESSAGE_LIMIT_MS = 10_000;
 /** After such a wait messages go without the server for this long. */
 const PAUSE_MS = 30_000;
+/** The first start of a local server may install it. */
+const START_LIMIT_MS = 300_000;
 
 /** The attempt that runs for a server. Everything else that needs the server waits for it. */
 const attempts = new Map<string, { work: Promise<void>, asked: boolean, stop: AbortController, signal?: AbortSignal }>();
@@ -98,7 +101,107 @@ function localConfiguration(mcp:string): LocalMCPConfiguration | undefined {
 function isConnected(mcp:string, asked:boolean) {
     const client = MCPs[mcp];
     if(client instanceof NativeMCPClient) return !asked || !failures.has(mcp);
-    return isPageClient(client) ? client.initialized : !!client;
+    return client instanceof MCPClient ? client.initialized : !!client;
+}
+
+/** Starts a local server on the page and waits until it answers. */
+async function startLocalMCP(mcp:string, { command, args, env }: LocalMCPConfiguration, ended: AbortSignal) {
+    const { Command } = await import('@tauri-apps/plugin-shell');
+    await releaseNativeStdio();
+    // The native client starts the server now.
+    if(nativeMcpRoute()) throw new Error('MCP client changed');
+    await releasePageStdio(mcp);
+    ended.throwIfAborted();
+    const listeners = new Set<(message: JsonRPC) => void | Promise<void>>();
+    const cmd = Command.create(command, Array.isArray(args) ? args : [args], {
+        env: env || {},
+        // Decode non-UTF-8 diagnostics without a shell error event.
+        encoding: 'utf-8'
+    })
+    const pingIds: unknown[] = [];
+    let answer: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve });
+    cmd.stdout.on('data', ((line) => {
+        try {
+            const data = JSON.parse(line);
+            if(pingIds.includes(data.id)){
+                answer();
+                return
+            }
+            for(const listener of listeners) {
+                listener(data);
+            }
+        } catch {
+            console.error('Failed to parse MCP JSON');
+        }
+    }))
+    const stopped = new AbortController();
+    const client = new MCPClient(mcp);
+    let exited = false;
+    let stopping: Promise<void> | undefined;
+    const forget = () => {
+        stopped.abort(new Error('MCP client stopped'));
+        listeners.clear();
+        if(MCPs[mcp] === client) delete MCPs[mcp];
+        if(pageStdio.get(mcp) === stop) pageStdio.delete(mcp);
+    };
+    const stop = () => {
+        stopped.abort(new Error('MCP client stopped'));
+        return stopping ??= starting.then(child => exited ? undefined : child.kill(), () => {}).then(forget).catch(() => {
+            stopping = undefined;
+            throw new Error('Failed to stop stdio MCP');
+        });
+    };
+    const end = () => { void stop().catch(() => console.error('Failed to stop stdio MCP')) };
+    cmd.on('close', () => {
+        exited = true;
+        forget();
+    });
+    cmd.on('error', end);
+    const starting = spawnMCPProcess(command, () => cmd.spawn());
+    client.onDestroy = end;
+    pageStdio.set(mcp, stop);
+
+    const connect = async () => {
+        const child = await starting;
+        stopped.signal.throwIfAborted();
+        client.customTransport = {
+            signal: stopped.signal,
+            send: async (data) => {
+                await writeMCPMessage(child, data)
+            },
+            addListener: (callback) => {
+                listeners.add(callback);
+            },
+            removeListener: (callback) => {
+                listeners.delete(callback);
+            },
+        }
+
+        //ping-pong before handshake, ensure MCP is ready
+        let ready = false;
+        void answered.then(() => { ready = true });
+        for(let sent = 0; !ready && !stopped.signal.aborted; sent++){
+            const pingId = v4();
+            pingIds.push(pingId);
+            await writeMCPMessage(child, {
+                jsonrpc: "2.0",
+                id: pingId,
+                method: "ping"
+            })
+            // A process that is still being installed does not read, and a write to its full pipe would block the app.
+            await Promise.race([answered, sleep(sent < 10 ? 1000 : 10_000)]);
+        }
+        if(!stopped.signal.aborted) await client.checkHandshake();
+    }
+
+    try {
+        await untilAborted(untilAborted(withinLimit(connect(), START_LIMIT_MS), stopped.signal), ended);
+        return client;
+    } catch (error) {
+        client.destroy();
+        throw error;
+    }
 }
 
 /** Starts a local server on the native owner. */
@@ -122,7 +225,19 @@ async function connectRemoteMCP(mcp:string, url:string, asked:boolean, ended: Ab
 
     const current = MCPs[mcp];
     if(current instanceof NativeMCPClient) current.destroy();
-    const client = isPageClient(current) ? current : await openRemoteMCP(mcp, url);
+    const client = current instanceof MCPClient ? current : await openRemoteMCP(mcp, url, () => {
+        const client = new MCPClient(url);
+        client.registerRefreshToken = (arg) => {
+            DBState.db.authRefreshes = [
+                ...DBState.db.authRefreshes.filter(refresh => refresh.url !== mcp),
+                { url: mcp, ...arg },
+            ]
+        };
+        client.getRefreshToken = async () => {
+            return DBState.db.authRefreshes.findLast(refresh => refresh.url === mcp);
+        };
+        return client;
+    });
     client.mayLogin = asked;
     try {
         const handshake = Promise.resolve(client.checkHandshake());
@@ -144,7 +259,7 @@ async function openMCP(mcp:string, asked:boolean, ended: AbortSignal): Promise<M
         const local = localConfiguration(mcp);
         if(local) {
             if(!isTauriDesktop) throw new Error(language.mcpDesktopOnly);
-            return await startNativeMCP(mcp, ended);
+            return await (nativeMcpRoute() ? startNativeMCP(mcp, ended) : startLocalMCP(mcp, local, ended));
         }
         url = parseStdioEntry(mcp).url;
         if(!url) throw new Error('MCP JSON does not contain a valid URL');
@@ -326,6 +441,8 @@ async function createInternalMCP(mcp:string, target?: RisuAccessTarget): Promise
 async function connectMCPs({ additionalMCPs = [], person = false, signal, tool }: {
     additionalMCPs?: string[], person?: boolean, signal?: AbortSignal, tool?: string
 }) {
+    const native = nativeMcpRoute();
+    if(isTauriDesktop && !native) await releaseNativeStdio();
     const enabled = [...new Set([...getModuleMcps(), ...additionalMCPs])];
     const callOnly = callOnlyMCPUrls.filter(mcp => !enabled.includes(mcp));
     releaseUnselectedFileMCP([...enabled, ...adding]);
@@ -345,7 +462,14 @@ async function connectMCPs({ additionalMCPs = [], person = false, signal, tool }
         if(unused(key)) stop.abort(new Error('MCP client stopped'));
     }
     for(const key of [...failures.keys()].filter(unused)) failures.delete(key);
-    if(nativeMcpRoute()) await selectNativeMCPs([...new Set([...enabled, ...adding, ...callOnly])]);
+    if(native) await selectNativeMCPs([...new Set([...enabled, ...adding, ...callOnly])]);
+    // The other route runs a local server now, and two processes of one server must not overlap.
+    for(const key of Object.keys(MCPs)) {
+        const client = MCPs[key];
+        if(!localConfiguration(key) || (client instanceof NativeMCPClient) === native) continue;
+        if(native) await releasePageStdio(key);
+        if(MCPs[key] === client) delete MCPs[key];
+    }
 
     const isAsked = (mcp:string) => person || additionalMCPs.includes(mcp);
     const servers:string[] = [];
@@ -435,7 +559,7 @@ export function noteNativeOutages(failed: NativeOutage[], working: string[]) {
 }
 
 function isServer(client:MCPClient|MCPClientLike|NativeMCPClient|undefined): client is MCPClient|NativeMCPClient {
-    return isPageClient(client) || client instanceof NativeMCPClient;
+    return client instanceof MCPClient || client instanceof NativeMCPClient;
 }
 
 /** The tools of one client, or none while its server cannot be reached. */
@@ -455,7 +579,7 @@ async function reachableTools(key:string, client:MCPClient|MCPClientLike|NativeM
         dispatch?.signal.throwIfAborted();
         rememberFailure(key, error);
         // The page cannot see whether a native client that does not answer still has its connection.
-        if(client instanceof NativeMCPClient ? error instanceof MCPTimeoutError : isPageClient(client) && !client.initialized) {
+        if(client instanceof NativeMCPClient ? error instanceof MCPTimeoutError : client instanceof MCPClient && !client.initialized) {
             client.destroy();
             if(MCPs[key] === client) delete MCPs[key];
         }

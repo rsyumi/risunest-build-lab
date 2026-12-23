@@ -280,6 +280,8 @@ pub(super) trait Conversation {
     /// scripts write, or the whole message list, after which come the call's own edits where they stand in that list.
     /// `cloned` as in [`super::lua_edit::HostAnswer::Stored`].
     fn observe(&self, _stored: &Effect, _cloned: bool) -> Result<(), String> { Err("lua-view-observe".into()) }
+    /// The store holds another value of the chat variable `name` than the call began with, its own or another writer's.
+    fn outdate(&self, _name: &Text) {}
     /// Whether another writer gave `field` of the character another value than the call captured or wrote.
     fn taken(&self, _field: &str) -> bool { false }
     /// The clock and zone of `os.time` and `os.date`, which the CBS of the call reads too.
@@ -880,11 +882,11 @@ pub(crate) fn put_lore(lore: &mut Vec<Json>, entry: Json) {
 }
 
 // A trigger writes the selected persona, even when the conversation reads a different one.
-fn bound_elsewhere(snapshot: &ConversationSnapshot) -> bool {
-    let Some(id) = snapshot.conversation.get("bindedPersona").and_then(Json::as_str).filter(|id| !id.is_empty()) else { return false };
-    let Some(Json::Array(personas)) = snapshot.root.get("personas") else { return false };
+pub(crate) fn bound_elsewhere(root: &Json, conversation: &Json) -> bool {
+    let Some(id) = conversation.get("bindedPersona").and_then(Json::as_str).filter(|id| !id.is_empty()) else { return false };
+    let Some(Json::Array(personas)) = root.get("personas") else { return false };
     let bound = personas.iter().take_while(|persona| !persona.is_null()).position(|persona| persona["id"] == id);
-    bound.is_some() && bound != selected_persona(&snapshot.root, personas)
+    bound.is_some() && bound != selected_persona(root, personas)
 }
 
 /// Replay only the processor's inputs. TextScope reads variables directly from the live overlay.
@@ -899,7 +901,7 @@ pub(crate) fn apply_cbs_view(processor: &mut dyn ScopedTextProcessor, view: &Lua
             }
             Effect::ChatVariable { .. } => {}
             Effect::ChatField { field, .. } if !field.equals_ascii(b"note") && !field.equals_ascii(b"localLore") => {}
-            Effect::PersonaPrompt { .. } if bound_elsewhere(snapshot) => {}
+            Effect::PersonaPrompt { .. } if bound_elsewhere(&snapshot.root, &snapshot.conversation) => {}
             _ => processor.apply(effect, budget)?,
         }
     }
@@ -1344,6 +1346,10 @@ impl Conversation for Overlay {
         process_persona(self, budget)
     }
 
+    fn outdate(&self, name: &Text) {
+        if let Some(raw) = &mut self.state.borrow_mut().raw { raw.outdate(name); }
+    }
+
     fn taken(&self, field: &str) -> bool {
         let captured = self.state.borrow().taken.iter().find(|(name, _)| name == field).map(|(_, value)| value.clone());
         captured.is_some_and(|captured| self.record_field("character", field).map_or(true, |live| live != captured))
@@ -1396,7 +1402,7 @@ impl Conversation for Overlay {
             }
             Effect::PersonaPrompt { value } => {
                 state.persona = Some(copy_value(value, &self.budget()).map_err(ir_error)?);
-                if bound_elsewhere(&self.snapshot) { Ok(()) } else { read(stored) }
+                if bound_elsewhere(&self.snapshot.root, &self.snapshot.conversation) { Ok(()) } else { read(stored) }
             }
             _ => Err("lua-view-observe".into()),
         }

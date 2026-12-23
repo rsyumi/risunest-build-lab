@@ -7,30 +7,17 @@ pub(crate) async fn cancel<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason
     cancel_with_policy(app, ticket, reason, false).await
 }
 
-/// What leaves a send as it is instead of cancelling it.
-#[derive(Clone, Copy)]
-enum Unless { Replied, Dispatched }
-
 pub(in crate::native_generation) async fn cancel_with_policy<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, before_reply: bool)
     -> StoreResult<RouteStatus> {
-    cancel_unless(app, ticket, reason, before_reply.then_some(Unless::Replied)).await
-}
-
-/// Cancels a send whose request has not left. The status says `issued` for one that has, which goes on.
-pub(in crate::native_generation) async fn cancel_unsent<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason) -> StoreResult<RouteStatus> {
-    cancel_unless(app, ticket, reason, Some(Unless::Dispatched)).await
-}
-
-async fn cancel_unless<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, unless: Option<Unless>) -> StoreResult<RouteStatus> {
     let requested = ticket.clone();
     #[cfg(all(test, target_os = "windows"))]
     let observation = crate::ollama_ui_verification::controller::capture(&app, &ticket);
     let renderer = app.clone();
     let signalled = blocking(&app, move |store| {
-        let mut request = || match unless {
-            Some(Unless::Replied) if reason == CancelReason::User => service::cancel_before_reply(store, &requested),
-            Some(Unless::Dispatched) => service::cancel_before_dispatch(store, &requested, reason),
-            _ => service::cancel_generation_for(store, &requested, reason).map(Some),
+        let mut request = || if before_reply && reason == CancelReason::User {
+            service::cancel_before_reply(store, &requested)
+        } else {
+            service::cancel_generation_for(store, &requested, reason).map(Some)
         };
         #[cfg(all(test, target_os = "windows"))]
         let status = crate::ollama_ui_verification::adapters::cancel_scope(observation, &mut request)?;
@@ -128,13 +115,7 @@ pub(crate) async fn status_after<R: Runtime>(app: AppHandle<R>, ticket: Ticket, 
     let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
     let deadline = tokio::time::Instant::now() + wait;
     let mut updates = changes().subscribe();
-    let first = wait_for_publication(&app, &ticket, |store, ticket| {
-        let scope = owner::scope(store)?;
-        let ports = registry().find(&scope, ticket).map(|operation|
-            [operation.host_port.clone(), operation.preparation_host_port.as_ref().map(|slot| slot.port.clone())]);
-        for port in ports.into_iter().flatten().flatten() { port.page_runs(); }
-        read(store, ticket)
-    }).await?;
+    let first = read_published(&app, &ticket).await?;
     let status_changed = after.is_some_and(|after| {
         let mut observed = StatusObservation::from(&first);
         if after.streaming.is_none() { observed.streaming = None; }

@@ -123,8 +123,9 @@ pub struct TriggerWait {
     /// Whether the send wrote the author note, and the lorebook of the chat.
     pub note: bool,
     pub lore: bool,
-    /// Copies of the variables the send wrote since its owner last stored them. None while a loop pauses.
-    pub variables: Vec<Effect>,
+    /// Copies of the variables the send wrote since its owner last stored them, none while a loop pauses, and of every
+    /// field of the character and the persona it wrote.
+    pub writes: Vec<Effect>,
 }
 
 type Run = Pin<Box<dyn Future<Output = Result<PromptOutcome, StageError>> + Send>>;
@@ -465,7 +466,7 @@ impl Ctx {
                     let call = self.host(request)?;
                     lock(&self.shared).trigger = Some(wait);
                     let reply = call.await;
-                    self.observe()?;
+                    self.observe(true)?;
                     let budget = self.budget();
                     let next = self.stages.triggers.resume(reply, &budget);
                     step = self.trigger_step(next)?;
@@ -483,12 +484,17 @@ impl Ctx {
         };
         let wrote = |name: &[u8]| self.effects.iter().chain(held.iter().copied())
             .any(|effect| matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(name)));
-        let variables = self.effects.iter().filter(|effect| !pauses_loop && matches!(effect, Effect::ChatVariable { .. }));
-        let variables = variables.map(|effect| effect.copy(&budget)).collect::<Result<_, _>>()?;
-        Ok(TriggerWait { pauses_loop, edits, note: wrote(b"note"), lore: wrote(b"localLore"), variables })
+        let writes = self.effects.iter().filter(|effect| match effect {
+            Effect::ChatVariable { .. } => !pauses_loop,
+            Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => true,
+            _ => false,
+        });
+        let writes = writes.map(|effect| effect.copy(&budget)).collect::<Result<_, _>>()?;
+        Ok(TriggerWait { pauses_loop, edits, note: wrote(b"note"), lore: wrote(b"localLore"), writes })
     }
 
-    fn observe(&mut self) -> Result<(), StageError> {
+    // `trigger` is set while the start trigger still reads on.
+    fn observe(&mut self, trigger: bool) -> Result<(), StageError> {
         let Some((stored, changed)) = lock(&self.shared).meanwhile.take() else { return Ok(()) };
         let budget = self.budget();
         if stored { self.effects.retain(|effect| !matches!(effect, Effect::ChatVariable { .. })); }
@@ -496,7 +502,7 @@ impl Ctx {
             // The trigger reads its own value until that is stored over this one.
             let own = |own: &Effect| matches!((own, &effect), (Effect::ChatVariable { name: own, .. }, Effect::ChatVariable { name, .. }) if own.equals(name));
             if self.effects.iter().any(own) { continue; }
-            self.stages.triggers.observe(&effect, &budget)?;
+            if trigger { self.stages.triggers.observe(&effect, &budget)?; }
             match effect {
                 // The trigger still holds its own edits.
                 Effect::Message(ref edit) if !matches!(edit, MessageEdit::Replace { .. }) => continue,
@@ -631,7 +637,9 @@ pub(crate) fn sendable(message: &PromptMessage) -> bool {
     message.content.units().any(|unit| !js::is_space(unit)) || message.multimodals.as_ref().is_some_and(|values| !values.is_empty())
 }
 
-pub(crate) fn role_name(role: Role) -> &'static str { role.name() }
+pub(crate) fn role_name(role: Role) -> &'static str {
+    match role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }
+}
 
 /// The checks `sendChatInternal` makes on `aiModel`.
 #[derive(Debug, Clone, Copy)]
@@ -1019,10 +1027,7 @@ async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>, 
                     let projected = memo.stored_text(&budget)?.map_or(Value::Undefined, Value::Text);
                     value.define(Text::from_str("memo", &budget)?, projected, &budget)?;
                 }
-                let message = PromptMessage::from_request_value(value, &budget)?;
-                // `requestChatData` unescapes every content first, which fails for one that is not text.
-                if message.own_content().is_some() { return Err(risunest_ir::Error::Type { operation: "prompt-message-content" }.into()); }
-                output.push(prompt.add(message));
+                output.push(prompt.add(PromptMessage::from_value(value, &budget)?));
             }
             Ok(output)
         }
@@ -1035,7 +1040,12 @@ async fn run_edit_request(ctx: &mut Ctx, payload: Value) -> Result<Value, StageE
     // send has made; `Ctx::host` adds them to the view.
     let request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest, payload,
         view: LuaView::default() };
-    let (value, effects) = match ctx.host(request)?.await {
+    let wait = TriggerWait { edits: None, ..ctx.trigger_wait()? };
+    let call = ctx.host(request)?;
+    lock(&ctx.shared).trigger = Some(wait);
+    let reply = call.await;
+    ctx.observe(false)?;
+    let (value, effects) = match reply {
         // `runLuaEditTriggerBatch` reads only `res`; it commits edits but does not read `stopSending`.
         HostReply::Lua(LuaReply { value, effects, .. }) => (value, effects),
         HostReply::Value(value) => (value, Vec::new()),

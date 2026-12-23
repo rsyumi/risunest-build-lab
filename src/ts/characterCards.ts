@@ -1013,6 +1013,7 @@ export async function exportChar(charaID:number):Promise<string> {
                             chats: [],
                         } as character
                         fillShownDetail(leasedCharacter)
+                        fillLorebookText(leasedCharacter.globalLore)
                         return createBaseV2(leasedCharacter) as unknown as Record<string, unknown>
                     },
                 })
@@ -1724,17 +1725,10 @@ export function convertCharbook(arg:{
 
 
 
-/** A copy of the lorebook of a character with the texts that a stored entry can lack. */
-function cardLorebook(char:character): loreBook[] {
-    const lorebook = safeStructuredClone(char.globalLore ?? [])
-    fillLorebookText(lorebook)
-    return lorebook
-}
-
 function createBaseV2(char:character) {
     
     let charBook:charBookEntry[] = []
-    for(const lore of cardLorebook(char)){
+    for(const lore of char.globalLore){
         let ext:{
             risu_case_sensitive?: boolean;
             risu_activationPercent?: number
@@ -2167,7 +2161,7 @@ export function createBaseV3(char:character){
         ext: 'png'
     })
 
-    for(const lore of cardLorebook(char)){
+    for(const lore of char.globalLore ?? []){
         let ext:{
             risu_case_sensitive?: boolean;
             risu_activationPercent?: number

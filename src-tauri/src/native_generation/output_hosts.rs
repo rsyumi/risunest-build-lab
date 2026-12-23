@@ -3,7 +3,7 @@
 
 use super::{cbs::Draws, host_port::HostPort, inputs::{effective_settings, PreparationSnapshot}, memory_http::{Executor, Operation},
     memory_retrieval::terminal_failure, ollama_decode::{CancelOrigin, Cancellation}, ollama_transport::TransportLimits,
-    owner::OwnerHost, owner_response::page_lost, preparation_effects::saved_text,
+    owner::{output_authority_lost, OwnerHost}, preparation_effects::saved_text,
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError}, prepare,
     request_triggers::{stored_at_once, RequestView, ViewRecords}, rng::{Dependency, DependencyCut},
     trigger_similarity::Search, triggers::{self, OutputCalls}};
@@ -85,10 +85,11 @@ impl OutputHosts {
             _ => return Err(StageError::Invalid(Cow::Borrowed("output-trigger-host"))),
         };
         let answered = match answered {
-            Ok(HostReply::Cancelled) | Err(StageError::Cancelled) if !services.cancel.is_cancelled() => Err(page_lost()),
             Ok(HostReply::Cancelled) => Err(StageError::Cancelled),
             answered => answered,
         };
+        // The page that answers is gone, so the reply no longer belongs to this document.
+        if matches!(answered, Err(StageError::Cancelled)) && !services.cancel.is_cancelled() { output_authority_lost(services.cancel); }
         resume(stage, answered?)
     }
 
@@ -130,15 +131,10 @@ impl OutputHosts {
         let view = RequestView { writes, in_trigger: true,
             records: Some(ViewRecords::Reply { character: copy(stage.character(), budget)?, conversation: copy(stage.conversation(), budget)? }) };
         plan.capture_conversation(snapshot, &Draws::Fresh, view, budget).map_err(|_| config())?;
-        let page = services.page.filter(|_| plan.needs_plugin_port());
         let mut config = AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?;
         let port = services.page.filter(|port| port.page_available()).map(HostPort::follow_up);
         let call = preparation_owner::script_request(request, &mut config, services.transport, &self.operation, port.as_ref(), host, None);
-        match self.wait(services.cancel, async { call.await.map_err(owner_error) })? {
-            // The trigger gets no answer that it could store in place of the reply it works on.
-            HostReply::Llm(Err(_)) | HostReply::Failed { .. } if page.is_some_and(|port| !port.page_available()) => Err(StageError::Cancelled),
-            reply => Ok(reply),
-        }
+        self.wait(services.cancel, async { call.await.map_err(owner_error) })
     }
 }
 

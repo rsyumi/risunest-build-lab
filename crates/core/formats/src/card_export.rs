@@ -8,7 +8,7 @@
 //! `__proto__` key anywhere; TS's `card.data.extensions[key] = value` would set the prototype), `ccAssets`,
 //! `additionalAssets` and `emotionImages` (not arrays of tuples; CCv3 only, `createBaseV2` never reads them),
 //! `globalLore` (not an array of objects with a string `key`, a string `secondkey` when selective, and object
-//! `extentions`; an absent or null list is empty, and an absent or null text of an entry is `''`), `loreExt` and `extentions` (not objects) and `toPrimitive`
+//! `extentions`; a CCv3 card takes an absent one as empty), `loreExt` and `extentions` (not objects) and `toPrimitive`
 //! (an object with an own `toString` turned into a string).
 
 use crate::ids::Ids;
@@ -82,7 +82,8 @@ fn create_base(character: &Value, v3: Option<&dyn Clock>, budget: &Budget) -> Re
 
     let lore = match read("globalLore")? {
         Some(Value::Array(lore)) => lore.as_slice(),
-        lore if nullish(lore) => &[],
+        // `char.globalLore ?? []`, which only `createBaseV3` has.
+        lore if v3.is_some() && nullish(lore) => &[],
         _ => return Err(unsupported("globalLore")),
     };
     let mut entries = Vec::with_capacity(lore.len());
@@ -247,8 +248,7 @@ fn card_assets(character: &Value, budget: &Budget) -> Result<Value, StageError> 
     Ok(assets)
 }
 
-/// One `character_book.entries` element for a stored lore entry, whose missing texts `fillLorebookText` fills; only the
-/// CCv3 entry has `use_regex`.
+/// One `character_book.entries` element for a stored lore entry; only the CCv3 entry has `use_regex`.
 fn book_entry(lore: &Value, v3: bool, budget: &Budget) -> Result<Value, StageError> {
     let declined = || unsupported("globalLore");
     if object(Some(lore)).is_none() { return Err(declined()); }
@@ -261,26 +261,26 @@ fn book_entry(lore: &Value, v3: bool, budget: &Budget) -> Result<Value, StageErr
     let case_sensitive = coalesce(field(&extensions, "risu_case_sensitive", budget)?, || Ok(Value::Bool(false)), budget)?;
     set(&mut extensions, "risu_activationPercent", copy_or_undefined(read("activationPercent")?, budget)?, budget)?;
     set(&mut extensions, "risu_loreCache", copy_or_undefined(read("loreCache")?, budget)?, budget)?;
-    let filled = |key: &str| coalesce(read(key)?, || text("", budget), budget);
-    let Value::Text(key) = filled("key")? else { return Err(declined()) };
+    let Some(Value::Text(key)) = read("key")? else { return Err(declined()) };
     let selective = read("selective")?;
     let secondary = if truthy(selective) {
-        let Value::Text(secondary) = filled("secondkey")? else { return Err(declined()) };
-        split_trimmed(&secondary, budget)?
+        let Some(Value::Text(secondary)) = read("secondkey")? else { return Err(declined()) };
+        split_trimmed(secondary, budget)?
     } else {
         Value::Undefined
     };
+    let comment = read("comment")?;
     let mut entry = empty_object(budget)?;
-    set(&mut entry, "keys", split_trimmed(&key, budget)?, budget)?;
+    set(&mut entry, "keys", split_trimmed(key, budget)?, budget)?;
     set(&mut entry, "secondary_keys", secondary, budget)?;
-    set(&mut entry, "content", filled("content")?, budget)?;
+    set(&mut entry, "content", copy_or_undefined(read("content")?, budget)?, budget)?;
     set(&mut entry, "extensions", extensions, budget)?;
     set(&mut entry, "enabled", Value::Bool(true), budget)?;
     set(&mut entry, "insertion_order", copy_or_undefined(read("insertorder")?, budget)?, budget)?;
     set(&mut entry, "constant", copy_or_undefined(read("alwaysActive")?, budget)?, budget)?;
     set(&mut entry, "selective", copy_or_undefined(selective, budget)?, budget)?;
-    set(&mut entry, "name", filled("comment")?, budget)?;
-    set(&mut entry, "comment", filled("comment")?, budget)?;
+    set(&mut entry, "name", copy_or_undefined(comment, budget)?, budget)?;
+    set(&mut entry, "comment", copy_or_undefined(comment, budget)?, budget)?;
     set(&mut entry, "case_sensitive", case_sensitive, budget)?;
     if v3 { set(&mut entry, "use_regex", coalesce(read("useRegex")?, || Ok(Value::Bool(false)), budget)?, budget)?; }
     set(&mut entry, "mode", coalesce(read("mode")?, || text("normal", budget), budget)?, budget)?;

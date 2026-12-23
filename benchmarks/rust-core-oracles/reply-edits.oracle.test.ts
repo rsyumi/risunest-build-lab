@@ -31,8 +31,10 @@ import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStore
 import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { sendChat } from '../../src/ts/process/index.svelte'
+import { generateResponseCandidate } from '../../src/ts/durableReroll'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { reserveGeneration } from '../../src/ts/process/generationState'
+import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { runInteractionInTypeScript } from '../../src/ts/process/interactionFallback'
 import { setToggleValue } from '../../src/ts/sidebarToggles'
 import luaRuntimeWasmUrl from 'wasmoon/dist/glue.wasm?url'
@@ -47,11 +49,15 @@ type Case = {
     id: string
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages: Message[]
     continue?: boolean
+    /** Generates another candidate for the last answer. */
+    reroll?: true
     effects?: RecordValue[]
     start?: RecordValue[]
     lua?: string
     pressed?: RecordValue[]
     during?: During
+    /** A plugin edits the output, and `during` happens in its first call. */
+    plugin?: true
     records?: true
     replies: Reply[]
 }
@@ -99,8 +105,8 @@ function answer(reply: Reply) {
 }
 
 /** Presses the button, switches the toggle or edits fields of the page once a trigger of the send waits. */
-async function changeDuringWait(during: During) {
-    while (getCurrentChat().scriptstate?.$waiting !== 'yes') await sleep(1)
+async function changeDuringWait(during: During, waits: () => boolean = () => getCurrentChat().scriptstate?.$waiting === 'yes') {
+    while (!waits()) await sleep(1)
     if (during === 'toggle') return void setToggleValue('toggle_go', '1')
     if (typeof during === 'object') {
         // As the editors of the page assign them.
@@ -171,10 +177,26 @@ it('records the stored conversation after output triggers that move messages', a
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)
         let returned: boolean | { error: string }
-        const press = entry.during && changeDuringWait(entry.during)
-        try { returned = await sendChat({ historyLimit: false, continue: entry.continue === true }, reservation) }
+        const press = entry.during && !entry.plugin && changeDuringWait(entry.during)
+        let calls = 0
+        const plugin = async (text: string) => {
+            if (calls++ === 0) await changeDuringWait(entry.during!, () => true)
+            return `${text} Edited.`
+        }
+        if (entry.plugin) pluginV2.editoutput.add(plugin)
+        const lease = entry.reroll && await runtime.acquireCompleteConversation(entry.id)
+        const send = () => sendChat({ historyLimit: false, continue: entry.continue === true }, reservation)
+        try {
+            returned = await (entry.reroll ? generateResponseCandidate({ chat: getCurrentChat(), currentChat: getCurrentChat,
+                session: () => runtime.getActiveConversationSession(), isCurrent: () => true, createId: () => crypto.randomUUID(),
+                flush: () => runtime.flushPendingDataLocally('reroll'), generate: send, aborted: () => false }) : send())
+        }
         catch (error) { returned = { error: error instanceof Error ? error.message : String(error) } }
-        finally { reservation.release() }
+        finally {
+            pluginV2.editoutput.delete(plugin)
+            reservation.release()
+            if (lease) lease.release()
+        }
         await press
         await runtime.flushPendingDataLocally(`reply-edits-${entry.id}-after`)
         const chat = (await store.readConversation('character', 'conversation'))!.value

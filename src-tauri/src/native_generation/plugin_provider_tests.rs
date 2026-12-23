@@ -547,11 +547,12 @@ async fn plugin_provider_stream_variables_feed_each_edit_and_the_output_trigger(
     }
 }
 
-async fn answer_input(harness: &Harness, ticket: &Ticket, consumer: &str, request: HostExchange, message: &str, value: &str, stop: bool) {
+async fn answer_input(harness: &Harness, ticket: &Ticket, consumer: &str, request: HostExchange, message: &str, value: &str, stop: bool,
+    seen: Option<&str>) {
     let (id, dialog) = call(request, "dialog");
     assert_eq!(dialog, json!({"kind":"dialog","type":"input","msg":message,"deferred":true}));
     lua_dialog_part(harness, ticket, consumer, id, None).await;
-    assert!(harness.conversation()["scriptstate"].get("$seen").is_none());
+    assert_eq!(harness.conversation()["scriptstate"].get("$seen").and_then(Value::as_str), seen);
     if stop { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
     lua_dialog_part(harness, ticket, consumer, id, Some(json!({"ok":true,"value":value}))).await;
 }
@@ -593,7 +594,7 @@ async fn plugin_provider_lua_dialogs_publish_only_terminal_edits_before_the_plug
             assert!(matches!(send(0, true, json!({"kind":"open"})).await.unwrap(), HostExchange::More));
             assert!(matches!(send(1, true, json!({"kind":"delta","value":""})).await.unwrap(), HostExchange::More));
             let reading = read(0.into());
-            answer_input(&harness, &ticket, &consumer, nested().await.unwrap(), "Name []", "first", false).await;
+            answer_input(&harness, &ticket, &consumer, nested().await.unwrap(), "Name []", "first", false, None).await;
             let (script, edit) = call(nested().await.unwrap(), "script");
             let status = harness.status(&ticket).await;
             let mut row = json!({"index":original,"chatId":status.message_id,"saying":status.character_id,
@@ -617,7 +618,7 @@ async fn plugin_provider_lua_dialogs_publish_only_terminal_edits_before_the_plug
                 assert!(matches!(send(2, true, json!({"kind":"delta","value":delta})).await.unwrap(), HostExchange::More));
                 if outcome == "stop" {
                     let reading = read(serde_json::from_value(update["sequence"].clone()).unwrap());
-                    answer_input(&harness, &ticket, &consumer, nested().await.unwrap(), "Name [again] 3", "late", true).await;
+                    answer_input(&harness, &ticket, &consumer, nested().await.unwrap(), "Name [again] 3", "late", true, None).await;
                     // Stop keeps the open question answerable, but the listener shows nothing more.
                     let closed = nested().await.unwrap();
                     assert!(matches!(closed, HostExchange::Cancelled { .. } | HostExchange::Closed), "continued after Stop: {closed:?}");
@@ -633,8 +634,9 @@ async fn plugin_provider_lua_dialogs_publish_only_terminal_edits_before_the_plug
             }
         };
         let name = if outcome == "repeat" { "first" } else {
-            let message = if outcome == "buffered" { "Name [now]" } else { "Name []" };
-            answer_input(&harness, &ticket, &consumer, next, message, "final", false).await;
+            // A reply that is not streamed stores what its listener wrote before the dialog.
+            let (message, seen) = if outcome == "buffered" { ("Name [now]", Some("[now]")) } else { ("Name []", None) };
+            answer_input(&harness, &ticket, &consumer, next, message, "final", false, seen).await;
             next = exchange(None, None).await.unwrap();
             "final"
         };
