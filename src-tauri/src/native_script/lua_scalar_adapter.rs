@@ -136,15 +136,14 @@ pub(super) fn host(binding: &Rc<RefCell<Option<Binding>>>, name: &str, args: Vec
 /// The host functions `host` serves.
 pub(super) const SCALAR_API: [&str; 8] = ["getChatVar", "setChatVar", "setChatVarChanged", "getChatLength", "getChatData", "getChatRole", "setChat", "setChatRole"];
 
+/// Registers `SCALAR_API` with `scalar` on the values profile, and the three history readers on `binding`.
 type ReserveValues=Rc<dyn Fn(usize)->Result<Box<dyn std::any::Any>,String>>;
 
-#[cfg(test)]
 pub(super) fn register_values_api<R: AsRef<ScalarReturn> + 'static>(runtime: &mut Runtime, binding: &Rc<RefCell<Option<Binding>>>, limits: Limits,
     scalar: impl Fn(&str, Vec<Scalar>) -> Result<R, String> + Clone + 'static) -> LuaResult<()> {
     register_budgeted_values_api(runtime,binding,limits,scalar,Rc::new(|_|Ok(Box::new(()))))
 }
 
-/// Registers `SCALAR_API` with `scalar` on the values profile, and the three history readers on `binding`.
 pub(super) fn register_budgeted_values_api<R: AsRef<ScalarReturn> + 'static>(runtime:&mut Runtime,binding:&Rc<RefCell<Option<Binding>>>,limits:Limits,
     scalar:impl Fn(&str,Vec<Scalar>)->Result<R,String>+Clone+'static,reserve:ReserveValues)->LuaResult<()> {
     for name in SCALAR_API { runtime.register_values_scalar_owned(name, scalar.clone())?; }

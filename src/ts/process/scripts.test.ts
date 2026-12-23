@@ -58,6 +58,10 @@ const mocks = vi.hoisted(() => {
         workerData: 'worker-output',
         workerErrors: [] as Array<{ sourceIndex: number; error: Error }>,
         workerInput: null as string | null,
+        nativeFailure: null as unknown,
+        nativeCalls: 0,
+        nativeData: undefined as string | undefined,
+        nativeInput: null as string | null,
         currentChat: null as Chat | null,
         session: null as ActiveConversationSession | null,
         /** Stands in for the runtime while only some messages are loaded. */
@@ -183,6 +187,19 @@ vi.mock('./regexWorkerClient', async (importOriginal) => {
         }),
     }
 })
+vi.mock('./nativeRegexBatch', () => ({
+    tryExecuteNativeRegexBatch: async (_plan: unknown, input: string) => {
+        mocks.state.nativeCalls++
+        mocks.state.nativeInput = input
+        if(mocks.state.nativeFailure !== null){
+            throw mocks.state.nativeFailure
+        }
+        return mocks.state.nativeData === undefined
+            ? undefined
+            : { data: mocks.state.nativeData, errors: [] }
+    },
+}))
+
 const {
     createPromptScriptOperationScope,
     editProcessHasEffects,
@@ -296,6 +313,10 @@ describe('processScriptFull result caching', () => {
         mocks.state.workerData = 'worker-output'
         mocks.state.workerErrors = []
         mocks.state.workerInput = null
+        mocks.state.nativeFailure = null
+        mocks.state.nativeCalls = 0
+        mocks.state.nativeData = undefined
+        mocks.state.nativeInput = null
         mocks.state.currentChat = null
         mocks.state.session = null
         mocks.state.selectedCharIndex = 0
@@ -482,11 +503,33 @@ describe('processScriptFull result caching', () => {
         expect(second.data).toBe('worker-output')
     })
 
-    it('hands the Worker the untouched input and preserves its ordered errors', async () => {
+    it('publishes a complete eligible native batch before consulting the Worker', async () => {
+        const character = makeCharacter([makeScript('cat', 'dog')])
+        mocks.state.workerAvailable = true
+        mocks.state.nativeData = 'native-output'
+
+        const result = await processScriptFull(
+            character,
+            'a cat here',
+            'editoutput',
+            -1,
+            {},
+            { cache: 'bypass' },
+        )
+
+        expect(mocks.state.nativeCalls).toBe(1)
+        expect(mocks.state.workerCalls).toBe(0)
+        expect(result.data).toBe('native-output')
+    })
+
+    it('falls back on the untouched input and preserves ordered Worker errors', async () => {
         const character = makeCharacter([makeScript('cat', 'dog')])
         const firstError = new Error('first JavaScript regex error')
         const secondError = new Error('second JavaScript regex error')
         mocks.state.workerAvailable = true
+        mocks.state.nativeFailure = Object.assign(new Error('native transport failed'), {
+            partialData: 'must-not-be-published',
+        })
         mocks.state.workerData = 'javascript-authority-output'
         mocks.state.workerErrors = [
             { sourceIndex: 7, error: firstError },
@@ -503,18 +546,20 @@ describe('processScriptFull result caching', () => {
             { cache: 'bypass' },
         )
 
+        expect(mocks.state.nativeInput).toBe('a cat here')
         expect(mocks.state.workerInput).toBe('a cat here')
         expect(result.data).toBe('javascript-authority-output')
         expect(errorLog.mock.calls.slice(-2)).toEqual([[firstError], [secondError]])
         errorLog.mockRestore()
     })
 
-    it('starts no Worker for a cancelled call', async () => {
+    it('does not fall back after native cancellation', async () => {
         const character = makeCharacter([makeScript('cat', 'dog')])
         const controller = new AbortController()
-        const cancelled = new Error('cancelled')
+        const cancelled = new Error('cancel native regex')
         controller.abort(cancelled)
         mocks.state.workerAvailable = true
+        mocks.state.nativeFailure = cancelled
 
         await expect(processScriptFull(
             character,
@@ -541,6 +586,7 @@ describe('processScriptFull result caching', () => {
         )
 
         expect(mocks.state.workerCalls).toBe(0)
+        expect(mocks.state.nativeCalls).toBe(0)
         expect(result.data).toBe('a dog here')
     })
 
@@ -2216,6 +2262,8 @@ it('retries a collateral worker reset once on the worker and never synchronously
     resetScriptCache()
     const character = makeCharacter([makeScript('cat', 'dog')])
     mocks.state.workerAvailable = true
+    mocks.state.nativeData = undefined
+    mocks.state.nativeFailure = null
     mocks.state.workerFailure = null
     mocks.state.workerCalls = 0
     mocks.state.workerData = 'worker retry result'

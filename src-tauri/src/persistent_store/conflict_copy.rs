@@ -1,5 +1,6 @@
 //! Copy a captured local conversation without changing its received owner.
 mod assets;
+pub(crate) mod continuation;
 #[cfg(test)]
 mod tests;
 
@@ -158,8 +159,12 @@ fn exact_hash(value: &Value) -> StoreResult<String> {
 }
 
 fn receipt(db: &Connection, request: &ConflictCopyRequest, digest: &str) -> StoreResult<Option<i64>> {
+    receipt_by_id(db, &request.header.request_id, digest)
+}
+
+fn receipt_by_id(db: &Connection, request_id: &str, digest: &str) -> StoreResult<Option<i64>> {
     let prior: Option<(String, i64)> = db.query_row("SELECT digest,revision FROM lww_requests WHERE request_id=?1",
-        [&request.header.request_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        [request_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
     prior.map(|(prior, revision)| if prior == digest { Ok(revision) } else {
         Err(StoreError::Validation { message: "request-id-integrity".into() })
     }).transpose()
@@ -190,22 +195,6 @@ fn apply_fields(value: &mut Value, fields: &[CopyField]) -> StoreResult<()> {
             CopyField::Set { field, value } => { object.insert(field.clone(), value.clone()); },
             CopyField::Delete { field } => { object.remove(field); },
         }
-    }
-    Ok(())
-}
-
-fn proof_leases(request: &ConflictCopyRequest) -> BTreeSet<String> {
-    let mut leases = BTreeSet::from([request.source.lease.clone()]);
-    leases.extend(request.introduced_asset_bindings.iter().map(|proof| proof.witness_lease.clone()));
-    leases.extend(request.introduced_owner_head.iter().map(|proof| proof.witness_lease.clone()));
-    leases
-}
-
-fn compare_fields(current: &Value, expected: &Value, fields: &[CopyField]) -> StoreResult<()> {
-    for field in fields {
-        let name = match field { CopyField::Set { field, .. } | CopyField::Delete { field } => field };
-        // Option preserves the difference between a missing property and JSON null.
-        if current.get(name) != expected.get(name) { return Err(conflict(CopyConflict::SourceHistory)); }
     }
     Ok(())
 }
@@ -288,7 +277,7 @@ impl PersistentStore {
             || receipt(db, request, &digest)? != Some(committed) {
             return Err(conflict(CopyConflict::Identity));
         }
-        for proof in proof_leases(request) { self.read_view(Some(&proof))?; }
+        for proof in continuation::proof_leases(request) { self.read_view(Some(&proof))?; }
         let (owner, chat) = (&request.target_character_id, &request.target_conversation_id);
         let missing = || conflict(CopyConflict::SourceHistory);
         let character = query::read_character(db, owner, &target)?.ok_or_else(missing)?.value;
@@ -303,8 +292,8 @@ impl PersistentStore {
             let prepared = self.prepare_conflict_copy(request, &|| false)?;
             let expected = prepared.input.add_character.as_ref().ok_or_else(missing)?;
             let selected = expected.pointer("/chats/0").ok_or_else(missing)?;
-            compare_fields(&character, expected, &request.character_fields)?;
-            compare_fields(&conversation.conversation, selected, &request.conversation_fields)?;
+            continuation::compare_fields(&character, expected, &request.character_fields).map_err(|_| missing())?;
+            continuation::compare_fields(&conversation.conversation, selected, &request.conversation_fields).map_err(|_| missing())?;
             let history = selected.get("message").and_then(Value::as_array).ok_or_else(missing)?;
             let mut remaining = history.len() as i64;
             if conversation.total_messages != remaining { return Err(missing()); }
@@ -344,7 +333,6 @@ impl PersistentStore {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(crate) fn copy_conflicted_conversation(&mut self, request: &ConflictCopyRequest, check: &dyn Fn() -> bool) -> StoreResult<ConflictCopyResult> {
         self.copy_conflicted_conversation_checked(request, check, |_| Ok(()))
     }

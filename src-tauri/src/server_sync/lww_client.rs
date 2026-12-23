@@ -1452,6 +1452,34 @@ impl LwwClient {
         };
         super::binding::drive_receive(store, state, generating, |store, request| self.advance_stored_receive(store, request))
     }
+    // Fixture for the older partition receipt, including interruption after library publication.
+    #[cfg(test)]
+    pub(crate) fn apply_stored_receive(&self, store: &mut PersistentStore, request: &ApplyReceive) -> Result<ApplyResult> {
+        self.apply_stored_receive_with_baseline(store, request, None)
+    }
+    #[cfg(test)]
+    fn apply_stored_receive_with_baseline(&self, store: &mut PersistentStore, request: &ApplyReceive,
+        baseline: Option<&crate::persistent_store::receive_evidence::NativeReceiveEvidence>) -> Result<ApplyResult> {
+        use crate::persistent_store::server_sync_journal::ServerReceiveState;
+        let not_applied = |mut failure: SyncError| {
+            failure.receive_not_applied = Some(true);
+            failure
+        };
+        self.check().map_err(not_applied)?;
+        let page = self.log.read_stored_page(store, &request.header).map_err(not_applied)?;
+        let state = store.server_receive_state(&page)?;
+        (|| {
+            if matches!(state, ServerReceiveState::Unapplied | ServerReceiveState::Applying) {
+                self.ensure_custody(store, &page)?;
+            }
+            store.lww_stage_receive(&page)?;
+            Ok(())
+        })().map_err(|failure| {
+            if matches!(state, ServerReceiveState::Unapplied) { not_applied(failure) } else { failure }
+        })?;
+        Ok(store.lww_apply_receive_recorded_with_baseline(request, baseline)?)
+    }
+
     #[cfg(test)]
     pub(crate) fn finish_receive(&self, store: &PersistentStore, header: &Header) -> Result<()> {
         self.finish_stored_receive(store, header, None)

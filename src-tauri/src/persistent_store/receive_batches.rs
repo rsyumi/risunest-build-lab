@@ -30,6 +30,9 @@ impl Partition {
     fn table(self) -> &'static str {
         match self { Self::Library => "app_kv", Self::Device => "device_settings" }
     }
+    fn name(self) -> &'static str {
+        match self { Self::Library => "library", Self::Device => "device" }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -186,6 +189,9 @@ pub(crate) struct RetireRequest { pub capability: Capability, pub roots: Roots }
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub(crate) enum RetireResult { Pending, Retired }
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Completion { pub capability: Capability, pub revision: i64, pub outcome: Outcome }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3674,6 +3680,12 @@ pub(super) mod kernel_test {
     pub(super) fn ticket_after_library() -> StoreResult<()> { run(6) }
     pub(super) fn settle_after_library() -> StoreResult<()> { run(7) }
 }
+
+
+pub(super) fn device_revision(db: &Connection) -> StoreResult<i64> {
+    Ok(db.query_row("SELECT revision FROM device_meta WHERE singleton=1", [], |row| row.get(0))?)
+}
+pub(super) fn is_history_setting(key: &str) -> bool { key.starts_with(SETTING_PREFIX) }
 
 #[cfg(test)]
 mod tests {
