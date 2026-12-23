@@ -162,6 +162,7 @@ impl Drop for RevisionReadLease {
 }
 
 fn prepare_restore_candidate(
+    repository_root: &Path,
     persistent_dir: &Path,
     target: &Path,
     probe: &dyn CancellationProbe,
@@ -188,6 +189,9 @@ fn prepare_restore_candidate(
         let reader = open_generation_reader(&candidate, &generation)?;
         super::portable_validation::validate_records(reader.source(), probe)?;
         drop(reader);
+        let transaction = connection.transaction()?;
+        super::stale_owner_heads::release_stale(&transaction, repository_root, &generation)?;
+        transaction.commit()?;
         let integrity: String = interrupt_on_cancel(&connection, probe, || {
             Ok(connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?)
         })?;
@@ -227,12 +231,15 @@ fn convert_released_candidate(candidate: &Path, probe: &dyn CancellationProbe) -
         },
         &mut |_| cancelled(probe),
     )?;
-    if let super::upgrade_v2::Upgrade::NoSpace { .. } = upgrade {
-        return Err(StoreError::Store {
+    match upgrade {
+        super::upgrade_v2::Upgrade::NotNeeded | super::upgrade_v2::Upgrade::Upgraded => Ok(()),
+        super::upgrade_v2::Upgrade::NoSpace { .. } => Err(StoreError::Store {
             message: "There is not enough free space to restore the snapshot".to_owned(),
-        });
+        }),
+        super::upgrade_v2::Upgrade::Busy => Err(StoreError::Store {
+            message: "Another connection has the snapshot copy open, so it was not restored".to_owned(),
+        }),
     }
-    Ok(())
 }
 
 /// What the device database names among the library's temporary rows: the stages, binding
@@ -775,7 +782,12 @@ pub(super) fn byte_budget(current_bytes: u64) -> u64 {
     current_bytes.saturating_mul(4).max(MIN_SNAPSHOT_BYTES)
 }
 
+/// Lists the snapshots without creating an archive, so a start that failed for lack of space
+/// writes nothing here.
 pub(super) fn list(snapshots_dir: &Path) -> StoreResult<Vec<SnapshotInfo>> {
+    if !super::snapshot_archive::exists(snapshots_dir)? {
+        return Ok(Vec::new());
+    }
     Archive::open(snapshots_dir)?.list()
 }
 
@@ -1642,6 +1654,15 @@ fn scan_text_column<P: rusqlite::Params>(
     Ok(())
 }
 
+pub(super) fn observe_json_bytes(bytes: &[u8], roots: &mut AssetRootSet) -> StoreResult<()> {
+    if bytes.len() <= SCAN_SPOOL_BYTES {
+        observe_json_value(&serde_json::from_slice(bytes)?, None, roots);
+    } else if !plugin_text::scan_json_document(std::io::Cursor::new(bytes), roots)? {
+        return Err(validation("Invalid JSON asset document"));
+    }
+    Ok(())
+}
+
 pub(super) fn observe_json_value(
     value: &serde_json::Value,
     parent_key: Option<&str>,
@@ -1991,7 +2012,7 @@ impl super::PersistentStore {
         let scratch = archive.scratch()?;
         archive.restore_observed(id,&scratch.path,probe)?;
         validate_restore_database(&scratch.path,probe)?;
-        let candidate = prepare_restore_candidate(&self.snapshots_dir,&scratch.path,probe)?;
+        let candidate = prepare_restore_candidate(&self.repository_root,&self.snapshots_dir,&scratch.path,probe)?;
         let outcome = (|| {
             observe(SnapshotRestoreStep::Staging)?;
             let source = crate::sqlite_open::open(&candidate)?;

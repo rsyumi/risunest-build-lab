@@ -33,6 +33,7 @@ export async function stableDiff(currentChar:character,prompt:string){
     ]
 
     const rq = await requestChatData({
+        nativeAux: true,
         formated: promptbody,
         currentChar: currentChar,
         temperature: 0.2,
@@ -61,8 +62,16 @@ export async function stableDiff(currentChar:character,prompt:string){
     return await generateAIImage(genPrompt, currentChar, neg, '')
 }
 
-export async function generateAIImage(genPrompt:string, currentChar:character, neg:string, returnSdData:string, options?:ImageGenerationOptions):Promise<string|false>{
+export async function generateAIImage(genPrompt:string, currentChar:Pick<character, 'chaId' | 'image'>, neg:string, returnSdData:string,
+    options?:ImageGenerationOptions, signal?: AbortSignal,
+    view?: { ownsReply: () => Promise<boolean>, onAccountRestored: () => void }):Promise<string|false>{
     const db = getDatabase()
+    if(db.sdProvider === 'kei' && !db.account?.token){
+        db.account = JSON.parse(localStorage.getItem("fallbackRisuToken"))
+        view?.onAccountRestored()
+    }
+    if(view && !await view.ownsReply()) return false
+    signal?.throwIfAborted()
     console.log(db.sdProvider)
     if(db.sdProvider === 'webui'){
 
@@ -274,8 +283,9 @@ export async function generateAIImage(genPrompt:string, currentChar:character, n
                 const ctx = canvas.getContext('2d');
                 const imageObj = new Image();
                 
-                await new Promise<void>((resolve) => {
+                await new Promise<void>((resolve, reject) => {
                     imageObj.onload = () => resolve();
+                    imageObj.onerror = () => reject(new Error('Failed to load the reference image'));
                     imageObj.src = `data:image/png;base64,${base64img}`;
                 });
                 
@@ -585,12 +595,7 @@ export async function generateAIImage(genPrompt:string, currentChar:character, n
         }
     }
     if(db.sdProvider === 'kei'){
-        const db = getDatabase()
-        let auth = db?.account?.token
-        if(!auth){
-            db.account = JSON.parse(localStorage.getItem("fallbackRisuToken"))
-            auth = db?.account?.token
-        }
+        const auth = db.account?.token
         const da = await globalFetch(keiServerURL() + '/imaggen', {
             body: {
                 "prompt": genPrompt,

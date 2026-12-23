@@ -51,6 +51,9 @@ pub(crate) struct SyncError {
     /// An activation failed before changing an already usable local library.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup_local_ready: Option<bool>,
+    /// This stored-page invocation was rejected before applying its staged units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receive_not_applied: Option<bool>,
     /// The external storage connection that refused a sign-in or has no key
     /// on this device, for an operation that reads through more than one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -72,6 +75,7 @@ impl SyncError {
             status,
             retryable,
             startup_local_ready: None,
+            receive_not_applied: None,
             connection_id: None,
             at: std::panic::Location::caller(),
             cause: None,
@@ -159,7 +163,9 @@ impl From<crate::persistent_store::StoreError> for SyncError {
             crate::persistent_store::StoreError::RevisionConflict { .. } => {
                 Self::new("local-revision-changed", 409)
             }
-            crate::persistent_store::StoreError::Validation { message } if matches!(message.as_str(), "accepted-clock-correction-required" | "incoming-clock-skew" | "clock-skew" | "equal-stamp-integrity" | "writer-collision" | "binding-authority-changed") => Self::new(message,409),
+            crate::persistent_store::StoreError::Validation { message } if message.starts_with("native-receive-") ||
+                matches!(message.as_str(), "accepted-clock-correction-required" | "incoming-clock-skew" | "clock-skew" | "equal-stamp-integrity" | "writer-collision" | "binding-authority-changed") => Self::new(message,409),
+            crate::persistent_store::StoreError::DiskFull { message, .. } => Self::caused("local-storage-full", 507, message),
             crate::persistent_store::StoreError::Store { message } => Self::caused("local-storage", 503, message),
             crate::persistent_store::StoreError::CommitBusy | crate::persistent_store::StoreError::AssetInventoryBusy => Self::new("library-operation-busy", 409),
             other => Self::caused("local-validation", 409, other.to_string()),
@@ -182,10 +188,10 @@ mod classification_tests {
     #[test]
     fn local_storage_exhaustion_requires_space_without_masking_server_failures() {
         let io = SyncError::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
-        let sqlite = SyncError::from(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None));
-        for error in [io, sqlite, SyncError::new("local-storage-full", 507)] {
-            assert_eq!(error.code, "local-storage-full");
+        let sqlite = || rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None);
+        let store = crate::persistent_store::StoreError::from(sqlite());
+        for error in [io, sqlite().into(), store.into(), SyncError::new("local-storage-full", 507)] {
+            assert_eq!((error.code.as_str(), error.status), ("local-storage-full", 507));
             assert!(!error.retryable);
         }
         assert!(SyncError::new("server-storage-full", 507).retryable);

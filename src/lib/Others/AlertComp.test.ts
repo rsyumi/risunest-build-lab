@@ -38,6 +38,7 @@ vi.mock('./Help.svelte', async () => (await import('./AlertComp.testSupport')).c
 
 import { language } from 'src/lang'
 import { alertGenerationInfoStore } from '../../ts/alert'
+import { tokenize } from 'src/ts/tokenizer'
 import AlertComp from './AlertComp.svelte'
 import versionData from '../../../version.json'
 import { appVer } from 'src/ts/appVersion'
@@ -87,6 +88,21 @@ describe('AlertComp branch view', () => {
         expect(JSON.parse(get(alertStore).msg)).toEqual({ type: '', type2: 'png' })
     })
 
+    it.each([
+        [language.createCopy, '0'],
+        [language.bindPersona, '1'],
+        [language.risuNest.chatList.rename, '2'],
+        [language.risuNest.chatList.export, '3'],
+    ])('returns the chat option the chat list acts on for %s', async (label, option) => {
+        alertStore.set({ type: 'chatOptions', msg: language.chatOptions })
+        const target = document.createElement('div')
+        document.body.append(target)
+        mounted = mount(AlertComp, { target })
+        await tick()
+        ;[...target.querySelectorAll('button')].find(button => button.textContent?.trim() === label)!.click()
+        expect(get(alertStore)).toMatchObject({ type: 'none', msg: option })
+    })
+
     it('shows and copies diagnostics for an error without a stack', async () => {
         const writeText = vi.fn(async () => {})
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -95,6 +111,7 @@ describe('AlertComp branch view', () => {
         document.body.append(target)
         mounted = mount(AlertComp, { target })
         await tick()
+        expect([...target.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain(language.ok)
         ;[...target.querySelectorAll('button')].find(button => button.textContent?.includes(language.showErrorDetails))!.click()
         await tick()
         const report = target.querySelector('pre.stack-trace')!.textContent!
@@ -128,7 +145,7 @@ describe('AlertComp branch view', () => {
         alertStore.set({ type: 'ask', msg: 'Synthetic confirmation' })
         mounted = mount(AlertComp, { target })
         await tick()
-        const confirm = [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'YES')!
+        const confirm = [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === language.dialogs.yes)!
         confirm.focus()
         let settlements = 0
         const unsubscribe = alertStore.subscribe(value => { if (value.type === 'none') settlements++ })
@@ -275,6 +292,11 @@ describe('AlertComp branch view', () => {
         expect(target.textContent).toContain('message-a')
         expect(target.textContent).toContain('speaker-a')
         // The token row counts the detached message, and the tokenizer stand-in counts characters.
-        expect(target.textContent?.replace(/\s+/g, ' ')).toContain(`Tokens ${message.length}`)
+        const shown = () => target.textContent?.replace(/\s+/g, ' ')
+        expect(shown()).toContain(`Tokens ${message.length}`)
+
+        vi.mocked(tokenize).mockRejectedValueOnce(new Error('unreadable'))
+        alertGenerationInfoStore.update(info => ({ ...info!, message: { ...info!.message, data: 'a text the tokenizer cannot read' } }))
+        await vi.waitFor(() => expect(shown()).toContain('Tokens ?'))
     })
 })
