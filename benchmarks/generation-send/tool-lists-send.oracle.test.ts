@@ -12,7 +12,8 @@ import {
 import { loadSyntheticPlugin, unloadSyntheticPlugin } from './pluginOracleSupport'
 
 type Target = 'plugin' | 'ollama' | 'mistral' | 'cohere' | 'claude' | 'chat' | 'responses' | 'openai' | 'gemini'
-type Reply = 'answer' | 'call' | 'call-only' | 'function-call' | 'failure'
+// `unlisted`: the reply calls a name that no selected client lists.
+type Reply = 'answer' | 'call' | 'call-only' | 'unlisted' | 'function-call' | 'failure'
 // `declared`: no module selects a client, and an additional parameter of this name declares the tool instead.
 type Case = {
     id: string; targets: Target[]; stream?: boolean; batch?: boolean; retries?: number; declared?: 'tools' | 'functions'; replies: Reply[]
@@ -180,7 +181,7 @@ async function capture(entry: Case) {
             throw new Error('Unexpected tool list fixture request')
         }
         if (!poll) events.push(target)
-        let reply = providerReply(target, name, stream && !batch, declared ? search : roll)
+        let reply = providerReply(target, name, stream && !batch, declared ? search : name === 'unlisted' ? { ...roll, name: 'vanished' } : roll)
         if (path === batchPath && name !== 'failure') reply = { status: 200, body: JSON.stringify({ id: 'msgbatch_synthetic' }) }
         else if (path === batchPath + '/msgbatch_synthetic') reply = { status: 200, body: JSON.stringify({ processing_status: 'ended' }) }
         else if (path.endsWith('/results')) {
@@ -231,7 +232,7 @@ async function capture(entry: Case) {
             : (offer as { name: string }[] | undefined)?.map(tool => tool.name)
         expect(names, id + ' ' + target).toEqual(target === 'chat' || (target === 'claude' && body !== null) ? offered : undefined)
     }
-    const rounds = targets.at(-1) === 'chat' && replies.includes('call')
+    const rounds = targets.at(-1) === 'chat' ? replies.includes('call') : replies.includes('unlisted')
     expect(Object.keys(toolCalls), id).toEqual(rounds ? [roll.id] : [])
     if (!rounds) expect(events.filter(name => name === 'list'), id).toHaveLength(1)
     if (replies.at(-1) !== 'answer') expect(row.data.trim(), id).toBe(replies.at(-1) === 'call' ? intro : '')

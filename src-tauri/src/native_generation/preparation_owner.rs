@@ -758,7 +758,6 @@ async fn go_on(work: &mut Work, waits: &mut Option<StartWaits>, context: &mut Op
     }
     let (Some(waits), Some((snapshot, _))) = (waits, context) else { return Ok(()) };
     let (stored, changed) = waits.settle(snapshot, &budget)?;
-    resources.lua.outdate(&changed);
     let beside = super::wait_reads::beside_trigger(&changed);
     if !beside.is_empty() { resources.lua.observe(&beside, &budget)?; }
     Ok(core.observe(stored, changed, &budget)?)

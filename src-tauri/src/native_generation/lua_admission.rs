@@ -489,12 +489,6 @@ impl LuaRecords {
         match &mut self.seed { Some(seed) => seed.apply(&read, budget), None => Ok(()) }
     }
 
-    /// The next job reads the records again once others changed one, also when no macro reads it. The variables come with
-    /// each call.
-    pub(super) fn outdate(&mut self, stored: &[Effect]) {
-        if stored.iter().any(|effect| !matches!(effect, Effect::ChatVariable { .. })) { self.cached = None; }
-    }
-
     pub(crate) fn set_seed(&mut self, seed: super::cbs::LuaSeed) {
         debug_assert!(self.cached.is_none());
         self.seed = Some(seed);

@@ -117,6 +117,7 @@ afterEach(async () => {
     app = undefined
     vi.doUnmock('src/ts/platform')
     vi.doUnmock('src/ts/parser/nativeDisplayRouting')
+    vi.doUnmock('@tauri-apps/api/core')
     vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -1384,6 +1385,50 @@ async function mountMovingChat(withoutId?: number) {
         }, { timeout: 5000 }),
     }
 }
+
+it('keeps the rows on the screen as they are when commands load the whole chat and it is paged out again', async () => {
+    // As in the app, where a row reads a chat held whole without keeping it whole.
+    vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke: async (command: string, args?: { request: { text: string } }) => {
+        if (command === 'render_display_epoch') return 1
+        if (command === 'render_display_cancel') return null
+        if (command !== 'render_display_start') throw new Error(`Unexpected command ${command}`)
+        return { session: null, step: { kind: 'done', html: args!.request.text, registrations: [], trim: true, styleHistory: false } }
+    } }))
+    const { runtime, rowAt, storesMessages, messages } = await mountMovingChat()
+    const { processMultiCommand } = await import('src/ts/process/command')
+    const texts = messages.map((message) => message.data)
+    // What a person opened, selected or translated in a message lives in its text and in its component.
+    const drawn = (stored: readonly string[]) => stored.map((text, index) => {
+        const row = rowAt(index)
+        const shown = [...row?.querySelector('.chattext')?.childNodes ?? []].find((node) => node.textContent === text)
+        return shown && [shown, row!.querySelector('.button-icon-edit')]
+    })
+    const settled = async (stored: readonly string[]) => {
+        await vi.waitFor(() => expect(drawn(stored)).not.toContain(undefined), { timeout: 5000 })
+        expect(rowAt(stored.length)).toBeUndefined()
+        return drawn(stored).flat()
+    }
+    let before = await settled(texts)
+
+    for (const [command, stored, keeps] of [
+        ['/send added', [...texts, 'added'], true],
+        ['/sendas reply', [...texts, 'added', 'reply'], true],
+        ['/cut 0-11', [...texts, 'added'], true],
+        // Every message moves to the place of another one.
+        ['/del 9', [...texts.slice(2), 'added'], false],
+        ['/cut 0-8', texts.slice(2), true],
+    ] as const) {
+        const lease = await runtime.acquireCompleteConversation('synthetic-command')
+        await processMultiCommand(command)
+        lease.release()
+        await storesMessages([...stored])
+        await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
+        const after = await settled(stored)
+        if (keeps) expect(after.map((node, index) => index >= before.length || node === before[index])).toEqual(after.map(() => true))
+        before = after
+    }
+}, 60_000)
 
 it('deletes the pressed message when a received message is added above it', async () => {
     const { row, receive, messages, storesMessages } = await mountMovingChat()

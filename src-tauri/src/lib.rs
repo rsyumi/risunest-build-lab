@@ -394,6 +394,7 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(owner) = app.try_state::<native_mcp::McpOwner>() {
         owner.reset();
     }
+    render_display_regex::reset_display_limits();
     native_script::input_host::reset();
     native_generation::interaction::reset();
     native_generation::commands::reset_previews();

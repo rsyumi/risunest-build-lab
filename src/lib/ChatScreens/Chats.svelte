@@ -160,6 +160,8 @@
     const rowContainers = () => [chatTail, chatBody]
     let renderKeys = new Set<string>()
     let mountInstances = new Map<string, ChatInstance>()
+    /** Lets go of the projection that a row was mounted with. Its props would hold it as long as the row lives. */
+    const releaseMountProjection = new WeakMap<ChatInstance, () => void>()
     let mountedElements = new Map<string, HTMLElement>()
     let renderSignatures = new Map<string, ChatRenderSignature>()
     let measuredHeights = new Map<string, number>()
@@ -1343,6 +1345,12 @@
         settleRowMountWaiters(key, true)
     }
 
+    function refreshRowDisplay(instance: ChatInstance | undefined, state: ChatDisplayRefresh) {
+        if (!instance?.refreshMessageDisplay) return
+        instance.refreshMessageDisplay(state)
+        releaseMountProjection.get(instance)?.()
+    }
+
     function missesSourceRow(
         result: ChatViewportResult,
         sourceSnapshot: ConversationViewportSnapshot | null,
@@ -1390,7 +1398,6 @@
         }
         // Windowed adoption rotates every key. Keep a drawn row, with its edit intent, only
         // when the same message is still at its position on the same source.
-        const keptKeys = new Set<string>()
         if (sourceSnapshot && sourceSnapshot.sourceToken === renderedSourceToken) {
             for (const key of [...mountedElements.keys()]) {
                 if (sourceSnapshot.indexOfKey(key as ConversationViewportKey) >= 0) continue
@@ -1400,7 +1407,6 @@
                 if (nextKey !== undefined && nextKey !== key && !mountedElements.has(nextKey) &&
                     messageId && sourceSnapshot.rowAt(index)?.message.chatId === messageId) {
                     remapMountedSourceRows(sourceSnapshot, key)
-                    if (!pinReasons.has(nextKey)) keptKeys.add(nextKey)
                 }
             }
         }
@@ -1531,8 +1537,8 @@
                     preserveDisplay: true,
                 }))
             }
-            // The same source still serves a kept row, so it is refreshed in place.
-            if (keptKeys.has(key)) sourceHandoffRuntimeKeys.delete(key)
+            // A row that still shows its message is refreshed in place, also when the chat was loaded whole or paged out.
+            if (message.chatId && renderedMessageIds.get(key) === message.chatId && !pinReasons.has(key)) sourceHandoffRuntimeKeys.delete(key)
             let parserProjection: BoundedLiveChatParserProjection | undefined
             let parserProjectionState: RowParserProjectionState | undefined
             if (sourceSnapshot && viewportRow && activeViewportSource && parserProjectionResolver) {
@@ -1669,7 +1675,7 @@
                             )
 
                             untrack(() =>
-                                instance?.refreshMessageDisplay?.({
+                                refreshRowDisplay(instance, {
                                     message: message.data,
                                     index,
                                     character: simpleChar,
@@ -1741,10 +1747,11 @@
                                 isOptimizedStreamingMessage: activeStreamingMessage,
                                 streamingOptimizationMode: performanceMode,
                                 rawStreamingText: message.data,
-                                parserProjection,
+                                get parserProjection() { return parserProjection },
                                 parserAbortSignal: parserProjectionState?.controller.signal,
                             },
                         })
+                        releaseMountProjection.set(instance, () => { parserProjection = undefined })
                         mountInstances.set(key, instance)
                         if (restoredEditor) holdRestoredEditor(key, element, restoredEditor)
                         else if (pendingConversationDrafts().some((draft) => draft.index === index)) queueProjectionReconcile()
@@ -1785,7 +1792,7 @@
                     // lease was aborted. Publish the replacement context and signal
                     // together so the retained body can render the new text.
                     untrack(() =>
-                        instance?.refreshMessageDisplay?.({
+                        refreshRowDisplay(instance, {
                             message: message.data,
                             index,
                             character: simpleChar,
@@ -1808,7 +1815,7 @@
                     // an open editor's row only moved. Keep the previous signature so the
                     // row still refreshes after the editor closes.
                     untrack(() =>
-                        instance?.refreshMessageDisplay?.({
+                        refreshRowDisplay(instance, {
                             message: message.data,
                             index,
                             character: simpleChar,
@@ -2285,10 +2292,8 @@
             moveKeyedEntry(mountedElements, previousKey, nextKey)
             moveKeyedEntry(mountInstances, previousKey, nextKey)
             moveKeyedEntry(renderSignatures, previousKey, nextKey)
-            if (onlyKey !== undefined) {
-                moveKeyedEntry(renderedMessageIds, previousKey, nextKey)
-                if (blurredEditorPins.delete(previousKey)) blurredEditorPins.add(nextKey)
-            }
+            moveKeyedEntry(renderedMessageIds, previousKey, nextKey)
+            if (onlyKey !== undefined && blurredEditorPins.delete(previousKey)) blurredEditorPins.add(nextKey)
             moveKeyedEntry(pinReasons, previousKey, nextKey)
             moveKeyedEntry(playingMedia, previousKey, nextKey)
             moveKeyedEntry(measuredHeights, previousKey, nextKey)

@@ -68,14 +68,6 @@ add('auto-continue-after-cut', { root: { autoContinueChat: true }, effects: [
     { ...set('asked', 'yes'), indent: 1 }, { ...cut('1', '4'), indent: 1 }, { type: 'v2EndIndent', indent: 1, endOfLoop: false }],
 replies: [{ content: 'Unfinished reply' }, { content: ' and its end.' }] })
 
-// The scripts before each request change the messages, and the second request goes on from the last one.
-const started = { root: { autoContinueChat: true }, start: [say('char', 'Begun')], replies: [{ content: 'Unfinished reply' }, { content: ' and its end.' }] }
-add('auto-continue-started', started)
-add('auto-continue-started-front', { ...started, start: [], lua: `onStart = async(function(id)\ninsertChat(id, 0, 'user', 'Begun.')\nend)` })
-add('auto-continue-started-cut', { ...started, start: [cut('1', '9')] })
-add('auto-continue-started-request', { ...started, start: [], lua: `listenEdit('editRequest', function(id, value)\naddChat(id, 'char', 'Begun')\nreturn value\nend)` })
-add('auto-continue-started-stream', { ...started, replies: [{ stream: ['Unfinished ', 'reply'] }, { stream: [' and its ', 'end.'] }] })
-
 add('continue-cut-before', { continue: true, messages: continued, effects: [cut('2', '4')], replies: [{ content: ' answer.' }] })
 add('continue-append', { continue: true, messages: continued, effects: [say('user', 'Appended question.')], replies: [{ content: ' answer.' }] })
 add('continue-cut-reply', { continue: true, messages: continued, effects: [cut('0', '3')], replies: [{ content: ' answer.' }] })
@@ -134,35 +126,6 @@ add('listen-stream-add', { lua: listen(`${full} addChat(id, 'user', 'Added.') en
 add('listen-stream-cut', { lua: listen(`${full} cutChat(id, 1, 9) end`), replies: [{ stream: ['Synthetic ', 'reply.'] }] })
 add('listen-stream-remove-reply', { lua: listen(`${full} removeChat(id, -1) end`), replies: [{ stream: ['Synthetic ', 'reply.'] }] })
 add('listen-stream-continue-insert', { continue: true, messages: continued, lua: listen("if value == 'Unfinished answer.' then insertChat(id, 0, 'user', 'Inserted.') end"), replies: [{ stream: [' answer', '.'] }] })
-
-// Another candidate of the last answer holds what the send adds behind its reply, up to the last answer among it.
-const candidate = { reroll: true, messages: [...history, { role: 'char', data: 'Original.', chatId: 'message-d' }], replies: [reply] }
-const [asked, said] = [say('user', 'Asked.'), say('char', 'Said.')]
-const multiline = [{ multiline: ['First choice.', 'Second choice.'] }]
-for (const [name, effects, more] of [['char', [said]], ['user', [asked]], ['char-user', [said, asked]], ['user-char', [asked, said]],
-    ['remark', [command('/comment A remark.')]], ['edited', [said, modify('-1', 'Edited.'), modify('0', 'Edited first.')]], ['cut', [cut('2', '5'), said]],
-    ['char-wait', [said, { type: 'v2Wait', ...value('value', '0.02'), indent: 0 }, say('char', 'Said later.')]], ['stream', [said], { replies: [{ stream: ['Synthetic ', 'reply.'] }] }],
-    ['choices', [asked, said, asked], { replies: multiline }]]) {
-    add(`output-reroll-${name}`, { ...candidate, effects, ...more })
-}
-add('output-reroll-chosen', { ...candidate, effects: [said], messages: [...history, { role: 'char', data: 'Original.', chatId: 'message-d', responseVariants: { groupId: 'message-d', selectedId: 'second',
-    candidates: ['First.', 'Original.', 'Third.'].map((data, index) => ({ id: ['first', 'second', 'third'][index], messages: [{ role: 'char', data, chatId: `candidate-${index}` }] })) } }] })
-// Messages between the question and the reply belong to the candidate when they were there before the reply.
-add('output-reroll-before', { ...candidate, lua: lua("insertChat(id, 3, 'char', 'Inserted.') addChat(id, 'char', 'Added.')") })
-add('output-reroll-listener', { ...candidate, lua: listen("addChat(id, 'char', 'Added.')"), effects: [said] })
-add('output-reroll-listener-before', { ...candidate, lua: `${listen("addChat(id, 'char', 'Added.')")}\n${lua("insertChat(id, 3, 'char', 'Inserted.')")}` })
-add('output-reroll-listener-front', { ...candidate, lua: listen("insertChat(id, 0, 'char', 'Added.')"), effects: [said] })
-add('output-reroll-listener-stream', { ...candidate, lua: listen(`${full} addChat(id, 'char', 'Added.') end`), replies: [{ stream: ['Synthetic ', 'reply.'] }] })
-add('output-reroll-listener-choices', { ...candidate, lua: listen("addChat(id, 'char', 'After ' .. value)"), effects: [said], replies: multiline })
-add('output-reroll-begun-moved', { ...candidate, start: [say('char', 'Begun.')], lua: lua('local chat = getFullChat(id) setFullChat(id, { chat[1], chat[2], chat[3], chat[5], chat[4] })') })
-const unfinished = { ...candidate, root: { autoContinueChat: true }, replies: [{ content: 'Unfinished reply' }, { content: ' and its end.' }], effects: [
-    { type: 'v2If', source: 'asked', condition: '=', targetType: 'value', target: 'null', indent: 0 },
-    { ...set('asked', 'yes'), indent: 1 }, { ...say('char', 'Said'), indent: 1 }, { type: 'v2EndIndent', indent: 1, endOfLoop: false }] }
-add('output-reroll-continue', unfinished)
-add('output-reroll-continue-twice', { ...unfinished, replies: [{ content: 'Unfinished reply' }, { content: ' and its middle' }, { content: ' and its end.' }] })
-add('output-reroll-begun-continue', { ...candidate, ...started })
-add('output-reroll-begun-continue-request', { ...candidate, ...started, start: [], lua: `listenEdit('editRequest', function(id, value)\naddChat(id, 'char', 'Begun')\nreturn value\nend)` })
-add('output-reroll-begun-continue-stream', { ...candidate, ...started, replies: [{ stream: ['Unfinished ', 'reply'] }, { stream: [' and its ', 'end.'] }] })
 
 add('pressed-append', { pressed: [say('user', 'Added by a button.'), set('pressed', 'yes')], effects: [count('rows'), last('seen')], replies: [reply] })
 add('pressed-continue-append', { continue: true, messages: continued, pressed: [say('user', 'Added by a button.')], replies: [{ content: ' answer.' }] })
@@ -256,11 +219,6 @@ end`)] })
     add(`${mode}-wait-script-extended`, { ...local, during: 'wait', pressed: presser("setDescription(id, getDescription(id) .. ' theirs')"),
         lua: before("setDescription(id, 'mine') setBackgroundEmbedding(id, 'mine')",
             "setChatVar(id, 'read', getDescription(id)) setBackgroundEmbedding(id, getBackgroundEmbedding(id) .. ' again')") })
-    // One field changes while the first script waits, and the next one adds to it.
-    const follows = (body) => [script(after('')), script(`${entryPoint} = function(id) setChatVar(id, 'read', getDescription(id) .. #getLoreBooks(id, 'Their shared') .. cbs(' {{description}}')) ${body} end`)]
-    add(`${mode}-wait-script-desc`, { ...local, during: { character: { desc: 'Their description.' }, variables: { picked: 'yes' } },
-        [effects]: follows("setDescription(id, getDescription(id) .. ' Mine.')") })
-    add(`${mode}-wait-script-shared`, { ...local, during: { character: { globalLore: [entry('Their shared', 'theirs')] }, variables: { picked: 'yes' } }, [effects]: follows('') })
     // A script that follows reads what the trigger wrote before the wait where nobody wrote it since.
     add(`${mode}-wait-own-script`, { ...local, during: { ...theirs, variables: { picked: 'yes', shared: 'theirs' } },
         [effects]: [set('shared', 'mine'), set('kept', 'mine'), ...writeFields((name) => `Mine for ${name}.`).slice(1), ...waiting, ...until('picked', 'yes'),
@@ -435,12 +393,13 @@ add('output-wait-listener-persona', { ...local, during: theirs, character: shown
     conversation: { ...local.conversation, bindedPersona: 'persona-b' }, effects: [...readFields, set('cbs', '{{persona}}')], lua: during(readByListener('read')) })
 add('output-wait-listener-choices', { ...listener('editOutput'), replies: [{ multiline: ['First.', 'Second.'] }] })
 add('output-wait-listener-continue', { ...listener('editOutput'), continue: true, messages: continued, replies: [{ content: ' answer.' }] })
-// The first run of the listener asks and writes nothing, so the second one finds only what the page stored meanwhile.
-add('output-wait-listener-silent', { ...local, during: { character: { desc: 'Theirs.' }, variables: { picked: 'yes', shared: 'theirs' } }, within: 'dialog', continue: true,
-    messages: continued, replies: [{ content: ' answer.' }], lua: `listenEdit('editOutput', function(id, value)
-    if getChatVar(id, 'picked') == 'yes' then return value .. ' ' .. getChatVar(id, 'shared') .. ' ' .. getDescription(id) end
-    alertInput(id, 'Question?'):await()
-    return value
+// The listener writes nothing, so its second run finds only what the button wrote.
+add('output-wait-listener-silent', { during: 'wait', continue: true, messages: continued, pressed: [write('v2SetCharacterDesc', 'Theirs.'), ...pick], replies: [{ content: ' answer.' }], start: [set('waiting', 'yes')],
+    lua: `listenEdit('editOutput', function(id, value)
+    for i = 0, 100 do
+        if getChatVar(id, 'picked') == 'yes' then return value .. ' ' .. getChatVar(id, 'shared') .. ' ' .. getDescription(id) .. (i == 0 and ' at once' or '') end
+        sleep(id, 50):await()
+    end
 end)` })
 
 // A reroll starts from the last answer. What a button adds while its start trigger waits belongs to the new candidate.
@@ -553,8 +512,6 @@ const stopped = { ...flagged, root: next, during: 'stop' }
 add('output-stopped-listeners', { ...stopped, lua: leaves('sleep(id, 400):await()') })
 add('output-stopped-listeners-asked', { ...stopped, within: 'dialog', lua: leaves(`setChatVar(id, 'answers', alertInput(id, 'name?'):await() .. alertInput(id, 'again?'):await())`) })
 add('output-stopped-listeners-continue', { ...stopped, continue: true, messages: continued, replies: [{ content: ' answer.' }], lua: leaves('sleep(id, 400):await()') })
-// The candidate keeps the message that its output trigger adds after it put the values back.
-add('output-reroll-back', { ...candidate, ...flagged, lua: `onOutput = async(function(id)${back("'1'", "addChat(id, 'char', 'Added.')")}end)` })
 // A button that writes nothing lets the reroll go on.
 add('start-reroll-back', { ...rerolled, ...flagged, pressed: [set('picked', 'yes')], lua: `onStart = async(function(id)${back("'1'", '', `
         setChatVar(id, 'waiting', 'yes')

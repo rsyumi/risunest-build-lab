@@ -189,7 +189,6 @@ impl<'a> OutputReads<'a> {
         let changed = std::mem::take(&mut self.changed);
         self.held = None;
         for effect in &changed { stage.observe(effect, budget)?; }
-        records.outdate(&changed);
         for effect in beside_trigger(&changed) {
             let whole = matches!(effect, Effect::Message(_) | Effect::GlobalVariables { .. });
             self.unread.retain(|older| !same_name(older, effect) && !(whole && std::mem::discriminant(older) == std::mem::discriminant(effect)));
