@@ -4079,6 +4079,374 @@
           "content": "Hello"
         }
       ]
+    },
+    {
+      "id": "proxy-params-inherited-keys",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "additionalParams": [
+          [
+            "__proto__",
+            "json::{\"x\":1}"
+          ],
+          [
+            "constructor.synthetic",
+            "1"
+          ],
+          [
+            "meta.valueOf.synthetic",
+            "2"
+          ],
+          [
+            "constructor",
+            "own"
+          ],
+          [
+            "after",
+            "3"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-params-list-holes",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "additionalParams": [
+          [
+            "stop",
+            "json::[\"a\"]"
+          ],
+          [
+            "stop.3",
+            "\"d\""
+          ],
+          [
+            "groups",
+            "json::[{}]"
+          ],
+          [
+            "groups.2.id",
+            "7"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-params-list-named-keys",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "additionalParams": [
+          [
+            "stop",
+            "json::[\"a\",\"b\"]"
+          ],
+          [
+            "stop.name",
+            "1"
+          ],
+          [
+            "stop.01",
+            "x"
+          ],
+          [
+            "stop.extra.inner",
+            "2"
+          ],
+          [
+            "stop.4294967295",
+            "y"
+          ],
+          [
+            "stop.__proto__",
+            "z"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-params-list-length",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "additionalParams": [
+          [
+            "stop",
+            "json::[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "stop.length",
+            "1"
+          ],
+          [
+            "groups",
+            "json::[1]"
+          ],
+          [
+            "groups.length",
+            "3"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "foreign-roles",
+      "model": "gpt4o",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Sunny.",
+          "tool_call_id": "call_1"
+        },
+        {
+          "role": "developer",
+          "content": "Aside."
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "foreign-role-first",
+      "model": "gpt4o",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "Aside."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ]
+    },
+    {
+      "id": "foreign-role-last",
+      "model": "gpt4o",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Hey."
+        },
+        {
+          "role": "tool",
+          "content": "Sunny.",
+          "tool_call_id": "call_1"
+        }
+      ]
+    },
+    {
+      "id": "content-lists",
+      "model": "gpt4o",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Hey."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "And?"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "content-lists-merged",
+      "model": "gpt4o",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Hey."
+        },
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "content-list-first",
+      "model": "gpt4o",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ]
     }
   ]
 }

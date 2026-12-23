@@ -216,7 +216,6 @@ async fn lua_similarity_replays_minilm_through_the_send_owner() {
         character["lowLevelAccess"] = case["lowLevelAccess"].clone();
         let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
         let harness = search_harness(&server.origin, json!({}), character, json!({}));
-        assert!(matches!(bounded(harness.reservation()).await, Reservation::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
         let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
         let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true, .. } = reserved
             else { panic!("Lua search did not reserve MiniLM: {reserved:?}"); };
@@ -278,6 +277,24 @@ async fn lua_similarity_page_loss_stops_catch_before_write_or_primary() {
     assert_eq!((harness.conversation()["scriptstate"].clone(), server.requests()), (json!({"$keep":"1"}), 0),
         "renderer loss must suppress the Lua catch write and primary request");
     assert_eq!((status.phase, status.cancel_decision, status.dispatch), (Phase::Cancelled, Some(CancelReason::Authority), RouteDispatch::None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_trigger_search_past_a_request_limit_names_it_and_keeps_the_earlier_changes() {
+    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
+    let mut character = search_trigger("a\u{a7}b");
+    character["triggerscript"][0]["effect"].as_array_mut().unwrap().insert(0,
+        json!({"type":"v2SetVar","var":"before","value":"yes","valueType":"value","operator":"=","indent":0}));
+    let address = format!("{}/{}", server.origin, "a".repeat(owner::OwnerLimits::production().transport.max_url_bytes));
+    let root = json!({"hypaModel":"custom","hypaCustomSettings":{"url":address,"model":"synthetic-embedding","key":""}});
+    let harness = search_harness(&server.origin, root, character, json!({}));
+    let ticket = bounded(harness.reserve()).await;
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    let failure = status.failure.unwrap();
+    assert_eq!((status.phase, failure.category.as_str(), failure.sdk_message.as_deref(), server.requests()),
+        (Phase::Failed, "memory", Some("native-http-url-bytes"), 0));
+    assert_eq!(harness.conversation()["scriptstate"]["$before"], "yes");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -373,32 +390,129 @@ async fn start_trigger_similarity_embeds_with_a_remote_model_over_native_http() 
     assert_eq!(server.requests(), 1);
 }
 
-// Only ordinary sends offer local inference. A search the trigger cannot reach refuses nothing.
+/// An output trigger searches with the page's MiniLM or a remote model once the reply is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn start_trigger_similarity_refuses_a_model_the_route_does_not_run_before_reservation() {
+async fn output_trigger_similarity_searches_after_the_reply_is_stored() {
+    for remote in [false, true] {
+        let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+        let embeddings = serve("200 OK", &json!({"data":[{"embedding":[0.5,0.25]}]}).to_string(), false).await;
+        let root = if remote {
+            json!({"hypaModel":"custom","hypaCustomSettings":{"url":embeddings.origin,"model":"synthetic-embedding","key":""}})
+        } else { json!({}) };
+        let mut character = search_trigger("only");
+        character["triggerscript"][0]["type"] = json!("output");
+        let harness = search_harness(&server.origin, root, character, json!({}));
+        let reserved = if remote { bounded(harness.reservation()).await } else { bounded(harness.reservation_with_host(mini_lm_host())).await };
+        let Reservation::Ticket { ticket, local_embedding, .. } = reserved else { panic!("an output search reserves: {reserved:?}") };
+        assert_eq!(local_embedding, !remote);
+        let execution = spawn_execute(&harness, &ticket);
+        if !remote {
+            let consumer = uuid::Uuid::new_v4().to_string();
+            let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
+                consumer.clone(), true, holding, answer, wait);
+            for text in ["only", "q"] {
+                let offered = exchange(None, None, Some(25_000)).await.unwrap();
+                let HostExchange::Call { id, .. } = offered else { panic!("expected the embedding of {text}: {offered:?}") };
+                assert_eq!(serde_json::to_value(&offered).unwrap()["call"]["texts"], json!([text]));
+                assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response.");
+                let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer(&[vec![0.5, 0.25]]).to_string()})).unwrap();
+                exchange(Some(id), Some(part), None).await.unwrap();
+            }
+        }
+        bounded(execution).await.unwrap().unwrap();
+        let status = harness.settled(&ticket).await;
+        assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+        assert_eq!((embeddings.requests(), server.requests()), (if remote { 2 } else { 0 }, 1));
+        assert_eq!(harness.conversation()["scriptstate"], json!({"$sim":"only"}));
+        assert_eq!(cache_rows(&harness).as_array().unwrap().len(), 1);
+    }
+}
+
+// The provider is paid by the time an output script waits for the page. A page that is gone costs that script alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_output_script_that_loses_its_page_fails_alone_and_keeps_the_reply() {
+    let lua = |code: &str| json!({"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"manual","conditions":[],
+        "effect":[{"type":"triggerlua","code":code}]}]});
+    let assets = || json!({"additionalAssets":[["Night","assets/night.png","png"]],
+        "customscript":[{"type":"editinput","in":"absent","out":"unused"}]});
+    let mut trigger = search_trigger("only");
+    trigger["triggerscript"][0]["type"] = json!("output");
+    let dialog = || lua("listenEdit('editOutput', function(id, text) return text .. alertInput(id, 'name?'):await() end)");
+    for (label, character, streamed, dialog) in [
+        ("asset names", assets(), false, false),
+        ("asset names of a stream", assets(), true, false),
+        ("asset names at the end of a stream", assets(), true, false),
+        ("trigger search", trigger, false, false),
+        ("Lua trigger search", lua("onOutput = async(function(id) similarity(id, 'q', {'only'}):await() setChatVar(id, 'after', '1') end)"), false, false),
+        ("listener dialog", dialog(), false, true),
+        ("listener dialog at the end of a stream", dialog(), true, true),
+    ] {
+        for released in [false, true] {
+            let at_end = label.contains("at the end");
+            let (first, rest) = if at_end { ("See", " {{img::dusk}} and the rest.") } else { ("See {{img::dusk}}", " and the rest.") };
+            let server = if streamed {
+                let first = json!({"message":{"content":first},"done":false}).to_string() + "\n";
+                loopback::serve_split("200 OK", &(reply(json!(rest)) + "\n"), true, None, Some(first)).await
+            } else { serve("200 OK", &reply(json!(format!("{first}{rest}"))), false).await };
+            let harness = search_harness(&server.origin, json!({"dynamicAssets":true,"useStreaming":streamed}), character.clone(), json!({}));
+            let mut expected = harness.messages();
+            let mut host = mini_lm_host();
+            host["pageCalls"] = json!(true);
+            let reserved = bounded(harness.reservation_with_host(host)).await;
+            let Reservation::Ticket { ticket, .. } = reserved else { panic!("{label}: {reserved:?}") };
+            let consumer = uuid::Uuid::new_v4().to_string();
+            let execution = spawn_execute(&harness, &ticket);
+            if at_end { server.release(); }
+            let call = if dialog {
+                commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000)).await
+            } else {
+                commands::preparation_host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000)).await
+            }.unwrap();
+            assert!(matches!(call, HostExchange::Call { .. }), "{label}: {call:?}");
+            if !released { harness.state().reset_renderer_session().unwrap(); }
+            else if dialog { commands::release_host(harness.handle(), ticket.clone()).await.unwrap(); }
+            else { commands::release_preparation_host(harness.handle(), ticket.clone(), consumer).await.unwrap(); }
+            server.release();
+            let _ = bounded(execution).await.unwrap();
+            let status = harness.settled(&ticket).await;
+            assert_eq!((status.phase, status.dispatch, status.cancel_decision), (Phase::Failed, RouteDispatch::Issued, None), "{label} {released}");
+            let failure = status.failure.unwrap();
+            assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), failure.sdk_message.as_deref()),
+                ("plugin", Some("lost"), Some("output"), Some("Plugin sandbox terminated")), "{label} {released}");
+            let rows = harness.messages();
+            expected.push(json!({"role":"char","data":format!("{first}{rest}"),"chatId":status.message_id}));
+            let texts = |rows: &[Value]| rows.iter().map(|row| (row["role"].clone(), row["data"].clone(), row["chatId"].clone())).collect::<Vec<_>>();
+            assert_eq!(texts(&rows), texts(&expected), "{label} {released}");
+            assert!(harness.conversation()["scriptstate"].get("$after").is_none(), "{label} {released}");
+            assert_eq!((server.requests(), server.dropped()), (1, 0), "{label} {released}");
+        }
+    }
+}
+
+// Only a search the send can reach with a model of the page asks for the page. A name of no model fails the search.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_trigger_similarity_asks_for_the_page_it_needs_and_shows_an_unknown_model() {
     let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
     let mut without_low_level = search_trigger("a§b");
     without_low_level["lowLevelAccess"] = json!(false);
-    for (label, root, character, host, refused) in [
-        ("unknown model", json!({"hypaModel":"nomicGPU2"}), search_trigger("a§b"), Some(mini_lm_host()), true),
-        ("unknown Additional Text model", json!({"hypaModel":"nomicGPU2"}), json!({"additionalText":"only"}), Some(mini_lm_host()), true),
-        ("local model without a host", json!({"hypaModel":"nomic"}), search_trigger("a§b"), None, true),
-        ("MiniLM without the page's MiniLM", json!({}), search_trigger("a§b"), None, true),
-        ("no low-level access", json!({}), without_low_level, None, false),
-        ("a remote model", json!({"hypaModel":"ada"}), search_trigger("a§b"), None, false),
+    for (label, root, character, local, unknown) in [
+        ("a page model", json!({"hypaModel":"nomic"}), search_trigger("a§b"), true, false),
+        ("no low-level access", json!({}), without_low_level, false, false),
+        ("a remote model", json!({"hypaModel":"ada"}), search_trigger("a§b"), false, false),
+        ("unknown model", json!({"hypaModel":"nomicGPU2"}), search_trigger("a§b"), false, true),
+        ("unknown Additional Text model", json!({"hypaModel":"nomicGPU2"}), json!({"additionalText":"only"}), false, true),
     ] {
         let harness = search_harness(&server.origin, root, character, json!({}));
         let before = harness.conversation();
-        let mut request = harness.reserve_request();
-        if let Some(host) = host { request["host"] = host; }
-        match bounded(harness.reserve_request_value(request)).await.unwrap() {
-            Reservation::Unsupported { unsupported } => {
-                assert!(refused && unsupported == "memory-local-embedding", "{label}: {unsupported}");
-                assert!(harness.active().await.is_empty(), "{label}");
-                assert_eq!(harness.conversation(), before, "{label}");
-            }
-            Reservation::Ticket { local_embedding, .. } => assert!(!refused && !local_embedding, "{label}"),
-        }
+        let Reservation::Ticket { ticket, local_embedding, .. } = bounded(harness.reservation()).await else { panic!("{label}: refused") };
+        assert_eq!(local_embedding, local, "{label}");
+        if !unknown { continue; }
+        bounded(spawn_execute(&harness, &ticket)).await.unwrap().unwrap();
+        let status = harness.settled(&ticket).await;
+        let failure = status.failure.unwrap();
+        assert_eq!((status.phase, failure.category.as_str(), failure.sdk_message.as_deref()),
+            (Phase::Failed, "memory", Some("Unsupported embedding model.")), "{label}");
+        assert_eq!(harness.conversation(), before, "{label}");
     }
     assert_eq!(server.requests(), 0);
 }

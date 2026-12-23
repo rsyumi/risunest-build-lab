@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { foreignMessages } from './foreignMessages.mjs'
 
 const out = process.argv[2] ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/novelai')
 mkdirSync(out, { recursive: true })
@@ -75,7 +76,7 @@ function writeRequests() {
     add('new-chat-markers', { messages: [sys('Be brief.'), sys('Example', { memo: 'NewChatExample' }), sys('Chat', { memo: 'NewChat' }), sys('[Start a new chat]'), sys('Other', { memo: 'NewChatX' }), user('Hi')] })
     add('separator-and-starter', { db: settings({ seperator: '\\n***\\n', starter: '\\n---' }), messages: [sys('[Start a new chat]'), user('Hi')] })
     add('separator-plain', { db: settings({ seperator: ' | ' }) })
-    add('separator-number-declines', { db: settings({ seperator: 5 }), declines: 'nai-settings-text' })
+    add('separator-number-throws', { db: settings({ seperator: 5 }) })
     add('persona-user-name', { persona: 'Hero', messages: talk })
     add('unicode-and-escapes', { messages: [sys('日本語 \u{1F600}'), user('"quoted" \\ back\nline')] })
     add('empty-messages', { messages: [] })
@@ -96,6 +97,7 @@ function writeRequests() {
     add('custom-model-key', {
         model: 'xcustom:::nai', customModels: [{ id: 'xcustom:::nai', name: 'N', internalId: 'n', url: 'https://ignored.example.test/', key: 'sk-synthetic-custom', format: 9, flags: [6], tokenizer: 0, params: '' }],
     })
+    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     write('requests', cases)
     return cases.length
 }

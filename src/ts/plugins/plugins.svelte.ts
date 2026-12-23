@@ -1,4 +1,5 @@
 import { configurePluginStartup, pausePluginReloadWhileIdle, pluginStartupGate } from './pluginStartupGate'
+import { configurePluginStartWait, pluginsStarted, restartPluginStartWait } from './pluginStartWait'
 import { setPluginStorageReloadHandler } from './pluginStorageProtection'
 import { derived, writable } from "svelte/store";
 import { language } from "../../lang";
@@ -321,6 +322,7 @@ setPluginStorageReloadHandler(requestPluginReloadAfterSync)
 const applyPluginLoad = createPluginLoadOrchestrator<RisuPlugin>({
     resetRegistry: resetPluginRuntimeRegistry,
     loadV3: async (plugins, isCurrent, starts) => {
+        restartPluginStartWait()
         const started = await loadV3Plugins([...plugins], isCurrent)
         if (started && starts && isCurrent()) for (const listener of [...pluginStartListeners]) await listener()
     },
@@ -372,6 +374,9 @@ export function requestPluginReloadAfterSync(): void {
 export function cancelPluginReloadAfterSync(): void {
     syncReload?.cancel()
 }
+
+// A reload that only waits leaves the running plugins registered, and it cannot begin during a send.
+configurePluginStartWait(() => !pluginsOffForThisStart && (directLoads > 0 || !!syncReload?.replacing || !areV3PluginScriptsSettled()))
 
 class PluginStartupTimeout extends Error {}
 
@@ -564,16 +569,21 @@ function captureProvider(id: string): NativePluginParticipation['requestProvider
     return { name, registered, ...(model && { model: structuredClone(model) }) }
 }
 
+function providerTokenizer(name: string): { tokenizer?: string } {
+    const tokenizer: unknown = pluginV2.providerOptions.get(name)?.tokenizer
+    return tokenizer == null ? {} : { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }
+}
+
 function captureBaseProvider(id: string): NativePluginParticipation['provider'] {
     const provider = captureProvider(id)
-    if (!provider) return
-    const options = provider.registered ? pluginV2.providerOptions.get(provider.name) : undefined
-    const tokenizer: unknown = options?.tokenizer
-    return {
-        ...provider,
-        ...(tokenizer != null && { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }),
-        tokenizerFunction: typeof options?.tokenizerFunc === 'function',
-    }
+    return provider && { ...provider, ...(provider.registered && providerTokenizer(provider.name)) }
+}
+
+// The `custom` model can change its provider while a send runs.
+function captureTokenizers(): NonNullable<NativePluginParticipation['tokenizers']> {
+    if (pluginsOffForThisStart) return []
+    return [...pluginV2.providers.keys()].map(name => ({ name, registered: true, ...providerTokenizer(name) }))
+        .filter(provider => 'tokenizer' in provider)
 }
 
 // Request targets outside the base model need only the wrapper name, registration and model flags.
@@ -618,12 +628,12 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
     const requestProvider = selected && selected !== baseModel && captureProvider(selected)
     const fallbackProviders = fallbackModels?.length ? captureTargetProviders(fallbackModels, baseModel, selected) : undefined
     const auxProviders = auxMode && captureAuxProviders(auxMode)
-    const scriptProviders = nestedRequests && captureAuxProviders('model', 'submodel')
+    const scriptProviders = nestedRequests && captureAuxProviders('model', 'submodel', 'memory', 'emotion', 'otherAx', 'translate')
     const viewProviders = nestedRequests && captureAuxProviders('emotion', 'submodel')
+    const tokenizers = captureTokenizers()
 
     return {
-        settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && directLoads === 0
-            && !syncReload?.pending && areV3PluginScriptsSettled()),
+        settled: pluginsOffForThisStart || pluginsStarted(),
         editProcess: count('editprocess'),
         editOutput: count('editoutput'),
         replacerBeforeRequest: count('replacerbeforeRequest'),
@@ -637,6 +647,7 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
         ...(auxProviders?.length && { auxProviders }),
         ...(scriptProviders && scriptProviders.length && { scriptProviders }),
         ...(viewProviders && viewProviders.length && { viewProviders }),
+        ...(tokenizers.length && { tokenizers }),
     }
 }
 

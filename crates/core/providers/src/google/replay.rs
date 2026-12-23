@@ -189,7 +189,7 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(text_of(&spec.body), want.need("body").string(), "{id}: {which} body");
 }
 
-const REQUEST_CASES: usize = 188;
+const REQUEST_CASES: usize = 194;
 const REQUEST_DECLINED: [&str; 4] = [
     "token-key-not-base64-declines",
     "token-key-bad-length-declines", "token-key-not-der-declines", "token-reply-number-token-declines",
@@ -347,9 +347,8 @@ fn chunk_bytes(chunk: &Jv) -> Vec<u8> {
 fn stringified(value: &Value, b: &Budget) -> String { s(&json::stringify(value, b).unwrap().expect("a value")) }
 
 const RESPONSE_CASES: usize = 61;
-const RESPONSE_DECLINED: [&str; 6] = [
+const RESPONSE_DECLINED: [&str; 5] = [
     "text-number-declines", "text-object-declines", "parts-object-declines", "function-call-declines", "signature-with-setting-declines",
-    "inline-audio-declines",
 ];
 
 #[test]

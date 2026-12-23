@@ -748,7 +748,7 @@ async fn real_hypa_v3_keeps_new_summaries_for_product_dependency_failures_and_re
             max_chats_per_summary: 2.0, recent_memory_ratio: 0.3, similar_memory_ratio: 0.3,
             enable_similarity_correction: true, preserve_orphaned_memory: false, do_not_summarize_user_message: false,
             summary_chunk_separator: Text::from_str("\\n\\n", &budget).unwrap(), query_chat_count: 2.0,
-            use_experimental_impl: false, contextual_embedding: false, prepared: None };
+            use_experimental_impl: false, summary_limits: None, embedding_limits: None, contextual_embedding: false, prepared: None };
         let stage = HypaV3::new(config, None, HostTokens, retrieval, summary, Tape::new(vec![0.25; 128]));
         let mut executor = PolicyHttp::new(operation.clone(), limits()).unwrap();
         let (mut stage, mut step) = memory_call(stage, MemoryCall::Start(policy_history(&budget, 6, 20.0, 20.0)), &budget).await;

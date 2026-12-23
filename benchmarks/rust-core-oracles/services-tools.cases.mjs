@@ -18,8 +18,9 @@
 // graphmem: `variable` is the chat's script state value of `graphmem_graph` (no key: none), and `defaultVariables` and
 // `templateDefaultVariables` the character's and the template's default variables. `ranks` answers the embedding search
 // for a text with the entry names, the closest first, or with a failure: an `Error` with the message `throws`, or a
-// rejection with the string `rejects`. `documents` is such a failure where the names are embedded. `converts` marks a
-// case whose searched texts hold values that are not strings.
+// rejection with the string `rejects`. `documents` is such a failure where the names are embedded. `settings` holds the
+// root settings of a run that embeds the names with the app's own model instead. `converts` marks a case whose searched
+// texts hold values that are not strings.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -415,6 +416,9 @@ const graphmem = [
     { id: 'fail-search', variable: PAIR, ranks: { Alice: { throws: 'synthetic model failure' } }, ops: [readMemory({ query: ['Alice', 'Bob'] })] },
     { id: 'fail-second-search', variable: PAIR, ranks: { Alice: ['Alice', 'Bob'], Carol: { rejects: 'busy' } }, ops: [readMemory({ query: ['Alice', 'Carol'] })] },
     { id: 'fail-connection-search', variable: JSON.stringify([{ name: 'A', connections: ['Nobody'] }]), ranks: { A: ['A'], Nobody: { throws: 'synthetic model failure' } }, ops: [readMemory({ query: ['A'] })] },
+    { id: 'fail-unknown-model', variable: PAIR, settings: { hypaModel: 'synthetic-unknown' }, ops: [readMemory({ query: ['Alice'] })] },
+    { id: 'fail-custom-no-url', variable: PAIR, settings: { hypaModel: 'custom', hypaCustomSettings: { url: '', key: '', model: '' } }, ops: [readMemory({ query: ['Alice'] })] },
+    { id: 'fail-status', variable: PAIR, settings: { hypaModel: 'custom', hypaCustomSettings: { url: 'https://embeddings.synthetic.test/v1', key: '', model: 'synthetic-graph' } }, replies: [{ status: 400, json: { error: 'synthetic' } }], ops: [readMemory({ query: ['Alice'] })] },
 
     // Searched texts that are not strings.
     { id: 'read-query-terms-not-strings', converts: true, variable: PAIR, ranks: { 7: ['Alice', 'Bob'], null: ['Bob', 'Alice'], true: ['Alice', 'Bob'], x: ['Bob', 'Alice'] }, ops: [readMemory({ query: [7, null, true, 'x'], search_depth: 1 })] },

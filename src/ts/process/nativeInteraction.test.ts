@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
 
-const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
+const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn(), send: vi.fn() }))
+vi.mock('./index.svelte', async original => ({
+    ...await original<typeof import('./index.svelte')>(), sendChat: boundary.send,
+}))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
     runtime: boundary.native ? 'tauri' : 'web', os: 'windows',
 })))
@@ -10,19 +13,23 @@ vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), invoke: boundary.invoke,
 }))
 import { language } from '../../lang'
+import { configurePluginStartup, pluginStartupState } from '../plugins/pluginStartupGate'
+import { configurePluginStartWait } from '../plugins/pluginStartWait'
 import { alertStore, CurrentTriggerIdStore, ReloadChatPointer, ScriptDisplayRebuildPointer, selectedCharID } from '../stores.svelte'
 import { createSelectedConversationOperations } from '../selectedConversationOperations'
 import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../storage/database.svelte'
-import { updateNativeOllamaGeneration } from '../storage/deviceSettings'
+import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import type { NativeGenerationPort, NativeGenerationRouteStatus } from '../storage/nativeGenerationPort'
 import type { WorkingSetCommit } from '../storage/persistentDataStore'
+import { submitNativeInput } from '../storage/nativeInput'
+import { runNativeScriptCommand } from '../storage/nativeScriptCommit'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
 import { configurePersistentDataRuntime, getPersistentDataRuntime } from '../storage/persistentDataRuntime.svelte'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from '../storage/workingSetCatalog'
 import { processMultiCommand } from './command'
-import { reserveGeneration } from './generationState'
-import { runChatInteraction, type NativeInteractionReply } from './nativeInteraction'
+import { generationCancellation, isGenerationReserved, reserveGeneration, type GenerationReservation } from './generationState'
+import { runChatInteraction, runInputInteraction, type NativeInteractionReply } from './nativeInteraction'
 
 // Module-level effects read the database, so they start once the store graph is initialized.
 vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
@@ -154,15 +161,14 @@ beforeEach(async () => {
     await runtime.flushPendingDataLocally('native-interaction')
     ReloadChatPointer.set({})
     CurrentTriggerIdStore.set(null)
-    updateNativeOllamaGeneration(true)
     boundary.native = true
 })
 
 afterEach(async () => {
     boundary.native = false
     await runtime.retryCommittedWorkingSetRefresh()
-    updateNativeOllamaGeneration(false)
     boundary.invoke.mockReset()
+    boundary.send.mockReset()
     alertStore.set({ type: 'none', msg: '' })
     vi.restoreAllMocks()
 })
@@ -200,6 +206,29 @@ describe('runChatInteraction', () => {
         expect(starts[0]).toMatchObject({ ...TARGET, expectedRevision: before.revision, step: {
             action: press, effectivePresetId: 'preset', host: { pageCalls: true, localMiniLM: true, cbs: { triggerId: 'row-1' } } } })
         expect(run.steps()).toEqual(lose ? ['start', 'start', 1, 1, 2, 2] : ['start', 1, 2])
+    })
+
+    it('waits for starting plugins, and runs while plugins wait for the first sync', async () => {
+        const run = native([[{ end: {} }], [{ end: {} }]])
+        let starting = true
+        configurePluginStartWait(() => starting)
+        const settled = () => run.requests.map(request => (request.step.host as { plugins: { settled: boolean } }).plugins.settled)
+        try {
+            const pressed = runChatInteraction(press, () => 0, operations())
+            await new Promise(resolve => setTimeout(resolve, 80))
+            expect(run.requests).toEqual([])
+            starting = false
+            await pressed
+            expect(settled()).toEqual([true])
+            configurePluginStartup(() => true, async () => {})
+            pluginStartupState.set({ phase: 'waiting', since: Date.now() })
+            await runChatInteraction(press, () => 0, operations())
+            expect(settled()).toEqual([true, false])
+        } finally {
+            configurePluginStartWait(() => false)
+            configurePluginStartup(() => false, async () => {})
+            pluginStartupState.set({ phase: 'released', since: 0 })
+        }
     })
 
     it('sends a Lua form its data as TypeScript hands it over', async () => {
@@ -259,7 +288,8 @@ describe('runChatInteraction', () => {
 
     it.each([
         ['the text a script threw', { error: 'Synthetic boom' }, 'Synthetic boom'],
-        ['a failure of the native engine', { failed: 'lua-host:thread' }, language.risuNest.nativeGeneration.interaction],
+        ['a failure of the native engine', { failed: 'lua-host:thread' }, language.risuNest.nativeGeneration.interaction.replace('{0}', 'Lua')],
+        ['a chat past the limit', { failed: 'history-limit' }, language.risuNest.nativeGeneration.longChat],
     ])('keeps what was stored and reports %s', async (_name, end, message) => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         native([[{ variables: { $a: '1' }, end }]])
@@ -275,6 +305,13 @@ describe('runChatInteraction', () => {
         expect(get(ReloadChatPointer)).toEqual({ 0: 1 })
     })
 
+    it('runs a button whose text is no valid Unicode as the store keeps it', async () => {
+        const run = native([[{ end: {} }], [{ end: {} }]])
+        await runChatInteraction({ ...press, name: 'press \ud800' }, () => 0, operations())
+        await runChatInteraction({ kind: 'button', data: 'go \udc00' }, () => 0, operations())
+        expect(run.requests.map(({ step }) => step.action)).toEqual([{ ...press, name: 'press \ufffd' }, { kind: 'button', data: 'go \ufffd' }])
+    })
+
     it('asks for a refresh and ends the run when it is unknown whether a part was stored', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         const run = native([[{ variables: { $a: '1' }, end: {} }]])
@@ -284,20 +321,17 @@ describe('runChatInteraction', () => {
             return invoke(command, args)
         })
         const { revision } = runtime
-        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.risuNest.nativeGeneration.interaction)
+        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.risuNest.nativeGeneration.interaction.replace('{0}', language.risuNest.nativeGeneration.anyPart))
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(revision)
         expect(run.halts).toEqual(['leave'])
     })
 
     it.each([
         ['the native engine declines it', () => native([{ kind: 'declined', name: 'command' }]), 1],
-        ['the native send is off', () => { updateNativeOllamaGeneration(false); return native([]) }, 0],
         ['a TypeScript send runs', () => { const send = reserveGeneration()!; after = () => send.release(); return native([]) }, 0],
-        ['its name has a lone surrogate', () => native([]), 0],
-    ])('runs in TypeScript when %s', async (name, start, calls) => {
+    ])('runs in TypeScript when %s', async (_name, start, calls) => {
         const run = start()
-        const trigger = name.includes('surrogate') ? { ...press, id: '\ud800' } : press
-        await runChatInteraction(trigger, () => 1, operations())
+        await runChatInteraction(press, () => 1, operations())
         after()
         after = () => {}
         expect(live().scriptstate).toEqual({ $typescript: '1' })
@@ -305,6 +339,128 @@ describe('runChatInteraction', () => {
         expect(get(ReloadChatPointer)).toMatchObject({ 1: expect.any(Number) })
     })
     let after = () => {}
+})
+
+describe('the /multisend of a native run', () => {
+    /** What the store holds at each request, which the native send reads. */
+    const requests = () => {
+        const sent: { rows: string[]; reserved: boolean }[] = []
+        boundary.send.mockImplementation(async ({ nativeIntent }: { nativeIntent?: string }, reservation: GenerationReservation) => {
+            expect(nativeIntent).toBe('ordinary')
+            sent.push({ rows: (await stored()).message.map(({ data }) => data), reserved: reservation.isCurrent() })
+            return true
+        })
+        return sent
+    }
+
+    it.each([
+        ['ended', {}, undefined],
+        ['failed after them', { error: 'Synthetic boom' }, 'Synthetic boom'],
+    ])('sends each part over the stored chat after a press that %s', async (_name, end, message) => {
+        const sent = requests()
+        native([[{ variables: { $a: '1' }, end: { ...end, sends: ['one|||two', 'clear|||three'] } }]])
+        const press = runChatInteraction({ kind: 'button', data: 'go' }, () => 0, operations())
+        await (message ? expect(press).rejects.toThrow(message) : expect(press).resolves.toBeUndefined())
+        expect(sent).toEqual([['m1 row', 'm2 row', 'one'], ['m1 row', 'm2 row', 'one', 'two'], ['three']].map(rows => ({ rows, reserved: true })))
+        expect(live().scriptstate).toEqual({ $a: '1' })
+        expect(isGenerationReserved()).toBe(false)
+    })
+
+    it('sends nothing when a message cannot be stored', async () => {
+        const sent = requests()
+        native([[{ end: { sends: ['one|||two', 'three'] } }]])
+        vi.spyOn(runtime, 'flushPendingDataLocally').mockRejectedValue(new Error('Synthetic full disk'))
+        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.chatConversationActionFailed)
+        expect(sent).toEqual([])
+        expect(isGenerationReserved()).toBe(false)
+    })
+
+    it('ends the rest on Stop', async () => {
+        native([[{ end: { sends: ['one|||two', 'three'] } }]])
+        boundary.send.mockImplementationOnce(async () => { get(generationCancellation)!(); return false })
+        await runChatInteraction(press, () => 0, operations())
+        expect(boundary.send).toHaveBeenCalledOnce()
+        expect((await stored()).message.map(({ data }) => data)).toEqual(['m1 row', 'm2 row', 'one'])
+    })
+
+    it('uses the reservation of a composer send and returns its text after the last reply', async () => {
+        const sent = requests()
+        native([[{ end: { text: 'Edited', sends: ['one'] } }]])
+        const reservation = reserveGeneration()!
+        const { signal } = new AbortController()
+        await expect(runInputInteraction('Hello', { signal, reservation })).resolves.toEqual({ kind: 'ended', text: 'Edited' })
+        expect(sent).toEqual([{ rows: ['m1 row', 'm2 row', 'one'], reserved: true }])
+        expect(boundary.send.mock.calls[0][1]).toBe(reservation)
+        expect(reservation.isCurrent()).toBe(true)
+        reservation.release()
+    })
+
+    it('stores the typed message once, after the replies to what its trigger sends', async () => {
+        native([[{ variables: { $a: '1' }, end: { text: 'Typed', sends: ['one|||two'] } }]])
+        const interaction = boundary.invoke.getMockImplementation()!
+        const append = async (expectedRevision: number, message: Message) => {
+            const { revision } = await store.commit({ expectedRevision, conversations: [{ type: 'replace-range', ...TARGET,
+                start: (await stored()).message.length, deleteCount: 0, messages: [message] }] })
+            return { kind: 'committed' as const, revision, affectedUnitKeys: [MESSAGES], emotions: [] }
+        }
+        boundary.invoke.mockImplementation(async (command, args) => {
+            if (command !== 'native_script_input') return interaction(command, args)
+            const { phase, expectedRevision, text } = args.request
+            return phase === 'chained' ? append(expectedRevision, { role: 'user', data: text, chatId: 'typed' }) : { kind: 'interactive', name: 'trigger-sends' }
+        })
+        let replies = 0
+        boundary.send.mockImplementation(async () => {
+            const reply = row(`reply-${++replies}`)
+            await runNativeScriptCommand(runtime, TARGET, ({ expectedRevision }) => append(expectedRevision, reply))
+            return true
+        })
+        const reservation = reserveGeneration()!
+        const { signal } = new AbortController()
+        const target = runtime.captureSelectedConversationTarget()!
+        await expect(submitNativeInput(runtime, { target, character: getDatabase().characters[1], text: 'Hello', historyWindow: false,
+            generation: { signal, reservation }, stopped: () => runtime.captureSelectedConversationTarget()?.navigationGeneration !== target.navigationGeneration })).resolves.toEqual({ kind: 'stored' })
+        const rows = ['m1 row', 'm2 row', 'one', 'reply-1 row', 'two', 'reply-2 row', 'Typed']
+        expect((await stored()).message.map(({ data }) => data)).toEqual(rows)
+        expect(live().message.at(-1)!.data).toBe('Typed')
+        expect(reservation.isCurrent()).toBe(true)
+        reservation.release()
+    })
+})
+
+describe('runInputInteraction', () => {
+    it('stores what the input scripts wrote, reports a failed listener and returns their text', async () => {
+        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerFailed: true } }], [{ end: {} }]])
+        const reservation = reserveGeneration()!
+        const generation = { signal: new AbortController().signal, reservation }
+        await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
+        expect(live().scriptstate).toEqual({ $a: '1' })
+        expect(get(alertStore)).toMatchObject({ type: 'error', msg: language.risuNest.luaInputError })
+        expect(run.requests[0].step.action).toEqual({ kind: 'input', text: 'Hello' })
+        await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Hello' })
+        reservation.release()
+    })
+
+    it('starts nothing when Stop comes while an earlier run is open', async () => {
+        const dialog = deferred<void>()
+        const run = native([[{ wait: dialog.promise, end: {} }], [{ variables: { $a: '1' }, end: {} }]])
+        const reservation = reserveGeneration()!
+        const stop = new AbortController()
+        const first = runInputInteraction('First', { signal: new AbortController().signal, reservation })
+        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
+        const second = runInputInteraction('Second', { signal: stop.signal, reservation })
+        stop.abort()
+        dialog.resolve()
+        await first
+        await expect(second).rejects.toThrow(ConversationSessionInactiveError)
+        expect(run.steps()).toEqual(['start'])
+        reservation.release()
+    })
+
+    it('runs nothing in TypeScript when the native engine declines', async () => {
+        native([{ kind: 'declined', name: 'lua-std:collectgarbage' }])
+        await expect(runInputInteraction('Hello', undefined)).resolves.toEqual({ kind: 'declined', name: 'lua-std:collectgarbage' })
+        expect(live().scriptstate ?? {}).toEqual({})
+    })
 })
 
 describe('/trigger in the composer', () => {

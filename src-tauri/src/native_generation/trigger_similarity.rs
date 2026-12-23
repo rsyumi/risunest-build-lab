@@ -8,37 +8,28 @@ use super::{
     memory_http::{Executor, Operation},
     memory_retrieval::terminal_failure,
     ollama_transport::TransportLimits,
-    preparation_owner::{embedding_call, http_limits, EmbeddingCaller, OwnerError},
+    preparation_owner::{embedding_call, http_limits, EmbeddingCaller, OwnerError, EMBEDDING_PAGE_LOST},
     rng::{Dependency, DependencyCut},
 };
 use crate::{native_script::lua_thread::HostAnswer, persistent_store::commands::hypa::native_cache::NativeCache};
-use risunest_ir::{stage::{HostReply, HostRequest, StageError, Step}, Budget, Charge, OwnedVec, Text, Value as Ir};
+use risunest_ir::{stage::{HostReply, HostRequest, StageError, Step, TriggerRequest}, Budget, Charge, OwnedVec, Text, Value as Ir};
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput};
 use risunest_triggers::{input::TriggerInput, runner::SimilaritySearch};
 use serde_json::{json, Value};
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
-/// The embedding model `hypaModel || 'MiniLM'` names, where the route runs it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Model { Local, Remote }
+/// A search needs the page's model, and the page is not serving this send.
+pub(super) const MODEL_UNAVAILABLE: &str = "embedding-host";
 
-fn decline() -> StageError { StageError::Unsupported(Cow::Borrowed("memory-local-embedding")) }
-fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
+fn invalid(name: &'static str) -> StageError { StageError::Invalid(name.into()) }
 
-/// A local search requires the page's embedding host.
-pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, budget: &Budget)
-    -> Result<Option<Model>, StageError> {
-    if !super::triggers::reaches_similarity(trigger, budget)? { return Ok(None); }
-    model(snapshot, db).map(Some)
-}
+/// Whether the page runs the model `hypaModel || 'MiniLM'` names. A name of no model fails in the search, as a service's
+/// refusal does.
+pub(super) fn local(db: &Value) -> bool { super::memory::local_model(db).is_some() }
 
-pub(super) fn model(snapshot: &PreparationSnapshot, db: &Value) -> Result<Model, StageError> {
-    search_model(db, snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm)).ok_or_else(decline)
-}
-
-pub(super) fn search_model(db: &Value, local_host: bool) -> Option<Model> {
-    if super::memory::local_model(db).is_some() { return local_host.then_some(Model::Local); }
-    super::memory::remote_embedding(db).map(|_| Model::Remote)
+/// Whether the triggers `request` runs can search.
+pub(super) fn reached(trigger: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
+    risunest_triggers::runner::reaches_similarity(trigger, request, budget).map_err(super::triggers::route_error)
 }
 
 pub(super) fn settings(db: &Value) -> Value {
@@ -65,10 +56,10 @@ pub(super) fn may_search(snapshot: &PreparationSnapshot, embedded: Option<&Value
 }
 
 /// The search the start trigger stage holds, or `None` when the stored triggers reach none.
-pub(super) fn stage(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, cut: DependencyCut,
+pub(super) fn stage(db: &Value, trigger: &TriggerInput, cut: DependencyCut,
     cache: Option<(&Operation, NativeCache)>, budget: &Budget) -> Result<Option<Box<dyn SimilaritySearch + Send>>, StageError> {
-    let Some(model) = admit(snapshot, db, trigger, budget)? else { return Ok(None); };
-    Ok(Some(Box::new(Search::capture(db, model, cut, cache, budget)?)))
+    if !reached(trigger, &super::triggers::start(), budget)? { return Ok(None); }
+    Ok(Some(Box::new(Search::capture(db, cut, cache, budget)?)))
 }
 
 /// Drive the same retrieval while its caller is suspended on the Lua thread. Only hard cancellation ends a search.
@@ -77,8 +68,9 @@ pub(super) async fn lua(snapshot: &PreparationSnapshot, source: Text, values: Ve
     let budget = operation.budget();
     // Embedding settings belong to the database, outside the selected preset's mirrors.
     let db = &snapshot.root;
-    let model = model(snapshot, db)?;
-    let mut search = Search::capture(db, model, DependencyCut::default(), cache.map(|cache| (operation, cache)), budget)?;
+    // Settings that changed since the send started can need a page it did not keep.
+    if port.is_none() && local(db) { return Ok(HostAnswer::SimilarityError(Text::from_str(EMBEDDING_PAGE_LOST, budget)?)); }
+    let mut search = Search::capture(db, DependencyCut::default(), cache.map(|cache| (operation, cache)), budget)?;
     let mut executor = None;
     let step = search.search(values, source, budget);
     match drive(step, |reply| search.resume(reply, budget), operation, transport, port, &mut executor).await {
@@ -138,10 +130,9 @@ pub(super) fn asset_search(snapshot: &PreparationSnapshot, operation: &Operation
     transport: TransportLimits, port: Option<Arc<HostPort>>) -> Result<AssetSearch, StageError> {
     let budget = operation.budget();
     let db = &snapshot.root;
-    let local = model(snapshot, db)? == Model::Local;
-    let retrieval = super::memory::search_retrieval(db, local, DependencyCut::default(), Dependency::TriggerSearch,
+    let retrieval = super::memory::search_retrieval(db, DependencyCut::default(), Dependency::TriggerSearch,
         cache.map(|cache| (operation, cache)), budget)?;
-    let name = super::memory::local_model(db).or_else(|| super::memory::remote_embedding(db)).ok_or_else(decline)?;
+    let name = super::memory::local_model(db).or_else(|| super::memory::remote_embedding(db)).unwrap_or_default();
     let custom = |field: &str| if name == "custom" { db["hypaCustomSettings"][field].as_str().unwrap_or_default() } else { "" };
     let identity = [Text::from_str(name, budget)?, Text::from_str(custom("url"), budget)?, Text::from_str(custom("model"), budget)?];
     Ok(AssetSearch { retrieval: Box::new(retrieval), prepared: false, identity, operation: operation.clone(), transport, port })
@@ -161,10 +152,10 @@ impl AssetSearch {
         let mut finish = |step, retrieval: &mut dyn Retrieval| {
             let result = futures::executor::block_on(drive(step, |reply| retrieval.resume(reply, budget), &self.operation,
                 self.transport, self.port.as_deref(), &mut executor));
-            if matches!(result, Err(StageError::Cancelled)) && !self.operation.cancel().is_cancelled() {
-                super::owner::output_authority_lost(self.operation.cancel());
+            match result {
+                Err(StageError::Cancelled) if !self.operation.cancel().is_cancelled() => Err(super::owner_response::page_lost()),
+                result => result,
             }
-            result
         };
         if !self.prepared {
             let documents = names.iter().map(|text| text.copy(budget)).collect::<Result<Vec<_>, _>>()?;
@@ -184,19 +175,18 @@ pub(super) struct Search {
     /// The settings `HypaProcesser` reads, in the shape the memory retrieval reads them.
     settings: Value,
     _charge: Charge,
-    model: Model,
     cut: DependencyCut,
     cache: Option<(Operation, NativeCache)>,
     running: Option<Running>,
 }
 
 impl Search {
-    pub(super) fn capture(db: &Value, model: Model, cut: DependencyCut, cache: Option<(&Operation, NativeCache)>, budget: &Budget)
+    pub(super) fn capture(db: &Value, cut: DependencyCut, cache: Option<(&Operation, NativeCache)>, budget: &Budget)
         -> Result<Self, StageError> {
         let settings = settings(db);
         let bytes = serde_json::to_vec(&settings).map_err(|_| invalid("trigger-similarity-settings"))?.len();
         let charge = budget.reserve_owned(bytes)?;
-        Ok(Self { settings, _charge: charge, model, cut, cache: cache.map(|(operation, cache)| (operation.clone(), cache)), running: None })
+        Ok(Self { settings, _charge: charge, cut, cache: cache.map(|(operation, cache)| (operation.clone(), cache)), running: None })
     }
 
     fn advance(&mut self, mut step: Result<Step<RetrievalOutput>, StageError>, budget: &Budget) -> Result<Step<Vec<Text>>, StageError> {
@@ -231,8 +221,7 @@ impl SimilaritySearch for Search {
         if self.running.is_some() { return Err(invalid("trigger-similarity")); }
         let cache = self.cache.as_ref().map(|(operation, cache)| (operation, cache.clone()));
         // TS's HypaProcesser has no abort signal, so a user Stop lets the search finish.
-        let retrieval = super::memory::search_retrieval(&self.settings, self.model == Model::Local, self.cut.clone(),
-            Dependency::TriggerSearch, cache, budget)?;
+        let retrieval = super::memory::search_retrieval(&self.settings, self.cut.clone(), Dependency::TriggerSearch, cache, budget)?;
         let mut running = Running { retrieval: Box::new(retrieval), query: Some(query) };
         let step = running.retrieval.prepare(documents, budget);
         self.running = Some(running);

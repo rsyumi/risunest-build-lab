@@ -34,6 +34,11 @@ fn os_entropy_draws_distinct_multiples_of_two_to_the_minus_53_below_one() {
 fn prompt_message_refuses_shapes_that_have_no_openai_chat_form() {
     let budget = budget();
     let refused = |source: &str| PromptMessage::from_value(parse_json(source, &budget).unwrap(), &budget).unwrap_err();
+    // What a request takes as it is keeps a foreign role and content, and reads a `null` option as an absent one.
+    let request = |source: &str| PromptMessage::from_request_value(parse_json(source, &budget).unwrap(), &budget).unwrap();
+    let open = request(r#"{"role":"tool","content":[{"text":"a"},null],"memo":null,"multimodals":null}"#);
+    assert_eq!(stringify(&open.to_value(&budget).unwrap(), &budget), r#"{"role":"tool","content":[{"text":"a"},null]}"#);
+    assert_eq!(open.content.as_unicode(), Some("[object Object],"));
     assert_eq!(refused(r#"[]"#), Error::Type { operation: "prompt-message" });
     assert_eq!(refused(r#"{"content":"x"}"#), Error::Type { operation: "prompt-message-role" });
     assert_eq!(refused(r#"{"role":"model","content":"x"}"#), Error::Type { operation: "prompt-message-role" });

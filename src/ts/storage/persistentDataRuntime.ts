@@ -940,8 +940,10 @@ export function createPersistentDataRuntime(
         if (!port) throw new Error('Native generation is unavailable')
         return port
     }
+    // `onBackgroundError` shows an alert, which helps nobody when nothing was lost.
+    const logBackgroundError = (error: unknown) => console.error('Background data work failed', error)
     const releaseLease = (lease: PersistentRevisionLease | null | undefined) => {
-        if (lease) void releasePersistentRevisionLease(lease).catch((error) => dependencies.onBackgroundError?.(error))
+        if (lease) void releasePersistentRevisionLease(lease).catch(logBackgroundError)
     }
     const recordNativeTicket = (ticket: NativeGenerationGuardTicket, target: NativeGenerationGuardTarget) => {
         const id = nativeTicketId(ticket)
@@ -1408,7 +1410,7 @@ export function createPersistentDataRuntime(
         }
         if (changed.length > 0) {
             try { dependencies.state.afterChatVariablesChange?.(changed) }
-            catch (error) { dependencies.onBackgroundError?.(error) }
+            catch (error) { logBackgroundError(error) }
         }
         announceScriptCommit()
         return coordinator.revision
@@ -1725,7 +1727,7 @@ export function createPersistentDataRuntime(
         }
         if (!unitKeysChangeDisplayedData(keys, selected)) return
         try { dependencies.state.afterDisplayedDataChange?.() }
-        catch (error) { dependencies.onBackgroundError?.(error) }
+        catch (error) { logBackgroundError(error) }
     }
     const coordinator = new SaveCoordinator({
         getCompleteGenerationOwner: () => {
@@ -2067,7 +2069,7 @@ export function createPersistentDataRuntime(
         const changedFields = new Set(changedRootKeys(before, captureLiveRootEntries()))
         if (changedFields.size === 0) return
         try { dependencies.state.afterRemoteRootChange?.(changedFields) }
-        catch (error) { dependencies.onBackgroundError?.(error) }
+        catch (error) { logBackgroundError(error) }
         notifyDisplayedDataChange([...changedFields].map((field) => JSON.stringify(['root', field])))
     }
     const requireCommittedRefresh = (
@@ -2492,7 +2494,7 @@ export function createPersistentDataRuntime(
             const changedRootFields = new Set(rootFields.filter((field, index) => !sameEntryValue(rootValue(field), rootBefore[index])))
             if (changedRootFields.size > 0) {
                 try { dependencies.state.afterRemoteRootChange?.(changedRootFields) }
-                catch (error) { dependencies.onBackgroundError?.(error) }
+                catch (error) { logBackgroundError(error) }
             }
             if (pluginsChanged) {
                 try { dependencies.state.afterRemotePluginChange?.() }
@@ -2741,8 +2743,6 @@ export function createPersistentDataRuntime(
         }
         if (!receivedPublication) notifyReceivedChanges()
         if (!projectionObserver && !recovery?.discard) refreshSelectedSession()
-        // The session of a deleted chat is closed now, so no further row can follow.
-        if (reselect && !recovery?.discard) coordinator.dropDeletedConversationMutations(result.affectedKeys)
         notifyDisplayedDataChange(result.affectedKeys)
         for (const key of result.affectedKeys) {
             const [kind, owner, name] = JSON.parse(key)
@@ -3512,9 +3512,9 @@ export function createPersistentDataRuntime(
             // edits reach them first.
             dependencies.state.beforeCapture?.()
             const translated = translatePersistentRootUnitIntents(mutations)
-            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision, units) => {
-                const affectedKeys = unitIntentAffectedKeys(units, conversations ?? [])
-                for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
+            const affectedKeys = unitIntentAffectedKeys(translated, conversations ?? [])
+            for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
+            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision) => {
                 const windowed = workingSet.selectedConversationMode === 'windowed'
                 try { await projectAppliedUnits({ revision, affectedKeys }, undefined, true, projectionObserver) }
                 catch (error) {

@@ -1,4 +1,4 @@
-import { get, writable, type Writable } from 'svelte/store'
+import { get, writable, type Readable, type Writable } from 'svelte/store'
 import { isLibraryFileOperationReserved } from '../storage/libraryFileOperation'
 import { createRegexTimeoutScope, type RegexTimeoutScope } from './regexTimeoutScope'
 
@@ -47,14 +47,22 @@ export const isGenerationReserved = () => activeReservation !== null
 
 export const isNativeGenerationNavigationAllowed = () => activeReservation?.nativeNavigationOwner !== undefined
 
+const nativeNavigationState = writable(false)
+const publishNativeNavigation = () => nativeNavigationState.set(isNativeGenerationNavigationAllowed())
+/** `isNativeGenerationNavigationAllowed` for the screens that follow it. */
+export const nativeGenerationNavigation: Readable<boolean> = { subscribe: nativeNavigationState.subscribe }
+
 /** Called only after native preparation commits have been adopted and the save pause ends. */
 export function allowNativeGenerationNavigation(reservation: GenerationReservation): () => void {
     const token = activeReservation
     if (!token || !reservation.isCurrent()) return () => {}
     const owner = Symbol('native-generation-navigation')
     token.nativeNavigationOwner = owner
+    publishNativeNavigation()
     return () => {
-        if (activeReservation === token && token.nativeNavigationOwner === owner) delete token.nativeNavigationOwner
+        if (activeReservation !== token || token.nativeNavigationOwner !== owner) return
+        delete token.nativeNavigationOwner
+        publishNativeNavigation()
     }
 }
 
@@ -90,6 +98,14 @@ export function noteNativeSend({ characterId, conversationId }: { characterId: s
 
 export const isNativeSendReserved = (characterId: string, conversationId: string) =>
     activeReservation?.nativeSend?.characterId === characterId && activeReservation.nativeSend.conversationId === conversationId
+
+/** Waits until no native send, of this page or an earlier one, is reserved any more, or for `waitMs`. */
+export async function nativeGenerationReleased(waitMs: number): Promise<void> {
+    const end = Date.now() + waitMs
+    while ((activeReservation?.nativeSend || isNativeGenerationNavigationAllowed()) && Date.now() < end) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+    }
+}
 
 /** Waits until the reservation of a native send into the conversation is released. */
 export async function nativeSendReleased(characterId: string, conversationId: string): Promise<void> {
@@ -166,6 +182,7 @@ export function reserveGeneration(cancel?: () => void, origin?: GenerationReserv
             void background?.end()
             if (activeReservation !== token) return
             activeReservation = null
+            publishNativeNavigation()
             generationCancellationState.set(null)
             if (!options?.preserveBusy) doingChat.set(false)
         },

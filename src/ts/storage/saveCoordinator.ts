@@ -2,7 +2,6 @@ import { ConversationJournalConflictError, rebaseConversationJournal } from './c
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { fillShownDetail, fitWriteToStore, hasShownDefaults, noteStoredFirstChats, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -514,26 +513,12 @@ function withConversationPatch(metadata: WindowedMetadata, patch: ConversationMe
     return updated
 }
 
-/** Leaves out the streaming state, which belongs to the running reply and changes while the chat is not selected. */
 function shellCanonical(shell: WindowedCharacterShell): string {
-    return canonicalJson({
-        ...shell,
-        chats: shell.chats.map(({ scriptstate, isStreaming, activeStreamingDisplayOptimizationMode, ...chat }) => chat),
-    })
+    return canonicalJson({ ...shell, chats: shell.chats.map(({ scriptstate, ...chat }) => chat) })
 }
 
 function shellVariablesEqual(before: WindowedCharacterShell, after: WindowedCharacterShell) {
     return before.chats.length === after.chats.length && before.chats.every((chat, i) => sameVariables(chat.scriptstate, after.chats[i].scriptstate))
-}
-
-/** Whether two shells differ at most in defaults that only one of them shows. */
-function sameShell(before: WindowedCharacterShell, beforeCanonical: string, after: WindowedCharacterShell, afterCanonical: string): boolean {
-    if (!shellVariablesEqual(before, after)) return false
-    if (beforeCanonical === afterCanonical) return true
-    const streaming = new Set(['scriptstate', 'isStreaming', 'activeStreamingDisplayOptimizationMode'])
-    return diffFields(['character', before.chaId], before, after, new Set(['chats'])).length === 0 &&
-        before.chats.every((chat, i) => chat.id === after.chats[i].id &&
-            diffFields(['conversation', before.chaId, chat.id ?? ''], chat, after.chats[i], streaming).length === 0)
 }
 
 function sameVariables(left: unknown, right: unknown): boolean {
@@ -1738,7 +1723,7 @@ export class SaveCoordinator {
             return false
         const beforeShell = captureWindowedCharacterShell(before)
         const beforeCanonical = shellCanonical(beforeShell)
-        if (!sameShell(baseline.shell, baseline.shellCanonical, beforeShell, beforeCanonical)) return false
+        if (beforeCanonical !== baseline.shellCanonical || !shellVariablesEqual(baseline.shell, beforeShell)) return false
         const afterShell = captureWindowedCharacterShell(after)
         if (shellCanonical(afterShell) === beforeCanonical && shellVariablesEqual(beforeShell, afterShell)) return true
 
@@ -2384,7 +2369,6 @@ export class SaveCoordinator {
         patch = clonePatch()
         if (expected) expected = cloneBinding(expected)
         return this.enqueue(async () => {
-            storeFirstChat(characterId)
             await this.flushIterations('chat-binding', true)
             const committed = await this.commitConversationBinding(characterId, conversationId, patch, expected)
             if (!committed) return
@@ -2493,16 +2477,14 @@ export class SaveCoordinator {
                 if (stored.value.chaId !== characterId) {
                     throw new Error(`Character ${characterId} returned mismatched detail`)
                 }
-                const shown = canonicalClone(stored.value)
-                fillShownDetail(shown)
-                const character = canonicalClone(shown)
+                const character = canonicalClone(stored.value)
                 this.operationTrace?.phase('preparation', revision)
                 await mutate({ character })
                 // Folders belong to the conversation order unit, which this write does not touch.
                 const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
                 for (const field of fixedFields) {
                     if (!canonicalValuesEqual((character as unknown as Record<string, unknown>)[field],
-                        (shown as unknown as Record<string, unknown>)[field])) {
+                        (stored.value as unknown as Record<string, unknown>)[field])) {
                         throw new TypeError('A character detail mutation cannot change its identity, chats or chat folders')
                     }
                 }
@@ -2591,7 +2573,6 @@ export class SaveCoordinator {
                 character: canonicalClone(characterValue.value),
                 ...(orderValue ? { root: view } : {}),
             } as PersistentCharacterMutationState<Order>
-            fillShownDetail(state.character)
             this.operationTrace?.phase('preparation', revision)
             const outcome = await mutate(state)
             const deleting = typeof outcome === 'object' && outcome?.delete === true
@@ -2914,7 +2895,6 @@ export class SaveCoordinator {
         const { expectedRevision } = options
         this.cancelDebounce()
         return this.enqueue(async () => {
-            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             if (expectedRevision !== undefined && expectedRevision !== this.revision)
                 throw new RevisionConflictError(expectedRevision, this.revision)
@@ -3165,9 +3145,7 @@ export class SaveCoordinator {
             if (value.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            const detail = canonicalClone(value.value)
-            fillShownDetail(detail)
-            return detail
+            return canonicalClone(value.value)
         })
     }
 
@@ -3179,7 +3157,6 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
         return this.enqueue(async () => {
-            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             const revision = this.revision
             const value = await this.dependencies.store.readCharacter(characterId)
@@ -3188,9 +3165,7 @@ export class SaveCoordinator {
             if (value.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            const complete = await this.readCompleteCharacter(characterId, revision, value.value)
-            restoreShownDefaults(complete)
-            return complete
+            return this.readCompleteCharacter(characterId, revision, value.value)
         })
     }
 
@@ -3203,7 +3178,6 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
         return this.enqueue(async () => {
-            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             const revision = this.revision
             const value = await this.dependencies.store.readConversation(
@@ -3215,7 +3189,7 @@ export class SaveCoordinator {
             if (value.value.id !== conversationId) {
                 throw new Error(`Conversation ${conversationId} returned mismatched content`)
             }
-            return withShownConversationDefaults(characterId, cloneConversationByMessage(value.value))
+            return cloneConversationByMessage(value.value)
         })
     }
 
@@ -3794,7 +3768,7 @@ export class SaveCoordinator {
                 }
             } else if (windowedCapture) {
                 if (conversationProjection?.character) {
-                    commit.character = await this.withoutShownDefaults(conversationProjection.character)
+                    commit.character = conversationProjection.character
                 }
                 if (recordedConversations) commit.conversations = recordedConversations
             } else if (detached) {
@@ -4622,9 +4596,7 @@ export class SaveCoordinator {
             stored = { ...stored }
             restoreStreamingConversationState(stored as Chat)
         }
-        const owner = this.dependencies.captureSelectedCharacter()
-        stored = withShownConversationDefaults(owner?.chaId, stored)
-        const resident = owner?.chats.find((chat) => chat.id === stored.id)
+        const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
             // A user can restore the old value while the captured prefix is being written.
@@ -4853,7 +4825,6 @@ export class SaveCoordinator {
         await withPersistentRevisionLease(await this.dependencies.store.acquireRevision(revision), async reader => {
             this.assertReadRevision(revision, reader.revision)
             const stored = await reader.readConversation(session.characterId, session.conversationId)
-            if (stored) stored.value = withShownConversationDefaults(session.characterId, stored.value)
             const remainingOwner = stored ? null : await reader.readCharacter(session.characterId)
             const remaining = stored ? undefined : remainingOwner ? await readPinnedConversationSummaries(reader, session.characterId) : null
             if (this.dependencies.getCompleteGenerationOwner?.()?.phase !== owner.phase) return
@@ -5213,7 +5184,7 @@ export class SaveCoordinator {
             if (
                 authority.sessionVersion !== authority.persistedSessionVersion ||
                 authority.totalMessages !== baseline.authority.totalMessages ||
-                !sameShell(projectedShell, shellCanonical(projectedShell), current.shell, current.shellCanonical)
+                current.shellCanonical !== shellCanonical(projectedShell) || !shellVariablesEqual(projectedShell, current.shell)
             ) {
                 throw new WindowedConversationRequiresCompatibilityError(
                     'selected changes have no exact mutation evidence',
@@ -5307,7 +5278,7 @@ export class SaveCoordinator {
         if (
             expectedVersion !== authority.sessionVersion ||
             messageCount !== authority.totalMessages ||
-            !sameShell(projectedShell, shellCanonical(projectedShell), current.shell, current.shellCanonical)
+            shellCanonical(projectedShell) !== current.shellCanonical || !shellVariablesEqual(projectedShell, current.shell)
         ) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'mutation evidence does not explain the selected projection',
@@ -5336,7 +5307,7 @@ export class SaveCoordinator {
         mutations: ConversationMutation[]
         character?: CharacterDetail
     } {
-        if (!sameShell(projectedShell, shellCanonical(projectedShell), change.before, change.beforeCanonical)) {
+        if (shellCanonical(projectedShell) !== change.beforeCanonical || !shellVariablesEqual(projectedShell, change.before)) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'chat-list evidence does not match the persisted baseline',
             )
@@ -5419,8 +5390,9 @@ export class SaveCoordinator {
         if (this.windowedCharacterBaseline) {
             return (
                 captured.windowedCharacter !== null &&
-                sameShell(this.windowedCharacterBaseline.shell, this.windowedCharacterBaseline.shellCanonical,
-                    captured.windowedCharacter.shell, captured.windowedCharacter.shellCanonical) &&
+                captured.windowedCharacter.shellCanonical ===
+                    this.windowedCharacterBaseline.shellCanonical &&
+                shellVariablesEqual(this.windowedCharacterBaseline.shell, captured.windowedCharacter.shell) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     this.windowedCharacterBaseline.authority,
@@ -5576,16 +5548,6 @@ export class SaveCoordinator {
                     : null,
             coveredPending,
         }
-    }
-
-    /** A row written while the deletion of its chat was being applied goes with the chat. */
-    dropDeletedConversationMutations(affectedKeys: readonly string[]): void {
-        if (this.pendingConversationMutations.length === 0) return
-        const affected = new Set(affectedKeys)
-        this.pendingConversationMutations = this.pendingConversationMutations.filter(({ event: { characterId, conversationId } }) =>
-            (!affected.has(JSON.stringify(['exists', 'character', characterId])) &&
-                !affected.has(JSON.stringify(['exists', 'conversation', characterId, conversationId]))) ||
-            this.dependencies.captureCharacter(characterId)?.chats.some((chat) => chat.id === conversationId))
     }
 
     private acknowledgeConversationMutations(
@@ -5903,13 +5865,6 @@ export class SaveCoordinator {
         return mutations
     }
 
-    /** A whole detail stores every field it holds, so the defaults only the page shows are left out of it. */
-    private async withoutShownDefaults(detail: CharacterDetail): Promise<CharacterDetail> {
-        if (!hasShownDefaults(detail.chaId)) return detail
-        const stored = await this.dependencies.store.readCharacter(detail.chaId)
-        return stored ? omitShownDefaults(detail, stored.value) : detail
-    }
-
     private async captureMaterializedChanges(commit: WorkingSetCommit, windowedId?: string): Promise<Map<string, CompleteCharacter>> {
         const captured = new Map<string, CompleteCharacter>()
         const canonicalCharacters = this.dependencies.canonicalCapture?.materializedCharacters ? undefined : this.dependencies.canonicalCapture?.characters?.()
@@ -6084,7 +6039,6 @@ export class SaveCoordinator {
     }
 
     private recordLocalCommit(input: WorkingSetCommit, result: { revision: DataRevision }): { revision: DataRevision } {
-        noteStoredFirstChats(input, result.revision)
         this.lastCommitExpectedRevision = input.expectedRevision
         const authority = this.windowedCharacterBaseline?.authority
         const overlay = authority?.overlay
@@ -6648,7 +6602,6 @@ export class SaveCoordinator {
         const rebasedActivation = activation ? { authority: { ...activation.authority }, change: safeStructuredClone(activation.change) } : null
         const detail = activation?.change.character || recency ? await currentLease.readCharacter(authority.characterId) : null
         if ((activation?.change.character || recency) && !detail) throw new ConversationJournalConflictError('missing-history')
-        if (detail) fillShownDetail(detail.value)
         if (rebasedActivation) {
             rebasedActivation.authority = { ...baseline.authority, storeRevision: currentLease.revision, totalMessages: metadata.value.totalMessages }
             if (rebasedActivation.change.character && detail) {
@@ -6685,8 +6638,7 @@ export class SaveCoordinator {
                 assertCurrent()
                 overlayRebase?.publish()
                 this.installWindowedMetadata(baseline, metadata.value.conversation)
-                const shell = withSelectedMetadata(captureWindowedCharacterShell(persisted),
-                    withShownConversationDefaults(authority.characterId, metadata.value.conversation))
+                const shell = withSelectedMetadata(captureWindowedCharacterShell(persisted), metadata.value.conversation)
                 this.windowedCharacterBaseline = {
                     shell, shellCanonical: shellCanonical(shell), authority: { ...baseline.authority,
                         storeRevision: currentLease.revision, totalMessages: metadata.value.totalMessages },
@@ -6776,16 +6728,13 @@ export class SaveCoordinator {
         }
     }
 
-    commitPersistentUnitIntent(reason: string, unitMutations: readonly PersistentUnitMutation[], conversations: readonly ConversationMutation[] = [], wholeMessages: readonly WholeMessageIntent[] = [], onCommitted?: (revision: DataRevision, units: readonly PersistentUnitMutation[]) => Promise<void>, check?: PluginStorageWriteCheck): Promise<DataRevision> {
+    commitPersistentUnitIntent(reason: string, unitMutations: readonly PersistentUnitMutation[], conversations: readonly ConversationMutation[] = [], wholeMessages: readonly WholeMessageIntent[] = [], onCommitted?: (revision: DataRevision) => Promise<void>, check?: PluginStorageWriteCheck): Promise<DataRevision> {
         this.assertPersistentMutationAllowed()
-        let mutations = canonicalClone([...unitMutations])
+        const mutations = canonicalClone([...unitMutations])
         const ranges = canonicalClone([...conversations])
-        let messages = canonicalClone([...wholeMessages])
+        const messages = canonicalClone([...wholeMessages])
         return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
-            storeWrittenFirstChats(mutations)
-            for (const { characterId } of [...ranges, ...messages]) storeFirstChat(characterId)
             await this.flushForWrite(reason, check?.saveFailed)
-            ;({ units: mutations, messages } = await fitWriteToStore(this.dependencies.store, mutations, messages))
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
             return (await this.commitUnitIntentAttempts(reason, async (revision) => {
                 const replacements: ConversationMutation[] = []
@@ -6800,7 +6749,7 @@ export class SaveCoordinator {
                         start: 0, deleteCount: metadata?.value.totalMessages ?? 0, messages: target.messages })
                 }
                 return { unitMutations: mutations, conversations: [...ranges, ...replacements] }
-            }, onCommitted && ((revision) => onCommitted(revision, mutations)), check))!
+            }, onCommitted, check))!
         }))
     }
 
@@ -7308,8 +7257,8 @@ export class SaveCoordinator {
         const { live, chat } = capture
         const stored = baseline.chats.find(value => value.id === conversationId)
         const matches = !!stored &&
-            !diffFields(['character', characterId], baseline, live, new Set(['chats', 'chatPage', 'lastInteraction'])).length &&
-            !diffFields(['conversation', characterId, conversationId], stored, chat, new Set(['message', 'scriptstate', 'isStreaming'])).length
+            !diffFields([], baseline, live, new Set(['chats', 'chatPage', 'lastInteraction'])).length &&
+            !diffFields([], stored, chat, new Set(['message', 'scriptstate', 'isStreaming'])).length
         this.displayShellChecks.set(capture, { root: capture.rootEntries(), matches: new WeakMap([[baseline, matches]]) })
         return matches ? revision : null
     }
@@ -7349,8 +7298,9 @@ export class SaveCoordinator {
             return (
                 expected.windowedCharacter !== null &&
                 captured.windowedCharacter !== null &&
-                sameShell(expected.windowedCharacter.shell, expected.windowedCharacter.shellCanonical,
-                    captured.windowedCharacter.shell, captured.windowedCharacter.shellCanonical) &&
+                captured.windowedCharacter.shellCanonical ===
+                    expected.windowedCharacter.shellCanonical &&
+                shellVariablesEqual(expected.windowedCharacter.shell, captured.windowedCharacter.shell) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     expected.windowedCharacter.authority,

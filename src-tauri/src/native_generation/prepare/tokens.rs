@@ -4,13 +4,11 @@ use super::*;
 
 pub(super) type TokenizerFailure = Arc<Mutex<Option<String>>>;
 
-/// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in `failure`. A run whose lore, start
-/// trigger or memory reads the counts also screens the counter's input limits. Text counts have no message overhead, and
-/// supported tokenizer failures retain their production-boundary identity.
+/// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in `failure`. Text counts have no message
+/// overhead, and supported tokenizer failures retain their production-boundary identity.
 pub(in crate::native_generation) struct Tokens {
     pub(super) accounting: risunest_tokenizer::counter::ChatAccounting,
     pub(super) counter: GenerationCounter,
-    pub(super) screen: bool,
     pub(in crate::native_generation) failure: TokenizerFailure,
     pub(super) google: Option<GoogleCount>,
 }
@@ -23,18 +21,12 @@ pub(super) struct GoogleCount { pub(super) cloud: Arc<GoogleCloud>, pub(super) p
 // holds the `tokenizeMultiModal` terms TS adds after the text counts.
 pub(super) struct CountQueue { texts: VecDeque<(Text, u32)>, total: u32, media: Vec<f64> }
 
-// Lua and v2Tokenize count raw text with the current base model.
-pub(super) fn script_counter(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Tokens, PreparationError> {
-    let counter = profile::counter_with_provider(snapshot, profile::script_tokenizer_provider(snapshot)?, budget)?;
-    Ok(Tokens { accounting: Default::default(), counter, screen: true, failure: TokenizerFailure::default(), google: None })
-}
-
-// Lua counts raw text with the same base model, cloud memo and Gemma fallback as the prompt.
-pub(in crate::native_generation) fn lua_counter(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<impl TokenCounter, PreparationError> {
-    let mut tokens = script_counter(snapshot, budget)?;
-    tokens.google = profile::google_count(snapshot, &snapshot.root, budget)?
+// Lua and v2Tokenize count raw text with the base model, cloud memo and Gemma fallback of the prompt.
+pub(in crate::native_generation) fn script_counter(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Tokens, PreparationError> {
+    let google = profile::google_count(snapshot, &snapshot.root, budget)?
         .map(|cloud| GoogleCount { cloud: Arc::new(cloud), pending: None, waiting: Arc::default() });
-    Ok(tokens)
+    Ok(Tokens { accounting: Default::default(), counter: profile::snapshot_counter(snapshot, budget)?,
+        failure: TokenizerFailure::default(), google })
 }
 
 fn tokenizer_failure(failure: &TokenizerFailure, code: String) -> StageError {
@@ -50,11 +42,22 @@ fn with_media(total: u32, media: impl IntoIterator<Item = f64>) -> Result<u32, S
 }
 
 impl Tokens {
-    fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
-        self.counter.evaluate(text, budget, self.screen).map_err(|error| match error {
+    fn failed(&self, error: GenerationCountError) -> StageError {
+        match error {
             GenerationCountError::Stage(error) => error,
             GenerationCountError::Tokenizer(code) => tokenizer_failure(&self.failure, code),
-        })
+        }
+    }
+
+    fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
+        self.counter.evaluate(text, budget).map_err(|error| self.failed(error))
+    }
+
+    /// The count of one text for a task that must not hold its thread while the page counts.
+    pub(in crate::native_generation) async fn count_text(&mut self, text: &Text, budget: &Budget) -> Result<Step<u32>, StageError> {
+        if !self.counter.in_page() { return self.count(TokenInput::Text(text), budget); }
+        let ids = self.counter.model_ids_async(text, budget).await.map_err(|error| self.failed(error))?;
+        Ok(Step::Done(ids.len() as u32))
     }
 
     // `tokenizeMultiModal` of each of the message's `multimodals`, in order.

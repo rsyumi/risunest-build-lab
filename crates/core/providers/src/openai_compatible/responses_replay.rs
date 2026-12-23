@@ -148,10 +148,8 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 142;
-const REQUEST_DECLINED: [&str; 4] = [
-    "additional-input-declines", "additional-input-nested-declines", "nanogpt-declines", "other-format-declines",
-];
+const REQUEST_CASES: usize = 151;
+const REQUEST_DECLINED: [&str; 2] = ["nanogpt-declines", "other-format-declines"];
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 7] = [
     "reverse-proxy-no-url-fails", "autofill-userinfo-fails", "autofill-not-a-url-fails", "autofill-relative-fails", "custom-model-no-url-fails",

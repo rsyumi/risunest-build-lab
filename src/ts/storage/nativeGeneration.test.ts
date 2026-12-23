@@ -328,6 +328,20 @@ describe('native generation facade', () => {
         expect(report.mock.calls).toEqual([['Plugin sandbox terminated']])
     })
 
+    it.each([false, true])('leaves a lost plugin to the notice of the failed handoff (failed=%s)', async failed => {
+        const report = vi.fn()
+        let end = () => {}
+        const port = createNativeGenerationPort(() => new Promise((resolve, reject) => {
+            end = failed ? () => reject(new Error('Synthetic lost exchange')) : resolve
+        }), report)
+        const handoff = port.handoffRestoredHost!(ticket, new AbortController().signal)
+        port.reportRestoredHostFailure?.(routeStatus({ ticket, phase: 'failed', failure: { category: 'plugin', stage: 'output', field: 'lost',
+            httpStatus: null, sdkMessage: 'Plugin sandbox terminated' } }))
+        end()
+        await handoff.catch(() => {})
+        expect(report.mock.calls).toEqual(failed ? [] : [['Plugin sandbox terminated']])
+    })
+
     it.each(['http', 'sdk', 'network', 'type', 'decode', 'plugin'] as const)('shows the trimmed thrown-error message for a %s failure', (category) => {
         const failure = { field: null, stage: 'body', httpStatus: null, sdkMessage: '  model x not found\n' }
 
@@ -341,14 +355,18 @@ describe('native generation facade', () => {
         expect(nativeGenerationFailureMessage({ ...failure, sdkMessage: null })).toBeNull()
     })
 
-    it('shows the localized failure for an unrequested tool call', async () => {
-        const failure = { category: 'decode', field: 'unexpected-tool-use', stage: 'buffered-json', httpStatus: 200, sdkMessage: null } as const
-        expect(nativeGenerationFailureMessage(failure)).toBe(language.errors.unexpectedToolUse)
-        const english = language.errors.unexpectedToolUse
+    it.each([
+        { category: 'decode', field: 'unexpected-tool-use', sdkMessage: null, key: 'unexpectedToolUse' },
+        { category: 'decode', field: 'unknown-model', sdkMessage: 'Error: Unknown model selected', key: 'unknownModel' },
+        { category: 'invalid', field: 'limit:history', sdkMessage: null, key: 'chatTooLong' },
+    ] as const)('shows the localized failure for $field', async ({ category, field, sdkMessage, key }) => {
+        const failure = { category, field, stage: 'buffered-json', httpStatus: null, sdkMessage } as const
+        expect(nativeGenerationFailureMessage(failure)).toBe(language.errors[key])
+        const english = language.errors[key]
         try {
             await changeLanguage('ko')
-            expect(language.errors.unexpectedToolUse).not.toBe(english)
-            expect(nativeGenerationFailureMessage(failure)).toBe(language.errors.unexpectedToolUse)
+            expect(language.errors[key]).not.toBe(english)
+            expect(nativeGenerationFailureMessage(failure)).toBe(language.errors[key])
         } finally {
             await changeLanguage('en')
         }

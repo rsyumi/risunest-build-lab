@@ -56,8 +56,6 @@ import {
 } from './selectedConversationLifecycle'
 import { isConversationStreaming, restoreStreamingConversationState } from './streamingConversationRegistry'
 import { fillLorebookText } from './lorebookText'
-import { conversationPatch, diffFields } from './persistentUnitCapture'
-import { forgetShownDefaults, isUnusedFirstChat, recordShownDefaults, restoreShownDefaults } from './shownDefaults'
 
 type CompleteCharacter = character
 
@@ -247,8 +245,6 @@ export interface WindowedConversationMutationController {
     ): WindowFollowResult | null | Promise<WindowFollowResult | null>
     readonly chat: Chat
     readonly absoluteStartIndex: number
-    /** The completely loaded conversation of the window, also when the window no longer has a place in it. */
-    loadedConversation?(): Chat | null
     isCurrent(): boolean
     applyRange(
         localStart: number,
@@ -390,7 +386,6 @@ export class ActiveWorkingSet {
     >()
 
     constructor(private readonly dependencies: ActiveWorkingSetDependencies) {
-        forgetShownDefaults()
         dependencies.subscribeConversationOperationActive?.((active) => {
             if (!active) this.scheduleSelectedConversationDemotion()
         })
@@ -533,13 +528,6 @@ export class ActiveWorkingSet {
         const normalizedMessages = (at: number, submitted: readonly Message[]) =>
             overlay.intervals(at, submitted.length).flatMap(interval => 'messages' in interval
                 ? interval.messages : submitted.slice(interval.start - at, interval.start - at + interval.length))
-        /** The record that the reply writes. Only the live one holds the independent rows that a plugin added beside the reply. */
-        const replyRecovery = () => {
-            const own = safeStructuredClone(chat.rerollRecovery)!
-            const live = state.conversation.rerollRecovery
-            return live?.followingIds && live.attemptId === own.attemptId
-                ? { ...own, followingIds: [...live.followingIds] } : own
-        }
         const apply = (
             edits: readonly WindowedConversationRowEdit[],
             command: Parameters<WindowedConversationMutationController['applyRange']>[3],
@@ -601,9 +589,7 @@ export class ActiveWorkingSet {
                             }
                         })
                         owned[key] = updated
-                    } else if (Object.hasOwn(fields, key)) {
-                        shell[key] = owned[key] = metadataKeys && key === 'rerollRecovery' ? replyRecovery() : safeStructuredClone(fields[key])
-                    }
+                    } else if (Object.hasOwn(fields, key)) shell[key] = owned[key] = safeStructuredClone(fields[key])
                     else delete shell[key]
                 }
                 state.authority = { ...authority, sessionVersion: version, totalMessages: overlay.count }
@@ -1054,8 +1040,6 @@ export class ActiveWorkingSet {
 
         const resident = this.dependencies.getResidentCharacter?.(state.characterId)
         if (!resident) return false
-        // A windowed owner reads its rows from the store, which does not hold this chat yet.
-        if (isUnusedFirstChat(state.characterId, resident.chats)) return false
         const conversationIndex = resident.chats.findIndex(
             (conversation) => conversation === state.conversation,
         )
@@ -1766,7 +1750,6 @@ export class ActiveWorkingSet {
 
         characterValue = this.normalizeCharacterCandidate(
             characterValue,
-            persistedCharacterValue,
             options.normalize,
             true,
         )
@@ -1856,7 +1839,6 @@ export class ActiveWorkingSet {
 
         const normalized = this.normalizeCharacterCandidate(
             hydrated.character,
-            hydrated.persistedDetail,
             options.normalize,
         )
         if (
@@ -1887,13 +1869,13 @@ export class ActiveWorkingSet {
         const afterDetail = captureCharacterDetail(normalized)
         const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
         const activationChange: WindowedConversationActivationChange = {}
-        if (diffFields(['character', id], { ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail).length > 0) {
+        if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
             activationChange.character = {
                 before: beforeDetail,
                 after: afterDetail,
             }
         }
-        if (conversationPatch(beforeMetadata, afterMetadata)) {
+        if (!conversationMetadataEqual(beforeMetadata, afterMetadata)) {
             activationChange.conversation = {
                 before: beforeMetadata,
                 after: afterMetadata,
@@ -2182,8 +2164,8 @@ export class ActiveWorkingSet {
                       conversationIndex,
                       metadata.totalMessages,
                       currentTarget.lastDate ??
-                          (isMetadataOnlySelectedConversation(currentTarget)
-                              ? 0 : currentTarget.message.at(-1)?.time ?? 0),
+                          currentTarget.message.at(-1)?.time ??
+                          0,
                   ))
         const shell = createMetadataOnlySelectedConversation(
             metadata.conversation,
@@ -2343,14 +2325,10 @@ export class ActiveWorkingSet {
 
     private normalizeCharacterCandidate(
         character: CompleteCharacter,
-        persisted: object,
         normalize?: (character: CompleteCharacter) => CompleteCharacter,
         allowFirstConversation = false,
     ): CompleteCharacter {
-        if (!normalize) {
-            restoreShownDefaults(character)
-            return character
-        }
+        if (!normalize) return character
         const characterId = character.chaId
         const conversations = [...character.chats]
         const conversationIds = conversations.map(
@@ -2376,10 +2354,8 @@ export class ActiveWorkingSet {
             allowFirstConversation &&
             conversations.length === 0 &&
             normalized.chats.length === 1
-        ) {
-            recordShownDefaults(persisted, 0, normalized)
+        )
             return normalized
-        }
         if (normalized.chats.length !== conversations.length) {
             throw new Error(
                 'Character normalization changed conversation membership',
@@ -2405,7 +2381,6 @@ export class ActiveWorkingSet {
                 )
             }
         }
-        recordShownDefaults(persisted, conversations.length, normalized)
         return normalized
     }
 

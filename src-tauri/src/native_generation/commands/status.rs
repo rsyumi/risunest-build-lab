@@ -115,7 +115,13 @@ pub(crate) async fn status_after<R: Runtime>(app: AppHandle<R>, ticket: Ticket, 
     let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
     let deadline = tokio::time::Instant::now() + wait;
     let mut updates = changes().subscribe();
-    let first = read_published(&app, &ticket).await?;
+    let first = wait_for_publication(&app, &ticket, |store, ticket| {
+        let scope = owner::scope(store)?;
+        let ports = registry().find(&scope, ticket).map(|operation|
+            [operation.host_port.clone(), operation.preparation_host_port.as_ref().map(|slot| slot.port.clone())]);
+        for port in ports.into_iter().flatten().flatten() { port.page_runs(); }
+        read(store, ticket)
+    }).await?;
     let status_changed = after.is_some_and(|after| {
         let mut observed = StatusObservation::from(&first);
         if after.streaming.is_none() { observed.streaming = None; }
@@ -310,7 +316,7 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normali
     let output_receipt = match &output { OutputState::Committed(receipt) => Some(output_receipt_proof(receipt)), _ => None };
     if !matches!(output, OutputState::None) {
         if !affected_unit_keys.contains(&messages) { affected_unit_keys.push(messages); }
-        for field in ["scriptstate", "note"] {
+        for field in ["scriptstate", "note", "authorNotePreset"] {
             let key = UnitKey::new(&["conversation", &status.character_id, &status.conversation_id, field])
                 .map_err(|_| invalid("unit-key"))?;
             if !affected_unit_keys.iter().any(|affected| affected == key.as_str()) {

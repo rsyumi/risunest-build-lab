@@ -1,6 +1,6 @@
 //! The commits of a reply: checkpoints, listener writes, saved partials and their resolution.
 
-use super::*;
+use super::{reply_edits::EditedRows, *};
 
 impl PersistentStore {
     pub(super) fn generation_output_row(&self, target: &Target, index: i64, lease: &str) -> StoreResult<Value> {
@@ -382,7 +382,9 @@ impl PersistentStore {
             } else { json!({}) };
             if !empty_choices && streamed_tail(&previous).is_none()
                 && (previous.checkpoint == 0 || matches!(output, CheckpointRows::FirstChoice { .. } | CheckpointRows::FinalChoices { .. })) {
-                let role = if continuing { MessageRole::Char } else { role };
+                // An output trigger's role for the reply stays.
+                let role = if previous.reply_place.is_some() { message["role"].clone() }
+                    else { json!(if continuing { MessageRole::Char } else { role }) };
                 let Value::Object(fields) = json!({ "role": role, "data": text, "chatId": previous.message_id,
                     "saying": previous.target.character_id, "time": previous.message_time }) else { unreachable!() };
                 message.as_object_mut().expect("output row is an object").extend(fields);
@@ -414,6 +416,19 @@ impl PersistentStore {
                     update_output_timings(&mut message, info);
                 }
             }
+            let edits = match effects.and_then(|plan| plan.reply_edits.as_ref()) {
+                Some(edits) => {
+                    // The paid reply is stored first, so a refused edit cannot lose it.
+                    if !replacing_choice && !empty_choices || effects.is_some_and(|plan| plan.messages.is_some()) { return Err(invalid("output-edits")); }
+                    let Some(edits) = self.generation_edited_rows(&previous, edits, empty_choices)?
+                        else { return self.checkpoint_stale(owner, &previous, closing); };
+                    if let Some(role) = &edits.reply_role { message["role"] = role.clone(); }
+                    Some(edits)
+                }
+                None => None,
+            };
+            let index = edits.as_ref().and_then(|edits| edits.place.index).unwrap_or(index);
+            let reply_removed = edits.as_ref().is_some_and(|edits| edits.place.index.is_none());
             let before_count = history_count_before_output(&previous);
             let mut start = index;
             let mut delete_count = i64::from(replacing);
@@ -457,8 +472,9 @@ impl PersistentStore {
             }
             // Only the mutations left after checking originals need adoption. Reroll and tool calls are added below.
             let records_written = units.iter().flatten().map(UnitMutation::key)
-                .filter(|key| ![&keys.variables, &keys.note].contains(key)).map(|key| key.as_str().to_owned()).collect();
-            if !empty_choices && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some()) {
+                .filter(|key| ![&keys.variables, &keys.note, &keys.note_preset].contains(key)).map(|key| key.as_str().to_owned()).collect();
+            if !empty_choices && !reply_removed
+                && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some()) {
                 units.get_or_insert_with(Vec::new).push(reroll_mutation(&mut snapshot.conversation, &keys, &mut message, index, predecessor.as_deref())?);
             }
             let tools = info.filter(|info| previous.needs_tool_calls(&info.tool_calls));
@@ -468,13 +484,25 @@ impl PersistentStore {
                 };
                 units.get_or_insert_with(Vec::new).push(mutation);
             }
-            if empty_choices {
-                if let Some(row) = rows.last_mut() {
-                    update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?);
+            let reply_place = if let Some(EditedRows { start: first, delete_count: replaced, rows: mut edited, reply_at, place, .. }) = edits {
+                match reply_at.map(|at| &mut edited[at]) {
+                    Some(row) if empty_choices => update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?),
+                    Some(row) => *row = message,
+                    None if !empty_choices && !reply_removed => rows.push(message),
+                    None => {}
                 }
+                if replaced > 0 || !edited.is_empty() { ranges.push(range(first, replaced, edited)); }
+                Some(place)
             } else {
-                rows.push(message);
-            }
+                if empty_choices {
+                    if let Some(row) = rows.last_mut() {
+                        update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?);
+                    }
+                } else {
+                    rows.push(message);
+                }
+                None
+            };
             if !rows.is_empty() { ranges.push(range(start, delete_count, rows)); }
             if let CheckpointWrite::Strict(inlays) | CheckpointWrite::Late(inlays) = write { self.validate_generation_inlays(inlays, &ranges)?; }
             // A receive refuses the commit, and an attempt it left behind could not resolve until the receive ends.
@@ -489,7 +517,7 @@ impl PersistentStore {
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 kind: AttemptKind::Output { sequence: checkpoint.sequence, output_hash: output_hash.clone(), tool_calls: tools.is_some() },
                 expected_revision: snapshot.revision,
-                edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written };
+                edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written, reply_place };
             let mut issued = previous.clone();
             issued.staged_choices = staged_choices;
             issued.tool_variables |= (closing || tools.is_some()) && effects.is_some_and(|plan| !plan.assignments.is_empty());
@@ -611,8 +639,14 @@ impl PersistentStore {
         }
         let written = self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), rows, CheckpointWrite::Strict(inlays));
         if matches!(written, Err(StoreError::CommitBusy)) { return Ok(Some(OutputResolution::Unresolved)); }
-        // A rejected refresh can leave a valid receipt for the old text at sequence one.
-        if replacing && written?.phase != Phase::Running { return Ok(Some(OutputResolution::Uncommitted)); }
+        // A rejected refresh can leave a valid receipt for the old text at sequence one. A stored write also ends the send
+        // when its message edits removed the reply.
+        if replacing {
+            let written = written?;
+            if written.phase != Phase::Running && (checkpoint.sequence == 1 || written.checkpoint.0 < checkpoint.sequence) {
+                return Ok(Some(OutputResolution::Uncommitted));
+            }
+        }
         self.generation_resolve_output_held(owner, checkpoint.sequence, output_hash).map(Some)
     }
 

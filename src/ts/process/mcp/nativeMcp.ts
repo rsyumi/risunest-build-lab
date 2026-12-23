@@ -1,11 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri, isTauriDesktop } from 'src/ts/platform'
-import { getNativeOllamaGeneration } from 'src/ts/storage/deviceSettings'
+import type { TextGenerationConfig } from '@huggingface/transformers'
 import type { MCPClient, MCPTool, RPCToolCallContent } from './mcplib'
 
 type ServerInfo = MCPClient['serverInfo']
 
-type Opened = { state: 'opened', instance: number } | { state: 'declined' }
+export type Opened = { state: 'opened', instance: number } | { state: 'declined' }
     | { state: 'denied' } | { state: 'failed', message: string }
 
 type CallReply =
@@ -27,6 +27,8 @@ type PageRequest =
     | { kind: 'loadRefresh', id: number, entry: string }
     | { kind: 'storeRefresh', id: number, entry: string, record: Record<string, string> }
     | { kind: 'outages', id: number, failed: NativeOutage[], working: string[] }
+    | { kind: 'tokenizeLocal', id: number, model: string, text: string }
+    | { kind: 'generateLocal', id: number, model: string, prompt: string, config: TextGenerationConfig }
 
 type PageBatch = { state: 'requests', requests: PageRequest[], through: number } | { state: 'idle' } | { state: 'closed' }
 
@@ -38,7 +40,7 @@ const errors: Record<string, new (message?: string) => Error> = {
 
 /** Whether supported MCP entries run on the native client. */
 export function nativeMcpRoute(): boolean {
-    return isTauri && getNativeOllamaGeneration()
+    return isTauri
 }
 
 /** What the TypeScript client threw, rebuilt from `String(error)`. */
@@ -53,28 +55,6 @@ export function thrown(text: string): unknown {
 let consumer: string | undefined
 let after = 0
 let serving: Promise<void> | undefined
-
-// How to stop each local server the page runs. A native Send can ask to take over while the page's spawn is still pending.
-export const pageStdio = new Map<string, () => Promise<void>>()
-
-export async function releasePageStdio(entry: string) {
-    await pageStdio.get(entry)?.()
-}
-
-// Send can start a client without ever putting it in the page's client map.
-const approvedStdio = new Set<string>()
-
-export async function releaseNativeStdio(): Promise<void> {
-    for (const entry of approvedStdio) {
-        if (nativeMcpRoute()) return
-        try {
-            await invoke('native_mcp_close', { entry })
-        } catch {
-            throw new Error('Failed to stop stdio MCP')
-        }
-        approvedStdio.delete(entry)
-    }
-}
 
 /** Ends the native owner's start of a local server. */
 export function closeNativeStdio(entry: string): void {
@@ -102,25 +82,27 @@ async function pageIpc<T>(page: PageSession, command: 'native_mcp_page_next' | '
     }
 }
 
+/** What a Hugging Face model that runs in this page returned or threw. */
+async function runLocalModel(run: (models: typeof import('../transformers')) => Promise<unknown>): Promise<string> {
+    try {
+        return JSON.stringify({ value: await run(await import('../transformers')) })
+    } catch (error) {
+        console.error('Local model failed', error)
+        return JSON.stringify({ error: error instanceof Error ? error.message : String(error) })
+    }
+}
+
 async function servePageRequest(page: PageSession, request: PageRequest): Promise<void> {
     const answer = (value: string | null) => pageIpc<void>(page, 'native_mcp_page_answer', { id: request.id, answer: value })
     switch (request.kind) {
         case 'approveStdio': {
-            if (!isTauriDesktop || !nativeMcpRoute() || !request.entry.startsWith('stdio:')) return answer(null)
+            if (!isTauriDesktop || !request.entry.startsWith('stdio:')) return answer(null)
             try {
                 const { approveLocalMCP } = await import('./stdioApproval')
                 if (page.closed) return
                 const config = JSON.parse(request.entry.slice('stdio:'.length))
                 if (config.url || !config.command || !config.args) return answer(null)
-                const approved = await approveLocalMCP(config)
-                if (approved) {
-                    const stale = () => page.closed || !nativeMcpRoute()
-                    if (stale()) return answer(null)
-                    await releasePageStdio(request.entry)
-                    if (stale()) return answer(null)
-                    approvedStdio.add(request.entry)
-                }
-                return answer(JSON.stringify(approved))
+                return answer(JSON.stringify(await approveLocalMCP(config)))
             } catch {
                 return answer(null)
             }
@@ -181,6 +163,11 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
             if (!page.closed) noteNativeOutages(request.failed, request.working)
             return
         }
+        case 'tokenizeLocal':
+            return answer(await runLocalModel(models => models.tokenizeTransformers(request.text, request.model)))
+        case 'generateLocal':
+            return answer(await runLocalModel(async models =>
+                (await models.runTransformers(request.prompt, request.model, request.config)).generated_text ?? ''))
     }
 }
 
@@ -202,7 +189,10 @@ async function pumpPage(): Promise<void> {
     }
 }
 
-/** Serves what the native MCP clients ask this page for: the browser, input prompts, Google Search settings, refresh records and the notice of servers a message goes without. */
+/**
+ * Serves what native code asks this page for: the browser, input prompts, Google Search settings, refresh records and
+ * the notice of servers a message goes without for the MCP clients, and the Hugging Face models that run in the page.
+ */
 export function serveNativeMcpPage(): void {
     serving ??= pumpPage()
         .catch(error => console.error('MCP: page requests stopped', error))
@@ -210,7 +200,7 @@ export function serveNativeMcpPage(): void {
 }
 
 async function openStdio(entry: string) {
-    if (!isTauriDesktop || !nativeMcpRoute()) throw new Error('MCP client stopped')
+    if (!isTauriDesktop) throw new Error('MCP client stopped')
     serveNativeMcpPage()
     try {
         return await invoke<Opened>('native_mcp_open', { entry, url: '', consumer })
@@ -273,15 +263,6 @@ export class NativeMCPClient {
         this.destroyed = true
         invoke('native_mcp_close', { instance: this.instance }).catch(error => console.error('MCP: close failed', error))
     }
-}
-
-/** The client of a remote entry: a native one where remote entries run natively and the native client takes the URL, else `makeClient()`. */
-export async function openRemoteMCP<T>(entry: string, url: string, makeClient: () => T): Promise<NativeMCPClient | T> {
-    if (!nativeMcpRoute()) return makeClient()
-    const opened = await invoke<Opened>('native_mcp_open', { entry, url })
-    if (opened.state !== 'opened') return makeClient()
-    serveNativeMcpPage()
-    return new NativeMCPClient(entry, url, opened.instance)
 }
 
 /** Only an explicit refusal skips an entry. Never fall back to a second launch on the page. */
