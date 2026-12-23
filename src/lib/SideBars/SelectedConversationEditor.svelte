@@ -19,15 +19,16 @@
     let {
         children,
         active = true,
+        allowWindowed = false,
         close,
-    }: { children: Snippet; active?: boolean; close?: () => void } = $props()
+    }: { children: Snippet; active?: boolean; allowWindowed?: boolean; close?: () => void } = $props()
     let sourceVersion = $state(0)
     let ready = $state(false)
     let failed = $state(false)
     // Mounted children of the same character stay in place, inert, while the
     // next conversation is promoted, so a chat switch keeps their UI state.
     let retained = $state(false)
-    let mountedCharacterId: string | undefined
+    let mountedCharacterId = $state<string>()
     const runtime = getPersistentDataRuntime()
     let currentLease: CompleteConversationLease | undefined
     const STALE_PROMOTION_RETRIES = 2
@@ -62,12 +63,23 @@
             !!conversation && isMetadataOnlySelectedConversation(conversation),
         ])
     })
-    const waitingForGeneration = $derived.by(() => {
-        if (!active || !$doingChat) return false
+    const metadataOnly = $derived.by(() => {
+        if (!active) return false
         const character = DBState.db.characters[$selectedCharID]
         const conversation = character?.chats[character.chatPage]
         return !!conversation && isMetadataOnlySelectedConversation(conversation)
     })
+    const waitingForGeneration = $derived(metadataOnly && $doingChat)
+    // The child can switch tabs before the acquisition effect runs. Only render
+    // the editor that was admitted, even when retaining inputs across navigation.
+    const editorMode = $derived(!metadataOnly ? 'complete' : allowWindowed ? 'windowed' : 'promote')
+    let mountedMode = $state<typeof editorMode>()
+    // A full editor stays mounted across promotion of another chat. A windowed
+    // editor stays mounted while another feature holds its whole chat, and after.
+    const sameEditor = $derived(mountedMode === editorMode ||
+        (allowWindowed && mountedMode !== undefined) ||
+        (mountedMode === 'complete' && editorMode === 'promote') ||
+        (mountedMode === 'promote' && editorMode === 'complete'))
 
     onMount(() =>
         runtime.subscribeActiveConversationViewportSource(() => {
@@ -82,11 +94,11 @@
         }),
     )
 
-    // Upstream editors bind directly to DBState, including mount-time defaults.
-    // Mount them only after complete ownership has been adopted by the coordinator.
+    // An editor that reads or replaces whole messages needs complete ownership, including for mount-time defaults.
     $effect(() => {
         sourceVersion
         selectionKey
+        const mode = editorMode
         const waiting = waitingForGeneration
         let disposed = false
         let lease: CompleteConversationLease | undefined
@@ -98,6 +110,7 @@
             const conversationId = character?.chats[character.chatPage]?.id
             retained =
                 (ready || retained) &&
+                sameEditor &&
                 !!character &&
                 !isCatalogCharacterStub(character) &&
                 character.chaId === mountedCharacterId
@@ -108,7 +121,10 @@
                 ready = complete
                 failed = !complete
                 retained = false
-                if (complete) mountedCharacterId = character.chaId
+                if (complete) {
+                    mountedCharacterId = character.chaId
+                    mountedMode = mode
+                }
             }
             const target = runtime.captureSelectedConversationTarget()
             if (!target) {
@@ -128,6 +144,11 @@
                 target.conversationId !== conversationId
             ) {
                 settle(false)
+                return
+            }
+            // A chat that is complete already belongs to another feature, which alone keeps it so.
+            if (allowWindowed && (mode === 'complete' || runtime.captureSelectedConversationAuthority()?.overlay)) {
+                settle(true)
                 return
             }
             const fail = (error: unknown) => {
@@ -183,9 +204,11 @@
 </script>
 
 {#if active}
-    {#if ready || retained}
+    {#if (ready || retained) && sameEditor}
         <div class="contents" inert={!ready} aria-busy={!ready}>
-            {@render children()}
+            {#key mountedCharacterId}
+                {@render children()}
+            {/key}
         </div>
     {:else}
         <!-- Overlay mounts pass `close` and get no backdrop from the parent. -->
