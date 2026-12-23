@@ -2693,6 +2693,411 @@
       }
     },
     {
+      "id": "char-order-repeated-characters",
+      "kind": "char-order",
+      "database": {
+        "characters": [
+          {
+            "chaId": "a",
+            "type": "character",
+            "name": "Character a",
+            "chats": []
+          },
+          {
+            "chaId": "b",
+            "type": "character",
+            "name": "Character b",
+            "chats": []
+          },
+          {
+            "chaId": "c",
+            "type": "character",
+            "name": "Character c",
+            "chats": []
+          },
+          {
+            "chaId": "d",
+            "type": "character",
+            "name": "Character d",
+            "chats": []
+          },
+          {
+            "chaId": "e",
+            "type": "character",
+            "name": "Character e",
+            "chats": []
+          },
+          {
+            "chaId": "f",
+            "type": "character",
+            "name": "Character f",
+            "chats": []
+          },
+          {
+            "chaId": "g",
+            "type": "character",
+            "name": "Character g",
+            "chats": []
+          },
+          {
+            "chaId": "h",
+            "type": "character",
+            "name": "Character h",
+            "chats": []
+          }
+        ],
+        "characterOrder": [
+          "a",
+          {
+            "id": "one",
+            "name": "Folder",
+            "data": [
+              "b",
+              "a",
+              "b"
+            ]
+          },
+          {
+            "id": "two",
+            "name": "Folder",
+            "data": [
+              "b",
+              "a"
+            ]
+          },
+          "a",
+          "c",
+          {
+            "data": [
+              "c",
+              "d"
+            ],
+            "extra": 1,
+            "id": "three"
+          },
+          {
+            "id": "emptied",
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          "d",
+          {
+            "data": [
+              "e",
+              "e"
+            ]
+          },
+          "f"
+        ]
+      }
+    },
+    {
+      "id": "char-order-repeated-folders",
+      "kind": "char-order",
+      "database": {
+        "characters": [
+          {
+            "chaId": "a",
+            "type": "character",
+            "name": "Character a",
+            "chats": []
+          },
+          {
+            "chaId": "b",
+            "type": "character",
+            "name": "Character b",
+            "chats": []
+          },
+          {
+            "chaId": "c",
+            "type": "character",
+            "name": "Character c",
+            "chats": []
+          },
+          {
+            "chaId": "d",
+            "type": "character",
+            "name": "Character d",
+            "chats": []
+          },
+          {
+            "chaId": "e",
+            "type": "character",
+            "name": "Character e",
+            "chats": []
+          },
+          {
+            "chaId": "f",
+            "type": "character",
+            "name": "Character f",
+            "chats": []
+          },
+          {
+            "chaId": "g",
+            "type": "character",
+            "name": "Character g",
+            "chats": []
+          },
+          {
+            "chaId": "h",
+            "type": "character",
+            "name": "Character h",
+            "chats": []
+          }
+        ],
+        "characterOrder": [
+          {
+            "id": "f-2",
+            "name": "Folder",
+            "data": [
+              "a"
+            ]
+          },
+          {
+            "id": "f",
+            "name": "Folder",
+            "data": [
+              "b"
+            ]
+          },
+          {
+            "id": "f",
+            "name": "Folder",
+            "data": [
+              "c"
+            ]
+          },
+          {
+            "data": [
+              "d"
+            ],
+            "id": "f",
+            "color": "red"
+          },
+          {
+            "id": "repeat",
+            "name": "Folder",
+            "data": [
+              "a"
+            ]
+          },
+          {
+            "id": "repeat",
+            "name": "Folder",
+            "data": [
+              "e"
+            ]
+          },
+          {
+            "id": "gone",
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": "gone",
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": "캐릭터 🐿️ \ud800",
+            "name": "Folder",
+            "data": [
+              "f"
+            ]
+          },
+          {
+            "id": "캐릭터 🐿️ \ud800",
+            "name": "Folder",
+            "data": [
+              "g"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "char-order-repeated-folder-id-types",
+      "kind": "char-order",
+      "database": {
+        "characters": [
+          {
+            "chaId": "a",
+            "type": "character",
+            "name": "Character a",
+            "chats": []
+          },
+          {
+            "chaId": "b",
+            "type": "character",
+            "name": "Character b",
+            "chats": []
+          },
+          {
+            "chaId": "c",
+            "type": "character",
+            "name": "Character c",
+            "chats": []
+          },
+          {
+            "chaId": "d",
+            "type": "character",
+            "name": "Character d",
+            "chats": []
+          },
+          {
+            "chaId": "e",
+            "type": "character",
+            "name": "Character e",
+            "chats": []
+          },
+          {
+            "chaId": "f",
+            "type": "character",
+            "name": "Character f",
+            "chats": []
+          },
+          {
+            "chaId": "g",
+            "type": "character",
+            "name": "Character g",
+            "chats": []
+          },
+          {
+            "chaId": "h",
+            "type": "character",
+            "name": "Character h",
+            "chats": []
+          }
+        ],
+        "characterOrder": [
+          {
+            "name": "Folder",
+            "data": [
+              "a"
+            ]
+          },
+          {
+            "name": "Folder",
+            "data": [
+              "b"
+            ]
+          },
+          {
+            "id": null,
+            "name": "Folder",
+            "data": [
+              "c"
+            ]
+          },
+          {
+            "id": null,
+            "name": "Folder",
+            "data": [
+              "d"
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Folder",
+            "data": [
+              "e"
+            ]
+          },
+          {
+            "id": "5",
+            "name": "Folder",
+            "data": [
+              "f"
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Folder",
+            "data": [
+              "g"
+            ]
+          },
+          {
+            "id": "undefined-2",
+            "name": "Folder",
+            "data": [
+              "h"
+            ]
+          },
+          {
+            "id": true,
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": true,
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": [
+              1
+            ],
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": [
+              1
+            ],
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": {
+              "x": 1
+            },
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": {
+              "x": 1
+            },
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": "",
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          },
+          {
+            "id": "",
+            "name": "Folder",
+            "data": [
+              "gone"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "char-order-trashed-zero",
       "kind": "char-order",
       "database": {

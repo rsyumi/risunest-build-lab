@@ -190,12 +190,6 @@ impl OpenAiConfig {
     pub(super) fn has_fixed_url(&self) -> bool { self.projected.provider_is_openai || self.projected.custom_url.is_none() }
 
     #[cfg(test)]
-    pub(super) fn set_direct_test_origin(&mut self, origin: &str) {
-        let (_, path) = self.direct_test_destination();
-        self.set_direct_test_url(format!("{origin}{path}"));
-    }
-
-    #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) {
         let (_, path) = self.direct_test_destination();
         let parsed = reqwest::Url::parse(&url).expect("direct test loopback URL");

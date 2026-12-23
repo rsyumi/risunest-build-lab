@@ -52,9 +52,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
             temperature: db.num("temperature") / 100.0, presence_penalty: db.num("PresensePenalty") / 100.0,
             frequency_penalty: db.num("frequencyPenalty") / 100.0, additional_params: &common.additional_params,
         };
-        let preview = result.need("preview");
-        // The preview comes after the prompt was written.
-        if preview.need("type").string() != "thrown" { assert_eq!(PREVIEW_RESULT, preview.need("result").string(), "{id}: preview"); }
+        assert_eq!(PREVIEW_RESULT, result.need("preview").need("result").string(), "{id}: preview");
         let decline = entry.get("declines").map(Jv::string);
         let request = match build_request(&call, &inputs, &b) {
             Err(BuildError::Thrown(text)) => {
@@ -102,7 +100,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
-    assert_eq!(replay(0, false), (25, 4, 0));
+    assert_eq!(replay(0, false), (22, 1, 0));
 }
 
 #[test]
@@ -154,7 +152,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             Err(other) => panic!("{id}: {other:?}"),
         }
     }
-    assert_eq!((sent, threw), (23, 4));
+    assert_eq!((sent, threw), (20, 1));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { requestChatData } from "src/ts/process/request/request";
     import { doingChat, type OpenAIChat } from "../../ts/process/index.svelte";
+    import { subscribeGenerationEnd } from "../../ts/process/generationEnd";
     import { type character, type Message } from "../../ts/storage/database.svelte";
 	import { DBState } from 'src/ts/stores.svelte';
     import { selectedCharID } from "../../ts/stores.svelte";
@@ -11,7 +12,6 @@
     import { language } from "src/lang";
     import { getUserName, replacePlaceholders } from "../../ts/util";
     import { onDestroy } from 'svelte';
-    import { get } from 'svelte/store';
     import DeferredMarkdown from "src/lib/UI/DeferredMarkdown.svelte";
     import {defaultAutoSuggestPrompt} from "../../ts/storage/defaultPrompts.js";
     import {
@@ -62,8 +62,7 @@
     }
 
     const requestSuggestions = async () => {
-        // `$doingChat` still has its old value while the subscription below runs.
-        if(get(doingChat) || $selectedCharID <= -1 || (suggestMessages && suggestMessages.length > 0) || activeRequest){
+        if($doingChat || $selectedCharID <= -1 || (suggestMessages && suggestMessages.length > 0) || activeRequest){
             return
         }
 
@@ -132,24 +131,26 @@
         }
     }
 
-    // The chat that the running reply belongs to, which can be left before the reply ends. Null when it began unseen.
-    let replying: string | null | undefined
-    let subscribed = false
     const unsub = doingChat.subscribe((v) => {
-        const conversationId = currentRequestIdentity()?.conversationId
         if(v) {
             cancelSuggestionRequest()
             suggestMessages = []
-            replying = subscribed ? conversationId : null
-        } else if(!subscribed || conversationId === replying) {
-            void requestSuggestions()
         }
-        subscribed = true
+    })
+    void requestSuggestions()
+
+    // The busy state also ends after Stop, a failed send or a preview. Only a finished reply needs new suggestions.
+    const unsubEnd = subscribeGenerationEnd(({ status, characterId, conversationId }) => {
+        const shown = currentRequestIdentity()
+        if (status !== 'completed' || shown?.characterId !== characterId || shown.conversationId !== conversationId) return
+        suggestMessages = []
+        void requestSuggestions()
     })
 
     onDestroy(() => {
         cancelSuggestionRequest()
         unsub()
+        unsubEnd()
     })
 
     $effect.pre(() => {

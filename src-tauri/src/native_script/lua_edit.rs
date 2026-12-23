@@ -298,8 +298,8 @@ impl SavedEdits {
     }
 
     /// The writes to store now, or with `timer` those that precede the last `sleep()` call. An `editOutput` batch keeps
-    /// its `variables` and the lorebook until it ends.
-    fn take_due(&mut self, timer: bool, variables: bool, budget: &Budget) -> Result<Vec<Effect>, IrError> {
+    /// the lorebook until it ends, and `fields` hands it over.
+    fn take_due(&mut self, timer: bool, fields: bool, budget: &Budget) -> Result<Vec<Effect>, IrError> {
         let count = if timer { self.armed } else { self.due.len() };
         self.armed = 0;
         let (mut stored, mut records) = (Vec::new(), Vec::new());
@@ -315,11 +315,19 @@ impl SavedEdits {
                 Due::Variable(operation) => (Some(operation), None),
                 Due::Record(effect) => (None, Some(effect)),
             };
-            if let Some(operation) = operation.filter(|_| variables) { stored.push(operation.copy_effect(budget)?); }
-            if let Some(effect) = effect.filter(|effect| variables || matches!(effect, Effect::CharacterField { .. })) { records.push(effect.copy(budget)?); }
+            if let Some(operation) = operation { stored.push(operation.copy_effect(budget)?); }
+            if let Some(effect) = effect.filter(|effect| fields || matches!(effect, Effect::CharacterField { .. })) { records.push(effect.copy(budget)?); }
         }
         stored.append(&mut records);
         Ok(stored)
+    }
+
+    fn writes_lore(&self) -> bool { self.effects.iter().any(|effect| matches!(effect, Effect::ChatField { .. })) }
+
+    /// Moves the message edits to where `moved` has them in the list another writer stored.
+    fn follow(&mut self, moved: Vec<Effect>) {
+        self.places.forget_messages();
+        for (own, moved) in self.effects.iter_mut().filter(|effect| matches!(effect, Effect::Message(_))).zip(moved) { *own = moved; }
     }
 
     /// Whether the variable `name`, which another writer has changed, is now that writer's. A write that is not stored yet
@@ -335,6 +343,17 @@ impl SavedEdits {
         // The reply does not repeat what the store no longer holds.
         for (_, operation) in written() { operation.take_effect(); }
         true
+    }
+
+    /// Puts the value another writer gave a field of the character over the earlier ones here. A later listener can write
+    /// the field again.
+    fn yield_field(&mut self, stored: &Effect, budget: &Budget) -> Result<(), IrError> {
+        let (Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. }) = stored else { return Ok(()) };
+        let due = self.due.iter_mut().filter_map(|due| match due { Due::Record(effect) => Some(effect), _ => None });
+        for own in self.effects.iter_mut().chain(due) {
+            if matches!(own, Effect::CharacterField { field: own, .. } if own == field) { *own = stored.copy(budget)?; }
+        }
+        Ok(())
     }
 }
 
@@ -514,8 +533,9 @@ pub(crate) enum HostCall {
     Redraw(Option<serde_json::Value>),
     /// Commit these writes before dispatch. None acknowledges a timer the VM already owns.
     OutputWait(Option<Box<HostCall>>, Vec<Effect>),
-    /// What other writers stored since the script's last wait. `messages` is unset for a script that edited messages.
-    Reread { messages: bool },
+    /// What other writers stored since the script's last wait. `edits` are the message edits of the script so far, and
+    /// `lore` is unset for one that wrote the chat's lorebook.
+    Reread { edits: Vec<Effect>, lore: bool },
 }
 
 /// The owner's answer to a [`HostCall`].
@@ -535,8 +555,10 @@ pub(crate) enum HostAnswer {
     ModelObject { success: bool, result: HostValue },
     /// The model request threw an Error of this message.
     ModelError(Text),
-    /// The answer of [`HostCall::Reread`].
-    Stored(Vec<Effect>),
+    /// The answer of [`HostCall::Reread`]. After a message list come the script's edits where they stand in it, as many as
+    /// it has. `cloned` is set for the script of a trigger, whose macros read the trigger's own description and lorebook
+    /// of the character.
+    Stored { effects: Vec<Effect>, cloned: bool },
 }
 
 /// A host call with where its one answer goes.
@@ -684,11 +706,23 @@ impl Bridge {
     /// Reads what other writers stored while the script waited. Without such a change nothing happens.
     fn reread(&self) -> bool {
         let (true, Some(source), Some(output)) = (self.reread, &self.source, &self.output) else { return true };
-        let Some(HostAnswer::Stored(effects)) = send_and_wait(self, HostCall::Reread { messages: !source.edits_messages() }) else { return false };
-        effects.iter().all(|effect| {
+        let (edits, lore) = {
+            let saved = &output.journal.borrow().saved;
+            let edits = saved.effects.iter().filter(|effect| matches!(effect, Effect::Message(_)));
+            (edits.map(|effect| effect.copy(&self.budget)).collect::<Result<_, _>>(), !saved.writes_lore())
+        };
+        let Ok(edits) = edits else { return false };
+        let Some(HostAnswer::Stored { mut effects, cloned }) = send_and_wait(self, HostCall::Reread { edits, lore }) else { return false };
+        let read = effects.iter().all(|effect| {
             let reads = match effect { Effect::ChatVariable { name, .. } => output.journal.borrow().saved.yields(name), _ => true };
-            !reads || source.observe(effect).is_ok()
-        })
+            // The trigger of a script keeps the script's description in its own copy.
+            (cloned || output.journal.borrow_mut().saved.yield_field(effect, &self.budget).is_ok())
+                && (!reads || source.observe(effect, cloned).is_ok())
+        });
+        if let Some(list) = effects.iter().position(|effect| matches!(effect, Effect::Message(_))) {
+            output.journal.borrow_mut().saved.follow(effects.split_off(list + 1));
+        }
+        read
     }
 
     fn output_wait(&mut self, call: HostCall) -> Result<HostCall, IrError> {
@@ -1246,8 +1280,8 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
 
 /// `setName`, `setDescription`, `setCharacterFirstMessage`, `setBackgroundEmbedding` and `upsertLocalLoreBook`
 /// (`scriptings.ts:1037-1192`). A call without the invocation's `ScriptingSafeIds` key returns nothing, and a source that
-/// takes no record write fails one that holds it. `updateCapturedCharacterField` writes when the stored field is the one
-/// the invocation captured; nothing else writes the records during a call here, so it always writes.
+/// takes no record write fails one that holds it. `updateCapturedCharacterField` writes only while the stored field is the one
+/// the invocation captured or wrote.
 fn write_record(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>, journal: &ActiveJournal, name: &str,
     args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.try_borrow().map_err(|_| "Lua host binding is busy")?.as_ref().cloned().ok_or("Lua invocation ended")?;
@@ -1277,12 +1311,15 @@ fn write_record(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<E
                 None => return Ok(VariableReturn::One(VariableValue::scalar(Scalar::Boolean(false), limits))),
             }
         };
-        let prepared = match prepare(journal, edit) { Ok(prepared) => prepared, Err(label) => return Ok(VariableReturn::Unsupported(label)) };
-        current.source.set_record_field(if field == "localLore" { "conversation" } else { "character" }, field, value,
-            prepared.effect.as_ref().ok_or("lua-host-journal")?)?;
-        record_edit(journal, edits, prepared)?;
+        let written = field == "localLore" || !current.source.taken(field);
+        if written {
+            let prepared = match prepare(journal, edit) { Ok(prepared) => prepared, Err(label) => return Ok(VariableReturn::Unsupported(label)) };
+            current.source.set_record_field(if field == "localLore" { "conversation" } else { "character" }, field, value,
+                prepared.effect.as_ref().ok_or("lua-host-journal")?)?;
+            record_edit(journal, edits, prepared)?;
+        }
         Ok(match name {
-            "setCharacterFirstMessage" | "setBackgroundEmbedding" => VariableReturn::One(VariableValue::scalar(Scalar::Boolean(true), limits)),
+            "setCharacterFirstMessage" | "setBackgroundEmbedding" => VariableReturn::One(VariableValue::scalar(Scalar::Boolean(written), limits)),
             _ => VariableReturn::NoValues,
         })
     })().or_else(|error| variable_error(name, error))
@@ -1359,14 +1396,8 @@ fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue]) 
         // `.filter` of a value that is no array throws.
         Some(_) => return Err(format!("lua-script-error:{name}: the stored lorebook is not a list")),
     };
-    lore.retain(|entry| match entry.get("comment") {
-        None | Some(Json::Null) => !comment.is_empty(),
-        Some(Json::String(stored)) => *stored != comment,
-        Some(Json::Number(stored)) => stored.as_f64().map(number_text).as_deref() != Some(&comment),
-        Some(_) => true,
-    });
     let selective = !second_key.is_empty();
-    lore.push(json!({ "alwaysActive": given("alwaysActive", json!(false)), "comment": comment, "content": content,
+    super::put_lore(&mut lore, json!({ "alwaysActive": given("alwaysActive", json!(false)), "comment": comment, "content": content,
         "insertorder": given("insertOrder", json!(100.0)), "mode": "normal", "key": key, "secondkey": second_key, "selective": selective,
         "useRegex": given("regex", json!(false)) }));
     Ok(Json::Array(lore))
@@ -2059,8 +2090,8 @@ impl LuaHost {
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
                 let mut bridge = bridge(&self.calls, batch.cancellation, budget);
-                // An input listener hands its writes over before a wait as a trigger's script does.
-                let prior = match batch.mode { EditMode::Output => Some(None), EditMode::Input => Some(Some(Vec::new())), _ => None };
+                // An input or request listener hands its writes over before a wait as a trigger's script does.
+                let prior = match batch.mode { EditMode::Output => Some(None), EditMode::Input | EditMode::Request => Some(Some(Vec::new())), _ => None };
                 if let (Some(current), Some(prior), true) = (bridge.as_mut(), prior, output_waits) {
                     current.output = Some(OutputWrites::new(&journal, prior));
                 }

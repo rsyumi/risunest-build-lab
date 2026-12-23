@@ -11,7 +11,7 @@
 
     let languageMode = $state(popUpEditorStore.language || 'markdown');
     let previewing = $state(false);
-    let tokens = $state<number | null>(0);
+    let tokens = $state(0);
     let MonacoComponent: (typeof MonacoEditorType)|null = $state(null)
     let showToggles = $state(false)
 
@@ -51,7 +51,7 @@
         tokenize(text).then((toks) => {
             if(text === chatParserValue) tokens = toks
         }).catch(() => {
-            if(text === chatParserValue) tokens = null
+            if(text === chatParserValue) tokens = 0
         })
     })
 
@@ -121,7 +121,7 @@
                                 showToggles = !showToggles
                             }}>{language.customPromptTemplateToggle}</button>
 
-                            <span class="ml-4">{language.tokens}: {tokens ?? '?'}</span>
+                            <span class="ml-4">{language.tokens}: {tokens}</span>
                         </div>
                     </div>
 

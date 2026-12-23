@@ -1,7 +1,6 @@
 import { defineConfig } from 'vite'
 import { resolve } from 'node:path'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
-import { nativeSiblingPlugin } from '../../scripts/nativeSiblings.mjs'
 export default defineConfig(({ mode }) => {
     if (mode !== 'agent') throw new Error('Native boundary requires agent mode')
     return {
@@ -13,9 +12,8 @@ export default defineConfig(({ mode }) => {
                 if (!resolved?.id.replaceAll('\\', '/').endsWith('/src/ts/realmEndpoints.ts')) return null
                 return resolved.id.replace(/realmEndpoints\.ts$/, 'realmEndpoints.blocked.ts')
             },
-        }, nativeSiblingPlugin(), svelte({ compilerOptions: { experimental: { async: true } } })],
+        }, svelte({ compilerOptions: { experimental: { async: true } } })],
         resolve: { alias: { src: resolve(import.meta.dirname, '../../src') } },
-        worker: { format: 'es', plugins: () => [nativeSiblingPlugin()] },
         build: { outDir: resolve(import.meta.dirname, '../../.tmp/test-results/native/dist'), emptyOutDir: true },
     }
 })
