@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import legacyAccountFixture from '../../../../tests/fixtures/rust-core/formats/w8-official-legacy.json'
 import { mount, tick, unmount } from 'svelte'
 import { get, type Writable } from 'svelte/store'
 import type { PlatformShape } from 'src/ts/platform.testSupport'
@@ -27,13 +29,20 @@ vi.mock('src/ts/storage/deviceBackup/selectionDialog', () => ({
 }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => h.platform))
 vi.mock('src/ts/alert', () => ({ alertConfirm: h.confirm, alertCheckboxConfirm: h.checkbox, alertActionConfirm: vi.fn(), alertError: h.error, alertNormal: vi.fn(), openRisuAccountLogin: vi.fn() }))
-// The browser file picker hands over the chosen RisuSave.
-vi.mock('src/ts/util', () => ({ selectFileByDom: async () => h.file ? [h.file] : null }))
+// Keep the file picker and the detached database preparation dependencies local to the fixture.
+vi.mock('src/ts/util', () => ({
+    checkNullish: (value: unknown) => value === null || value === undefined,
+    decryptBuffer: vi.fn(), encryptBuffer: vi.fn(), selectSingleFile: vi.fn(),
+    selectFileByDom: async () => h.file ? [h.file] : null,
+}))
+vi.mock('src/ts/process/memory/hypav3', () => ({
+    createHypaV3Preset: (name: string, settings: unknown) => ({ name, settings }),
+}))
 // The library holds characters, and no sync target is connected.
 vi.mock('src/ts/storage/libraryCharacters', () => ({ hasLibraryCharacters: async () => true }))
 vi.mock('src/ts/storage/sync/bindingRegistry', () => ({
     bindSyncTarget: vi.fn(),
-    prepareBoundLibraryReplacement: async () => ({ bound: false, state: { targetAuthority: '1' }, fence: async () => {}, assertAuthority: async () => {}, resume: async () => {} }),
+    prepareBoundLibraryReplacement: async () => ({ bound: false, state: { targetAuthority: '1' }, fence: async () => {}, assertAuthority: async () => {}, resume: async () => {}, release: () => {} }),
 }))
 vi.mock('src/ts/storage/sync/bindingNative', () => ({ createNativeSyncBindingBridge: () => ({ state: async () => ({ target: { kind: 'none' } }) }) }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => {
@@ -48,26 +57,34 @@ vi.mock('src/ts/storage/sync/serverSyncProduction', () => ({
     getServerSyncController: () => ({ snapshot: () => ({ status: { configured: false }, paused: false }), subscribe: () => () => {}, ensureStatus: vi.fn(), assertFileOperationAvailable() {} }),
 }))
 vi.mock('src/ts/storage/sync/serverSyncQr', () => ({ canScanServerRegistration: false }))
-vi.mock('src/ts/storage/sync/nativeOfficialAccountOperations', () => ({ restoreNativeOfficialAccountBackup: vi.fn() }))
-vi.mock('src/ts/storage/sync/nativeOfficialAccountFlow', () => ({ NativeAccountLoginError: class extends Error {}, getNativeOfficialAccountFlow: vi.fn() }))
 vi.mock('src/ts/storage/sync/external/bridge', () => ({ getExternalStorageBridge: () => ({}) }))
 vi.mock('src/ts/storage/sync/external/production', () => ({ refreshExternalStorageProductionState: vi.fn(), requestExternalStorageRestore: vi.fn() }))
 vi.mock('src/ts/storage/officialAccountMessage', () => ({ isExpectedHubMessage: vi.fn(), resolveExpectedOfficialAccountMessageUrl: vi.fn() }))
 vi.mock('src/ts/characterCards', () => ({ hubURL: 'https://synthetic.invalid' }))
 vi.mock('src/ts/globalApi.svelte', () => ({ getVersionString: () => 'synthetic', downloadFile: vi.fn() }))
-vi.mock('src/ts/gui/colorscheme', () => ({ updateTextThemeAndCSS: vi.fn() }))
-vi.mock('src/ts/process/templates/templates', () => ({ prebuiltPresets: {} }))
-vi.mock('src/ts/storage/database.svelte', () => ({ setPreset: vi.fn() }))
+vi.mock('src/ts/gui/colorscheme', async original => ({
+    ...await original<typeof import('src/ts/gui/colorscheme')>(), updateTextThemeAndCSS: vi.fn(),
+}))
+vi.mock('src/ts/storage/database.svelte', async original => ({
+    ...await original<typeof import('src/ts/storage/database.svelte')>(), setPreset: vi.fn(),
+}))
 vi.mock('src/ts/stores.svelte', () => ({ DBState: h.state }))
 vi.mock('src/lib/Setting/Pages/ServerSyncSettings.svelte', () => ({ default: () => {} }))
 vi.mock('src/lib/Setting/ExternalStorage/ConnectionForm.svelte', () => ({ default: () => {} }))
 vi.mock('src/lib/Others/Onboarding/onboardingWeave', () => ({ observeOnboardingWeave: () => () => {} }))
 import { language } from 'src/lang'
 import type { Database } from 'src/ts/storage/database.svelte'
-import { dismissNativeFileOperationOutcome, nativeFileOperationOutcome, type NativeFileOperationOutcome } from 'src/ts/storage/nativeFileJobManager'
+import { dismissNativeFileOperationOutcome, nativeFileOperationOutcome, waitForActiveNativeFileOperation, type NativeFileOperationOutcome } from 'src/ts/storage/nativeFileJobManager'
 import { createNativeJobHost as jobHost, restoreRuntime, status } from 'src/ts/storage/nativeFileJobs.testSupport'
 import { capturePersistentRoot, createPersistentDataRuntime } from 'src/ts/storage/persistentDataRuntime'
 import { encodeRisuSaveLegacy } from 'src/ts/storage/risuSave'
+import { prepareDatabaseForPersistence, preparePersistentRootForWorkingSet } from 'src/ts/storage/databasePreparation'
+import { IndexedDbPersistentDataStore } from 'src/ts/storage/indexedDbPersistentDataStore'
+import { runNativeOfficialAccountSnapshotRestore } from 'src/ts/storage/nativeFileJobs'
+import { UNOWNED_PLUGIN_OWNER } from 'src/ts/plugins/pluginOwner'
+import { configureNativeOfficialAccountFlow, createNativeOfficialAccountFlow, restoreNativeOfficialAccountCandidate } from 'src/ts/storage/sync/nativeOfficialAccountFlow'
+import { OfficialAccountSnapshotAdapter } from 'src/ts/storage/sync/officialAccountSnapshot'
+import { createOfficialAssetLedger } from 'src/ts/storage/sync/officialAssetLedger'
 import { createPersistentStoreHarness } from '../../../../tests/support/persistentStoreHarness'
 import Onboarding from './Onboarding.svelte'
 import { onboardingHold } from './onboardingGate'
@@ -93,6 +110,7 @@ beforeEach(() => {
 afterEach(async () => {
     if (component) await unmount(component)
     component = undefined
+    configureNativeOfficialAccountFlow(null)
     target.remove()
     // The finished operation stays on screen until it is closed.
     await dismissNativeFileOperationOutcome()
@@ -233,6 +251,159 @@ it.each([
     }
     expect(h.host.commands().filter(c => c === 'native_file_job_start')).toHaveLength(1)
     expect(h.host.commands().filter(c => c === 'native_file_job_finalize')).toHaveLength(1)
+})
+
+it.each([
+    { source: 'self-contained TS control', cold: false, approve: true },
+    { source: 'cold compatibility restore', cold: true, approve: true },
+    { source: 'declined cold compatibility restore', cold: true, approve: false },
+])('runs the $source from the official account restore button', async ({ cold, approve }) => {
+    h.platform = { runtime: 'tauri', os: 'windows' }
+    const credential = { id: 'synthetic-account', token: 'synthetic-token', data: {} }
+    h.state.db.account = credential
+    let database = library('Existing', 'existing')
+    const idb = new IDBFactory()
+    const name = 'synthetic-official-account'
+    const store = new IndexedDbPersistentDataStore(name, idb, IDBKeyRange)
+    await store.open()
+    await store.replaceFromDatabase(database)
+    const runtime = createPersistentDataRuntime({
+        store,
+        state: {
+            captureRoot: () => capturePersistentRoot(database), capturePresets: () => database.botPresets,
+            captureSelectedCharacter: () => null, captureCharacter: id => database.characters.find(c => c.chaId === id) ?? null,
+            getSelectedCharacterId: () => undefined,
+            replaceDatabase: value => { database = structuredClone(value) },
+            publishCharacter: vi.fn(), publishConversation: vi.fn(),
+        },
+        prepareDatabase: prepareDatabaseForPersistence,
+        prepareRoot: preparePersistentRootForWorkingSet,
+    })
+    await runtime.initializeActiveWorkingSet(database)
+    h.runtime = runtime
+    const before = (await store.readRoot()).revision
+    const replace = vi.spyOn(store, 'replaceFromDatabase')
+
+    const remote = structuredClone(legacyAccountFixture)
+    const coldIndex = 'w8-cold-index'
+    const bytes = encodeRisuSaveLegacy(cold ? {
+        ...remote, pluginCustomStorage: { ...remote.pluginCustomStorage, _coldpluginIndex: coldIndex },
+    } : remote)
+    const unreachable = () => { throw new Error('Unexpected write or asset transfer from the compatibility reader') }
+    const readItem = vi.fn(async (_key: string) => ({ kind: 'value' as const, bytes }))
+    const readRemote = vi.fn(async (_key: string) => ({ kind: 'present' as const, value: {
+        type: 'risu-plugin-storage-index', version: 1, trash: [],
+        entries: [{ k: 'w8-cold', s: '"resolved synthetic value"' }],
+    } }))
+    const adapter = new OfficialAccountSnapshotAdapter({
+        store, account: { readItem, writeItem: unreachable }, cold: { readRemote },
+        resolveBlobs: unreachable, prepareCandidate: prepareDatabaseForPersistence,
+        restoreCandidate: (candidate, revision, signal) => restoreNativeOfficialAccountCandidate(
+            runtime, candidate, revision, signal, [language.risuNest.backup.officialRestoreInlayWarning],
+        ),
+        ledger: createOfficialAssetLedger({ getItem: () => null, setItem() {}, removeItem() {} }, credential.id),
+        getAccountId: () => credential.id, markPublished: unreachable,
+    })
+    const restart = vi.fn(async () => {})
+    h.host = jobHost([{
+        ...status('failed'), kind: 'restore-official-account-snapshot',
+        error: { code: 'compatibility-required', message: 'Synthetic cold index' },
+    }])
+    configureNativeOfficialAccountFlow(createNativeOfficialAccountFlow({
+        initialCredential: credential,
+        credentialVault: { read: async () => null, write: async () => {}, clear: async () => {} },
+        adapter, restart,
+        flushPendingData: reason => runtime.flushPendingData(reason), getRevision: () => runtime.revision,
+        setRouting() {}, clearLegacyFallback() {}, flushMetadata: async () => {}, clearMetadata: async () => {}, resetAccountSession() {},
+        // The supported native transfer is observed at the real Rust job boundary. The self-contained case
+        // here runs the current TypeScript implementation as a control for the same synthetic input.
+        ...(cold ? { nativeRestore: (account, options) => runNativeOfficialAccountSnapshotRestore(runtime, {
+            baseUrl: 'http://127.0.0.1', credential: { kind: 'risu-auth', token: account.token },
+        }, options, h.host!.dependencies) } : {}),
+    }))
+
+    let finishConsent!: (choice: { confirmed: boolean; checked: boolean }) => void
+    h.checkbox.mockImplementationOnce(() => new Promise(resolve => { finishConsent = resolve }))
+    const click = async (label: string) => {
+        const button = [...target.querySelectorAll('button')].find(candidate =>
+            candidate.querySelector('b')?.textContent === label || candidate.textContent?.trim() === label)
+        expect(button).toBeDefined()
+        button!.click()
+        await tick()
+    }
+    component = mount(Onboarding, { target })
+    await tick()
+    const labels = language.risuNest.onboarding
+    await click(labels.home.syncTitle)
+    await click(labels.sync.accountTitle)
+    await click(labels.account.cont)
+    await click(labels.accountFound.restore)
+    let confirmed = false
+    try {
+        await vi.waitFor(() => expect(finishConsent).toBeDefined())
+        const awaitingConsent = await store.readRoot()
+        expect(awaitingConsent.value.username).toBe('Existing')
+        expect(awaitingConsent.revision).toBe(before)
+        expect(replace).not.toHaveBeenCalled()
+        expect(restart).not.toHaveBeenCalled()
+        expect(readItem.mock.calls.map(([key]) => key)).toEqual(['database/database.bin'])
+        expect(readRemote.mock.calls.map(([key]) => key)).toEqual(cold ? [coldIndex] : [])
+        expect(h.host.commands()).toEqual(cold ? ['native_file_job_start', 'native_file_job_status', 'native_file_job_forget'] : [])
+        if (cold) expect(h.host.calls[0][1]).toEqual({ request: {
+            kind: 'restore-official-account-snapshot', baseUrl: 'http://127.0.0.1',
+            credential: { kind: 'risu-auth', token: credential.token }, expectedRevision: before,
+        } })
+        confirmed = approve
+    } finally {
+        finishConsent?.({ confirmed, checked: confirmed })
+        await waitForActiveNativeFileOperation()
+    }
+    expect(h.checkbox).toHaveBeenCalledOnce()
+    expect(replace).toHaveBeenCalledTimes(approve ? 1 : 0)
+    expect(restart).toHaveBeenCalledTimes(approve ? 1 : 0)
+    if (approve) {
+        expect(replace.mock.calls[0][1]).toBe(before)
+        expect(get(nativeFileOperationOutcome)?.state).toBe('succeeded')
+    }
+    const reopened = new IndexedDbPersistentDataStore(name, idb, IDBKeyRange)
+    await reopened.open()
+    const root = await reopened.readRoot()
+    expect(root.revision).toBe(before + Number(approve))
+    if (!approve) {
+        expect(root.value.username).toBe('Existing')
+        expect(await reopened.readCharacter('existing')).not.toBeNull()
+        expect(await reopened.readCharacter('w8-keep')).toBeNull()
+        expect(await reopened.listPluginStorage()).toEqual([])
+        expect(get(nativeFileOperationOutcome)?.state).toBe('cancelled')
+        return
+    }
+    const restored = await reopened.materializeDatabase()
+    expect(root.value).toMatchObject({
+        username: 'W8 profile',
+        globalChatVariables: { incoming: 'from the legacy file' },
+        explicitGlobalChatVariables: { incoming: 'from the legacy file' },
+        protectedPresetValues: { fallbackWhenBlankResponse: true },
+        botPresetsId: 'incoming-second',
+        selectedPersona: 'w8-persona-b',
+        characterOrder: ['w8-keep'],
+    })
+    expect(root.value.explicitGlobalChatVariables).not.toHaveProperty('stale')
+    expect(restored.botPresets[restored.botPresetsId]).toMatchObject({ id: 'incoming-second', fallbackWhenBlankResponse: true })
+    expect(restored.personas[restored.selectedPersona]?.id).toBe('w8-persona-b')
+    expect(restored.characters.map(character => character.chaId)).toEqual(['w8-keep'])
+    expect(restored.characters[0]).toMatchObject({ image: 'assets/w8-avatar.png', chats: [{
+        id: 'w8-thread', message: [{ chatId: 'w8-message', role: 'char', data: 'Restored W8' }],
+    }] })
+    const expectedPlugins = {
+        ...legacyAccountFixture.pluginCustomStorage, ...(cold ? { 'w8-cold': 'resolved synthetic value' } : {}),
+    }
+    const storedPlugins = await reopened.listPluginStorage()
+    expect(storedPlugins.map(entry => [entry.owner, entry.key])).toEqual(
+        Object.keys(expectedPlugins).sort().map(key => [UNOWNED_PLUGIN_OWNER, key]),
+    )
+    for (const [key, value] of Object.entries(expectedPlugins)) {
+        expect((await reopened.readPluginStorage(UNOWNED_PLUGIN_OWNER, key))?.value).toEqual(value)
+    }
 })
 
 it.each([false, true])('continues after an account restore cancellation only when assets were stopped (%s)', async assetsStopped => {
