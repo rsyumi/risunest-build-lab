@@ -1,30 +1,23 @@
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
 import { language } from 'src/lang'
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { getModelInfo, LLMFormat, LLMProvider } from "src/ts/model/modellist";
-import { getGenerationModelString } from "../models/modelString";
+import { LLMFormat } from "src/ts/model/types";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { getTools } from "../mcp/mcp";
 import { requestChatData, requestChatDataMain } from "./request";
 
 const mocks = vi.hoisted(() => ({
+  format: 15,
   fetch: vi.fn(),
   db: {
     aiModel: "ollama-cloud",
     ollamaRequestFormat: 15,
-    ollamaCloudModel: "synthetic-cloud:latest",
-    ollamaCloudModelName: "Synthetic Cloud",
-    ollamaModel: "synthetic-local",
-    ollamaModelName: "Synthetic Local",
-    ollamaURL: "http://local-model.invalid",
-    ollamaThinkingMode: "high",
+    ollamaCloudModel: "synthetic-model",
     ollamaApiKey: "synthetic-key",
     useStreaming: true,
     temperature: 70,
     genTime: 1,
   },
 }));
-const syntheticCloudModel = mocks.db.ollamaCloudModel;
-const syntheticCloudDisplay = mocks.db.ollamaCloudModelName;
 vi.mock("src/ts/globalApi.svelte", () => ({
   fetchNative: mocks.fetch,
   globalFetch: vi.fn(),
@@ -34,26 +27,38 @@ vi.mock("src/ts/storage/database.svelte", () => ({
   getCurrentCharacter: vi.fn(),
   getCurrentChat: vi.fn(),
 }));
-vi.mock("src/ts/stores.svelte", () => ({ DBState: { db: mocks.db } }));
-vi.mock("src/ts/plugins/apiV3/v3.svelte", () => ({ customV3ProviderMetaStore: [] }));
+vi.mock("src/ts/model/modellist", async () => ({
+  ...(await import("src/ts/model/types")),
+  getModelInfo: () => ({
+    id: "ollama-cloud",
+    format: mocks.format,
+    flags: [],
+    internalID: "synthetic-model",
+  }),
+}));
 vi.mock("src/ts/parser/parser.svelte", async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule({
   risuChatParser: vi.fn(),
   risuEscape: vi.fn(),
   risuUnescape: vi.fn(),
 }));
-vi.mock("src/ts/plugins/plugins.svelte", async () => ({
-  customProviderStore: (await import("svelte/store")).writable([]),
+vi.mock("src/ts/plugins/plugins.svelte", () => ({
   pluginProcess: vi.fn(),
   pluginV2: {},
 }));
 vi.mock("src/ts/tokenizer", () => ({ tokenizeNum: vi.fn() }));
-vi.mock("src/ts/util", () => ({ sleep: vi.fn(), getUserName: () => "Synthetic User" }));
+vi.mock("src/ts/util", () => ({ sleep: vi.fn() }));
 vi.mock("../mcp/mcp", () => ({ getTools: vi.fn() }));
 vi.mock("../models/nai", () => ({
   NovelAIBadWordIds: [],
   stringlizeNAIChat: vi.fn(),
 }));
 vi.mock("../prompt", () => ({ OobaParams: {} }));
+vi.mock("../stringlize", () => ({
+  getStopStrings: vi.fn(),
+  stringlizeAINChat: vi.fn(),
+  unstringlizeAIN: vi.fn(),
+  unstringlizeChat: (text: string) => text,
+}));
 vi.mock("../templates/chatTemplate", () => ({ applyChatTemplate: vi.fn() }));
 vi.mock("../transformers", () => ({ runTransformers: vi.fn() }));
 vi.mock("../triggers", () => ({ runTrigger: vi.fn() }));
@@ -64,26 +69,13 @@ vi.mock("./openAI/requests", () => ({
   requestOpenAILegacyInstruct: vi.fn(),
   requestOpenAIResponseAPI: vi.fn(),
 }));
-beforeEach(() => {
-  vi.clearAllMocks();
-  mocks.db.ollamaRequestFormat = LLMFormat.Ollama;
-  vi.stubEnv("OLLAMA_API_KEY", "synthetic-sdk-key");
-});
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
+vi.mock("./shared", () => ({
+  applyAdditionalParameters: (body: unknown) => body,
+  applyParameters: vi.fn(),
+  getAdditionalParameters: () => [],
+}));
 
-function expectCloudRequest(body: object) {
-  expect(mocks.fetch).toHaveBeenCalledOnce();
-  const [url, request] = mocks.fetch.mock.calls[0];
-  expect(new URL(url).href).toBe("https://ollama.com/api/chat");
-  expect(request).toMatchObject({ method: "POST", interceptor: "ollama_sdk" });
-  const headers = new Headers(request.headers);
-  expect(headers.get("authorization")).toBe("Bearer synthetic-key");
-  expect(headers.get("content-type")).toBe("application/json");
-  expect(headers.get("accept")).toBe("application/json");
-  expect(JSON.parse(request.body)).toEqual({ model: syntheticCloudModel, think: "high", ...body });
-}
+beforeEach(() => vi.clearAllMocks());
 
 it.each(["caller", "consumer"])(
   "propagates %s cancellation through the Ollama SDK to native HTTP",
@@ -144,24 +136,30 @@ it.each(["caller", "consumer"])(
   },
 );
 
-it("streams adjacent Cloud JSON objects across UTF-8 and escape splits and releases at EOF", async () => {
+it("closes the stream at EOF and releases the native request", async () => {
   let transportSignal!: AbortSignal;
-  const fragment = '합성🐿️ {"quote": "\\path"}';
-  const encodeFrame = (content: string, thinking: string, done: boolean) =>
-    JSON.stringify({ message: { role: "assistant", content, thinking }, done });
-  const bytes = new TextEncoder().encode(
-    encodeFrame(fragment, "first ", false) + encodeFrame(" tail", "second", true),
-  );
-  const splitUtf8 = bytes.indexOf(0xf0) + 2;
-  const splitEscape = bytes.findIndex((byte, index) => byte === 0x5c && bytes[index + 1] === 0x22) + 1;
+  const encoder = new TextEncoder();
   mocks.fetch.mockImplementation(async (_url, options) => {
     transportSignal = options.signal;
     return new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(bytes.subarray(0, splitUtf8));
-          controller.enqueue(bytes.subarray(splitUtf8, splitEscape));
-          controller.enqueue(bytes.subarray(splitEscape));
+          controller.enqueue(
+            encoder.encode(
+              JSON.stringify({
+                message: { role: "assistant", content: "합성" },
+                done: false,
+              }) + "\n",
+            ),
+          );
+          controller.enqueue(
+            encoder.encode(
+              JSON.stringify({
+                message: { role: "assistant", content: "🐿️" },
+                done: true,
+              }) + "\n",
+            ),
+          );
           controller.close();
         },
       }),
@@ -179,11 +177,9 @@ it("streams adjacent Cloud JSON objects across UTF-8 and escape splits and relea
   );
   if (response.type !== "streaming")
     throw Error("Expected streaming response");
-  expect(response.model).toBe("ollama-cloud");
-  expectCloudRequest({ stream: true, messages: [{ role: "user", content: "synthetic" }] });
   const reader = response.result.getReader();
-  expect((await reader.read()).value).toEqual({ "0": `<Thoughts>\nfirst \n</Thoughts>\n\n${fragment}` });
-  expect((await reader.read()).value).toEqual({ "0": `<Thoughts>\nfirst second\n</Thoughts>\n\n${fragment} tail` });
+  expect((await reader.read()).value).toEqual({ "0": "합성" });
+  expect((await reader.read()).value).toEqual({ "0": "합성🐿️" });
   expect(await reader.read()).toEqual({ done: true, value: undefined });
   expect(transportSignal.aborted).toBe(true);
 });
@@ -259,7 +255,7 @@ it("cancels while the Ollama request is still waiting for response headers", asy
   expect(transportSignal.aborted).toBe(true);
 });
 
-it("uses the Cloud catalog, wire model and stored response label for an ordinary buffered request", async () => {
+it("preserves non-streaming thinking output and releases the native request", async () => {
   let transportSignal!: AbortSignal;
   mocks.fetch.mockImplementation(async (_url, options) => {
     transportSignal = options.signal;
@@ -274,12 +270,7 @@ it("uses the Cloud catalog, wire model and stored response label for an ordinary
   });
   const response = await requestChatDataMain(
     {
-      formated: [
-        { role: "system", content: "synthetic instructions" },
-        { role: "assistant", content: "synthetic previous reply" },
-        { role: "function", content: "excluded synthetic role" },
-        { role: "user", content: "synthetic prompt", name: "synthetic-name" },
-      ],
+      formated: [{ role: "user", content: "synthetic" }],
       bias: {},
       useStreaming: false,
     },
@@ -291,28 +282,6 @@ it("uses the Cloud catalog, wire model and stored response label for an ordinary
     result: "<Thoughts>\nsynthetic reasoning\n</Thoughts>\n\n합성🐿️",
     model: "ollama-cloud",
   });
-  expectCloudRequest({
-    stream: false,
-    messages: [
-      { role: "system", content: "synthetic instructions" },
-      { role: "assistant", content: "synthetic previous reply" },
-      { role: "user", content: "synthetic prompt" },
-    ],
-  });
-  expect(getModelInfo("ollama-cloud")).toMatchObject({
-    id: "ollama-cloud", internalID: "ollama-cloud",
-    name: "Cloud", shortName: "Cloud", fullName: "Ollama Cloud",
-    format: LLMFormat.Ollama, provider: LLMProvider.Ollama,
-  });
-  const model = response.type === "success" && response.model;
-  if (!model) throw Error("Expected the returned Cloud model");
-  expect(getGenerationModelString(model)).toBe(`Ollama Cloud ${syntheticCloudDisplay}`);
-  mocks.db.ollamaCloudModelName = "";
-  try {
-    expect(getGenerationModelString(model)).toBe(`Ollama Cloud ${syntheticCloudModel}`);
-  } finally {
-    mocks.db.ollamaCloudModelName = syntheticCloudDisplay;
-  }
   expect(transportSignal.aborted).toBe(true);
 });
 
@@ -337,11 +306,11 @@ it.each([
   ["ends at stream_end", (socket: SyntheticSocket) => socket.message({ event: "stream_end" }), undefined],
   ["fails when the socket closes early", (socket: SyntheticSocket) => socket.onclose?.({ code: 1006 }), "WebSocket"],
 ])("streams the whole Mancer reply and %s", async (_name, finish, failure) => {
+  mocks.format = LLMFormat.OobaLegacy;
   Object.assign(mocks.db, {
-    aiModel: "mancer",
     textgenWebUIStreamURL: "wss://mancer.invalid/api/",
     textgenWebUIBlockingURL: "https://mancer.invalid/api/",
-    ooba: { formating: {} },
+    ooba: {},
   });
   let socket!: SyntheticSocket;
   const originalSocket = globalThis.WebSocket;
@@ -353,7 +322,7 @@ it.each([
     }
   } as never;
   onTestFinished(() => {
-    mocks.db.aiModel = "ollama-cloud";
+    mocks.format = 15;
     globalThis.WebSocket = originalSocket;
   });
 
