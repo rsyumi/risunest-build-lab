@@ -348,11 +348,13 @@ const starts = [
         const granted = await scanner(s, 'check_permissions')
         assert.deepEqual(granted, { value: { camera: 'granted' } })
         // The preview goes behind the page, so a scan needs the page's own view.
+        const done = s.expect()
         const scan = await scanner(s, 'scan', { windowed: true, formats: ['QR_CODE'] })
         await s.app.screenshot('scan')
         assert.equal(scan, 'waiting', JSON.stringify(scan))
         const cancelled = await scanner(s, 'cancel')
         assert.ok(!cancelled.error && cancelled !== 'waiting', JSON.stringify(cancelled))
+        await done()
         await s.at('second', 'second-c')
         return { permission, cancelled }
     }],
