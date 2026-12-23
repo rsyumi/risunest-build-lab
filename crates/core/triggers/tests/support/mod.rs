@@ -3,16 +3,15 @@
 //! answers host requests.
 #![allow(dead_code)]
 
-use risunest_cbs_experimental::cbs::processor::{Calculator, Character, Chat, Database, Processor, Snapshot, Source};
+use risunest_cbs_experimental::cbs::processor::{AssetEntries, Character, Chat, Database, Processor, Snapshot, Source};
 use risunest_ir::budget::{Budget, Error, Limits, OwnedVec};
 use risunest_ir::json::parse_json;
 use risunest_ir::num::number_to_text;
 use risunest_ir::rng::{Rng, Tape};
 use risunest_ir::stage::{
-    EmbedRequest, Effect, HostReply, HostRequest, ScopedTextProcessor, StageError, Step, TextContext, TextOutput, TextProcessor, TextScope,
-    TriggerCbsVariables, TriggerMode, TriggerOutput, TriggerRequest, TriggerRunner,
+    EmbedRequest, Effect, HostReply, HostRequest, StageError, Step, TriggerCbsVariables, TriggerMode, TriggerOutput, TriggerRequest,
+    TriggerRunner,
 };
-use risunest_ir::clock::LocalDate;
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_records::modules::{ModuleSources, SelectedModules};
@@ -236,7 +235,7 @@ pub fn copy(value: &Value, budget: &Budget) -> Value {
 }
 
 /// The `risuChatParser` reads of the selected character and chat in `database`.
-pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged {
+pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Processor<SharedTape> {
     let character = character(database, budget);
     let chat = conversation(character, budget);
     let text = |value: &Value, key: &str| text_field(value, key, budget).map(|text| units(&text));
@@ -276,7 +275,7 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged 
             first_message: text(character, "firstMessage"),
             alternate_greetings: greetings,
             default_variables: text(character, "defaultVariables").unwrap_or_default(),
-            global_lore: entries(character, "globalLore"),
+            global_lore: AssetEntries::Loaded(entries(character, "globalLore")),
             chat: Chat {
                 id: text(chat, "id"),
                 first_message_index,
@@ -284,7 +283,7 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged 
                 variables,
                 messages,
                 local_variables: strings(chat, "GLGlobalVariables"),
-                local_lore: entries(chat, "localLore"),
+                local_lore: AssetEntries::Loaded(entries(chat, "localLore")),
                 ..Chat::default()
             },
             ..Character::default()
@@ -295,55 +294,15 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged 
         ..Database::default()
     };
     let user = text(database, "username").unwrap_or_default();
-    Logged { inner: Processor::new(Snapshot { user, source: Source::Database(Box::new(snapshot)), ..Snapshot::default() }, tape), log: None }
+    Processor::new(Snapshot { user, source: Source::Database(Box::new(snapshot)), ..Snapshot::default() }, tape)
 }
 
-/// Every write a run's CBS reads, in order. The owner gets only the last of the writes to one place.
-#[derive(Clone, Default)]
-pub struct WriteLog(Arc<Mutex<Vec<Effect>>>);
-
-impl WriteLog {
-    pub fn take(&self) -> Vec<Effect> { std::mem::take(&mut *self.0.lock().unwrap()) }
-}
-
-/// Without a log no copy of a write counts for the run's budget.
-pub struct Logged { inner: Processor<SharedTape>, log: Option<WriteLog> }
-
-impl TextProcessor for Logged {
-    fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> { self.inner.process(input, context, budget) }
-    fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        if let Some(log) = &self.log { log.0.lock().unwrap().push(effect.copy(budget)?); }
-        self.inner.apply(effect, budget)
-    }
-}
-
-impl ScopedTextProcessor for Logged {
-    fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
-        self.inner.process_scoped(input, context, scope, budget)
-    }
-    fn local_date(&self) -> Option<&dyn LocalDate> { self.inner.local_date() }
-}
-
-impl Calculator for Logged {
-    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> { self.inner.calc_string(expression, budget) }
-}
-
-pub type Run = TriggerRun<Logged, Counter, JsPatternEngine, SharedTape, CountingIds>;
+pub type Run = TriggerRun<Processor<SharedTape>, Counter, JsPatternEngine, SharedTape, CountingIds>;
 
 /// A run whose owner answers every host request the stage makes: plugin tokenizer counts, model requests, searches and
 /// page calls.
 pub fn runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: &Budget) -> Run {
-    runner_with(database, input, tape, None, budget)
-}
-
-pub fn logged_runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: &Budget) -> (Run, WriteLog) {
-    let log = WriteLog::default();
-    (runner_with(database, input, tape, Some(log.clone()), budget), log)
-}
-
-fn runner_with(database: &Value, input: TriggerInput, tape: &SharedTape, log: Option<WriteLog>, budget: &Budget) -> Run {
-    let processor = Logged { log, ..processor(database, tape.clone(), budget) };
-    TriggerRun::new(input, processor, Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
+    TriggerRun::new(input, processor(database, tape.clone(), budget), Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
         JsPatternEngine::default(), tape.clone(), CountingIds(0)).with_similarity(Box::new(ReversedSimilarity::default())).with_llm()
         .with_records().with_page_calls()
 }

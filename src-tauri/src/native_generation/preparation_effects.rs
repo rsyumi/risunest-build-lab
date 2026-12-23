@@ -249,16 +249,6 @@ pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[E
     converted(snapshot, effects)
 }
 
-/// The value of `unit` in the records the stage read. The persona is the selected one.
-pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUnit) -> Option<&'a Value> {
-    match unit {
-        RecordUnit::Character(field) => snapshot.history.character.get(*field),
-        RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
-            .and_then(|persona| persona.get("personaPrompt")),
-        RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
-    }
-}
-
 pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
@@ -276,8 +266,13 @@ pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIt
             record.value = value;
             return Ok(());
         }
-        let original = read_record(snapshot, &unit).cloned();
-        plan.records.push(PreparedRecord { unit, value, original });
+        let original = match &unit {
+            RecordUnit::Character(field) => snapshot.history.character.get(*field),
+            RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
+                .and_then(|persona| persona.get("personaPrompt")),
+            RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
+        };
+        plan.records.push(PreparedRecord { unit, value, original: original.cloned() });
         Ok(())
     };
     let convert = |plan: &mut PreparedVariablePlan, edited: &mut Option<Vec<Value>>| -> Result<(), PreparationError> {

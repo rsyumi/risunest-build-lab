@@ -8,7 +8,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, PreparedRecord, PreparedVariablePlan, RecordUnit};
 use reply_edits::ReplyPlace;
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, root_defaults, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -267,13 +267,22 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
 // The character's six record fields, the persona's prompt and the conversation's `localLore`.
 const MAX_RECORD_UNITS: usize = 8;
 
-pub(super) fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<UnitKey> {
+fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<UnitKey> {
     let parts = match unit {
         RecordUnit::Character(field) => vec!["character", character_id, *field],
         RecordUnit::Persona(id) => vec!["persona", id.as_str(), "personaPrompt"],
         RecordUnit::LocalLore => vec!["conversation", character_id, conversation_id, "localLore"],
     };
     UnitKey::new(&parts).map_err(|_| invalid("invalid-target"))
+}
+
+// Whether the stored `current` is what the script's write started from. A send reads a lorebook with the texts its entries lack.
+fn holds_original(record: &PreparedRecord, current: Option<&Value>) -> bool {
+    let original = record.original.as_ref();
+    current == original || matches!(record.unit, RecordUnit::LocalLore | RecordUnit::Character("globalLore")) && {
+        let loaded = |lorebook: Option<&Value>| lorebook.map(|lorebook| root_defaults::record_lorebook(lorebook.clone()));
+        loaded(current) == loaded(original)
+    }
 }
 
 // Generation compares the live field to the original first. Input fences the entire revision that supplied it.
@@ -379,7 +388,7 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
                 persona.get("personaPrompt")
             }
         };
-        if current != record.original.as_ref() { continue; }
+        if !holds_original(record, current) { continue; }
         if let Some(mutation) = record_mutation(record, &target.character_id, &target.conversation_id)? { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {

@@ -2,6 +2,7 @@
 //! more adds it here.
 
 use super::{record, DisplayReadError, DisplayTarget};
+use crate::native_generation::root_defaults;
 use crate::persistent_store::{named_fields::FieldRecord, PersistentStore};
 use risunest_ir::Budget;
 use risunest_records::modules::{select_conversation_modules_with_integration, ModuleSources};
@@ -24,6 +25,9 @@ pub(crate) const CHARACTER_FIELDS: [&str; 23] = ["type", "chaId", "name", "nickn
 /// The conversation without its messages and its long-term memory.
 pub(crate) const CONVERSATION_FIELDS: [&str; 9] = ["id", "note", "authorNotePreset", "fmIndex", "scriptstate", "GLGlobalVariables",
     "modules", "bindedPersona", "localLore"];
+
+/// The fields of a module that a display reads.
+const MODULE_FIELDS: [&str; 7] = ["id", "namespace", "lowLevelAccess", "assets", "lorebook", "regex", "trigger"];
 
 /// The records to read. Without its id a record is empty, and so is a conversation without its character.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,10 +54,10 @@ pub(super) struct StoredFields {
 }
 
 impl StoredFields {
-    /// `beside_assets` leaves a reference in place of each long asset list.
-    pub(super) fn read(store: &PersistentStore, target: &RecordTarget, beside_assets: bool, lease: Option<&str>) -> Result<Self, DisplayReadError> {
+    /// `beside_lists` leaves a reference in place of each long list.
+    pub(super) fn read(store: &PersistentStore, target: &RecordTarget, beside_lists: bool, lease: Option<&str>) -> Result<Self, DisplayReadError> {
         let fields = |record, names: &[&str], missing| -> Result<Value, DisplayReadError> {
-            let fields = if beside_assets { store.read_fields_beside_assets(record, names, lease)? } else { store.read_named_fields(record, names, lease)? };
+            let fields = if beside_lists { store.read_fields_beside_lists(record, names, lease)? } else { store.read_named_fields(record, names, lease)? };
             Ok(Value::Object(fields.ok_or(DisplayReadError::Missing(missing))?))
         };
         let preset = target.preset_id.as_deref().map(|id| {
@@ -63,24 +67,45 @@ impl StoredFields {
         let mut root = ROOT_FIELDS.to_vec();
         // No flag protects these settings, so a preset replaces every one of them.
         if preset.is_none() { root.extend(PRESET_SETTINGS); }
-        let root = fields(FieldRecord::Root, &root, "root")?;
-        let character = match &target.character_id {
+        let root = root_defaults::read_filled(&root, |names| fields(FieldRecord::Root, names, "root"))?;
+        let mut character = match &target.character_id {
             Some(id) => fields(FieldRecord::Character(id), &CHARACTER_FIELDS, "character")?,
             None => Value::Object(Default::default()),
         };
-        let (conversation, total) = match (&target.character_id, &target.conversation_id) {
+        let (mut conversation, total) = match (&target.character_id, &target.conversation_id) {
             (Some(character_id), Some(conversation_id)) => {
-                let selected = store.read_conversation_selection(character_id, conversation_id,
-                    &CONVERSATION_FIELDS.map(String::from), &[], lease)?.ok_or(DisplayReadError::Missing("conversation"))?;
-                (selected.fields, usize::try_from(selected.total_messages).map_err(|_| DisplayReadError::Missing("length"))?)
+                let selected = if beside_lists { store.read_conversation_beside_lists(character_id, conversation_id, &CONVERSATION_FIELDS, lease)? }
+                    else { store.read_conversation_selection(character_id, conversation_id, &CONVERSATION_FIELDS.map(String::from), &[], lease)? };
+                let selected = selected.ok_or(DisplayReadError::Missing("conversation"))?;
+                (Value::Object(selected.fields), usize::try_from(selected.total_messages).map_err(|_| DisplayReadError::Missing("length"))?)
             }
-            _ => Default::default(),
+            _ => (Value::Object(Default::default()), 0),
         };
-        Ok(Self { root, preset, character, conversation: Value::Object(conversation), total })
+        root_defaults::load_lorebooks(&mut character, &mut conversation);
+        Ok(Self { root, preset, character, conversation, total })
     }
 
-    /// Leaves out the modules the conversation does not select. No engine reads them, and each row would parse them.
-    pub(super) fn keep_selected_modules(&mut self) -> Result<(), DisplayReadError> {
+    /// Leaves out what no display reads and each row would parse: the modules the conversation does not select, the other
+    /// fields of a module, the prompt cards that hold no author's note, and the greetings the conversation does not show.
+    pub(super) fn keep_display_fields(&mut self) -> Result<(), DisplayReadError> {
+        for settings in [Some(&mut self.root), self.preset.as_mut()].into_iter().flatten() {
+            if let Some(cards) = settings.get_mut("promptTemplate").and_then(Value::as_array_mut) { cards.retain(|card| card["type"] == "authornote"); }
+        }
+        let selected = [&self.conversation["fmIndex"], &self.character["firstMsgIndex"]].into_iter().find(|index| !index.is_null());
+        // An index that is no number stays with its readers.
+        if let Some(selected) = selected.map_or(Some(-1.0), Value::as_f64) {
+            for (index, greeting) in self.character.get_mut("alternateGreetings").and_then(Value::as_array_mut).into_iter().flatten().enumerate() {
+                if index as f64 != selected { *greeting = "".into(); }
+            }
+        }
+        self.keep_selected_modules()?;
+        for module in self.root["modules"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            module.retain(|name, _| MODULE_FIELDS.contains(&name.as_str()));
+        }
+        Ok(())
+    }
+
+    fn keep_selected_modules(&mut self) -> Result<(), DisplayReadError> {
         let Some(modules) = self.root["modules"].as_array() else { return Ok(()) };
         let budget = Budget::new(risunest_ir::Limits {
             max_owned_bytes: 64 << 20, max_json_bytes: 64 << 20, max_text_units: 16 << 20, max_values: 1 << 20, max_depth: 128, max_work: 1 << 31,

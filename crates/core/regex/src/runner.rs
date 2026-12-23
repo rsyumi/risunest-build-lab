@@ -143,6 +143,8 @@ pub struct RunReport {
     pub skipped: Vec<SkippedRule>,
     /// [`ScriptRunnerConfig::skip_declined`] left something out.
     pub declined: bool,
+    /// A text kept its CBS because that went past a limit.
+    pub cbs_limited: bool,
 }
 
 struct Pending {
@@ -575,8 +577,9 @@ impl<P: TextProcessor> ScriptRunner for Runner<P> {
                 };
                 match value {
                     Value::Text(text) => pending.data = text,
-                    Value::Undefined | Value::Null => {}
-                    _ => return Err(invalid("lua-edit-result")),
+                    Value::Number(_) => pending.data = value.to_text(budget)?,
+                    // A listener that returns anything else leaves the reply as it was.
+                    _ => {}
                 }
                 for effect in effects { self.absorb(&mut pending, effect, budget)?; }
                 self.next_hook(pending, 0, budget)
@@ -747,6 +750,7 @@ impl<P: TextProcessor> Run<'_, P> {
             Err(error) if preserve_unserved && unserved(&error) => {
                 self.budget.work(1)?;
                 self.report.declined |= self.config.skip_declined;
+                self.report.cbs_limited |= matches!(error, StageError::Limit(_));
                 return Ok(data);
             }
             Err(error) => return Err(error),
@@ -1610,6 +1614,21 @@ mod tests {
         assert_eq!(refused.resume(lua_writes(vec![set(0.0, "L", &budget)]), &budget).unwrap_err(),
             StageError::Invalid(Cow::Borrowed("effect-after-host")));
         assert_eq!(refused.processor().mark.calls, 0);
+    }
+
+    /// The reply a user paid for stays when a listener returns something that is no text.
+    #[test]
+    fn a_listener_result_that_is_no_text_leaves_the_reply() {
+        let budget = budget();
+        for (value, expected) in [(Value::Bool(false), "reply"), (Value::Array(risunest_ir::OwnedVec::new(&budget).unwrap()), "reply"), (Value::Number(2.5), "2.5")] {
+            let mut config = ScriptRunnerConfig::new(Vec::new());
+            config.lua_listeners = true;
+            let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
+            let run = ScriptRequest { chat_index: 0, ..request(ScriptMode::EditOutput, "reply", &budget) };
+            assert!(matches!(runner.run(run, &budget), Ok(Step::NeedsHost(HostRequest::Lua { .. }))));
+            let lua = HostReply::Lua(LuaReply { value, effects: Vec::new(), stop_sending: false });
+            assert_eq!(lossy(&finish(runner.resume(lua, &budget)).text), expected);
+        }
     }
 
     #[test]

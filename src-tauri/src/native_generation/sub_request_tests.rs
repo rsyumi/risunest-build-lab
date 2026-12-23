@@ -19,7 +19,7 @@ fn context(budget: &Budget) -> transport::TransportContext {
 }
 fn limits() -> TransportLimits {
     TransportLimits { decode: wire::limits(), max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,
-        max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
+        max_buffered_bytes: 65536, max_line_bytes: 65536, max_stream_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
 }
 fn units(value: &Json) -> Vec<u16> {
     value.as_array().unwrap().iter().map(|unit| u16::try_from(unit.as_u64().unwrap()).unwrap()).collect()

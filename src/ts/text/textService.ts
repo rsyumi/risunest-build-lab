@@ -4,7 +4,7 @@ import { get } from 'svelte/store'
 import { language } from '../../lang'
 import { getPageModelInfo } from '../model/modellist'
 import {
-    answerScriptSteps, asksAgain, displayHost, highlight, js, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext,
+    answerScriptSteps, asksAgain, displayHost, highlight, js, noticeNoRoom, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext,
     type NativeDisplayRunner, type NativeScriptStep, type WireText,
 } from '../parser/nativeDisplayRender'
 import type { LLMModel } from '../model/types'
@@ -246,8 +246,10 @@ export function displayScriptRunner(text: string, context: NativeDisplayContext,
                 signal?.throwIfAborted()
                 if (!(error instanceof TextServiceError)) throw error
                 // A pass whose page scripts ran does not run again.
-                if (started || !await asksAgain(error.code === 'stale' ? 'display-stale' : error.detail ?? '', attempt, signal)) {
+                const reason = error.code === 'stale' ? 'display-stale' : error.code === 'limit' ? 'budget' : error.detail ?? ''
+                if (started || !await asksAgain(reason, attempt, signal)) {
                     captured.read({ all: true })
+                    await noticeNoRoom(reason, context, signal)
                     return null
                 }
             }

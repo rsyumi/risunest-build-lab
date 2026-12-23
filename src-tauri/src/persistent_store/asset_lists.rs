@@ -1,21 +1,23 @@
-//! Reads the fields of a record without its long asset lists, and one such list on its own. A record holds a reference
-//! in place of each, so an evaluation that looks up no asset never parses the list.
+//! Reads the fields of a record without its long asset lists and lorebooks, and one such list on its own. A record
+//! holds a reference in place of each, so an evaluation that does not use the list never parses it.
 
 use super::record_fields::{self, FieldValue};
 use super::root_store::{self, RootFieldKind, RootFieldValue};
 use super::stored_json::{self, Depth};
 use super::named_fields::FieldRecord;
-use super::{query, PersistentStore, StoreError, StoreResult};
+use super::{query, ConversationSelection, PersistentStore, StoreError, StoreResult};
 use crate::asset_lists::{AssetOwner, INLINE_BYTES};
 use rusqlite::Connection;
 use serde_json::{value::RawValue, Map, Value};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
-const CHARACTER_LISTS: [(&str, AssetOwner); 2] = [("additionalAssets", AssetOwner::Additional), ("emotionImages", AssetOwner::Emotions)];
+const CHARACTER_LISTS: [(&str, AssetOwner); 3] = [("additionalAssets", AssetOwner::Additional), ("emotionImages", AssetOwner::Emotions),
+    ("globalLore", AssetOwner::GlobalLore)];
+const LOCAL_LORE: &str = "localLore";
 /// The module bodies read at once, unless one alone is longer.
 const CHUNK_BYTES: u64 = 1 << 20;
 
-fn damaged() -> StoreError { StoreError::Validation { message: "A stored asset list is malformed".to_owned() } }
+fn damaged() -> StoreError { StoreError::Validation { message: "A stored list is malformed".to_owned() } }
 
 /// Where the value of `field` is in the object text `json`; `None` unless the object holds it once.
 pub(crate) fn member(json: &str, field: &str) -> Option<Range<usize>> {
@@ -28,6 +30,15 @@ pub(crate) fn member(json: &str, field: &str) -> Option<Range<usize>> {
 pub(crate) fn long_list(json: &str, field: &str) -> Option<Range<usize>> {
     if json.len() <= INLINE_BYTES { return None; }
     member(json, field).filter(|list| list.len() > INLINE_BYTES && json[list.clone()].starts_with('['))
+}
+
+/// The stored `module` with a reference in place of each long list.
+fn module_beside_lists(module: &str, position: usize) -> StoreResult<Value> {
+    let mut rest = Cow::Borrowed(module);
+    for (field, owner) in [("assets", AssetOwner::Module(position)), ("lorebook", AssetOwner::ModuleLore(position))] {
+        if let Some(list) = long_list(&rest, field) { rest = [&rest[..list.start], &owner.reference(), &rest[list.end..]].concat().into(); }
+    }
+    Ok(serde_json::from_str(&rest)?)
 }
 
 fn text(bytes: &[u8]) -> StoreResult<&str> { std::str::from_utf8(bytes).map_err(|_| damaged()) }
@@ -65,8 +76,8 @@ fn visit_modules(connection: &Connection, generation: &str, wanted: Option<usize
 }
 
 impl PersistentStore {
-    /// As [`Self::read_named_fields`], with a reference in place of each long asset list.
-    pub(crate) fn read_fields_beside_assets(&self, record: FieldRecord<'_>, names: &[&str], lease: Option<&str>)
+    /// As [`Self::read_named_fields`], with a reference in place of each long list.
+    pub(crate) fn read_fields_beside_lists(&self, record: FieldRecord<'_>, names: &[&str], lease: Option<&str>)
         -> StoreResult<Option<Map<String, Value>>> {
         let (connection, target) = self.read_view(lease)?;
         let generation = &target.generation;
@@ -85,10 +96,7 @@ impl PersistentStore {
             FieldRecord::Root if names.contains(&"modules") => {
                 let mut modules = Vec::new();
                 let listed = visit_modules(connection, generation, None, |position, module| {
-                    modules.push(match long_list(module, "assets") {
-                        Some(list) => serde_json::from_str(&[&module[..list.start], &AssetOwner::Module(position).reference(), &module[list.end..]].concat())?,
-                        None => serde_json::from_str::<Value>(module)?,
-                    });
+                    modules.push(module_beside_lists(module, position)?);
                     Ok(())
                 })?;
                 if !listed { return self.read_named_fields(record, names, lease); }
@@ -101,22 +109,48 @@ impl PersistentStore {
         })
     }
 
-    /// The JSON of the stored list a reference of [`Self::read_fields_beside_assets`] stands for.
-    pub(crate) fn read_asset_list(&self, character_id: Option<&str>, owner: AssetOwner, lease: Option<&str>) -> StoreResult<Option<String>> {
+    /// As [`Self::read_conversation_selection`] without chat variables, with a reference in place of a long lorebook.
+    pub(crate) fn read_conversation_beside_lists(&self, character_id: &str, conversation_id: &str, names: &[&str], lease: Option<&str>)
+        -> StoreResult<Option<ConversationSelection>> {
+        let (connection, target) = self.read_view(lease)?;
+        query::one_snapshot(connection, || {
+            let owner = query::conversation_owner(character_id, conversation_id);
+            let size = record_fields::field_sizes(connection, &target.generation, owner, &[LOCAL_LORE])?.map_or(0, |sizes| sizes[0]);
+            let long = size > INLINE_BYTES as u64 && names.contains(&LOCAL_LORE);
+            let names: Vec<String> = names.iter().filter(|name| !long || **name != LOCAL_LORE).map(|name| (*name).to_owned()).collect();
+            let Some(mut selected) = self.read_conversation_selection(character_id, conversation_id, &names, &[], lease)? else { return Ok(None) };
+            if long { selected.fields.insert(LOCAL_LORE.to_owned(), serde_json::from_str(&AssetOwner::LocalLore.reference())?); }
+            Ok(Some(selected))
+        })
+    }
+
+    /// The JSON of the stored list that a reference in the fields of this character, or of this chat of it, stands for.
+    pub(crate) fn read_long_list(&self, character_id: Option<&str>, conversation_id: Option<&str>, owner: AssetOwner, lease: Option<&str>)
+        -> StoreResult<Option<String>> {
         let (connection, target) = self.read_view(lease)?;
         let generation = &target.generation;
         query::one_snapshot(connection, || {
-            if let AssetOwner::Module(position) = owner {
+            if let Some((position, field)) = match owner {
+                AssetOwner::Module(position) => Some((position, "assets")),
+                AssetOwner::ModuleLore(position) => Some((position, "lorebook")),
+                _ => None,
+            } {
                 let mut found = None;
                 visit_modules(connection, generation, Some(position), |_, module| {
-                    found = long_list(module, "assets").map(|list| module[list].to_owned());
+                    found = long_list(module, field).map(|list| module[list].to_owned());
                     Ok(())
                 })?;
                 return Ok(found);
             }
-            let Some((name, id)) = CHARACTER_LISTS.iter().find(|(_, list)| *list == owner).map(|(name, _)| *name).zip(character_id)
-                else { return Ok(None) };
-            Ok(match record_fields::read_fields(connection, generation, query::character_owner(id), &[name])?.pop() {
+            let Some(character_id) = character_id else { return Ok(None) };
+            let (name, record) = match (owner, conversation_id) {
+                (AssetOwner::LocalLore, Some(conversation_id)) => (LOCAL_LORE, query::conversation_owner(character_id, conversation_id)),
+                _ => match CHARACTER_LISTS.iter().find(|(_, list)| *list == owner) {
+                    Some((name, _)) => (*name, query::character_owner(character_id)),
+                    None => return Ok(None),
+                },
+            };
+            Ok(match record_fields::read_fields(connection, generation, record, &[name])?.pop() {
                 Some(FieldValue::Json(bytes)) => Some(String::from_utf8(bytes).map_err(|_| damaged())?),
                 _ => None,
             })
@@ -148,45 +182,57 @@ mod tests {
         owners.iter().filter(|(pointer, owner)| {
             let Some(value) = fields.pointer_mut(pointer).filter(|value| value.is_object()) else { return false };
             assert_eq!(value.to_string(), owner.reference());
-            *value = serde_json::from_str(&store.read_asset_list(Some("character"), *owner, None).unwrap().unwrap()).unwrap();
+            *value = serde_json::from_str(&store.read_long_list(Some("character"), Some("chat"), *owner, None).unwrap().unwrap()).unwrap();
             true
         }).count()
     }
 
     #[test]
     fn long_lists_are_left_out_of_the_fields_and_read_on_their_own_wherever_they_are_stored() {
-        let (_directory, mut store) = stored(json!({"chaId":"character", "name":"Aria", "type":"character", "chats":[],
-            "additionalAssets":list("asset", 600), "emotionImages":list("emotion", 600)}));
-        let names = ["name", "additionalAssets", "emotionImages"];
+        let chat = |id: &str, count: usize| json!({"id":id, "name":id, "message":[], "localLore":list(id, count)});
+        let (_directory, mut store) = stored(json!({"chaId":"character", "name":"Aria", "type":"character", "chats":[chat("chat", 800), chat("short", 1)],
+            "additionalAssets":list("asset", 600), "emotionImages":list("emotion", 600), "globalLore":list("lore", 600)}));
+        let names = ["name", "additionalAssets", "emotionImages", "globalLore"];
         let character = FieldRecord::Character("character");
-        let mut fields = Value::Object(store.read_fields_beside_assets(character, &names, None).unwrap().unwrap());
-        assert_eq!(joined(&store, &mut fields, &[("/additionalAssets", AssetOwner::Additional), ("/emotionImages", AssetOwner::Emotions)]), 2);
+        let mut fields = Value::Object(store.read_fields_beside_lists(character, &names, None).unwrap().unwrap());
+        assert_eq!(joined(&store, &mut fields, &[("/additionalAssets", AssetOwner::Additional), ("/emotionImages", AssetOwner::Emotions),
+            ("/globalLore", AssetOwner::GlobalLore)]), 3);
         assert_eq!(fields, Value::Object(store.read_named_fields(character, &names, None).unwrap().unwrap()));
+        for (id, long) in [("chat", 1), ("short", 0)] {
+            let names = ["name", "localLore", "note"];
+            let mut selected = store.read_conversation_beside_lists("character", id, &names, None).unwrap().unwrap();
+            let mut fields = Value::Object(selected.fields);
+            assert_eq!(joined(&store, &mut fields, &[("/localLore", AssetOwner::LocalLore)]), long);
+            selected.fields = serde_json::from_value(fields).unwrap();
+            let whole = store.read_conversation_selection("character", id, &names.map(String::from), &[], None).unwrap().unwrap();
+            assert_eq!((selected.total_messages, selected.fields), (whole.total_messages, whole.fields));
+        }
 
-        let module = |id: &str, count: usize| json!({"name":"Module", "id":id, "assets":list(id, count), "description":"after"});
+        let module = |id: &str, count: usize| json!({"name":"Module", "id":id, "assets":list(id, count), "description":"after", "lorebook":list("lore", count)});
         // The fourth is read apart from the ones before it.
         let modules = json!([module("a", 800), module("b", 1), {"id":"c", "name":"No list"}, module("d", 40_000), module("e", 800)]);
-        let owners: Vec<_> = (0..5).map(|at| (format!("/modules/{at}/assets"), AssetOwner::Module(at))).collect();
+        let owners: Vec<_> = (0..5).flat_map(|at| [(format!("/modules/{at}/assets"), AssetOwner::Module(at)),
+            (format!("/modules/{at}/lorebook"), AssetOwner::ModuleLore(at))]).collect();
         let owners: Vec<_> = owners.iter().map(|(pointer, owner)| (pointer.as_str(), *owner)).collect();
         // Two modules of one id keep the field whole, and a repeated name keeps the root whole.
         let repeated = json!([module("a", 800), module("a", 900), 5]);
-        for (root, long) in [(format!(r#"{{"username":"Rin","modules":{modules}}}"#), 3), (format!(r#"{{"username":"Rin","modules":{repeated}}}"#), 2),
-            (format!(r#"{{"username":"Rin","modules":{modules},"twice":1,"twice":2}}"#), 3), (r#"{"username":"Rin","modules":{"a":1}}"#.into(), 0),
+        for (root, long) in [(format!(r#"{{"username":"Rin","modules":{modules}}}"#), 6), (format!(r#"{{"username":"Rin","modules":{repeated}}}"#), 4),
+            (format!(r#"{{"username":"Rin","modules":{modules},"twice":1,"twice":2}}"#), 6), (r#"{"username":"Rin","modules":{"a":1}}"#.into(), 0),
             (r#"{"username":"Rin"}"#.into(), 0)] {
             edit_root(&mut store, |transaction, generation| root_store::write_root(transaction, generation, root.as_bytes()).unwrap());
-            let mut fields = Value::Object(store.read_fields_beside_assets(FieldRecord::Root, &["modules", "username"], None).unwrap().unwrap());
+            let mut fields = Value::Object(store.read_fields_beside_lists(FieldRecord::Root, &["modules", "username"], None).unwrap().unwrap());
             assert_eq!(joined(&store, &mut fields, &owners), long);
             assert_eq!(fields, Value::Object(store.read_named_fields(FieldRecord::Root, &["modules", "username"], None).unwrap().unwrap()));
         }
-        assert_eq!(store.read_asset_list(Some("character"), AssetOwner::Module(7), None).unwrap(), None);
+        assert_eq!(store.read_long_list(Some("character"), None, AssetOwner::Module(7), None).unwrap(), None);
     }
 
     #[test]
     fn a_character_that_is_not_stored_or_archived_reads_as_by_its_named_fields() {
         let (_directory, mut store) = stored(json!({"chaId":"character", "name":"Aria", "type":"character", "chats":[], "additionalAssets":list("asset", 600)}));
-        assert!(store.read_fields_beside_assets(FieldRecord::Character("absent"), &["name", "additionalAssets"], None).unwrap().is_none());
+        assert!(store.read_fields_beside_lists(FieldRecord::Character("absent"), &["name", "additionalAssets"], None).unwrap().is_none());
         store.archive_character("character", store.revision().unwrap(), 1).unwrap();
-        let read = store.read_fields_beside_assets(FieldRecord::Character("character"), &["name", "additionalAssets"], None);
+        let read = store.read_fields_beside_lists(FieldRecord::Character("character"), &["name", "additionalAssets"], None);
         assert_eq!(format!("{read:?}"), format!("{:?}", store.read_named_fields(FieldRecord::Character("character"), &["name"], None)));
     }
 }

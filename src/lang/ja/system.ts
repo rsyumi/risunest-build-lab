@@ -156,6 +156,7 @@ export const system = {
     backgroundDataFailed: "一部のデータの変更を完了できませんでした。",
     savingDelayed: "別の処理でデータを使用しているため、保存が遅れています。",
     scriptTimeout: "Luaスクリプトの実行時間が上限を超えたため、処理を中断しました。",
+    displayScriptsLeftOut: "一部のメッセージにスクリプトを適用できませんでした。",
     textServiceFailed: "テキストを処理できませんでした。",
     luaRequestError: "LuaのeditRequestリスナーの実行中にエラーが発生しました。",
     luaInputTriggerError: "LuaのonInputトリガーの実行中にエラーが発生しました。",
@@ -168,6 +169,7 @@ export const system = {
         interaction: "アプリでの実行に対応していない設定や内容が含まれているため、トリガーまたはボタンを実行できませんでした。RisuNest設定の「パフォーマンス」で「応答をアプリで生成」をオフにして、もう一度お試しください。",
         continueReroll: "再生成が完了していない応答のため、続きを生成できませんでした。チャットを開き直してから、もう一度お試しください。",
         receiveInterrupted: "同期が完了しなかったため、メッセージを送信できませんでした。同期を再接続するか接続を解除してから、もう一度お試しください。",
+        replyLimit: "応答がアプリで処理できる上限を超えたため、最後まで処理できませんでした。",
     },
     displayRecovery: {
         notice: "「表示を編集」をオフにしてチャットを開きました。",

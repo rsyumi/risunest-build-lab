@@ -156,6 +156,7 @@ export const system = {
     backgroundDataFailed: "部分資料未能完成變更。",
     savingDelayed: "其他作業正在使用資料，儲存已延遲。",
     scriptTimeout: "Lua 腳本執行逾時，已停止執行。",
+    displayScriptsLeftOut: "未能對部分訊息套用腳本。",
     textServiceFailed: "無法處理文字。",
     luaRequestError: "執行 Lua editRequest 監聽器 時發生錯誤。",
     luaInputTriggerError: "執行 Lua onInput Trigger 時發生錯誤。",
@@ -168,6 +169,7 @@ export const system = {
         interaction: "Trigger 或按鈕包含不支援在應用程式中執行的設定或內容，因此無法執行。請在 RisuNest 設定的「效能」中關閉「在應用程式中生成回覆」，然後再試一次。",
         continueReroll: "此回覆的重新生成尚未完成，因此無法繼續。請重新開啟聊天，然後再試一次。",
         receiveInterrupted: "同步未完成，因此無法傳送訊息。請重新連線或中斷同步連線，然後再試一次。",
+        replyLimit: "回覆超出了應用程式可處理的上限，因此未能處理完畢。",
     },
     displayRecovery: {
         notice: "已關閉「修改顯示」並開啟對話。",

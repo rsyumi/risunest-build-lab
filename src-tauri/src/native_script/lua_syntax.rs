@@ -65,7 +65,7 @@ fn check(source: &[u16], budget: &Budget) -> Result<Verdict, String> {
     let Some(message) = compile_message(&js_source_bytes(&chunk)).map_err(|error| error.to_string())? else {
         return Ok(Verdict { ok: true, ..Verdict::default() });
     };
-    let message = String::from_utf16_lossy(&js_string_units(&message).ok_or("unreadable Lua compiler message")?);
+    let message = String::from_utf16_lossy(&js_string_units(&message));
     let leading = prefix.matches('\n').count();
     // The wrapper ends the script with a newline, so an error at the end of the text names the line after it.
     let last = line_count(source);

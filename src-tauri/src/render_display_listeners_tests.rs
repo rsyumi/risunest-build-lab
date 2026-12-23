@@ -485,6 +485,79 @@ fn rows_of_one_revision_read_the_records_once() {
     });
 }
 
+fn lore_entry(comment: &str, content: &str) -> Value { json!({"key":"", "secondkey":"", "comment":comment, "content":content}) }
+
+/// The macro and a listener get the entries of the character, the chat and the module as the page has them, whether a list
+/// is short or stays out of the records.
+#[test]
+fn the_macro_and_a_listener_get_the_entries_of_long_lorebooks() {
+    on_stack(|| {
+        for long in 0..8 {
+            let list = |place: usize, first: Value| {
+                let filler = if long & (1 << place) == 0 { 1 } else { 20 << 10 };
+                vec![first, lore_entry("filler", &"x".repeat(filler))]
+            };
+            let (global, local) = (list(0, lore_entry("same", "Global {{user}}")), list(1, lore_entry("same", "Local")));
+            // The module still holds an entry of an older version.
+            let module = list(2, json!({"comment":"same", "content":"@@end\nModule", "activationPercent":50}));
+            let mut file = listener_cases();
+            file["base"]["root"]["modules"][0]["lorebook"] = json!(module);
+            let loaded = |entry: &Value| {
+                let mut entry = entry.clone();
+                if entry["comment"] == "same" { entry["content"] = json!("@@probability 50\n@@depth 0\nModule"); }
+                for (name, value) in [("key", json!("")), ("secondkey", json!("")), ("bookVersion", json!(2))] { entry[name] = value; }
+                if entry["comment"] == "same" { entry["activationPercent"] = Value::Null; }
+                entry
+            };
+            let entries: Vec<_> = global.iter().chain(&local).cloned().chain(module.iter().map(loaded)).map(|entry| entry.to_string()).collect();
+            let case = json!({"index":1, "text":"Hi.", "character":{"globalLore":global, "customscript":[rule("^Hi", "{{lorebook}}")]},
+                "conversation":{"localLore":local}, "lua":[]});
+            let shown = Page::new(RenderDisplaySessions::default(), &file, &case).show(1, &case["text"]).value;
+            let text = shown["text"].as_str().unwrap().strip_suffix('.').unwrap();
+            let macro_entries: Vec<String> = serde_json::from_str(text).unwrap_or_else(|_| panic!("{long}: {}", &text[..200]));
+            assert_eq!(macro_entries.iter().map(|entry| entry.parse().unwrap()).collect::<Vec<Value>>(),
+                entries.iter().map(|entry| entry.parse().unwrap()).collect::<Vec<Value>>(), "{long}");
+
+            let listener = "for _, entry in ipairs(getLoreBooks(id, 'same')) do value = value .. '|' .. entry.content end return value .. #getLoreBooks(id, 'filler')";
+            let case = json!({"index":1, "text":"Hi.", "character":{"globalLore":global}, "conversation":{"localLore":local}, "lua":[listen(listener)]});
+            let shown = Page::new(RenderDisplaySessions::default(), &file, &case).show(1, &case["text"]).value;
+            assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hi.|Local|Global Rin|@@probability 50\n@@depth 0\nModule3"), &Value::Null), "{long}");
+        }
+    });
+}
+
+#[test]
+fn a_row_that_uses_no_lorebook_has_room_whatever_their_size() {
+    on_stack(|| {
+        let mut file = listener_cases();
+        let lorebook = json!([lore_entry("entry", &"x".repeat(6 << 20))]);
+        file["base"]["root"]["modules"][0]["lorebook"] = lorebook.clone();
+        file["base"]["root"]["modules"][0]["backgroundEmbedding"] = json!("x".repeat(6 << 20));
+        file["base"]["preset"]["promptTemplate"] = json!([{"type":"plain", "type2":"normal", "role":"system", "text":"x".repeat(6 << 20)},
+            {"type":"authornote", "defaultText":"Template note."}]);
+        let greetings = json!(["x".repeat(6 << 20), "Second greeting."]);
+        let case = json!({"index":0, "text":"Hi.", "character":{"globalLore":lorebook, "alternateGreetings":greetings,
+            "customscript":[rule("Hi", "{{previouscharchat}} {{authornote}}")]},
+            "conversation":{"localLore":lorebook, "note":"", "fmIndex":1}, "lua":[listen("return value .. getName(id)")]});
+        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
+        assert_eq!(page.show(0, &case["text"]).value["text"], "Second greeting. Template note..Aria");
+    });
+}
+
+#[test]
+fn a_lorebook_too_long_to_print_is_reported() {
+    on_stack(|| {
+        let lorebook = json!([lore_entry("entry", &"x".repeat(3 << 20))]);
+        for (text, rules, skipped, limited) in [("Hi.", vec![rule("Hi", "{{lorebook}}")], json!(["regex"]), true),
+            ("Hi. {{lorebook}}", vec![], json!(["regex", "cbs"]), false)] {
+            let case = json!({"index":1, "text":text, "character":{"globalLore":lorebook, "customscript":rules}, "lua":[]});
+            let shown = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &listener_cases(), &case).show(1, &case["text"]).value;
+            let shown_text: String = shown["text"].as_str().unwrap_or_default().chars().take(40).collect();
+            assert_eq!((shown_text.as_str(), &shown["skipped"], shown["regexTimedOut"] == true), (text, &skipped, limited));
+        }
+    });
+}
+
 #[test]
 fn a_trigger_past_the_memory_of_the_display_leaves_the_rules_running() {
     on_stack(|| {
@@ -670,6 +743,20 @@ fn a_result_past_the_memory_of_the_display_keeps_the_text_and_the_writes() {
         assert_eq!(shown.value["text"], "Hi.");
         assert_eq!(shown.variables, [json!({"name":"mood", "value":"written"})]);
         assert_eq!((&shown.value["skipped"], &shown.value["regexTimedOut"]), (&json!(["regex"]), &json!(true)));
+    });
+}
+
+/// A helper that returns a table, one that nothing waits for, and a function this display does not offer.
+#[test]
+fn a_listener_waits_for_its_helpers_and_its_errors_leave_the_next_one_running() {
+    on_stack(|| {
+        let helper = format!("local pair = async(function(value) return {{ value = value }} end)\n{}",
+            listen("local text = value .. pair(' [helper]'):await().value pair('forgotten'):next(function() setChatVar(id, 'mood', 'late') end) return text"));
+        let mut page = Page::open(&json!({"index":1, "text":"Hi.",
+            "lua":[helper, listen("return value .. alertInput(id, 'Name?'):await().missing"), listen("return value .. ' [next]'")]}));
+        let shown = page.show(1, &json!("Hi."));
+        assert_eq!((&shown.value["text"], shown.value.get("skipped")), (&json!("Hi. [helper] [next]"), None));
+        assert_eq!(shown.variables, Vec::<Value>::new());
     });
 }
 
