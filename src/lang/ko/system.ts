@@ -156,6 +156,7 @@ export const system = {
     backgroundDataFailed: "일부 데이터 변경을 완료하지 못했습니다.",
     savingDelayed: "다른 작업이 데이터를 사용하고 있어 저장이 지연되고 있습니다.",
     scriptTimeout: "Lua 스크립트 실행 시간이 초과되어 중단되었습니다.",
+    displayScriptsLeftOut: "일부 메시지에 스크립트를 적용하지 못했습니다.",
     textServiceFailed: "텍스트를 처리하지 못했습니다.",
     luaRequestError: "Lua editRequest 리스너 실행 중 오류가 발생했습니다.",
     luaInputTriggerError: "Lua onInput 트리거 실행 중 오류가 발생했습니다.",

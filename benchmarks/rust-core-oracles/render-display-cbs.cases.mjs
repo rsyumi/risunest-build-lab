@@ -34,9 +34,9 @@ const base = {
         ],
         globalChatVariables: { shared: 'global value', mood: 'global mood', toggle_flavor: '1' },
         modules: [
-            { id: 'module-a', name: 'Alpha', description: '', namespace: 'alpha', lorebook: [lore('alpha', 'Alpha lore.')],
+            { id: 'module-a', name: 'Alpha', description: '', namespace: 'alpha', lorebook: [{ ...lore('alpha', 'Alpha lore.'), bookVersion: 2 }],
                 assets: [['alpha-asset', 'path-alpha', 'png']], customModuleToggle: 'flavor=Flavor' },
-            { id: 'module-b', name: 'Beta', description: '', namespace: 'beta', lorebook: [lore('beta', 'Beta lore.')],
+            { id: 'module-b', name: 'Beta', description: '', namespace: 'beta', lorebook: [{ ...lore('beta', 'Beta lore.'), bookVersion: 2 }],
                 assets: [['beta-asset', 'path-beta', 'webp']] },
         ],
         enabledModules: ['module-a'],

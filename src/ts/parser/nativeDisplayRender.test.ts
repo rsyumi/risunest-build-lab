@@ -4,8 +4,11 @@ vi.unmock('katex')
 vi.mock('@tauri-apps/api/core', async () => (await import('../globalApi.testSupport')).tauriCoreModule())
 // The registry reads no inlay; this keeps the database and stores out of the graph.
 vi.mock(import('../process/files/inlays'), () => ({}))
+vi.mock(import('../alert'), () => ({ alertToast: vi.fn() }))
 
 import { invoke } from '@tauri-apps/api/core'
+import { language } from '../../lang'
+import { alertToast } from '../alert'
 import { DeferredInlayMarkerRegistry, type InlayRenderSource } from '../process/files/inlayRenderSource'
 import type { DisplayHistory, DisplayHistoryReads, DisplayHistorySource } from './displayHistory'
 import { prepareDisplayNatively, renderDisplayNatively, type NativeDisplayContext, type NativeDisplayHost, type NativeDisplayRequest } from './nativeDisplayRender'
@@ -245,6 +248,31 @@ it('stops asking after a while, and renders the row again after any change', asy
     expect(await rendered).toEqual({ kind: 'declined', reason: 'display-stale', scripted: null })
     expect(calls.length).toBeLessThan(20)
     expect(read).toEqual([{ all: true }])
+})
+
+it.each([
+    ['display-memory', { declined: 'display-memory' }, (context: NativeDisplayContext) => renderDisplayNatively({ ...request, context }, host())],
+    ['budget', { failed: 'budget' }, (context: NativeDisplayContext) => renderDisplayNatively({ ...request, context }, host())],
+    ['prepared', { failed: 'budget' }, (context: NativeDisplayContext) => prepareDisplayNatively(context, undefined, undefined, { text: '{{user}}', markup: false })],
+])('tells once for a conversation that rows without room are shown as they are stored: %s', async (conversationId, answer, show) => {
+    vi.useFakeTimers()
+    vi.mocked(alertToast).mockClear()
+    serve(Array.from({ length: 50 }, () => answer))
+    const shown = Promise.all([0, 1].map(() => show({ ...row(openHistory([saved]).source), conversationId })))
+    await vi.runAllTimersAsync()
+    await vi.waitFor(() => expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.risuNest.displayScriptsLeftOut))
+    for (const result of await shown) expect(result && 'kind' in result ? result.kind : result).toBe(conversationId === 'prepared' ? null : 'declined')
+    expect(alertToast).toHaveBeenCalledTimes(1)
+})
+
+it('tells that a row lost its scripts when they ran out of room after a page script ran', async () => {
+    vi.mocked(alertToast).mockClear()
+    serve([
+        step({ kind: 'scripts', text: 'row' }), step({ kind: 'scriptStep', value: { kind: 'plugin', text: 'row' } }), { failed: 'budget' },
+    ])
+    const context = { ...row(openHistory([saved]).source), conversationId: 'started' }
+    expect(await renderDisplayNatively({ ...request, context }, host({ scripts: scripted(true) }))).toMatchObject({ kind: 'declined', reason: 'budget' })
+    expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.risuNest.displayScriptsLeftOut)
 })
 
 it('waits for the save before it asks, and declines when the conversation closed meanwhile', async () => {

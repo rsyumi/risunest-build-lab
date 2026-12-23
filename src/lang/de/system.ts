@@ -156,6 +156,7 @@ export const system = {
     backgroundDataFailed: "Einige Datenänderungen konnten nicht abgeschlossen werden.",
     savingDelayed: "Das Speichern verzögert sich, weil ein anderer Vorgang die Daten verwendet.",
     scriptTimeout: "Das Lua-Skript wurde wegen Zeitüberschreitung abgebrochen.",
+    displayScriptsLeftOut: "Auf einige Nachrichten konnten keine Skripte angewendet werden.",
     textServiceFailed: "Der Text konnte nicht verarbeitet werden.",
     luaRequestError: "Beim Ausführen des Lua-Listeners editRequest ist ein Fehler aufgetreten.",
     luaInputTriggerError: "Beim Ausführen des Lua-Triggers onInput ist ein Fehler aufgetreten.",

@@ -85,22 +85,12 @@ export async function commitDetachedCharacterAt(
     return (await installDetachedCharacter(character, reason, to))!
 }
 
-/** A new record holds every field opening fills in, for the readers that meet it only in the store. */
-export function completeNewCharacter(character: character): character {
-    const { lastInteraction } = character
-    const complete = characterFormatUpdate(safeStructuredClone(character))
-    if (lastInteraction === undefined) delete complete.lastInteraction
-    else complete.lastInteraction = lastInteraction
-    return complete
-}
-
 async function installDetachedCharacter(
     character: character,
     reason: string,
     to?: OrderPlacement,
 ): Promise<OrderSlot | undefined> {
     const characterId = character.chaId
-    character = completeNewCharacter(character)
     let at: OrderSlot | undefined
     await commitCharacterAddition({
         characterId,
@@ -695,7 +685,6 @@ export async function importChat(){
                             chat.folderId = folderIdMap[chat.folderId]
                         }
                         chat.id = v4()
-                        chat.note ??= ''
                         // PocketRisu and RisuBard chats carry their preset binding and swipes in their own fields.
                         normalizePocketChat(chat, chat.id)
                     })
@@ -721,7 +710,6 @@ export async function importChat(){
                                 v.localLore = []
                             }
                             v.fmIndex ??= -1
-                            v.note ??= ''
                             return v
                         })))
                         return null
@@ -835,8 +823,7 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
     updateInteraction?:boolean,
 } = {}){
     let cha = typeof(indexOrCharacter) === 'number' ? getCharacterByIndex(indexOrCharacter) : indexOrCharacter
-    const firstChatCreated = cha.chats.length === 0
-    if(firstChatCreated){
+    if(cha.chats.length === 0){
         cha.chats = [{
             message: [],
             note: '',
@@ -888,9 +875,8 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
         INTONATION_SCALE: 1,
         VOLUME_SCALE: 1
     }
-    // When a stored character is opened, a synced chat or its note can still be missing, and a note written now would replace the one that arrives.
-    if(cha.postHistoryInstructions && !(arg.updateInteraction && (firstChatCreated || cha.chats[cha.chatPage].note === undefined))){
-        cha.chats[cha.chatPage].note = (cha.chats[cha.chatPage].note ?? '') + "\n" + cha.postHistoryInstructions
+    if(cha.postHistoryInstructions){
+        cha.chats[cha.chatPage].note += "\n" + cha.postHistoryInstructions
         cha.chats[cha.chatPage].note = cha.chats[cha.chatPage].note.trim()
         cha.postHistoryInstructions = null
     }

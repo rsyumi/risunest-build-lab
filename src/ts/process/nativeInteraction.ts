@@ -78,26 +78,15 @@ const ATTEMPTS = 8
 const isolatedSurrogate = /[\uD800-\uDFFF]/u
 
 const turns = new Map<string, Promise<void>>()
-/** The conversations in which the scripts of a composer send run. */
-const inputs = new Set<string>()
 
-const selectionKey = (selection: Selection) =>
-    JSON.stringify([selection.characterId, selection.conversationId, selection.navigationGeneration])
-
-/** Runs a conversation's presses one after another. Leaving the conversation starts a new line. */
-async function inTurn<T>(key: string, run: () => Promise<T>): Promise<T> {
+/** Runs a conversation's interactions one after another. Leaving the conversation starts a new line. */
+async function inTurn<T>(selection: Selection, run: () => Promise<T>): Promise<T> {
+    const key = JSON.stringify([selection.characterId, selection.conversationId, selection.navigationGeneration])
     const turn = (turns.get(key) ?? Promise.resolve()).then(run)
     const settled = turn.then(() => {}, () => {})
     turns.set(key, settled)
     try { return await turn }
     finally { if (turns.get(key) === settled) turns.delete(key) }
-}
-
-/** Runs the scripts of a composer send at once, since they may wait for what a press writes. */
-async function besidePresses<T>(key: string, run: () => Promise<T>): Promise<T> {
-    inputs.add(key)
-    try { return await run() }
-    finally { inputs.delete(key) }
 }
 
 function isSelected(runtime: PersistentDataRuntime, selection: Selection): boolean {
@@ -140,8 +129,8 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const requireCurrent = () => { if (!isCurrent()) throw new ConversationSessionInactiveError() }
     const status = (halt: 'stop' | 'leave' | null, waitMs = 0) => ask(STATUS, { operation, halt, waitMs })
     const store = async (step: () => object): Promise<NativeInteractionReply> => {
-        // Beside a native send the step is stored on what the send stored last.
-        if (await runtime.adoptNativeTargetCommits(selection) === 'fenced') throw new ConversationSessionInactiveError()
+        // A native send holds the conversation until its reply is stored.
+        if (await runtime.waitForNativeGenerationTarget(selection) === 'fenced') throw new ConversationSessionInactiveError()
         requireCurrent()
         let expectedRevision: number | null = null
         let result
@@ -259,12 +248,8 @@ async function perform<T>(interaction: ChatInteraction | InputInteraction, optio
     ended: (end: InteractionEnd) => T, declined: (name: string) => Promise<T>): Promise<T> {
     const runtime = getPersistentDataRuntime()
     const selection = runtime.captureSelectedConversationTarget()
-    if (!selection) return declined('unavailable')
-    const key = selectionKey(selection)
-    // The reservation of a send whose scripts run natively is no TypeScript send.
-    if (usesTypeScript(runtime, selection, !!options.reserved || inputs.has(key))) return declined('unavailable')
-    const order = interaction.kind === 'input' ? besidePresses : inTurn
-    const result = await order<Ended | { readonly kind: 'declined'; readonly value: T }>(key, async () => {
+    if (!selection || usesTypeScript(runtime, selection, !!options.reserved)) return declined('unavailable')
+    const result = await inTurn<Ended | { readonly kind: 'declined'; readonly value: T }>(selection, async () => {
         const decline = async (name: string) => ({ kind: 'declined' as const, value: await declined(name) })
         const text = interaction.kind === 'trigger' ? interaction.name + (interaction.id ?? '')
             : interaction.kind === 'input' ? interaction.text : interaction.data

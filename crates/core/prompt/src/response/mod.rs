@@ -42,7 +42,7 @@ mod text;
 
 pub use conversation::{apply_conversation_effect, apply_effect, preview_repeat_back_row, preview_repeat_back_source, tracked_reroll_placement, RerollPlacement};
 pub(crate) use conversation::repeat_back_source;
-use conversation::{edited_output, tracked_reroll, ReplacedOutput};
+use conversation::tracked_reroll;
 use inline::InlineImages;
 pub use text::{auto_continue_tokens, inlay_emotion, risu_escape, trim_until_punctuation};
 
@@ -379,8 +379,6 @@ pub struct ResponseStage {
     image_started: bool,
     next: usize,
     target: Option<Target>,
-    /// The reply goes on from a row that someone edited.
-    edited_target: bool,
     fallback: Option<Fallback>,
     /// `continueBaseData`.
     base: Option<Text>,
@@ -421,7 +419,7 @@ impl ResponseStage {
         };
         Self { character, module_triggers, conversation, history_start, outputs, multiline, continue_generation, generation_id, saying,
             streamed, stream_previous, stream_shown: None, generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
-            progressed: false, image_started: false, next: 0, target: None, edited_target: false, fallback: None, base: None, variants: Vec::new(),
+            progressed: false, image_started: false, next: 0, target: None, fallback: None, base: None, variants: Vec::new(),
             image_utterances: Vec::new(), result: None,
             emotion_changed: false, resend_chat: false, deferred: None, before_trigger: None }
     }
@@ -436,7 +434,6 @@ impl ResponseStage {
             let message = &rows[index];
             if message.object().is_none() { return self.drive(Event::Stale, budget); }
             let id = message_id(message, budget)?.map(|id| id.copy(budget)).transpose()?;
-            self.edited_target = match &id { Some(id) => edited_output(&self.conversation, message, id, budget)?, None => false };
             self.target = Some(Target { index, id });
             // Even empty EOF reaches the inlay pass with the original row.
             self.base = Some(conversation::stored_text(message.get(b"data", budget)?, budget)?);
@@ -1101,7 +1098,7 @@ impl ResponseStage {
     fn append_row(&mut self, role: MessageRole, data: &Text, budget: &Budget) -> Result<(), StageError> {
         let message = self.commit_fields().appended(role, data, budget)?;
         let index = messages(&self.conversation, budget)?.len();
-        self.track_reroll(&message, index, false, budget)?;
+        self.track_reroll(&message, index, budget)?;
         self.record(ResponseEffect::AppendMessage(message), budget)?;
         self.target = Some(Target { index, id: Some(self.generation_id.copy(budget)?) });
         Ok(())
@@ -1110,7 +1107,7 @@ impl ResponseStage {
     /// `commitMessage(message)` on the owned target.
     fn commit_target(&mut self, message: Value, budget: &Budget) -> Result<(), StageError> {
         let index = self.target.as_ref().ok_or_else(|| invalid("response-target"))?.index;
-        self.track_reroll(&message, index, true, budget)?;
+        self.track_reroll(&message, index, budget)?;
         let current = &messages(&self.conversation, budget)?[index];
         let mut edits = Vec::new();
         if let Some(Value::Text(data)) = message.get(b"data", budget)? {
@@ -1132,11 +1129,9 @@ impl ResponseStage {
         Ok(())
     }
 
-    fn track_reroll(&mut self, message: &Value, index: usize, replaces: bool, budget: &Budget) -> Result<(), StageError> {
+    fn track_reroll(&mut self, message: &Value, index: usize, budget: &Budget) -> Result<(), StageError> {
         let Some(recovery) = self.conversation.get(b"rerollRecovery", budget)? else { return Ok(()); };
-        let replaced = self.target.as_ref().filter(|_| replaces).and_then(|target| target.id.as_ref())
-            .map(|id| ReplacedOutput { id, edited: self.edited_target });
-        if let Some(recovery) = tracked_reroll(recovery, message, self.history_start + index, replaced, budget)? {
+        if let Some(recovery) = tracked_reroll(recovery, message, self.history_start + index, budget)? {
             let effect = Effect::ChatField { field: Text::from_str("rerollRecovery", budget)?, value: recovery };
             self.record(ResponseEffect::Conversation(effect), budget)?;
         }
