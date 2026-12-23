@@ -7,7 +7,7 @@ use super::{
     preparation_owner::{embedding_call, http_limits, EmbeddingCaller, OwnerError},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use risunest_ir::{chat::{PromptMessage, Role}, Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::{chat::PromptMessage, Budget, Charge, OwnedVec, Text, Value};
 use risunest_ir::stage::{EmbedRequest, HostReply, HostRequest, StageError, Step};
 use risunest_memory::{hanurai::{Retrieval, RetrievalOutput, ScoredDocument}, hypa_v1::{EmbeddingBatch,
     EmbeddingInput, EmbeddingPurpose, EmbeddingRequest, EmbeddingService, EmbeddingTarget, EmbeddingVector,
@@ -304,9 +304,8 @@ pub(super) async fn local_chat(model: Text, messages: Vec<PromptMessage>, port: 
     let Some(port) = port else { return failed("Error: Local summary host is unavailable."); };
     let mut rows = OwnedVec::new(budget)?;
     for message in messages {
-        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
         let mut row = Value::Object(OwnedVec::new(budget)?);
-        row.define(Text::from_str("role", budget)?, Value::Text(Text::from_str(role, budget)?), budget)?;
+        row.define(Text::from_str("role", budget)?, Value::Text(Text::from_str(message.role.name(), budget)?), budget)?;
         row.define(Text::from_str("content", budget)?, Value::Text(message.content), budget)?;
         rows.push(row)?;
     }
