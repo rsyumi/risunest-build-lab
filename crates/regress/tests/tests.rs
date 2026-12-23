@@ -734,6 +734,15 @@ fn run_regexp_loop_capture_tests_tc(tc: TestConfig) {
         tc.compile(r"(?:(a)|b)*").match1_vec("ab"),
         vec![Some("ab"), None]
     );
+    // The outer loop tries once more in vain, and the inner one goes on from its own count.
+    assert_eq!(
+        tc.compile("((.+)+)*.").match1_vec("ab"),
+        vec![Some("ab"), Some("a"), Some("a")]
+    );
+    assert_eq!(
+        tc.compile("(?:(?:a|ab)+c?)*bd").match1_vec("acabd"),
+        vec![Some("acabd")]
+    );
 }
 
 #[test]
@@ -2686,7 +2695,7 @@ mod controlled_matching {
     fn controlled_inner_scans_spend_the_same_budget() {
         let input = vec![97; 256];
         for (pattern, flags, start, work_units) in [
-            ("a+", "u", 0, 32), ("a{64}", "u", 0, 32), ("a*?", "u", 0, 32),
+            ("a+", "u", 0, 32), ("a{64}", "u", 0, 32), ("a*?$", "u", 0, 32),
             (r"(a{128})\1", "u", 0, 200), (r"(a{128})\1", "ui", 0, 200),
             (r"(?<=\1(a{128}))$", "u", 256, 200), (r"(?<=\1(a{128}))$", "ui", 256, 200),
         ] {
@@ -2696,7 +2705,7 @@ mod controlled_matching {
             assert!(regex.find_first_from_utf16_controlled(&input, start, &mut budget()).unwrap().is_some());
         }
         let regex = Regex::new("z").unwrap();
-        let mut limited = MatchBudget::new(MatchLimits { work_units: 40, ..limits() }, None, None);
+        let mut limited = MatchBudget::new(MatchLimits { work_units: 12, ..limits() }, None, None);
         assert_eq!(regex.find_first_from_ucs2_controlled(&[97; 16], 0, &mut limited).err(), Some(MatchAbort::WorkLimit));
     }
 
@@ -2725,25 +2734,119 @@ mod controlled_matching {
         let found = regex.find_first_from_ucs2_controlled(&input, 0, &mut measured).unwrap().unwrap();
         assert_eq!(found.captures(), &[Some(0..1)]);
         let usage = measured.usage();
-        assert!(usage.charged_allocation_bytes > 0);
+        assert!(usage.peak_allocation_bytes > 0);
         drop(found);
         assert_eq!(measured.usage(), usage);
         let mut work = MatchBudget::new(MatchLimits { work_units: usage.work_units, ..limits() }, None, None);
         assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut work).unwrap().is_some());
         assert_eq!(regex.find_first_from_ucs2_controlled(&input, 0, &mut work).err(), Some(MatchAbort::WorkLimit));
-        let mut allocations = MatchBudget::new(MatchLimits { allocation_bytes: usage.charged_allocation_bytes, ..limits() }, None, None);
-        assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut allocations).unwrap().is_some());
-        assert_eq!(regex.find_first_from_ucs2_controlled(&input, 0, &mut allocations).err(), Some(MatchAbort::AllocationBudget));
-        // Sweep below the observed successful reservation volume. This crosses
-        // initialization, backtrack growth, nested snapshots and result storage.
+        // A search gives back what it held.
+        let mut allocations = MatchBudget::new(MatchLimits { allocation_bytes: usage.peak_allocation_bytes, ..limits() }, None, None);
+        for _ in 0..3 {
+            assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut allocations).unwrap().is_some());
+            assert_eq!(allocations.remaining_allocation(), usage.peak_allocation_bytes);
+        }
+        // Sweep up to the observed peak. This crosses initialization, backtrack
+        // growth, nested snapshots and result storage. A vector takes less than
+        // twice its size where only that is left, so the search may pass earlier.
         for pattern in ["(a)", "(?=(a))a", "(?=(?=(a)))a", "((a|b)+)"] {
             let regex = Regex::new(pattern).unwrap();
             let mut measured = budget();
             assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut measured).unwrap().is_some());
-            for allocation_bytes in 0..measured.usage().charged_allocation_bytes {
+            let mut passed = false;
+            for allocation_bytes in 0..=measured.usage().peak_allocation_bytes {
                 let mut limited = MatchBudget::new(MatchLimits { allocation_bytes, ..limits() }, None, None);
-                assert_eq!(regex.find_first_from_ucs2_controlled(&input, 0, &mut limited).err(), Some(MatchAbort::AllocationBudget), "{pattern} at {allocation_bytes}");
+                match regex.find_first_from_ucs2_controlled(&input, 0, &mut limited) {
+                    Ok(found) => { assert_eq!(found.unwrap().range(), 0..1); passed = true; }
+                    Err(error) => assert!(error == MatchAbort::AllocationBudget && !passed, "{pattern} at {allocation_bytes}: {error:?}"),
+                }
+                assert!(limited.usage().peak_allocation_bytes <= allocation_bytes, "{pattern} at {allocation_bytes}");
                 assert_eq!(limited.usage().active_lookaround_depth, 0);
+            }
+            assert!(passed, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn controlled_memory_and_work_grow_with_the_text() {
+        // A lazy, a greedy and a capturing loop of two branches, lookaheads and a class, over a block and over a text without its end.
+        for (pattern, bytes, steps) in [
+            (r"<a>(.|\n)*?</a>", 256, 24), (r"<a>(?:.|\n)*?</a>", 256, 24), (r"<a>(.|\n)*</a>", 400, 24), (r"<a>(\s|\S)*?</a>", 256, 24),
+            (r"<a>((?!</a>)[\s\S])*</a>", 400, 40), (r"<a>(?:[^<]|<(?!/a>))*</a>", 400, 40), (r"(?<=<a>)(.|\n)*?(?=</a>)", 256, 40),
+            (r"(.|\n)*?(?:</a>|</b>)", 256, 40), (r"[ab\n]+(?:</a>|</b>)", 256, 40),
+        ] {
+            let regex = Regex::new(pattern).unwrap();
+            for length in [1000, 4000, 16_000] {
+                let block = units(&format!("<a>{}</a>", "ab\n".chars().cycle().take(length).collect::<String>()));
+                for (input, matches) in [(&block[..], true), (&block[..block.len() - 4], false)] {
+                    let mut budget = MatchBudget::new(MatchLimits { work_units: 1 << 40, allocation_bytes: 1 << 30, lookaround_depth: 8 }, None, None);
+                    assert_eq!(regex.find_first_from_ucs2_controlled(input, 0, &mut budget).unwrap().is_some(), matches, "{pattern}");
+                    let usage = budget.usage();
+                    assert!(usage.peak_allocation_bytes <= bytes * length, "{pattern} over {length}: {} bytes", usage.peak_allocation_bytes);
+                    assert!(usage.work_units <= (steps * length) as u64, "{pattern} over {length}: {} steps", usage.work_units);
+                }
+            }
+        }
+        // A lazy loop reads no further than its match.
+        let (regex, input) = (Regex::new(r"<(b)>[\s\S]*?</\1>").unwrap(), units(&"<b>x</b>".repeat(2000)));
+        let mut budget = MatchBudget::new(MatchLimits { work_units: 1 << 40, allocation_bytes: 1 << 30, lookaround_depth: 8 }, None, None);
+        let mut ends = Vec::new();
+        while let Some(found) = regex.find_first_from_ucs2_controlled(&input, ends.last().copied().unwrap_or(0), &mut budget).unwrap() { ends.push(found.range().end); }
+        assert_eq!((ends.len(), ends.last()), (2000, Some(&input.len())));
+        assert!(budget.usage().work_units <= 40 * input.len() as u64, "{} steps", budget.usage().work_units);
+    }
+
+    #[test]
+    fn controlled_search_without_a_needed_string_reads_the_text_once() {
+        for (pattern, flags, front, text) in [
+            (r"(?:(?!x)[\s\S])*</b>", "", "", "<b>"), (r"(?:(?!x)[\s\S])*</B>", "i", "", "<b>"),
+            (r"(?:(?!x)[\s\S])*(?:</b>|</c>)", "", "", "<b>"), (r"(?:(?!x)[\s\S])*(?:</B>|</C>)", "i", "", "<b>"),
+            (r"(?:(?!x)[\s\S])*(</b>|(</c>)|<d>)", "", "", "<b>"), (r"(?:(?!x)[\s\S])*(?:<\s*/\s*end\s*>|</\s*stop\s*>)", "", "", "</ b >"),
+            // The end is only in front of the start.
+            (r"<b>(?:(?!x)[\s\S])*</b>", "", "</b>", "<b>"), (r"<b>(?:(?!x)[\s\S])*(?:</b>|</c>)", "", "</c></b>", "<b>"),
+        ] {
+            let regex = Regex::with_flags(pattern, flags).unwrap();
+            for count in [250, 1000] {
+                let input = units(&format!("{front}{}", text.repeat(count)));
+                let mut budget = budget();
+                assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut budget).unwrap().is_none(), "{pattern}");
+                assert!(budget.usage().work_units <= 8 * input.len() as u64, "{pattern} over {}: {} steps", input.len(), budget.usage().work_units);
+            }
+        }
+        // Nothing is tried in front of the string that a match starts with.
+        let (regex, input, mut budget) = (Regex::new(r"b\d").unwrap(), units(&format!("{}b", "a".repeat(1000))), budget());
+        assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut budget).unwrap().is_none());
+        assert!(budget.usage().work_units <= input.len() as u64 + 100, "{} steps", budget.usage().work_units);
+    }
+
+    #[test]
+    fn controlled_hints_leave_out_no_match() {
+        // Each finds what the search without hints finds.
+        for (pattern, flags) in [
+            (r"[\s\S]*?</b>", ""), (r"([^<]*)</b>", ""), (r"(.*)(<b>)(.*)", ""), (r"\w+?1", ""), (r"\w+\d", "i"), (r"(\w*)\1x", ""),
+            (r"[^<]{2,}<", ""), (r"a*(?=c)", ""), (r"\s*$", "m"), (r"(?<=x)y*z", ""), (r"(?:x|y)*B", "i"), (r"(ab|c)d(e|f)?g", ""),
+            (r"(?=ab)a\w", ""), (r"\bab|c", ""), (r"(?!a)[ab]*c", ""), (r"ab{0}c", ""), (r"(?:ab)+c", ""), (r"\u{1f600}*x", "u"), (r"[^x]*\u{1f600}", "u"),
+            (r"^a*b", "m"), (r"a.*a.*b", ""), (r"(a*)*b", ""), (r"(?:<b>|\n)*x", ""),
+            (r"a+$", ""), (r"\s+$", "m"), (r"(.|\n)*?(</b>|</i>)", ""), (r"(a|(b)|<)+?[c-z]", ""), (r"a(?:a|b)*[c-z]", ""), (r"(?:a|b){2,}?(?=x|<)", ""),
+            (r"\w(\w)\w*?[<\s]", ""), (r"(\w|\s)*?(.)\2z", ""), (r"(?:.|\n)+?(?:\u{1f600}x|zz)", "u"), (r"(?:a|)*[c-z]", ""), (r"<(\w)>[\s\S]*?</\1>", ""),
+            (r"(?<=a[ab]*?)[^a]{1,2}?x?", ""), (r"b.{0,2}?[x-z]", "s"),
+            (r"(?:aab|a)b1", ""), (r"(?:ab|\w)1", ""), (r"(?:ab|)c|(?:<b>|x)y?", ""), (r"[^y]*(<b>|(</b\s*>)|z{2})", ""), (r"(?:<\s*b\s*>|\n)x?", ""),
+            (r"(?:(?!<)[\s\S])*(?:<B>|YZ(?:X|Y))", "i"), (r"[^a]*?(?:\u{1f600}x|\u{1f600} |x)\s*(?:\u{1f600}|<)", "u"), (r"(?:a(?:b|c)d|x)(?:g| c|yyz)?", ""),
+        ] {
+            let regex = Regex::with_flags(pattern, flags).unwrap();
+            for text in ["", "ab", "acd", "aab12 c", "x<b>y</b>z</b>", "abdg cdefg", "xyyz XYyb", "a\nab\n  ", "\u{1f600}\u{1f600}x \u{1f600}", "abab<b>\nxabc", "aaaaab", "aa1x aa1aa1x"] {
+                let input = units(text);
+                for start in 0..=input.len() {
+                    // JavaScript starts no search inside a pair under `u`.
+                    if flags.contains('u') && input.get(start).is_some_and(|unit| (0xdc00..0xe000).contains(unit)) { continue; }
+                    let (old, new) = if flags.contains('u') {
+                        (regex.find_from_utf16(&input, start).next(), regex.find_first_from_utf16_controlled(&input, start, &mut budget()))
+                    } else {
+                        (regex.find_from_ucs2(&input, start).next(), regex.find_first_from_ucs2_controlled(&input, start, &mut budget()))
+                    };
+                    let new = new.unwrap();
+                    assert_eq!(new.as_ref().map(|m| (m.range(), m.captures())), old.as_ref().map(|m| (m.range(), &m.captures[..])), "{pattern} / {flags} on {text:?} from {start}");
+                }
             }
         }
     }

@@ -13,10 +13,7 @@ export const processScriptFull: typeof engine.processScriptFull = async (char, d
     options.signal?.throwIfAborted()
     if (mode !== 'editdisplay') throw new Error('The TypeScript script engine is not in this build')
     // A text that belongs to no message the app core can name shows without its display scripts.
-    if (!options.nativeDisplay) {
-        console.warn('Display scripts left out: no message')
-        return { data, emoChanged: false }
-    }
+    if (!options.nativeDisplay) return { data, emoChanged: false }
     const endDisplayRun = beginDisplayScriptRun()
     try {
         const displayRequestOrder = options.displayRequestOrder ?? nextDisplayListenerOrder()

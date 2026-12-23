@@ -71,6 +71,8 @@ import type { PreparedNativeContent, PreparedNativeContentActivationLifecycle } 
 import * as nativeFileJobs from '../../src/ts/storage/nativeFileJobs'
 import { nativeFileOperationOutcome, runSharedNativeFileOperation } from '../../src/ts/storage/nativeFileJobManager'
 import { normalizeDatabaseDefaults, setDatabase, type Database } from '../../src/ts/storage/database.svelte'
+import { preparePersistentRootForWorkingSet } from '../../src/ts/storage/databasePreparation'
+import type { PersistentRoot } from '../../src/ts/storage/persistentDataStore'
 import { flushPendingDataLocally, initializeActiveWorkingSet } from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { createPersistentDataStore, getRawPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { ownerManifestIdentity } from '../../src/ts/storage/ownerManifestCodec'
@@ -98,7 +100,7 @@ type ModuleCase = OracleCase & { decline?: string; root?: unknown } & (
     | { kind: 'risum'; metadata: unknown; logicalIds: string[] }
     | { kind: 'charx'; card: unknown; assets?: Staged[]; portraitLogicalId?: string; module?: unknown }
     | { kind: 'to-character' | 'risum-export'; module: unknown }
-    | { kind: 'module-charx'; module: unknown; noneImage: string; now: number }
+    | { kind: 'module-charx'; module: unknown; noneImage: string; now: number; stored?: true }
 )
 
 // The case file comes from formats-modules.cases.mjs and drives the real mapping functions.
@@ -108,6 +110,7 @@ const settle = {
         'src/ts/process/modules.ts', 'src/ts/interchangeability.ts', 'src/ts/process/lorebook.svelte.ts',
         'src/ts/storage/nativeModuleContentActivation.ts', 'src/ts/characters.ts', 'src/ts/characterCards.ts',
         'src/ts/process/moduleImportLocation.ts', 'src/ts/contentUpdate/merge.ts', 'src/ts/contentUpdate/flow.svelte.ts',
+        'src/ts/storage/databasePreparation.ts',
     ],
 }
 const set = readOracleCases<ModuleCase>('formats', 'modules')
@@ -228,6 +231,12 @@ async function exportCharx(entry: Extract<ModuleCase, { kind: 'module-charx' }>)
     return { card, risum: await risumMetadata(archive['module.risum']) }
 }
 
+/** The module of a case whose module is a stored one, as the app holds it. */
+async function loaded(module: unknown): Promise<unknown> {
+    const root = await preparePersistentRootForWorkingSet({ modules: [structuredClone(module)] } as unknown as PersistentRoot)
+    return (root.modules as unknown[])[0]
+}
+
 async function run(entry: ModuleCase): Promise<unknown> {
     ids.next = 0
     dialogs.confirms = 0
@@ -243,7 +252,12 @@ async function run(entry: ModuleCase): Promise<unknown> {
                 const bytes = await exportModuleLegacy(structuredClone(entry.module) as RisuModule, { alertEnd: false, saveData: false })
                 return { ok: JSON.stringify(await risumMetadata(bytes)) }
             }
-            case 'module-charx': return { ok: JSON.stringify(await exportCharx(entry)) }
+            case 'module-charx': {
+                if (!entry.stored) return { ok: JSON.stringify(await exportCharx(entry)) }
+                const module = await loaded(entry.module)
+                ids.next = 0
+                return { loaded: JSON.stringify(module), ok: JSON.stringify(await exportCharx({ ...entry, module })) }
+            }
         }
     } catch (error) {
         return { error: message(error) }

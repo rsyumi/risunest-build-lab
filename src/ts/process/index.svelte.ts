@@ -115,7 +115,7 @@ import { notifyIOSGenerationComplete } from "../iosNative";
 import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform";
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
-import { getDeviceSettings } from '../storage/deviceSettings'
+import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
 import { activeRerollConversations, type NativeRerollAttempt } from '../durableReroll'
 import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
 import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
@@ -388,10 +388,11 @@ export function getHistoryWindowMemoryMode(historyLimit: boolean | undefined): H
 }
 
 /**
- * Whether work on the last response opens only the end of the conversation.
+ * Whether work on the last response opens only the end of the conversation. In the app the core reads the rest, and
+ * loading and dropping it in the page would build every row on screen again.
  */
 export function opensResponseTail(): boolean {
-    return getHistoryWindowMemoryMode(true) !== null
+    return getHistoryWindowMemoryMode(true) !== null || (isTauri && getNativeOllamaGeneration())
 }
 
 function sameConversationTarget(
@@ -941,7 +942,7 @@ function checkPluginModel(db: Database, blockPlugins: boolean) {
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
-    if (!isTauri) return 'unavailable'
+    if (!isTauri || !getNativeOllamaGeneration()) return 'unavailable'
     if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
     return 'native'
 }
@@ -1085,7 +1086,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
         const current = () => {
-            if (!documentCurrent || !canFollowUp()) return false
+            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
             const db = DBState.db
             const character = db.characters[get(selectedCharID)]
             const chat = character?.chats[character.chatPage]

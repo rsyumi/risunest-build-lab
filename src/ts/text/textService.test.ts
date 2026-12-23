@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import DOMPurify from 'dompurify'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { language } from '../../lang'
 
 type Request = Record<string, any>
@@ -108,7 +108,7 @@ describe('the records of a request', () => {
         chat().modules = ['of-chat']
         let request: Request = {}
         const lore = () => {
-            app.answer = (_command, args) => { request = args.request; return { revision: 1, actives: [], matchLog: [], writes: [], skipped: false } }
+            app.answer = (_command, args) => { request = args.request; return { revision: 1, actives: [], matchLog: [], writes: [] } }
             return activateLore()
         }
         await lore()
@@ -297,7 +297,7 @@ it('counts the lore the core asks for and sets the variables of the activated en
         if (!request.counted) return { revision: 6, count: ['four', 'seven77'], draws: [0.5] }
         expect(request.counted).toEqual({ tokens: [4, 7], draws: [0.5] })
         expect(request.target.revision).toBe(6)
-        return { revision: 6, skipped: true, matchLog: [{ prompt: 'p', source: 's', activated: 'a' }], writes: [['__internal_ka_x', 'true']], actives: [{
+        return { revision: 6, matchLog: [{ prompt: 'p', source: 's', activated: 'a' }], writes: [['__internal_ka_x', 'true']], actives: [{
             role: 'system', tokens: 4, depth: null, pos: '', prompt: 'p', order: 100, priority: 1, source: 's', inject: null,
         }] }
     }
@@ -306,7 +306,6 @@ it('counts the lore the core asks for and sets the variables of the activated en
     // `/test_lorebook` prints the entries as JSON.
     expect(Object.keys(actives[0])).toEqual(['depth', 'pos', 'prompt', 'role', 'order', 'tokens', 'priority', 'source', 'inject'])
     expect(matchLog).toEqual([{ prompt: 'p', source: 's', activated: 'a' }])
-    expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
     expect(chat().scriptstate).toEqual({ $mood: 'calm', $__internal_ka_x: 'true' })
 })
 
@@ -403,6 +402,12 @@ describe('the display scripts of a text', () => {
             // Any later change can let the scripts run.
             expect(reads).toEqual([{ all: true }])
         })
+
+    it('tells that a text past the limits of the core stays without its scripts', async () => {
+        app.answer = () => { throw { code: 'limit', name: 'owned-bytes' } }
+        await expect(displayScriptRunner('text', context)(input(unanswered))).resolves.toBeNull()
+        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.displayScriptsLeftOut })
+    })
 
     it('stops between two steps once the caller aborts', async () => {
         const controller = new AbortController()

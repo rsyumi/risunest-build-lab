@@ -1142,29 +1142,22 @@ fn lore_books(source: &dyn Conversation, search: Option<&[u16]>, budget: &Budget
     let ir = |error: IrError| format!("ir: {error:?}");
     let mut found = OwnedVec::new(budget).map_err(ir)?;
     if let Some(search) = search {
-        let mut collect = |rows: &[Value]| -> Result<(), String> {
-            for row in rows {
-                let Some(Value::Text(comment)) = row.get(b"comment", budget).map_err(ir)? else { continue };
-                if comment.len_units() != search.len() { continue; }
-                budget.work(search.len()).map_err(ir)?;
-                if !comment.units().eq(search.iter().copied()) { continue; }
-                let content = row.get(b"content", budget).map_err(ir)?.unwrap_or(&Value::Undefined);
-                let expanded = match content.stored_text(budget).map_err(ir)? {
-                    Some(input) => source.expand_cbs(&input, budget)?,
-                    None => Text::from_str("", budget).map_err(ir)?,
-                };
-                let mut entry = copy_value(row, budget).map_err(ir)?;
-                entry.define(Text::from_str("content", budget).map_err(ir)?, Value::Text(expanded), budget).map_err(ir)?;
-                found.push(entry).map_err(ir)?;
-            }
-            Ok(())
-        };
-        for (record, field) in [("conversation", "localLore"), ("character", "globalLore")] {
-            if let Some(rows) = record_value(source, record, field, budget)? {
-                collect(rows.stored_list())?;
-            }
+        source.visit_lore(budget, &mut |row| {
+            let Some(Value::Text(comment)) = row.get(b"comment", budget).map_err(ir)? else { return Ok(()) };
+            if comment.len_units() != search.len() { return Ok(()); }
+            budget.work(search.len()).map_err(ir)?;
+            if !comment.units().eq(search.iter().copied()) { return Ok(()); }
+            found.push(copy_value(row, budget).map_err(ir)?).map_err(ir)
+        })?;
+        // The CBS can write to the source, which is free again now.
+        for entry in found.as_mut_slice() {
+            let content = entry.get(b"content", budget).map_err(ir)?.unwrap_or(&Value::Undefined);
+            let expanded = match content.stored_text(budget).map_err(ir)? {
+                Some(input) => source.expand_cbs(&input, budget)?,
+                None => Text::from_str("", budget).map_err(ir)?,
+            };
+            entry.define(Text::from_str("content", budget).map_err(ir)?, Value::Text(expanded), budget).map_err(ir)?;
         }
-        collect(source.module_lore())?;
     }
     Ok(Value::Text(json::stringify(&Value::Array(found), budget).map_err(ir)?.ok_or("lore has no JSON text")?))
 }

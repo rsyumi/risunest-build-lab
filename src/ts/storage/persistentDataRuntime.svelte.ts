@@ -181,7 +181,7 @@ export function createProductionStateAdapter(options: {
         },
         afterRemotePluginChange() {
             void import('../plugins/plugins.svelte').then(({ requestPluginReloadAfterSync }) => requestPluginReloadAfterSync())
-                .catch((error) => reportBackgroundError(error))
+                .catch((error) => productionConfiguration.onBackgroundError?.(error))
         },
         afterDisplayedDataChange() {
             requestScriptDisplayRefresh({ data: true })
@@ -278,7 +278,7 @@ export function createProductionStateAdapter(options: {
                 presetBinding && carryPresetBinding(presetBinding, options.presets?.()),
             ]) if (carried) carried.catch((error) => {
                 // A replacement made while writes are fenced cannot read a summarized preset's body.
-                if (!(error instanceof PersistentMutationFencedError)) reportBackgroundError(error)
+                if (!(error instanceof PersistentMutationFencedError)) productionConfiguration.onBackgroundError?.(error)
             })
         },
         publishPresetWorkingSet({ revision, rootMutations, presets }) {
@@ -503,11 +503,6 @@ export interface ProductionRuntimeConfiguration {
 const productionConfiguration: ProductionRuntimeConfiguration = {
     officialPublisher: null,
 }
-/** The page shows these errors once it has started. Until then they go to the log. */
-function reportBackgroundError(error: unknown): void {
-    if (productionConfiguration.onBackgroundError) productionConfiguration.onBackgroundError(error)
-    else console.error('Background data work failed', error)
-}
 let productionRuntime: PersistentDataRuntime | null = null
 const workingSetRefreshRevision = writable<DataRevision | null>(null)
 const receiveConflict = writable<PersistentReceiveConflict | null>(null)
@@ -539,9 +534,10 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
                 notifyLocalPersistentRevision(revision)
             },
             onFlushPromise: (promise) => productionConfiguration.onFlushPromise?.(promise),
-            onBackgroundError: reportBackgroundError,
+            onBackgroundError: (error) => productionConfiguration.onBackgroundError?.(error),
             getNativeGenerationPort: () => productionConfiguration.nativeGeneration ?? null,
-            onNativeGenerationSettled: (event) => announceNativeGenerationSettlement(productionRuntime!, event, reportBackgroundError),
+            onNativeGenerationSettled: (event) => announceNativeGenerationSettlement(productionRuntime!, event,
+                (error) => productionConfiguration.onBackgroundError?.(error)),
             startNativeLiveReply: (status, read, onEmotions) =>
                 startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read, onEmotions),
             restoreGeneration: (stop) => restoreGeneration(store, stop),
@@ -582,7 +578,7 @@ export const retryCommittedWorkingSetRefresh = async (): Promise<CommittedApplyO
     const runtime = getPersistentDataRuntime()
     return retryCommittedWorkingSetRefreshWithContinuation(
         runtime,
-        reportBackgroundError,
+        productionConfiguration.onBackgroundError,
     )
 }
 export const assertPersistentMutationAllowed = (expectedAuthorityEpoch?: number): void =>

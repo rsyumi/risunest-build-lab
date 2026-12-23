@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { retryNativeEnd, type NativeHostExchange } from '../storage/nativeGeneration'
+import type { NativeHostExchange } from '../storage/nativeGeneration'
 import { documentConsumer, type HostSend } from './nativePluginHostWire'
 import type { NativePluginHostOptions } from './nativePluginHostCalls'
 import { type NativePluginHost, startPump } from './nativePluginHostPump'
@@ -24,7 +24,7 @@ export function startNativeEmbeddingHost(operation: string, signal?: AbortSignal
         invoke<NativeHostExchange>('native_embedding_host_exchange', {
             operation, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs, close,
         })
-    const end = () => { void retryNativeEnd(() => exchange({ consumer: documentConsumer(), serve: false, waitMs: 0 }, true)).catch(() => {}) }
+    const end = () => { void exchange({ consumer: documentConsumer(), serve: false, waitMs: 0 }, true).catch(() => {}) }
     const host = startPump(JSON.stringify(['embedding', operation]), request => exchange(request), undefined,
         { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
     let failure: unknown
@@ -66,5 +66,5 @@ export function startNativeInteractionHost(operation: string,
  * and `close` in any case, which ends it lost.
  */
 export async function endNativeInputHost(operation: string, end: 'withdraw' | 'close'): Promise<void> {
-    await retryNativeEnd(() => inputHostExchange(operation, { consumer: documentConsumer(), serve: false, waitMs: 0 }, end))
+    await inputHostExchange(operation, { consumer: documentConsumer(), serve: false, waitMs: 0 }, end)
 }

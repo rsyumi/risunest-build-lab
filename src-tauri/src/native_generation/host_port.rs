@@ -17,10 +17,8 @@ const MAX_PART_UNITS: usize = 262_144;
 const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 // Keep retired document identities until settlement so none can take a later call on this ticket.
 const MAX_CONSUMERS: usize = 64;
-// The longest wait of one exchange or status read. A longer gap between two of them was a frozen or busy page.
-const PAGE_WAIT: Duration = Duration::from_millis(super::commands::MAX_STATUS_WAIT_MS);
-// How long a page may run without an exchange while a step waits for it. A live page polls at least every `PAGE_WAIT`.
-const PAGE_SILENCE: Duration = PAGE_WAIT.saturating_mul(3);
+// A live page polls every held call. Three missed waits mean that it is gone.
+const PAGE_SILENCE: Duration = Duration::from_millis(super::commands::MAX_STATUS_WAIT_MS * 3);
 // Questions the page keeps open at once. It shows only the latest.
 const MAX_DIALOGS: usize = 32;
 
@@ -33,6 +31,8 @@ struct Call {
     opened: Option<oneshot::Sender<()>>,
     // Only a delivered call can have an answer in progress.
     parts: Option<AnswerParts>,
+    // The page polls while a callback is held, including during slow caption model initialization.
+    last_poll: Instant,
     answer_limit: usize,
     // Another document cannot take a page call pending on the original document.
     bound: bool,
@@ -73,17 +73,9 @@ struct State {
     pending_inlay: Option<i64>,
     prepared_inlays: Vec<String>,
     closed: bool,
-    // The page was last heard at `seen`. It has run for `quiet` since its last exchange or the last offer.
-    seen: Option<Instant>,
-    quiet: Duration,
 }
 
 impl State {
-    fn heard(&mut self) {
-        self.seen = Some(Instant::now());
-        self.quiet = Duration::ZERO;
-    }
-
     fn accepts(&mut self, consumer: Uuid, changed: &Notify) -> Result<bool, ConsumerLimit> {
         if self.consumer == Some(consumer) { return Ok(true); }
         if self.closed || self.retired.contains(&consumer) { return Ok(false); }
@@ -248,7 +240,8 @@ impl HostPort {
         Self { preparing: !self.follow_up, mcp: false, ..self.clone() }
     }
 
-    /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it.
+    /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it,
+    /// and a silent page ends them.
     pub(super) fn follow_up(&self) -> Self {
         Self { follow_up: true, preparing: false, main_request: false, mcp: false, ..self.clone() }
     }
@@ -366,6 +359,9 @@ impl HostPort {
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let _turn = match self.turn(cancel).await { Ok(turn) => turn, Err(error) => return error };
+        let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
+            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_) |
+            HostCall::StoreInlay { .. } | HostCall::LocalChat { .. });
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -403,6 +399,7 @@ impl HostPort {
                     Err(_) => HostAnswer::Lost,
                 }
             }
+            _ = self.watch_page(id), if watch => HostAnswer::Lost,
         }
     }
 
@@ -441,17 +438,22 @@ impl HostPort {
         Ok(reply)
     }
 
-    /// The page has just asked for the reply's status, so it runs. A step of the page can take any time, also while a
-    /// phone freezes the page or a model keeps its thread. A page that runs without serving its port has lost it.
-    pub(super) fn page_runs(&self) {
-        let mut state = self.state();
-        let now = Instant::now();
-        let gap = state.seen.replace(now).map_or(Duration::ZERO, |seen| (now - seen).min(PAGE_WAIT));
-        if state.call.is_none() && state.script.is_none() && state.dialogs.is_empty() { return; }
-        state.quiet += gap;
-        if state.quiet < PAGE_SILENCE { return; }
-        drop(state);
-        self.close();
+    async fn watch_page(&self, id: DecimalU64) {
+        let mut deadline = Instant::now() + PAGE_SILENCE;
+        loop {
+            tokio::time::sleep_until(deadline).await;
+            {
+                let mut state = self.state();
+                if let Some(call) = state.call.as_ref().filter(|call| call.id == id) {
+                    deadline = call.last_poll + PAGE_SILENCE;
+                    if Instant::now() < deadline { continue; }
+                    state.cancel(id, &self.changed);
+                    return;
+                }
+            }
+            // The answer already left the slot, so its receiver is ready.
+            std::future::pending::<()>().await;
+        }
     }
 
     fn wire_call(&self, call: HostCall, budget: &Budget, limit: usize, main_request: bool, deferred: bool,
@@ -596,8 +598,7 @@ impl HostPort {
         let (reply, receive) = oneshot::channel();
         let slot = if nested { &mut state.script } else { &mut state.call };
         *slot = Some(Call { id, payload: Arc::new(payload), budget: budget.clone(), cancel: cancel.clone(),
-            reply, opened, parts: None, answer_limit, bound, inlay_ack, provider, main_request, variables });
-        state.heard();
+            reply, opened, parts: None, last_poll: Instant::now(), answer_limit, bound, inlay_ack, provider, main_request, variables });
         self.changed.notify_waiters();
         Ok((id, receive))
     }
@@ -615,7 +616,7 @@ impl HostPort {
                 self.observe_document();
                 let mut state = self.state();
                 if !state.accepts(consumer, &self.changed)? { return Ok(HostExchange::Closed); }
-                state.heard();
+                if let Some(call) = &mut state.call { call.last_poll = Instant::now(); }
                 state.observe_cancellation(&self.changed);
                 if let Some(id) = state.cancelled.take() { return Ok(HostExchange::Cancelled { id }); }
                 // Release a previous call's observer so it can poll the dropped search even after the owner finishes.
@@ -707,6 +708,7 @@ impl ProviderReply<'_> {
         let parts = tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(HostAnswer::Cancelled),
             received = answer => received.map_err(|_| HostAnswer::Lost)??,
+            _ = self.port.watch_page(self.id), if self.port.follow_up => return Err(HostAnswer::Lost),
         };
         let chunk = parts.chunk;
         if !chunk {
@@ -1245,86 +1247,72 @@ mod tests {
         assert!(matches!(owner.await, HostAnswer::Limit));
     }
 
-    // A tool, a plugin or a model can take any time, and so can a phone that freezes the page. Only a page that runs
-    // and leaves its port alone has lost it.
     #[tokio::test(start_paused = true)]
-    async fn a_page_step_outlasts_any_silence_and_ends_once_its_running_page_no_longer_serves_it() {
+    async fn send_inlay_and_tool_calls_wait_through_active_polls_but_lose_a_silent_page() {
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
-        let text = |value| Text::from_str(value, &budget).unwrap();
-        let hook = || HostCall::ReplacerAfter { mode: text("model"), text: text("reply") };
-        for (label, call, after_reply) in [
-            ("image", Some(HostCall::InlayImage(text("photo"))), false),
-            ("tool", Some(HostCall::Mcp { entry: text("plugin:synthetic"), action: McpAction::List, in_round: false }), false),
-            ("caption", Some(HostCall::InlayCaption(text("photo"))), false),
-            ("search after the reply", Some(HostCall::Embed { model: text("MiniLM"), texts: vec![text("memory")], phase: EmbeddingPhase::Tool }), true),
-            ("hook", Some(hook()), false), ("hook after the reply", Some(hook()), true),
-            ("provider", None, false), ("provider after the reply", None, true),
+        for call in [
+            HostCall::InlayCaption(Text::from_str("photo", &budget).unwrap()),
+            HostCall::Mcp { entry: Text::from_str("plugin:synthetic", &budget).unwrap(), action: McpAction::List, in_round: false },
+            HostCall::Embed { model: Text::from_str("MiniLM", &budget).unwrap(),
+                texts: vec![Text::from_str("memory", &budget).unwrap()], phase: EmbeddingPhase::Tool },
         ] {
             let port = HostPort::default().with_mcp();
-            let port = if after_reply { port.follow_up() } else { port };
-            // A port that no step waits on stays open.
-            for _ in 0..8 { tokio::time::advance(PARK).await; port.page_runs(); }
-            let owner = async {
-                let Some(call) = call else {
-                    let mut reply = port.provider(text("plugin"), Value::Null, false, &cancel, &budget).ok().unwrap();
-                    return reply.next_chunk().await.err().unwrap();
-                };
-                port.call(call, &cancel, &budget).await
-            };
+            let owner = port.call(call, &cancel, &budget);
             tokio::pin!(owner);
             started(owner.as_mut());
             let (id, _) = take(&port, DOCUMENT).await;
-            tokio::time::advance(PARK * 40).await;
-            started(owner.as_mut());
-            for _ in 0..8 {
+            for _ in 0..5 {
                 tokio::time::advance(PARK).await;
-                port.page_runs();
-                assert!(matches!(step(&port, DOCUMENT, false, Some(id), None).await, HostExchange::Idle), "{label}");
-            }
-            // The read before and the read after a freeze are one wait apart for the page.
-            for _ in 0..2 {
-                tokio::time::advance(PARK * 40).await;
-                port.page_runs();
                 started(owner.as_mut());
+                assert!(matches!(step(&port, DOCUMENT, false, Some(id), None).await, HostExchange::Idle));
             }
-            tokio::time::advance(PARK).await;
-            port.page_runs();
-            assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "{label}: the step kept waiting");
-            assert!(port.is_closed(), "{label}");
+            tokio::time::advance(PARK * 4).await;
+            assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "silent page retained a host call");
         }
     }
 
-    // The hooks that follow a stored reply belong to the page that sent it. A new document gets none of them.
-    #[tokio::test]
-    async fn plugin_steps_after_the_reply_stay_with_their_page() {
+    // A main request can wait for its plugin for any time. After the stored reply only a live page keeps a hook open.
+    #[tokio::test(start_paused = true)]
+    async fn plugin_steps_after_the_reply_wait_for_a_live_page_and_end_with_a_silent_one() {
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
         let text = || Text::from_str("emotion", &budget).unwrap();
-        for provider in [false, true] {
-            let port = HostPort::default().main_request().follow_up();
-            let next = || async {
-                if !provider { return port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget).await; }
-                match port.provider(text(), Value::Null, false, &cancel, &budget) {
-                    Ok(mut reply) => reply.next_chunk().await.err().unwrap(),
-                    Err(error) => error,
+        for after_reply in [true, false] {
+            for provider in [false, true] {
+                let main = HostPort::default().main_request();
+                let port = if after_reply { main.follow_up() } else { main };
+                let owner = async {
+                    if !provider { return port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget).await; }
+                    let mut reply = port.provider(text(), Value::Null, false, &cancel, &budget).ok().unwrap();
+                    reply.next_chunk().await.err().unwrap()
+                };
+                tokio::pin!(owner);
+                started(owner.as_mut());
+                let (id, call) = take(&port, DOCUMENT).await;
+                assert_eq!(call["call"].get("followUp"), after_reply.then_some(&json!(true)));
+                for _ in 0..5 {
+                    tokio::time::advance(PARK).await;
+                    started(owner.as_mut());
+                    assert!(matches!(step(&port, DOCUMENT, false, Some(id), None).await, HostExchange::Idle));
                 }
-            };
-            step(&port, DOCUMENT, false, None, None).await;
-            let waiting = next();
-            tokio::pin!(waiting);
-            started(waiting.as_mut());
-            assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle), "provider={provider}: took a waiting call");
-            assert!(matches!(waiting.await, HostAnswer::Lost), "provider={provider}: waiting call");
-            assert!(matches!(timeout(TEST_DEADLINE, next()).await, Ok(HostAnswer::Lost)), "provider={provider}: later call");
-            let port = HostPort::default().main_request().follow_up();
-            let held = port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget);
-            tokio::pin!(held);
-            started(held.as_mut());
-            let (_, call) = take(&port, DOCUMENT).await;
-            assert_eq!(call["call"]["followUp"], json!(true));
-            step(&port, RELOAD, true, None, None).await;
-            assert!(matches!(held.await, HostAnswer::Lost));
+                tokio::time::advance(PARK * 4).await;
+                if after_reply {
+                    assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "provider={provider}: silent page");
+                    // The hooks belong to that page. A new document gets none of them, before or after it arrives.
+                    let next = || port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget);
+                    let waiting = next();
+                    tokio::pin!(waiting);
+                    started(waiting.as_mut());
+                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle), "provider={provider}: took a waiting call");
+                    assert!(matches!(waiting.await, HostAnswer::Lost), "provider={provider}: waiting call");
+                    let later = next();
+                    tokio::pin!(later);
+                    let refused = later.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle), "provider={provider}: took a later call");
+                    assert!(matches!(refused, std::task::Poll::Ready(HostAnswer::Lost)), "provider={provider}: later call");
+                } else { started(owner.as_mut()); }
+            }
         }
     }
 

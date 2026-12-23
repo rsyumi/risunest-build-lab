@@ -10,7 +10,7 @@ use crate::native_generation::preparation_effects::{selected_persona_id, Prepare
 use follow::{Joined, RerollRows, StreamPlace};
 use merge::MessageEdits;
 use reply_edits::ReplyPlace;
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, root_defaults, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -293,6 +293,15 @@ fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str)
     UnitKey::new(&parts).map_err(|_| invalid("invalid-target"))
 }
 
+// Whether the stored `current` is what the script's write started from. A send reads a lorebook with the texts its entries lack.
+fn holds_original(record: &PreparedRecord, current: Option<&Value>) -> bool {
+    let original = record.original.as_ref();
+    current == original || matches!(record.unit, RecordUnit::LocalLore | RecordUnit::Character("globalLore")) && {
+        let loaded = |lorebook: Option<&Value>| lorebook.map(|lorebook| root_defaults::record_lorebook(lorebook.clone()));
+        loaded(current) == loaded(original)
+    }
+}
+
 // Generation compares the live field to the original first. Input fences the entire revision that supplied it.
 pub(super) fn record_mutation(record: &PreparedRecord, character_id: &str, conversation_id: &str) -> StoreResult<Option<UnitMutation>> {
     let key = record_unit_key(&record.unit, character_id, conversation_id)?;
@@ -418,7 +427,7 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
                 persona.get("personaPrompt")
             }
         };
-        if current != write.original.as_ref() { continue; }
+        if !holds_original(write, current) { continue; }
         if let Some(mutation) = record_mutation(write, &record.target.character_id, &record.target.conversation_id)? { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
@@ -3601,21 +3610,6 @@ impl PersistentStore {
             FINISH_WAITING_FOR_SEGMENT.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         }
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
-        self.generation_cancel_held(ticket, reason, closing)
-    }
-
-    /// Records the cancel unless the request has left or the send has ended. A dispatch claim takes the same gate, so
-    /// no request leaves once this has recorded it.
-    pub(crate) fn generation_cancel_unsent(&mut self, ticket: &Ticket, reason: CancelReason) -> StoreResult<bool> {
-        let gate = segment_gate(ticket)?;
-        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
-        let record = self.generation_record(ticket)?;
-        if record.phase.terminal() || record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_some()) { return Ok(false); }
-        self.generation_cancel_held(ticket, reason, None)?;
-        Ok(true)
-    }
-
-    fn generation_cancel_held(&mut self, ticket: &Ticket, reason: CancelReason, closing: Option<&(Owner, StreamClosing)>) -> StoreResult<Status> {
         let mut previous = self.generation_record(ticket)?;
         // A new document may ask to cancel before reading the status of a dead stream.
         // Settle its previous process's published output and decisions first.

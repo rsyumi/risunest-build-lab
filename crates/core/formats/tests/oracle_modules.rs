@@ -125,9 +125,8 @@ fn charx_module(case: &Value, budget: &Budget) -> Result<Value, StageError> {
 }
 
 /// The CharX file `exportModule` writes, as the card with its asset URIs blanked and the `module.risum` metadata.
-fn module_charx(case: &Value, root: &Value, budget: &Budget) -> Result<Value, StageError> {
+fn module_charx(case: &Value, module: &Value, root: &Value, budget: &Budget) -> Result<Value, StageError> {
     let mut ids = Counter(0);
-    let module = member(case, "module", budget).expect("module");
     let mut character = convert_module_to_character(module, root, &mut ids, budget)?;
     if needs_none_image(&character, budget)? {
         let Some(Value::Text(image)) = member(case, "noneImage", budget) else { panic!("noneImage") };
@@ -143,10 +142,11 @@ fn module_charx(case: &Value, root: &Value, budget: &Budget) -> Result<Value, St
     Ok(object(vec![("card", card), ("risum", risum)], budget))
 }
 
-fn run(kind: &str, case: &Value, budget: &Budget) -> Result<Value, StageError> {
+/// `loaded` is the module of a case whose module is a stored one, as the app holds it.
+fn run(kind: &str, case: &Value, loaded: Option<&Value>, budget: &Budget) -> Result<Value, StageError> {
     let empty = parse_json("{}", budget).expect("object");
     let root = member(case, "root", budget).unwrap_or(&empty);
-    let module = || member(case, "module", budget).expect("module");
+    let module = || loaded.or_else(|| member(case, "module", budget)).expect("module");
     match kind {
         "json" => map_module_json(member(case, "data", budget).expect("data"), &mut Counter(0), budget),
         "risum" => {
@@ -157,7 +157,7 @@ fn run(kind: &str, case: &Value, budget: &Budget) -> Result<Value, StageError> {
         "charx" => charx_module(case, budget),
         "to-character" => convert_module_to_character(module(), root, &mut Counter(0), budget),
         "risum-export" => risum_metadata(module(), budget),
-        "module-charx" => module_charx(case, root, budget),
+        "module-charx" => module_charx(case, module(), root, budget),
         other => panic!("unknown kind {other}"),
     }
 }
@@ -216,7 +216,8 @@ fn replay() {
             assert!(actual.equals(&expected), "{id}: editor expected {expected:?}, got {actual:?}");
             editor_regex += 1;
         }
-        let outcome = run(&kind, case, &budget);
+        let loaded = member(result, "loaded", &budget).map(|loaded| parse_json(&string(loaded), &budget).unwrap());
+        let outcome = run(&kind, case, loaded.as_ref(), &budget);
         if let Some(name) = member(case, "decline", &budget).map(string) {
             match &outcome {
                 Err(StageError::Unsupported(found)) if *found == name => declined += 1,

@@ -3,7 +3,7 @@
 //! answers host requests.
 #![allow(dead_code)]
 
-use risunest_cbs_experimental::cbs::processor::{Calculator, Character, Chat, Database, Processor, Snapshot, Source};
+use risunest_cbs_experimental::cbs::processor::{AssetEntries, Calculator, Character, Chat, Database, Processor, Snapshot, Source};
 use risunest_ir::budget::{Budget, Error, Limits, OwnedVec};
 use risunest_ir::json::parse_json;
 use risunest_ir::num::number_to_text;
@@ -276,7 +276,7 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged 
             first_message: text(character, "firstMessage"),
             alternate_greetings: greetings,
             default_variables: text(character, "defaultVariables").unwrap_or_default(),
-            global_lore: entries(character, "globalLore"),
+            global_lore: AssetEntries::Loaded(entries(character, "globalLore")),
             chat: Chat {
                 id: text(chat, "id"),
                 first_message_index,
@@ -284,7 +284,7 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Logged 
                 variables,
                 messages,
                 local_variables: strings(chat, "GLGlobalVariables"),
-                local_lore: entries(chat, "localLore"),
+                local_lore: AssetEntries::Loaded(entries(chat, "localLore")),
                 ..Chat::default()
             },
             ..Character::default()
