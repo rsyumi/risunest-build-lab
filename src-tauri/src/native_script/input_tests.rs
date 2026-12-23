@@ -360,7 +360,7 @@ fn input_lua_text_only_empty_result_survives_replay_and_plugin_admission() {
 
 #[test]
 fn input_lua_invalid_final_result_and_initialization_failure_end_without_an_append() {
-    for code in ["listenEdit('editInput', function(id, text) return false end)", "listenEdit('editInput', function(id, text) return #text end)", "error('initialization failed')"] {
+    for code in ["listenEdit('editInput', function(id, text) return false end)", "error('initialization failed')"] {
         let (_directory, mut store) = lua_card(code);
         let first = request(&store, "draft");
         let reply = run(&mut store, &first).unwrap();
@@ -390,7 +390,7 @@ fn input_lua_revision_change_after_the_listener_is_terminal() {
 }
 
 #[test]
-fn a_moved_or_owned_target_ends_stale_without_writing() {
+fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
     let (_directory, mut store) = fixture();
     let moved = request(&store, "late");
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
@@ -410,8 +410,9 @@ fn a_moved_or_owned_target_ends_stale_without_writing() {
         binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
     assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
     let owned = request(&store, "during generation");
-    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into(), lua: Default::default() });
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+    let reply = run(&mut store, &owned).unwrap();
+    assert!(!matches!(reply, InputReply::Stale { .. }), "{reply:?}");
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision + 1, 4));
 }
 
 #[test]

@@ -12,7 +12,6 @@ import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import type { PreparedUnitIntent, PreparedUnitPublicationLifecycle, WindowedConversationPersistenceAuthority } from '../storage/saveCoordinator'
 import { captureConversationMetadata } from '../storage/activeConversationSession'
 import { draftVariables, variableMap, writeVariables } from '../storage/selectedConversationLifecycle'
-import { storeFirstChat } from '../storage/shownDefaults'
 import {
     patchSetsMessageData,
     planLiveConversationPatch,
@@ -37,6 +36,8 @@ export interface ConversationPatchAccessDependencies {
     getSelectedConversation(): Chat | null
     /** The selected conversation while a generation runs, or a conversation being rerolled. */
     isConversationGenerating(target: GeneratingConversation): boolean
+    /** Whether a native send answers the conversation. It places its reply in the rows as they are then. */
+    isNativeGenerationTarget?(target: GeneratingConversation): boolean
     isGenerationRequestPhaseOpen(target: GeneratingConversation): boolean
     trackConversationPatch(target: GeneratingConversation): () => void
     commitPreparedUnitIntent(
@@ -88,6 +89,8 @@ function mergePendingMessage(before: Message, after: Message, current: Message):
 
 export function createConversationPatchAccess(dependencies: ConversationPatchAccessDependencies): ConversationPatchAccess {
     const busy = (): ConversationPatchResult => ({ status: 'busy', revision: dependencies.getPersistentRevision() })
+    const isGenerating = (request: ConversationPatchRequest) =>
+        dependencies.isConversationGenerating(request) && !dependencies.isNativeGenerationTarget?.(request)
     const selectedTarget = (request: ConversationPatchRequest) => {
         const selected = dependencies.captureSelectedConversationTarget()
         return selected?.characterId === request.characterId && selected.conversationId === request.conversationId
@@ -104,7 +107,6 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
         nativeGenerationPatch?: NativeGenerationPatchScope,
     ): Promise<ConversationPatchResult> {
         const attempt: { outcome?: ConversationPatchResult; adopt?: (revision: DataRevision) => Promise<void> } = {}
-        storeFirstChat(request.characterId)
         const held = new Map<WindowedRowTarget, (current: Message) => Message>()
         const release = () => {
             for (const target of held.keys()) overlay!.release(target)
@@ -149,7 +151,7 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
     }
 
     const commitToOtherConversation = async (request: ConversationPatchRequest, signal: AbortSignal | undefined) => {
-        const result = await commitThroughStore(request, signal, () => !dependencies.isConversationGenerating(request))
+        const result = await commitThroughStore(request, signal, () => !isGenerating(request))
         const phase = getGenerationOutputPhase(request)
         return result.status === 'busy' && phase ? patchConversation(request, signal) : result
     }
@@ -197,7 +199,7 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
         try {
             await dependencies.flushPendingData(PATCH_REASON)
             throwIfAborted(signal)
-            if (dependencies.isConversationGenerating(request)) return patchConversation(request, signal)
+            if (isGenerating(request)) return patchConversation(request, signal)
             const session = lease.session
             const conversation = dependencies.getSelectedConversation()
             if (!selectedTarget(request) || !conversation || !session.matchesConversation(request.characterId, conversation)) {
@@ -252,7 +254,7 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
             if (result) return result
             return patchConversation(request, signal)
         }
-        if (dependencies.isConversationGenerating(request)) {
+        if (isGenerating(request)) {
             if (patchSetsMessageData(request) || !dependencies.isGenerationRequestPhaseOpen(request)) return busy()
             const release = dependencies.trackConversationPatch(request)
             try {
@@ -267,12 +269,12 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
             // The store flushes projected edits before planning and re-plans on revision conflicts.
             const result = await commitThroughStore(request, signal, (revision) => {
                 const current = dependencies.captureSelectedConversationAuthority?.()
-                return !dependencies.isConversationGenerating(request) && !getGenerationOutputPhase(request) &&
+                return !isGenerating(request) && !getGenerationOutputPhase(request) &&
                     selectedTarget(request)?.navigationGeneration === selected.navigationGeneration &&
                     current?.sessionToken === authority.sessionToken && current.storeRevision === revision &&
                     current.sessionVersion === current.persistedSessionVersion
             }, false, authority.overlay)
-            if (result.status === 'busy' && (!selectedTarget(request) || dependencies.isConversationGenerating(request) ||
+            if (result.status === 'busy' && (!selectedTarget(request) || isGenerating(request) ||
                 getGenerationOutputPhase(request))) return patchConversation(request, signal)
             return result
         }

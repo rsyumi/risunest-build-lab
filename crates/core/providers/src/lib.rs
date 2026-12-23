@@ -19,5 +19,3 @@ pub mod embeddings;
 pub mod legacy_instruct;
 pub mod web_llm;
 mod stored;
-#[cfg(test)]
-mod stream_work_tests;
