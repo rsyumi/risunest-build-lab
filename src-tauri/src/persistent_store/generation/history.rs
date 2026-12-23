@@ -1,7 +1,7 @@
 //! How much of a conversation a send reads, and the reads at a lease.
 
 use super::*;
-use crate::native_generation::prepare::older_rows;
+use crate::native_generation::{prepare::older_rows, root_defaults};
 
 /// The stored messages one send holds when its memory needs every message.
 pub(crate) const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
@@ -498,16 +498,19 @@ impl PersistentStore {
         self.generation_root_at_lease(intent.host.as_ref().is_none_or(|host| host.plugins.is_none()), lease)
     }
 
-    /// The root for a preparation. Prompts, scripts and providers read most of its settings by name, so only the stored
-    /// plugins with their code are left out, unless no page reported its own.
+    /// The root for a preparation, with the defaults a load gives it. Prompts, scripts and providers read most of its
+    /// settings by name, so only the stored plugins with their code are left out, unless no page reported its own.
     pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<Value> {
         let (db, read) = self.read_view(Some(lease))?;
         let fields = super::root_store::read_fields(db, &read.generation)?;
         // A root kept as one text has no field rows.
-        if plugins || fields.is_empty() { return Ok(self.read_root(Some(lease))?.value); }
-        // `read_root` never returns `account` either.
-        let names: Vec<_> = fields.iter().map(|field| field.name.as_str()).filter(|name| !matches!(*name, "account" | "plugins")).collect();
-        Ok(Value::Object(super::query::read_root_fields(db, &read.generation, &names)?))
+        let mut root = if plugins || fields.is_empty() { self.read_root(Some(lease))?.value } else {
+            // `read_root` never returns `account` either.
+            let names: Vec<_> = fields.iter().map(|field| field.name.as_str()).filter(|name| !matches!(*name, "account" | "plugins")).collect();
+            Value::Object(super::query::read_root_fields(db, &read.generation, &names)?)
+        };
+        if let Some(root) = root.as_object_mut() { root_defaults::fill(root); }
+        Ok(root)
     }
 
     pub(crate) fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {

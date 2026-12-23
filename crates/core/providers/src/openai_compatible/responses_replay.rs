@@ -411,8 +411,8 @@ fn streams_match_the_typescript_snapshots() {
             let chunk = chunk_bytes(chunk);
             match session.feed(&chunk, &b) {
                 Ok(found) => {
-                    assert_eq!(live.push(&chunk, &b).unwrap(), !found.is_empty(), "{id}: whether this chunk shows something");
-                    if let Some(last) = found.last() { assert_eq!(s(&live.snapshot(&b).unwrap()), s(last), "{id}: live snapshot of this chunk"); }
+                    let latest = live.feed_latest(&chunk, &b).unwrap();
+                    assert_eq!(latest.as_ref().map(s), found.last().map(s), "{id}: live snapshot of this chunk");
                     snapshots.extend(found.iter().map(s));
                 }
                 Err(error) => { stopped = Some(error); break; }

@@ -53,9 +53,6 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     if (category === 'type' && stage === 'request' && (field === 'header-name' || field === 'header-value')) {
         return language.risuNest.nativeGeneration.requestHeader
     }
-    // The provider had begun to answer, so no setting or content of the chat is at fault.
-    const limited = category === 'limit' || field === 'lua-host-limit'
-    if (limited && (stage === 'body' || stage === 'output')) return language.risuNest.nativeGeneration.replyLimit
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
         return language.risuNest.nativeGeneration.unsupported
     }
@@ -323,7 +320,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
     let chatOutputSampled = false
-    const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
+    const reportedLuaNotices = new Set<string>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
     let viewPlugins: typeof preparingProviders
@@ -459,10 +456,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ['onOutput', current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
         ] as const
         for (const [phase, notice, message] of notices) {
-            if (!notice || reportedLuaNotices.has(phase)) continue
-            reportedLuaNotices.add(phase)
+            // The error of a phase can follow its time limit.
+            const report = notice && `${phase}:${notice.kind}`
+            if (!report || reportedLuaNotices.has(report)) continue
+            reportedLuaNotices.add(report)
             try {
-                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: message })
+                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
                 else if (regexTimeout) combineTimeouts = true
                 else noticeScriptTimeout(false)
             } catch (error) { console.error(error) }

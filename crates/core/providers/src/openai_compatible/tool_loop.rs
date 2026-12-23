@@ -300,10 +300,11 @@ impl ToolLoop for ChatToolLoop {
             }
             (State::Body { .. }, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Raised(error.copy(budget)?))),
             (State::Reading, Reply::Chunk(chunk)) => {
-                self.state = State::Reading;
-                if !self.read_chunk(chunk, budget)? { return Ok(Step::Read); }
-                self.state = State::Showing;
-                Ok(Step::Show(self.stream_text(budget)?))
+                let session = self.session.as_mut().ok_or_else(out_of_order)?;
+                match session.push(chunk, budget)? {
+                    Some(shown) => { self.state = State::Showing; Ok(Step::Show(shown)) }
+                    None => { self.state = State::Reading; Ok(Step::Read) }
+                }
             }
             (State::Reading, Reply::Ended) => {
                 let session = self.session.as_mut().ok_or_else(out_of_order)?;
@@ -319,13 +320,6 @@ impl ToolLoop for ChatToolLoop {
             _ => Err(out_of_order()),
         }
     }
-
-    fn read_chunk(&mut self, chunk: &[u8], budget: &Budget) -> Result<bool, BuildError> {
-        if !matches!(self.state, State::Reading) { return Err(out_of_order()); }
-        self.session.as_mut().ok_or_else(out_of_order)?.push(chunk, budget)
-    }
-
-    fn stream_text(&self, budget: &Budget) -> Result<Text, BuildError> { self.session.as_ref().ok_or_else(out_of_order)?.snapshot(budget) }
 
     fn spec(&self) -> &HttpRequestSpec { &self.request.spec }
 
