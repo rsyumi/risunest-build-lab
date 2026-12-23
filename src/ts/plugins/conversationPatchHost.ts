@@ -22,7 +22,7 @@ import { assertPinnedRevision } from '../storage/persistentRecordIterator'
 import { valuesEqual } from '../process/conversationOperationContext'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { DBState, selectedCharID } from '../stores.svelte'
-import { createConversationPatchAccess, publishFields } from './conversationPatchAccess'
+import { createConversationPatchAccess } from './conversationPatchAccess'
 import { livePatchSource, loadPatchMessages, planConversationPatch, prepareConversationPatchCommit,
     type ConversationPatchPlan, type ConversationPatchRequest, type ConversationPatchResult } from './conversationPatch'
 import { applyGenerationConversationRanges } from './generationConversationOwner'
@@ -31,6 +31,18 @@ import { throwIfAborted } from './pluginQueryInput'
 function getSelectedConversation() {
     const character = DBState.db.characters[get(selectedCharID)]
     return character?.chats[character.chatPage ?? 0] ?? null
+}
+
+// Only fields the patch changed are published. A chunk or a script can update another
+// field while the expected-revision commit is in flight.
+function publishFields<T extends object>(before: T, after: T, current: T): T {
+    const result = { ...current }
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof T>) {
+        if (valuesEqual(before[key], after[key]) || !valuesEqual(current[key], before[key])) continue
+        if (Object.hasOwn(after, key)) result[key] = after[key]
+        else delete result[key]
+    }
+    return result
 }
 
 function captureStreamingPublication(
@@ -231,9 +243,7 @@ export const conversationPatchAccess = createConversationPatchAccess({
         const selected = captureSelectedConversationTarget()
         return selected?.characterId === target.characterId && selected.conversationId === target.conversationId
     },
-    isNativeGenerationTarget: (target) => getPersistentDataRuntime().getNativeGenerationGuards().some((entry) =>
-        entry.state !== 'fenced' && entry.characterId === target.characterId && entry.conversationId === target.conversationId),
     isGenerationRequestPhaseOpen: (target) => isGenerationRequestPhaseOpen(target),
     trackConversationPatch: (target) => trackConversationPatch(target),
-    commitPreparedUnitIntent: (reason, prepare, lifecycle) => commitPreparedUnitIntent(reason, prepare, undefined, lifecycle),
+    commitPreparedUnitIntent: (reason, prepare) => commitPreparedUnitIntent(reason, prepare),
 })
