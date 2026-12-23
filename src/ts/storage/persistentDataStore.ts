@@ -701,7 +701,8 @@ export interface NativeReceiveRecovery {
 export interface NativeReceiveStore {
     stageStored(request: LwwReceiveHeader): Promise<void>
     recover(): Promise<NativeReceiveRecovery[]>
-    prepare(source: NativeReceiveSource): Promise<NativeReceiveCapability>
+    /** `null` for a drain that would find nothing, neither rows that wait nor a change since the baseline. */
+    prepare(source: NativeReceiveSource, nativeBaseline?: NativeReceiveEvidence): Promise<NativeReceiveCapability | null>
     begin(request: NativeReceiveBegin): Promise<NativeReceiveBeginResult>
     advance(request: NativeReceiveAdvance): Promise<NativeReceiveAdvanceResult>
     readPage(request: NativeReceivePageRequest): Promise<NativeReceiveHistoryPage>
@@ -797,11 +798,6 @@ export interface LwwReplacementRequest extends LwwReceiveHeader { stagingId: str
 
 export interface WholeMessageIntent extends GeneratingConversation {
     messages: Message[]
-    /**
-     * Beside a native send, the changes to apply to the stored rows instead of replacing all of
-     * them, so a reply stored since the writer read the conversation stays. Null replaces them.
-     */
-    rangesOn?(stored: readonly Message[]): readonly { start: number; before: readonly Message[]; messages: readonly Message[] }[] | null
 }
 
 export interface WorkingSetCommit {

@@ -557,7 +557,7 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
     readonly nativeReceive: NativeReceiveStore = {
         stageStored: request => invokeStore('server_sync_lww_stage_receive', { request }),
         recover: () => invokeStore('pds_native_receive_recover'),
-        prepare: request => invokeStore('pds_native_receive_prepare', { request }),
+        prepare: (request, nativeBaseline) => invokeStore('pds_native_receive_prepare', { request, nativeBaseline }),
         begin: request => invokeStore('pds_native_receive_begin', { request }),
         advance: request => invokeStore('pds_native_receive_advance', { request }),
         readPage: request => invokeStore('pds_native_receive_read_page', { request }),
