@@ -87,8 +87,8 @@ fn array_index(key: &str) -> Option<u32> {
 // Admission reads the stored IDs. The owned run and preview receive their own normalized snapshots.
 pub(in crate::native_generation) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<PromptInput, risunest_ir::Error> {
     let mut messages = OwnedVec::new(budget)?;
-    for entry in &snapshot.history.messages {
-        messages.push(ir_value(entry, 2, budget)?)?;
+    for entry in read_rows(snapshot, "") {
+        messages.push(ir_value(&entry, 2, budget)?)?;
     }
     let mut conversation = ir_value(&snapshot.history.conversation, 0, budget)?;
     conversation.define(Text::from_str("message", budget)?, Ir::Array(messages), budget)?;

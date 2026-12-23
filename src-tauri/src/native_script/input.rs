@@ -14,7 +14,7 @@ use crate::native_generation::operation::{history_id_vacant, StoredHistory};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
-use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, PREPARATION_LIMITS};
+use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, read_rows, PREPARATION_LIMITS};
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::service::{history_window_selector, GenerationError};
@@ -290,19 +290,14 @@ fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &Preparati
     }
     let received = Arc::new(Mutex::new(None));
     let sender = received.clone();
-    let sink: RequestListenerNoticeSink = Arc::new(move |raised| {
-        // One notice covers the trigger and what it runs by name.
-        let raised = match raised {
-            RequestListenerNotice::Trigger { message, .. } => RequestListenerNotice::Error { message },
-            raised => raised,
-        };
-        sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(raised);
+    let sink: RequestListenerNoticeSink = Arc::new(move |value| {
+        sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(value);
     });
     let redraws = Arc::new(Mutex::new(std::mem::take(redraw)));
     let asked = redraws.clone();
     let asked: RedrawSink = Arc::new(move |row| asked.lock().unwrap_or_else(PoisonError::into_inner).push(row));
     let result = lua_admission::answer_input(request, snapshot, records, listeners, budget, sink, &asked);
-    if notice.is_none() { *notice = received.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+    *notice = notice.or(*received.lock().unwrap_or_else(PoisonError::into_inner));
     *redraw = std::mem::take(&mut *redraws.lock().unwrap_or_else(PoisonError::into_inner));
     result
 }
@@ -387,11 +382,11 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     if let Some(messages) = plan.messages {
         let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
         let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
-            .filter(|start| start.saturating_add(messages.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
-        drop(records.snapshot.history.messages.splice(start..start + messages.base.len(), messages.rows.iter().cloned()));
-        set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
+            .filter(|start| start.saturating_add(messages.delete_count) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
+        drop(records.snapshot.history.messages.splice(start..start + messages.delete_count, messages.rows.iter().cloned()));
+        set_rows(&mut records.input, &records.snapshot, request, budget)?;
         triggered.splice = Some(Splice { start: i64::try_from(messages.start).map_err(|_| invalid())?,
-            delete_count: i64::try_from(messages.base.len()).map_err(|_| invalid())?, messages: messages.rows });
+            delete_count: i64::try_from(messages.delete_count).map_err(|_| invalid())?, messages: messages.rows });
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {
@@ -474,7 +469,7 @@ fn prepare<R: Rng + Send + 'static>(records: &mut Records, request: &InputReques
             fields.insert("chatId".into(), Value::String(new_id()));
             edits.insert((start + offset) as i64, row.clone());
         }
-        if !edits.is_empty() { set_rows(&mut records.input, &records.snapshot.history.messages, budget)?; }
+        if !edits.is_empty() { set_rows(&mut records.input, &records.snapshot, request, budget)?; }
     }
     if request.blank() {
         let say_nothing = match records.input.root.get(b"useSayNothing", budget)? {
@@ -502,16 +497,20 @@ fn ir(value: &Value, budget: &Budget) -> Result<Ir, StageError> {
     Ok(parse_json(&serde_json::to_string(value).map_err(|_| StageError::Invalid(Cow::Borrowed("records")))?, budget)?)
 }
 
-fn set_rows(input: &mut PromptInput, rows: &[Value], budget: &Budget) -> Result<(), StageError> {
-    input.conversation.define(Text::from_str("message", budget)?, ir(&Value::Array(rows.to_vec()), budget)?, budget)?;
+fn set_rows(input: &mut PromptInput, snapshot: &PreparationSnapshot, request: &InputRequest, budget: &Budget) -> Result<(), StageError> {
+    input.conversation.define(Text::from_str("message", budget)?, rows(snapshot, request, budget)?, budget)?;
     Ok(())
 }
 
+fn rows(snapshot: &PreparationSnapshot, request: &InputRequest, budget: &Budget) -> Result<Ir, StageError> {
+    ir(&Value::Array(read_rows(snapshot, &request.text).into_iter().map(Cow::into_owned).collect()), budget)
+}
+
 /// The records as the stage reads them, from a conversation `history` the store read.
-fn records(snapshot: PreparationSnapshot, total: usize, budget: &Budget) -> Result<Records, StageError> {
+fn records(snapshot: PreparationSnapshot, total: usize, request: &InputRequest, budget: &Budget) -> Result<Records, StageError> {
     let history = &snapshot.history;
     let mut conversation = ir(&history.conversation, budget)?;
-    conversation.define(Text::from_str("message", budget)?, ir(&Value::Array(history.messages.clone()), budget)?, budget)?;
+    conversation.define(Text::from_str("message", budget)?, rows(&snapshot, request, budget)?, budget)?;
     let input = PromptInput { root: ir(&snapshot.root, budget)?, preset: Some(ir(&snapshot.preset, budget)?), character: ir(&history.character, budget)?,
         conversation, history_start: history.window.map(|window| window.start),
         history_ended_at_all_before: history.window.is_some_and(|window| window.ended_at_all_before), continue_instruction: false };
@@ -559,7 +558,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
         match store.generation_read_rows(character_id, conversation_id, lease, start..total, whole, bytes) {
             Ok(messages) => {
                 snapshot.history.messages = messages;
-                return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
+                return records(snapshot, total, request, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
             }
             Err(error) if !past_history_limit(&error) => return Err(error.into()),
             Err(_) => {}
@@ -588,7 +587,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
         Err(GenerationError::Store(error)) => return Err(error.into()),
         Err(GenerationError::Preparation(_)) => return Err(ReadError::Reply(failed("history-window"))),
     }
-    records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))))
+    records(snapshot, total, request, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))))
 }
 
 /// The name a run-time failure reports: a CBS registration the stage declines keeps the Send route's name.

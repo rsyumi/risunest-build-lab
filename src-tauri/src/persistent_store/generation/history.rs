@@ -2,7 +2,7 @@
 
 use super::*;
 use super::partial_rows::{is_partial, read_row, read_size, row_size};
-use crate::native_generation::{prepare::{cbs_stored_rows, older_rows}, root_defaults};
+use crate::native_generation::prepare::{cbs_stored_rows, older_rows};
 
 /// The messages one send holds when its memory needs every message. This and the next limit leave out what no send reads.
 pub(crate) const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
@@ -19,15 +19,11 @@ pub(super) enum HistoryRead<'a> {
     Metadata,
     Complete,
     Suffix(StoredWindow, &'a Fence),
-    /// Through the message a Continue takes or the one before a streamed reply. Another writer's messages can follow.
-    BeforeReply(&'a Record),
     AfterReply(&'a Record),
 }
 
 impl<'a> HistoryRead<'a> {
     pub(super) fn recorded(record: &'a Record) -> Self {
-        if record.joined.is_some() && (continues(record) || record.stream_place.is_some() && record.checkpoint == 0) && record.preparation.as_ref()
-            .is_some_and(|value| matches!(value.normalization, Normalization::Settled { .. })) { return Self::BeforeReply(record); }
         record.preparation.as_ref().and_then(|value| value.window)
             .map_or(Self::Complete, |window| Self::Suffix(window, &record.fence))
     }
@@ -35,7 +31,7 @@ impl<'a> HistoryRead<'a> {
     pub(super) fn window(self) -> Option<StoredWindow> {
         match self {
             Self::Suffix(window, _) => Some(window),
-            Self::BeforeReply(record) | Self::AfterReply(record) => record.preparation.as_ref().and_then(|value| value.window),
+            Self::AfterReply(record) => record.preparation.as_ref().and_then(|value| value.window),
             Self::Metadata | Self::Complete => None,
         }
     }
@@ -250,19 +246,14 @@ impl PersistentStore {
         // Return the changed fence to the caller before interpreting that obsolete range.
         if !matches!(history, HistoryRead::Metadata)
             && !matches!(history, HistoryRead::Suffix(_, expected) if expected != fence)
-            && !matches!(history, HistoryRead::BeforeReply(record) | HistoryRead::AfterReply(record) if record.fence != *fence) {
+            && !matches!(history, HistoryRead::AfterReply(record) if record.fence != *fence) {
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
             let start = history.window().map_or(0, |window| window.start);
             // The owned output has its own byte limit. Keep the original limit on every other row.
             let end = match history {
-                HistoryRead::BeforeReply(record) => {
-                    let end = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))? + usize::from(continues(record));
-                    if end > total { return Err(invalid("stale-output")); }
-                    end
-                }
                 HistoryRead::AfterReply(record) => {
                     let index = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?;
-                    if index >= total || record.reply_place.is_none() && record.joined.is_none() && index + 1 != total { return Err(invalid("stale-output")); }
+                    if index >= total || record.reply_place.is_none() && index + 1 != total { return Err(invalid("stale-output")); }
                     index
                 }
                 _ => total,
@@ -272,7 +263,7 @@ impl PersistentStore {
                 let row = self.generation_output_row(target, output_index(record), lease)?;
                 if row["chatId"].as_str() != Some(output_message_id(record))
                     || row["data"].as_str().is_none_or(|text| text.len() > MAX_OUTPUT_BYTES
-                        || record.joined.is_none() && record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
+                        || record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
                     return Err(invalid("stale-output"));
                 }
                 messages.push(row);
@@ -563,19 +554,16 @@ impl PersistentStore {
         self.generation_root_at_lease(intent.host.as_ref().is_none_or(|host| host.plugins.is_none()), lease)
     }
 
-    /// The root for a preparation, with the defaults a load gives it. Prompts, scripts and providers read most of its
-    /// settings by name, so only the stored plugins with their code are left out, unless no page reported its own.
+    /// The root for a preparation. Prompts, scripts and providers read most of its settings by name, so only the stored
+    /// plugins with their code are left out, unless no page reported its own.
     pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<Value> {
         let (db, read) = self.read_view(Some(lease))?;
         let fields = super::root_store::read_fields(db, &read.generation)?;
         // A root kept as one text has no field rows.
-        let mut root = if plugins || fields.is_empty() { self.read_root(Some(lease))?.value } else {
-            // `read_root` never returns `account` either.
-            let names: Vec<_> = fields.iter().map(|field| field.name.as_str()).filter(|name| !matches!(*name, "account" | "plugins")).collect();
-            Value::Object(super::query::read_root_fields(db, &read.generation, &names)?)
-        };
-        if let Some(root) = root.as_object_mut() { root_defaults::fill(root); }
-        Ok(root)
+        if plugins || fields.is_empty() { return Ok(self.read_root(Some(lease))?.value); }
+        // `read_root` never returns `account` either.
+        let names: Vec<_> = fields.iter().map(|field| field.name.as_str()).filter(|name| !matches!(*name, "account" | "plugins")).collect();
+        Ok(Value::Object(super::query::read_root_fields(db, &read.generation, &names)?))
     }
 
     pub(crate) fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {

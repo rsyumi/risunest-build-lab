@@ -237,12 +237,22 @@ fn a_chat_past_the_whole_read_is_a_window_unless_something_reads_older_messages(
     let lua = first(json!({ "type": "triggerlua", "code": "function onInput(id) getChat(id, 0) end" }));
     let count = first(json!({ "type": "v2GetMessageCount", "outputVar": "count", "indent": 0 }));
 
-    let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([count]));
+    // The newest message is loaded whole. The stage gets its other fields only for a text that lists them.
+    let prompt = |records: &Records| {
+        let budget = budget(Arc::new(AtomicBool::new(false)));
+        let rows = records.input.conversation.get(b"message", &budget).unwrap().and_then(Ir::array).unwrap();
+        assert!(records.snapshot.history.messages.last().unwrap()["promptInfo"].is_object());
+        rows.last().unwrap().get(b"promptInfo", &budget).unwrap().is_some()
+    };
+    let (_directory, mut store) = long_chat(200, |database| {
+        database["characters"][0]["triggerscript"] = json!([count]);
+        database["characters"][0]["chats"][0]["message"][199]["promptInfo"] = json!({ "promptName": "Stored." });
+    });
     let mut asked = request(&store, "{{lastmessageid}} {{lastmessage}} {{getvar::count}}");
     let mut records = read_with(&mut store, &asked, (WHOLE, MOST)).unwrap();
     let (window, kept) = (records.snapshot.history.window.unwrap(), records.snapshot.history.messages.len());
     assert!((1..200).contains(&kept));
-    assert_eq!((window.start + kept, records.total), (200, 200));
+    assert_eq!((window.start + kept, records.total, prompt(&records)), (200, 200, false));
     let prepared = prepare(&mut records, &asked, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "new".into(), None,
         &mut InputLua::default(), &budget(Arc::new(AtomicBool::new(false)))).unwrap();
     assert_eq!(prepared.row.unwrap()["data"], "199 message-199 200");
@@ -252,7 +262,7 @@ fn a_chat_past_the_whole_read_is_a_window_unless_something_reads_older_messages(
     // The text itself names every message.
     asked.text = "{{history}}".into();
     let records = read_with(&mut store, &asked, (WHOLE, MOST)).unwrap();
-    assert_eq!((records.snapshot.history.window.is_none(), records.snapshot.history.messages.len()), (true, 200));
+    assert_eq!((records.snapshot.history.window.is_none(), records.snapshot.history.messages.len(), prompt(&records)), (true, 200, true));
 
     for (trigger, limited) in [(by_index, None), (lua, Some("history-limit"))] {
         let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([trigger]));
@@ -336,8 +346,7 @@ fn input_lua_recovers_the_original_text_notice_and_record_keys_after_losing_the_
     let reply = run(&mut store, &first).unwrap();
     let key = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
     assert_eq!(json!(reply), json!({ "kind": "committed", "revision": first.expected_revision + 1,
-        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated",
-        "luaInputTriggerNotice": { "kind": "error", "message": "[string \"...\"]:4: input error" } }));
+        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated", "luaInputTriggerNotice": { "kind": "error" } }));
     assert_eq!(run(&mut store, &first).unwrap(), reply);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "updated");
     assert_eq!(store.revision().unwrap(), first.expected_revision + 1);
@@ -390,7 +399,7 @@ fn input_lua_revision_change_after_the_listener_is_terminal() {
 }
 
 #[test]
-fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
+fn a_moved_or_owned_target_ends_stale_without_writing() {
     let (_directory, mut store) = fixture();
     let moved = request(&store, "late");
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
@@ -410,9 +419,8 @@ fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
         binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
     assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
     let owned = request(&store, "during generation");
-    let reply = run(&mut store, &owned).unwrap();
-    assert!(!matches!(reply, InputReply::Stale { .. }), "{reply:?}");
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision + 1, 4));
+    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into(), lua: Default::default() });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 }
 
 #[test]

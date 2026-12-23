@@ -275,11 +275,9 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         // The Lua runtime adds engine-specific source locations around the script's own error.
         errors.push(message.match(/(?:input|edit) boom/)?.[0] ?? message)
     })
-    const notices: [string, string][] = []
+    const notices: string[] = []
     vi.spyOn(alertStore, 'set').mockImplementation(alert => {
-        if (alert.type !== 'error') return
-        const end = alert.msg.indexOf('\n')
-        notices.push([alert.msg.slice(0, end), alert.msg.slice(end + 1)])
+        if (alert.type === 'error') notices.push(alert.msg.split('\n')[0])
     })
     const results: { database: { root?: RecordValue }; [field: string]: unknown }[] = []
     for (const entry of set.cases) {
@@ -334,9 +332,7 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
                 expect(trace.handlerRead, entry.id).toEqual({ desc: 'Guide.' })
             }
         }
-        expect(notices.map(([title]) => title), entry.id)
-            .toEqual(entry.id === 'lua-handler-errors' ? ['Lua (input)', 'Lua (editInput)'] : [])
-        const { 'Lua (input)': inputError, 'Lua (editInput)': editError } = Object.fromEntries(notices)
+        expect(notices, entry.id).toEqual(entry.id === 'lua-handler-errors' ? ['Lua (input)', 'Lua (editInput)'] : [])
         results.push(json({
             database: view, window: start === null ? null : { start }, records,
             rows: saved.message.map(row => storedRow(row, given)),
@@ -348,8 +344,8 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             ...(lua ? { lua: {
                 // With no plugin or regex, each listener's final text goes directly into the stored row.
                 text: trace.input ?? saved.message.at(-1)!.data,
-                ...(inputError ? { luaInputTriggerNotice: { kind: 'error', message: inputError } } : {}),
-                ...(editError ? { luaInputNotice: { kind: 'error', message: editError } } : {}),
+                ...(notices.includes('Lua (input)') ? { luaInputTriggerNotice: { kind: 'error' } } : {}),
+                ...(notices.includes('Lua (editInput)') ? { luaInputNotice: { kind: 'error' } } : {}),
                 desc: (await store.readCharacter('character'))!.value.desc,
                 personaPrompt: (await store.readRoot()).value.personas[0].personaPrompt,
                 localLore: saved.localLore,

@@ -153,23 +153,10 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |notice| {
             update_operation(&scope, &ticket, claim_id, |operation| {
+                // The initiating renderer presents one transient notice per listener phase.
                 if operation.run != Run::Running { return false; }
-                let notice = match notice {
-                    RequestListenerNotice::Trigger { name, message } => {
-                        // A trigger in a loop, or a preparation that starts again, repeats its error.
-                        let text = handler_error(&name, &message);
-                        if operation.tool_alerts.len() >= MAX_SCRIPT_ALERTS || operation.tool_alerts.contains(&text) { return false; }
-                        operation.tool_alerts.push(text);
-                        return true;
-                    }
-                    notice => notice,
-                };
-                // The initiating renderer presents one transient notice per listener phase. An error, which names the
-                // fault, follows a time limit.
                 let slot = slot(&mut operation.lua_notices);
-                if matches!((&*slot, &notice), (Some(RequestListenerNotice::Error { .. }), _) | (Some(_), RequestListenerNotice::Timeout)) {
-                    return false;
-                }
+                if slot.is_some() { return false; }
                 *slot = Some(notice);
                 true
             });

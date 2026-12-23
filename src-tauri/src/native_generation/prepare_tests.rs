@@ -31,7 +31,7 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        rows.splice(edits.start..edits.start + edits.base.len(), edits.rows.iter().cloned());
+        rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
     }
     rows
 }
@@ -49,7 +49,6 @@ fn without_appended_ids(plan: &crate::native_generation::preparation_effects::Pr
 {
     let known: std::collections::BTreeSet<_> = original.iter().filter_map(|row| row["chatId"].as_str()).collect();
     let (mut plan, mut drawn) = (plan.clone(), Vec::new());
-    plan.written_at.clear();
     for row in plan.messages.iter_mut().flat_map(|edits| edits.rows.iter_mut()) {
         if let Some(chat) = row["chatId"].as_str().filter(|chat| !known.contains(chat)).map(str::to_owned) {
             drawn.push(chat);
@@ -88,23 +87,15 @@ pub(super) fn dialog_start_card() -> Value {
         {"type":"v2ShowAlert","valueType":"value","value":"Synthetic alert.","indent":0}]}]})
 }
 
-/// The selected preset of a page that holds `root`, which has the sub-model of that preset.
-pub(crate) fn with_sub_model(root: &Value, mut preset: Value) -> Value {
-    if let (Some(model), None) = (root.get("subModel"), preset.get("subModel")) { preset["subModel"] = model.clone(); }
-    preset
-}
-
 pub(crate) fn database(case: &Value) -> Value {
-    let mut fixture = cases();
-    // The app has loaded this root, so it has no older form.
-    fixture["root"]["formatversion"] = json!(5);
+    let fixture = cases();
     let mut root = merge(&fixture["root"], &case["root"]);
     let mut character = merge(&fixture["character"], &case["character"]);
     let mut conversation = merge(&fixture["conversation"], &case["conversation"]);
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
     character["chats"] = json!([conversation]);
     root["characters"] = json!([character]);
-    root["botPresets"] = json!([with_sub_model(&case["root"], merge(&fixture["preset"], &case["preset"]))]);
+    root["botPresets"] = json!([merge(&fixture["preset"], &case["preset"])]);
     root
 }
 
@@ -207,8 +198,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(snapshot.history.revision, intent.target.expected_revision);
-    // The settings that the stored root lacks have their defaults.
-    for (key, value) in root.as_object().unwrap() { assert_eq!(&snapshot.root[key], value, "{key}"); }
+    assert_eq!(snapshot.root, root);
     assert_eq!(snapshot.preset, preset);
     assert_eq!(snapshot.history.character, character);
     assert_eq!(snapshot.history.messages, as_read(conversation["message"].as_array().unwrap(), 0));
@@ -220,7 +210,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let mut host = lore_host();
     host.plugins = Some(Default::default());
     intent.host = Some(host);
-    let mut without_plugins = snapshot.root.clone();
+    let mut without_plugins = root.clone();
     without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
     assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
@@ -2015,8 +2005,6 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         character["chats"] = json!([view["conversation"]]);
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
-        // The page held this root, so its load is behind it.
-        root["formatversion"] = json!(5);
         let (_directory, mut store, intent) = stored(&root);
         let (snapshot, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
         if view["character"]["prebuiltAssetCommand"] == true {
