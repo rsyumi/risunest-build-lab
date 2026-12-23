@@ -19,7 +19,7 @@ mod lua_values;
 mod lua_values_tests;
 
 mod lua_view;
-pub(crate) use lua_view::{apply_cbs_view, lore_start, ConversationSnapshot};
+pub(crate) use lua_view::{apply_cbs_view, cloned_field, lore_start, put_lore, ConversationSnapshot};
 #[cfg(test)]
 pub(crate) use lua_view::Assigned;
 pub(crate) mod lua_variables;

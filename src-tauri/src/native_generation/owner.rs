@@ -696,6 +696,16 @@ impl<'a> OutputLua<'a> {
     pub(super) fn stop_requested(&self) -> bool {
         registry().entries.iter().any(|entry| entry.reason.is_some() && Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag()))
     }
+
+    pub(super) fn lost(&self) { output_authority_lost(self.0); }
+}
+
+pub(super) fn output_authority_lost(cancel: &Cancellation) {
+    if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &cancel.flag())) {
+        entry.reason.get_or_insert(CancelReason::Authority);
+        entry.hard_cancel.cancel();
+        entry.cancel.cancel();
+    }
 }
 
 impl Drop for OutputLua<'_> {

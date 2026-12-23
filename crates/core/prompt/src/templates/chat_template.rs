@@ -1,7 +1,7 @@
 //! `applyChatTemplate` (`src/ts/process/templates/chatTemplate.ts`): the prompt array rendered through a built-in
 //! instruct template or the user's Jinja template, for the text-completion providers.
 
-use risunest_ir::chat::{copy_value, PromptMessage, Role};
+use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Error, Text, Value};
 use risunest_jinja::Template;
@@ -112,18 +112,16 @@ pub fn render_chat_template(messages: &[PromptMessage], settings: &ChatTemplateS
     let template = Template::new(&source, budget)?;
 
     let (no_system, alternate) = effects(name);
-    let mut formatted: Vec<(Role, Value)> = Vec::new();
+    let mut formatted: Vec<(Role, Text)> = Vec::new();
     for message in messages {
         budget.work(1)?;
-        let mut role = match message.role { Role::Function | Role::Other => continue, role => role };
-        // A template gets the content as it is, which can read one that is not text.
-        let mut content = match message.own_content() {
-            Some(value) => copy_value(value, 0, budget)?,
-            None => Value::Text(message.content.copy(budget)?),
+        let (mut role, mut content) = match message.role {
+            Role::User | Role::Assistant | Role::System => (message.role, message.content.copy(budget)?),
+            Role::Function => continue,
         };
         if no_system && role == Role::System {
             role = Role::User;
-            content = Value::Text(joined(&text("System: ", budget)?, "", &message.content, budget)?);
+            content = joined(&text("System: ", budget)?, "", &content, budget)?;
         }
         if !alternate {
             formatted.push((role, content));
@@ -133,7 +131,7 @@ pub fn render_chat_template(messages: &[PromptMessage], settings: &ChatTemplateS
         if role == Role::User {
             if even { formatted.push((Role::User, content)); } else { merge(&mut formatted, &content, budget)?; }
         } else if !even || formatted.is_empty() {
-            if formatted.is_empty() { formatted.push((Role::User, Value::Text(text("", budget)?))); }
+            if formatted.is_empty() { formatted.push((Role::User, Text::from_str("", budget)?)); }
             formatted.push((Role::Assistant, content));
         } else {
             merge(&mut formatted, &content, budget)?;
@@ -146,7 +144,7 @@ pub fn render_chat_template(messages: &[PromptMessage], settings: &ChatTemplateS
             let mut entry = Value::Object(risunest_ir::OwnedVec::new(budget)?);
             let role = match role { Role::User => "user", Role::Assistant => "assistant", _ => "system" };
             entry.define(text("role", budget)?, Value::Text(text(role, budget)?), budget)?;
-            entry.define(text("content", budget)?, content, budget)?;
+            entry.define(text("content", budget)?, Value::Text(content), budget)?;
             items.push(entry)?;
         }
     }
@@ -162,7 +160,7 @@ pub fn render_chat_template(messages: &[PromptMessage], settings: &ChatTemplateS
 }
 
 /// `formatedMessages[formatedMessages.length - 1].content += "\n" + message.content`.
-fn merge(formatted: &mut [(Role, Value)], content: &Value, budget: &Budget) -> Result<(), Error> {
-    if let Some(last) = formatted.last_mut() { last.1 = Value::Text(joined(&last.1.to_text(budget)?, "\n", &content.to_text(budget)?, budget)?); }
+fn merge(formatted: &mut [(Role, Text)], content: &Text, budget: &Budget) -> Result<(), Error> {
+    if let Some(last) = formatted.last_mut() { last.1 = joined(&last.1, "\n", content, budget)?; }
     Ok(())
 }

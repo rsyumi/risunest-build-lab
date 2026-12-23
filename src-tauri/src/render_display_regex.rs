@@ -2,7 +2,6 @@
 //! LiveDisplayScripts owns the selected conversation and yields the Lua listeners and plugin hooks to the caller.
 
 use crate::asset_lists::{AssetLists, AssetOwner};
-use crate::native_generation::Patterns;
 use crate::native_script::lua_thread::display::{self, DisplayLua, Listen, ListenerRow, Listening, Progress, VariableObserver};
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::History;
@@ -22,6 +21,7 @@ use risunest_records::root::{copy, is_text, Root};
 use risunest_records::{preset::Preset, settings::Settings};
 use risunest_regex::cache::ResultLimits;
 use risunest_regex::directives;
+use risunest_regex::engine::JsPatternEngine;
 use risunest_regex::runner::{Runner, ScriptRunnerConfig};
 use risunest_regex::script;
 use risunest_render::StyleOutcome;
@@ -73,12 +73,19 @@ pub(crate) struct DisplayScriptOutput {
     skipped: Vec<&'static str>,
     /// A listener ran out of time.
     timed_out: bool,
+    /// A regex script went past a limit and was left out.
+    regex_timed_out: bool,
 }
 
 impl DisplayScriptOutput {
     fn text(text: Text) -> Self {
         Self { text, effects: Vec::new(), emotions: Vec::new(), reads: WireReads::default(), dynamic_assets: false, variables: Vec::new(),
-            skipped: Vec::new(), timed_out: false }
+            skipped: Vec::new(), timed_out: false, regex_timed_out: false }
+    }
+
+    /// The `text` the scripts had made before `error` left the rest of them out.
+    fn without_scripts(text: Text, error: &StageError) -> Self {
+        Self { skipped: vec!["regex"], regex_timed_out: matches!(error, StageError::Limit(_)), ..Self::text(text) }
     }
 }
 
@@ -88,7 +95,8 @@ fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &B
         if let Some(image) = &event.image { emotions.push((event.name.copy(budget)?, image.copy(budget)?)); }
     }
     let skipped = if runner.report().declined { vec!["regex"] } else { Vec::new() };
-    Ok(DisplayScriptOutput { effects: output.effects, emotions, skipped, ..DisplayScriptOutput::text(output.text) })
+    let regex_timed_out = runner.report().skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_)));
+    Ok(DisplayScriptOutput { effects: output.effects, emotions, skipped, regex_timed_out, ..DisplayScriptOutput::text(output.text) })
 }
 
 fn starts_with(value: &[u16], prefix: &str) -> bool {
@@ -561,7 +569,7 @@ impl<R: Rng + Send + Clone> LiveText<R> {
             trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
         };
         let rng = cbs.rng().clone();
-        let mut run = TriggerRun::new(input, cbs, DisplayTokens, Patterns::new(None), rng, RandomIds(OsEntropy));
+        let mut run = TriggerRun::new(input, cbs, DisplayTokens, JsPatternEngine::default(), rng, RandomIds(OsEntropy));
         match run.run(request, budget) {
             Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
             Ok(Step::Done(_)) => Err(StageError::Invalid("display-effect".into())),
@@ -750,6 +758,8 @@ pub(crate) enum WireScriptStep {
         skipped: Vec<&'static str>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         timed_out: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        regex_timed_out: bool,
     },
 }
 
@@ -771,7 +781,7 @@ impl WireScriptStep {
                 }
                 let emotions = output.emotions.iter().map(|(name, image)| (WireText::of(name), WireText::of(image))).collect();
                 Self::Done { text: WireText::of(&output.text), edits, emotions, reads: output.reads, dynamic_assets: output.dynamic_assets,
-                    variables: output.variables, skipped: output.skipped, timed_out: output.timed_out }
+                    variables: output.variables, skipped: output.skipped, timed_out: output.timed_out, regex_timed_out: output.regex_timed_out }
             }
         })
     }
@@ -1081,7 +1091,7 @@ impl DisplayPass {
                 }
                 let mut output = match scripts.run(row, text, budget) {
                     Err(error) if leaves_out(&error, scripts.history.is_some()) => {
-                        DisplayScriptOutput { skipped: vec!["regex"], ..DisplayScriptOutput::text(text.copy(budget)?) }
+                        DisplayScriptOutput::without_scripts(text.copy(budget)?, &error)
                     }
                     output => output?,
                 };
@@ -1174,8 +1184,7 @@ impl DisplayPass {
         // A failed read of the store ends the pass, for the page to ask again while that repeats nothing.
         if !(self.ran || live.leaves_out(&error)) || budget.check().is_err() { return Err(error); }
         let Some(text) = live.latest.take() else { return Err(error) };
-        live.skipped.push("regex");
-        Ok(self.report(Step::Done(DisplayScriptOutput::text(text))))
+        Ok(self.report(Step::Done(DisplayScriptOutput::without_scripts(text, &error))))
     }
 
     /// The writes the listeners made that no answer has carried yet.

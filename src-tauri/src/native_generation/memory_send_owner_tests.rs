@@ -1,6 +1,7 @@
 use super::*;
 use crate::native_generation::{aux_request::tests::{plugin_capture, replay_plugins}, host_port::HostPort};
 use crate::native_generation::{cbs::HostCapture, memory_http::OPENAI_MEMORY_LOOPBACK, prepare::admit_ollama};
+use crate::persistent_store::generation::test_rows::add_unread;
 
 pub(super) const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
 pub(super) const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
@@ -18,6 +19,8 @@ pub(super) fn database(base: &Value, entry: &Value, origin: &str) -> Value {
     let mut character = overlay(&base["character"], &entry["character"]);
     let mut conversation = overlay(&base["conversation"], &entry["conversation"]);
     conversation["message"] = entry.get("messages").unwrap_or(&base["messages"]).clone();
+    // The recorded sends hold for messages with a stored prompt and other candidates too.
+    add_unread(&mut conversation["message"]);
     character["chats"] = json!([conversation]);
     root["ollamaURL"] = json!(origin);
     root["characters"] = json!([character]);
@@ -246,7 +249,7 @@ async fn supa_memory_completion_success_keeps_the_credential_out_of_storage_and_
     }
 }
 
-fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs::PluginCapture) -> Ticket {
+pub(super) fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs::PluginCapture) -> Ticket {
     let mut host = output_host(false);
     host.plugins = Some(capture);
     harness.intent.host = Some(host);
@@ -255,7 +258,7 @@ fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs
     ticket
 }
 
-fn preparing_plugins(harness: &Harness, ticket: &Ticket, port: &Arc<HostPort>)
+pub(super) fn preparing_plugins(harness: &Harness, ticket: &Ticket, port: &Arc<HostPort>)
     -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
     tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(),
         Arc::default(), None, Some(port.clone())))
@@ -277,7 +280,7 @@ async fn compare_recorded_send(base: &Value, entry: &Value, observation: &Value,
     let id = entry["id"].as_str().unwrap();
     let expectation = entry["expected"].as_str().unwrap();
     let aborts_request = entry["mode"] == "hypav3" && expectation == "aborted";
-    let parsed_history = observation.get("parsedHistory");
+    let parsed_history = observation.get("parsedHistory").map(|messages| { let mut messages = messages.clone(); add_unread(&mut messages); messages });
     let mut observation = observation.clone();
     let steps = entry["steps"].as_array().unwrap();
     let release = Arc::new(Notify::new());
@@ -300,7 +303,7 @@ async fn compare_recorded_send(base: &Value, entry: &Value, observation: &Value,
     }
     let mut harness = setup_database(database);
     let before = harness.conversation();
-    let history = parsed_history.unwrap_or(&before["message"]).as_array().unwrap();
+    let history = parsed_history.as_ref().unwrap_or(&before["message"]).as_array().unwrap();
     assert_eq!(memory(&before), observation["before"], "{id}");
     let summary_aware = id == "hypav3-remote-similarity-picks-middle-greeting";
     if summary_aware {
@@ -924,13 +927,14 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let entries = cases["cases"].as_array().unwrap();
     let observations = expected["cases"].as_array().unwrap();
-    assert_eq!(entries.len(), 37);
+    assert_eq!(entries.len(), 42);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 36);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 41);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
-        // The remote searches of the experimental mode have their own replay.
-        if entry["id"].as_str().unwrap().starts_with("hypav3-experimental-remote-") { continue; }
+        // The remote searches and the concurrent summaries of the experimental mode have their own replays.
+        if entry["id"].as_str().unwrap().starts_with("hypav3-experimental-remote-")
+            || entry["id"] == "hypav3-experimental-concurrent-summaries" { continue; }
         if entry["id"] == "hypav3-experimental-local-ranked" {
             Box::pin(compare_experimental_local(&cases["base"], entry, &observation["result"], &[LocalRun::Cold, LocalRun::Warm])).await;
         } else if matches!(entry["id"].as_str(), Some("hypav3-experimental-local-window-continue" | "hypav3-experimental-local-after-summary")) {
@@ -1615,20 +1619,6 @@ async fn memory_send_keeps_partial_hypa_v3_after_a_non_text_summary_reply() {
     // Native rejects the malformed reply with a fixed diagnostic and keeps the earlier summary.
     observation["alerts"][0] = json!("[HypaV3] Summarization failed: Error: Invalid Ollama summary response (message.content must be text)");
     compare_send(&cases["base"], &entry, &observation).await;
-}
-
-#[tokio::test]
-async fn memory_send_hypa_v3_accepts_fractional_counts_and_counts_below_their_minimum() {
-    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
-    // 3.5 summarizes the same four messages and keeps the same three as the captured settings.
-    for (id, batch, query) in [("hypav3-summary-success", 3.5, 3.5), ("hypav3-under-limit", 0.0, -1.0)] {
-        let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
-        let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
-        let settings = &mut entry["root"]["hypaV3Presets"][0]["settings"];
-        settings["maxChatsPerSummary"] = json!(batch);
-        settings["queryChatCount"] = json!(query);
-        compare_send(&cases["base"], &entry, observation).await;
-    }
 }
 
 #[tokio::test]

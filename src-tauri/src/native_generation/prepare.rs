@@ -8,7 +8,7 @@ use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use super::profile::{self, Profile, SendTarget};
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::scripts::{edit_output_scripts, edit_process_scripts, ProcessEmotions, RouteScripts, SharedText};
-use risunest_ir::chat::PromptMessage;
+use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::stage::{
     Effect, HostReply, HostRequest, MemoryStage, SimilaritySearch, StageError, Step, TextProcessor, TokenCounter, TokenInput,
 };
@@ -37,7 +37,7 @@ mod older_rows;
 
 pub(crate) use admission::*;
 pub(crate) use response_admission::*;
-pub(crate) use older_rows::{cbs_rows, older_rows};
+pub(crate) use older_rows::{cbs_rows, cbs_stored_rows, names_stored_rows, older_rows};
 pub(super) use lowering::*;
 pub(super) use tokens::*;
 pub(super) use schema::*;

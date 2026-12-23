@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { appFrontendEnv, nativeSiblings, nativeSiblingsVariable } from "../scripts/nativeSiblings.mjs";
-import { bundledModules, isEngine, moduleName } from "./nativeBundle.mjs";
 
 const forbiddenMarkers = [
   "macos_bench_",
@@ -158,22 +156,6 @@ export function assertMonacoBundle(output) {
   return { monacoWorkers: workers.length };
 }
 
-const siblingModules = new Set([...nativeSiblings().values()].map(moduleName));
-
-/** The app ships without the TypeScript engine, and the web build without what replaces it. */
-export function assertEngineSplit(output, app) {
-  const { sizes, workers } = bundledModules(output);
-  const misplaced = app ? isEngine : name => siblingModules.has(name);
-  const what = app ? "TypeScript engine module" : "Native sibling";
-  for (const name of sizes.keys()) assert.ok(!misplaced(name), `${what} in the page: ${name}`);
-  for (const { worker, modules } of workers) {
-    for (const name of modules) assert.ok(!misplaced(name), `${what} in ${worker}: ${name}`);
-  }
-  // A list that no longer names the modules of this build would pass without checking anything.
-  const expected = app ? name => siblingModules.has(name) : isEngine;
-  assert.ok([...sizes.keys()].some(expected), app ? "No native sibling in the app bundle" : "No engine in the web bundle");
-}
-
 async function main() {
   const mode = process.argv[2] ?? "desktop";
   assert.ok(
@@ -189,10 +171,6 @@ async function main() {
   if (platform) process.env.TAURI_ENV_PLATFORM = platform;
   else delete process.env.TAURI_ENV_PLATFORM;
   delete process.env.TAURI_ENV_DEBUG;
-  // What the product's own builds use, whatever this shell has set.
-  delete process.env[nativeSiblingsVariable];
-  const app = mode !== "production";
-  if (app) Object.assign(process.env, appFrontendEnv({}));
   const result = await build({
     mode,
     logLevel: "error",
@@ -206,7 +184,6 @@ async function main() {
   const output = (Array.isArray(result) ? result : [result]).flatMap(
     (result) => result.output,
   );
-  assertEngineSplit(output, app);
   console.log(JSON.stringify({ mode, ...assertProductionBundle(output), ...assertMonacoBundle(output) }));
 }
 

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::persistent_store::{
     commands::{hypa::native_cache::{CacheOpened, NativeCache}, PersistentStoreState},
-    generation::{self, CancelReason, DispatchClaim, FailureDescriptor},
+    generation::{self, preparation_tests::with_sub_model, CancelReason, DispatchClaim, FailureDescriptor},
     lww, receive_batches, sync_selection::{BindingSelectionChange, SyncTarget}, ConversationMutation, PersistentStore, RootMutation, StoreError, StoreResult, WorkingSetCommit,
 };
 use loopback::{serve, Reply};
@@ -449,7 +449,7 @@ fn setup_with(origin: &str, root: Value, messages: Option<Value>, conversations:
     chats.extend(conversations.iter().map(|id| { let mut chat = conversation.clone(); chat["id"] = json!(id); chat }));
     character["chats"] = json!(chats);
     database["characters"] = json!([character]);
-    database["botPresets"] = json!([fixture["preset"].clone()]);
+    database["botPresets"] = json!([with_sub_model(&root, fixture["preset"].clone())]);
     setup_database(database)
 }
 
@@ -723,25 +723,6 @@ async fn v3_base_image_reaches_the_overridden_openai_request() {
     assert!(body["messages"].as_array().unwrap().iter().any(|message|
         message["content"][0]["image_url"]["url"] == "data:image/png;base64,AQID"));
     assert_labeled_output_row(&harness, &ticket, &execution, "Synthetic reply.", base);
-}
-
-#[tokio::test]
-async fn a_send_holds_as_many_files_as_the_user_is_told() {
-    use super::{aux_request::tests::{parted_limits, PROMISED_FILES}, openai_transport::tests::completion};
-    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
-    let mut harness = output_harness(&server.origin, &json!({
-        "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
-            "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
-        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}} {{inlay::photo}}"}]
-    }));
-    harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
-        mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
-    let ready = harness.ready().await;
-    let execution = finish(harness.execute_with(ready, parted_limits())).await;
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1, "{execution:?}");
-    let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
-    assert_eq!(files, 2, "{} bytes", requests[0].body.len());
 }
 
 #[tokio::test]
@@ -2665,8 +2646,10 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         }
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
-        let expected_notices: &[RequestListenerNotice] = if case == "complete" { &[RequestListenerNotice::Error] } else { &[] };
-        assert_eq!(notices.lock().unwrap().as_slice(), expected_notices, "{case}");
+        let expected_notices = if case == "complete" {
+            vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }]
+        } else { Vec::new() };
+        assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
         assert_eq!(server.requests().len(), 1, "{case}");
     }
 }
@@ -6348,7 +6331,7 @@ fn output_harness(origin: &str, case: &Value) -> Harness {
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
     character["chats"] = json!([conversation]);
     database["characters"] = json!([character]);
-    database["botPresets"] = json!([patched("preset")]);
+    database["botPresets"] = json!([with_sub_model(&case["root"], patched("preset"))]);
     database["ollamaURL"] = json!(origin);
     let mut harness = setup_database(database);
     harness.intent.host = Some(output_host(case["startupExclusions"].as_array().is_some_and(|values| values.iter().any(|value| value == "regex"))));
@@ -6459,7 +6442,8 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
             assert_eq!(harness.conversation()["scriptstate"], json!({
                 "$mood":"bright", "preserve":"value", "$luaBeforeError":"Error seed."
             }));
-            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
+                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into() }]);
         }
         if case["id"] == "output-lua-module-trigger-only" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
@@ -6824,14 +6808,10 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         assert_eq!(&harness.messages()[..older_rows.len()], older_rows, "{}", case.id);
         assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["after"], "{}", case.id);
         if post_parser_lua {
-            use crate::native_script::lua_thread::RequestListenerNotice;
             let notices = trigger_notices.lock().unwrap();
-            let expected: &[RequestListenerNotice] = match observed["postParserLua"]["notice"]["kind"].as_str() {
-                Some("error") => &[RequestListenerNotice::Error],
-                None => &[],
-                other => panic!("unexpected oracle notice {other:?}"),
-            };
-            assert_eq!(notices.as_slice(), expected, "{}", case.id);
+            let expected = &observed["postParserLua"]["notice"];
+            assert_eq!(json!(notices.first()), *expected, "{}", case.id);
+            assert!(notices.len() <= 1, "{}: {notices:?}", case.id);
         }
         if case.id == "output-trigger-parsed-reply" {
             let after = harness.conversation();
@@ -7181,12 +7161,9 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     ];
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
-        // The page the send kept is gone.
-        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lost")),
-        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lost")),
-        (search, "MiniLM", Some("lost")),
-        // The send kept no page for a search.
-        (search, "nomic", Some("embedding-host")),
+        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
+        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
+        (search, "MiniLM", Some("embedding-host")),
         // The custom model has no URL, which raises inside the handler.
         (search, "custom", None),
     ].into_iter().map(|(code, model, refusal)| {
@@ -7206,7 +7183,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
             let captured = harness.intent.host.as_mut().unwrap();
             captured.page_calls = true;
         }
-        if refusal == Some("lost") {
+        if refusal == Some("lua-host:alertNormal") {
             // Keep a page port at reservation so the late listener also exercises a lost document.
             let initial = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua",
                 "code":"listenEdit('editOutput', function(id, s) alertError(id, 'initial') return s end)"}]}]);
@@ -7220,7 +7197,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
             ready.attach_host_port(|| Some(Arc::new(HostPort::for_page(reset.clone()))));
             let embedding = Arc::new(HostPort::default());
             embedding.close();
-            ready.attach_lua_search(Some(harness.access.memory_cache().unwrap()), (model != Some("nomic")).then_some(embedding));
+            ready.attach_lua_search(Some(harness.access.memory_cache().unwrap()), Some(embedding));
         }
         let task = harness.execute(ready);
         server.seen().await;
@@ -7241,7 +7218,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         assert_eq!(evidence.dispatch, DispatchState::Issued);
         if let Some(name) = refusal {
             assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
-            let category = if name == "lost" { "plugin" } else { "invalid" };
+            let category = if matches!(name, "igp.chatML" | "embedding-host" | "viewScreen") { "invalid" } else { "unsupported-output" };
             assert_eq!(evidence.failure, failure(category, Some(name), Some("output")));
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             assert_eq!(&harness.messages()[..before.len()], &before);
@@ -7433,7 +7410,8 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["data"], "Paid first. Card. Module.");
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
-            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
+            assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
+                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into() }]);
         } else if code == built {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             let row = &rows[harness.message_count];

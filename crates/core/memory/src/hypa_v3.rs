@@ -1,5 +1,5 @@
-//! HypaV3 summary memory, standard and serial experimental modes (`src/ts/process/memory/hypav3.ts`), over a stored
-//! record and injected tokenizer, retrieval, summary and `Math.random` services. Returned errors that carry memory
+//! HypaV3 summary memory, standard and experimental modes (`src/ts/process/memory/hypav3.ts`), over a stored record and
+//! injected tokenizer, retrieval, summary and `Math.random` services. Returned errors that carry memory
 //! publish it. Errors TS throws publish nothing, unless the run already made a summary: that summary is paid for, so
 //! every later error keeps it.
 mod data;
@@ -27,8 +27,8 @@ use text::{sanitize, separator, split, whitespace_only};
 
 /// The history the caller prepared (`HypaV3PreparedHistory`).
 pub enum HypaV3PreparedHistory {
-    /// A history window: orphan cleanup also counts the memos of the whole conversation.
-    Window { effective_memos: Vec<Text> },
+    /// A history window: orphan cleanup also counts the memos of the whole conversation, and its `greeting`, which has none.
+    Window { effective_memos: Vec<Text>, greeting: bool },
     /// A summary-aware history that already starts after `boundary_memo`.
     Boundary { boundary_memo: Text, effective_memos: Vec<Text>, history_start_index: usize },
 }
@@ -135,6 +135,8 @@ struct State {
     /// Experimental mode validates the full reduction before issuing any summary requests.
     planned: OwnedVec<OwnedVec<usize>>,
     next_batch: usize,
+    /// The host holds the requests of every planned batch and answers them in order.
+    together: bool,
     candidate: Option<PromptMessage>,
     selected: OwnedVec<bool>,
     important: OwnedVec<usize>,
@@ -163,7 +165,7 @@ struct State {
 }
 
 enum Call {
-    Count(usize), Candidate, Summarize(Text), Prepare(Vec<Text>, Charge, Option<OwnedVec<usize>>),
+    Count(usize), Candidate, Summarize(Text), SummarizeAll(Vec<Text>), NextSummary, Prepare(Vec<Text>, Charge, Option<OwnedVec<usize>>),
     PrepareQueries(Vec<Text>, Charge), Query(Text),
 }
 enum Finish {
@@ -189,6 +191,10 @@ fn lift<T>(step: Step<T>, reply: fn(T) -> Reply) -> Step<Reply> {
     match step { Step::NeedsHost(request) => Step::NeedsHost(request), Step::Done(value) => Step::Done(reply(value)) }
 }
 
+fn role(role: Role) -> &'static str {
+    match role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }
+}
+
 fn concat(parts: &[&Text], budget: &Budget) -> Result<Text, StageError> {
     let mut result = text("", budget)?;
     for part in parts { result.append(part)?; }
@@ -208,7 +214,7 @@ fn messages(chats: &[PromptMessage], positions: &[usize], budget: &Budget) -> Re
         budget.work(1)?;
         if index != 0 { input.append(&newline)?; }
         let chat = &chats[position];
-        input.append(&text(chat.role.name(), budget)?)?;
+        input.append(&text(role(chat.role), budget)?)?;
         input.append(&separator)?;
         input.append(&sanitize(&chat.content, budget)?)?;
     }
@@ -262,8 +268,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             let error = text("[HypaV3] The sum of Recent Memory Ratio and Similar Memory Ratio is greater than 1.", budget)?;
             return Ok(Err(MemoryOutput { chats: input.chats, current_tokens: input.current_tokens, effects: Vec::new(), error: Some(error) }));
         }
-        // TS never ends a batch scan with zero or fractional batch sizes, and reads past the history for negative or
-        // fractional query counts.
+        // The caller rounds both counts to whole messages, as TS does before it runs.
         if !safe_integer(config.max_chats_per_summary, 1.0) { return Err(invalid("hypa-v3-max-chats-per-summary")); }
         if !safe_integer(config.query_chat_count, 0.0) { return Err(invalid("hypa-v3-query-chat-count")); }
         let similar = config.similar_memory_ratio > 0.0;
@@ -281,12 +286,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             if let Some(key) = key { memos.first(key, position, budget)?; }
         }
         let effective: &[Text] = match &config.prepared {
-            Some(HypaV3PreparedHistory::Window { effective_memos } | HypaV3PreparedHistory::Boundary { effective_memos, .. }) => effective_memos,
+            Some(HypaV3PreparedHistory::Window { effective_memos, .. } | HypaV3PreparedHistory::Boundary { effective_memos, .. }) => effective_memos,
             None => &[],
         };
         if !config.preserve_orphaned_memory {
             let mut additional = KeyIndex::new();
             for memo in effective { additional.first(Key::text(memo, budget)?, 0, budget)?; }
+            if matches!(config.prepared, Some(HypaV3PreparedHistory::Window { greeting: true, .. })) { additional.first(Key::memo(None, budget)?, 0, budget)?; }
             memory.clean(&memos, &additional, budget)?;
         }
         let tokens = input.current_tokens - config.max_response;
@@ -317,7 +323,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
         Ok(Ok(Box::new(State {
             chats: input.chats, raw_memos, memory, tokens, max_context: input.max_context_tokens, start,
             reserved_tokens: 0.0, summarizing: false, has_new_summary: false, target: 0.0, available: 0.0,
-            batch: OwnedVec::new(budget)?, batch_end: 0, batch_tokens: 0.0, planned: OwnedVec::new(budget)?, next_batch: 0,
+            batch: OwnedVec::new(budget)?, batch_end: 0, batch_tokens: 0.0, planned: OwnedVec::new(budget)?, next_batch: 0, together: false,
             candidate: None,
             selected: OwnedVec::new(budget)?, important: OwnedVec::new(budget)?, recent: OwnedVec::new(budget)?,
             similar: OwnedVec::new(budget)?, random: OwnedVec::new(budget)?,
@@ -326,6 +332,13 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             paragraph_weights: OwnedVec::new(budget)?, query_index: 0, totals: OwnedVec::new(budget)?, inserted: OwnedVec::new(budget)?,
             phase: Phase::Prefix { next: 0, end: deducted },
         })))
+    }
+
+    fn take_batch(state: &mut State, budget: &Budget) -> Result<(), StageError> {
+        state.batch = std::mem::replace(&mut state.planned.as_mut_slice()[state.next_batch], OwnedVec::new(budget)?);
+        state.next_batch += 1;
+        state.phase = Phase::Summary;
+        Ok(())
     }
 
     fn summarize_batch(state: &mut State, budget: &Budget) -> Result<Next, StageError> {
@@ -440,9 +453,17 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                             return Ok(Next::Finish(Finish::thrown(state, text(error, budget)?)));
                         }
                     }
-                    if let Some(batch) = state.planned.as_mut_slice().get_mut(state.next_batch) {
-                        state.batch = std::mem::replace(batch, OwnedVec::new(budget)?);
-                        state.next_batch += 1;
+                    if state.next_batch == 0 && state.planned.as_slice().len() > 1 && self.summary.runs_together()
+                        && config.summary_limits.is_some_and(|limits| limits.concurrent > 1.0) {
+                        state.together = true;
+                        let mut inputs = Vec::new();
+                        for batch in state.planned.as_slice() { inputs.push(messages(&state.chats, batch.as_slice(), budget)?); }
+                        Self::take_batch(state, budget)?;
+                        return Ok(Next::Call(Call::SummarizeAll(inputs)));
+                    }
+                    if state.next_batch < state.planned.as_slice().len() {
+                        Self::take_batch(state, budget)?;
+                        if state.together { return Ok(Next::Call(Call::NextSummary)); }
                         return Self::summarize_batch(state, budget);
                     }
                     let count = state.memory.summaries.as_slice().len();
@@ -906,6 +927,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                     (Dependency::Tokenizer, self.tokenizer.count(TokenInput::Message(candidate), budget).map(|step| lift(step, Reply::Count)))
                 }
                 Call::Summarize(input) => (Dependency::Summary, self.summary.summarize(input, budget).map(|step| lift(step, Reply::Summary))),
+                Call::SummarizeAll(inputs) => (Dependency::Summary, self.summary.summarize_all(inputs, budget).map(|step| lift(step, Reply::Summary))),
+                Call::NextSummary => (Dependency::Summary, self.summary.following().map(|step| lift(step, Reply::Summary))),
                 Call::Prepare(documents, charge, groups) => {
                     let step = match groups {
                         Some(lengths) => self.retrieval.prepare_groups(documents, lengths.as_slice(), budget),
