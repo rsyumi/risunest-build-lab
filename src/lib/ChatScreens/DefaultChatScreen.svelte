@@ -1018,7 +1018,9 @@
                         try {
                             await readSelectedConversationLatestTail(persistentRuntime, 10, signal)
                         } catch (error) {
-                            if (!(error instanceof SelectedConversationTailStaleError) || !pendingRevision()) throw error
+                            if (!(error instanceof SelectedConversationTailStaleError)) throw error
+                            // Another save moved the rows during the read.
+                            if (!pendingRevision()) continue
                         }
                         if (!pendingRevision()) break
                     }

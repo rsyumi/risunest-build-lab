@@ -80,9 +80,15 @@ impl Response {
     }
 }
 
+struct Running {
+    cancel: Cancellation,
+    port: Option<Arc<HostPort>>,
+    bans: tokio::sync::watch::Sender<Option<Arc<BannedScripts>>>,
+}
+
 #[derive(Default)]
 struct Registry {
-    running: HashMap<String, (Cancellation, Option<Arc<HostPort>>)>,
+    running: HashMap<String, Running>,
     early: VecDeque<String>,
 }
 
@@ -92,6 +98,7 @@ pub(in crate::native_generation) struct Registration {
     id: String,
     pub(in crate::native_generation) cancel: Cancellation,
     pub(in crate::native_generation) plugin_port: Option<Arc<HostPort>>,
+    pub(in crate::native_generation) bans: BanUpdates,
 }
 
 impl Registration {
@@ -106,13 +113,14 @@ impl Registration {
             cancel.cancel();
         }
         let plugin_port = needs_host.then(|| Arc::new(HostPort::default().with_mcp()));
-        requests.running.insert(id.into(), (cancel.clone(), plugin_port.clone()));
-        Ok(Self { id: id.into(), cancel, plugin_port })
+        let (sender, bans) = tokio::sync::watch::channel(None);
+        requests.running.insert(id.into(), Running { cancel: cancel.clone(), port: plugin_port.clone(), bans: sender });
+        Ok(Self { id: id.into(), cancel, plugin_port, bans })
     }
 
     pub(in crate::native_generation) fn port(id: &str) -> Option<Arc<HostPort>> {
         let requests = REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        requests.running.get(id).and_then(|(_, port)| port.clone())
+        requests.running.get(id).and_then(|request| request.port.clone())
     }
 }
 
@@ -125,13 +133,23 @@ impl Drop for Registration {
 
 pub(in crate::native_generation) fn cancel(id: String) {
     let mut requests = REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((cancel, _)) = requests.running.get(&id) {
-        cancel.cancel();
+    if let Some(request) = requests.running.get(&id) {
+        request.cancel.cancel();
     } else if !id.is_empty() && id.len() <= 128 {
         // IPC can deliver the cancel first. Bound the IDs left behind by cancels that arrived after completion.
         if requests.early.len() == 128 { requests.early.pop_front(); }
         requests.early.push_back(id);
     }
+}
+
+/// Replaces the excluded scripts that the next reply of a running request is held against. Returns whether it runs.
+pub(in crate::native_generation) fn update_bans(id: &str, names: &[String]) -> StoreResult<bool> {
+    let banned = BannedScripts::from_names(names)
+        .map_err(|_| StoreError::Validation { message: "native-generation:banCharacterset".into() })?;
+    let requests = REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(request) = requests.running.get(id) else { return Ok(false) };
+    request.bans.send_replace(Some(Arc::new(banned)));
+    Ok(true)
 }
 
 // runLLMModel calls requestChatDataMain directly. It selects exactly one provider and returns its own result shape.
@@ -164,6 +182,7 @@ pub(in crate::native_generation) struct Prepared {
     pub(super) budget: Budget,
     user_name: Text,
     character_name: Option<Text>,
+    bans: Option<BanUpdates>,
 }
 
 // The media type of an inline attachment. No asset lookup or remote fetch is needed for one.
@@ -279,7 +298,7 @@ impl Request {
         let names = prepare::names(snapshot, &db, &budget)?;
         let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_error)?;
         let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_error)?;
-        Ok(Prepared { plan, request, budget, user_name, character_name })
+        Ok(Prepared { plan, request, budget, user_name, character_name, bans: None })
     }
 }
 
@@ -289,11 +308,17 @@ impl Prepared {
         self.budget = Budget::new(risunest_ir::Limits { max_work, ..*self.budget.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
     }
 
+    /// Holds each reply against the scripts that the page excludes by then. A plugin's own request excludes none.
+    pub(in crate::native_generation) fn follow_bans(mut self, bans: BanUpdates) -> Self {
+        self.bans = (!self.plan.direct).then_some(bans);
+        self
+    }
+
     pub(in crate::native_generation) async fn execute(mut self, cancel: &Cancellation, plugin_port: Option<Arc<HostPort>>) -> Response {
         if plugin_port.is_none() { self.plan = self.plan.keep_images(); }
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &self.budget, user_name: &self.user_name,
             character_name: self.character_name.as_ref(), hypa_v3: false, plugin_port };
-        let answer = run_targets(&mut self.plan, &self.request, context, cancel, None, None).await;
+        let answer = run_targets(&mut self.plan, &self.request, context, cancel, self.bans.take(), None).await;
         if cancel.is_cancelled() { return Response::aborted(); }
         let images = self.plan.take_images();
         // No post-dispatch error can re-enter the WebView's request loop.

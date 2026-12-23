@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
-import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 const runtime = vi.hoisted(() => ({ tauri: false }))
 const app = vi.hoisted(() => ({} as { request: typeof import('./request.native') }))
@@ -24,15 +25,20 @@ vi.mock('svelte/internal/client', async original => ({
 import { invoke } from '@tauri-apps/api/core'
 import { tick } from 'svelte'
 import { language } from 'src/lang'
+import { PersistentConversationViewportSource } from '../../conversationViewportSource'
 import { LLMFormat, LLMTokenizer } from '../../model/types'
 import { getCurrentCharacter, getDatabase, setDatabaseLite, type character, type Database } from '../../storage/database.svelte'
 import { loadDeviceSettings } from '../../storage/deviceSettings'
 import { pluginV2 } from '../../plugins/plugins.svelte'
 import type { NativeHostAnswerPart, NativeHostExchange } from '../../storage/nativeGeneration'
 import type { BlobStore } from '../../storage/blobStore'
+import { IndexedDbPersistentDataStore } from '../../storage/indexedDbPersistentDataStore'
 import { configureActiveBlobStore } from '../../storage/platformBlobStore'
 import { deferred } from '../../storage/saveCoordinator.testSupport'
+import { getPersistentDataRuntime } from '../../storage/persistentDataRuntime.svelte'
 import { createStorageMutationGate } from '../../storage/storageMutationGate'
+import { fixtureDatabase } from '../../storage/tests/persistentDataFixtures'
+import { WindowedConversationOverlay } from '../../storage/windowedConversationOverlay'
 import { selectedCharID } from '../../stores.svelte'
 import { executePluginV3, loadV3Plugins } from '../../plugins/apiV3/v3.svelte'
 import { configurePluginStartup, pluginStartupState } from '../../plugins/pluginStartupGate'
@@ -54,7 +60,7 @@ const aborted = { type: 'fail', result: 'Aborted' }
 type AuxExchange = { requestId: string; serve: boolean; answer: NativeHostAnswerPart | null }
 
 function bridge(reply: (request: Record<string, any>, progress?: { onmessage(text: string): void }) => unknown, onCancel?: (id: string) => void,
-    exchange?: (args: AuxExchange) => NativeHostExchange | Promise<NativeHostExchange>) {
+    exchange?: (args: AuxExchange) => NativeHostExchange | Promise<NativeHostExchange>, onBans?: (args: unknown) => boolean) {
     vi.mocked(invoke).mockImplementation((async (command: string, args?: Record<string, any>) => {
         switch (command) {
             case 'pds_begin_plugin_claim_session': return null
@@ -63,6 +69,9 @@ function bridge(reply: (request: Record<string, any>, progress?: { onmessage(tex
             case 'pds_read_revision': return 42
             case 'native_generation_aux_request': return reply(args!.request, args!.progress)
             case 'native_generation_aux_cancel': return onCancel?.(args!.requestId)
+            case 'native_generation_aux_bans':
+                if (!onBans) throw new Error('Unexpected character set rules')
+                return onBans(args)
             case 'native_generation_aux_host_exchange':
                 if (!exchange) throw new Error('Unexpected auxiliary host exchange')
                 return exchange(args as AuxExchange)
@@ -344,6 +353,40 @@ it('stores the image a model answers with before the reply names it', async () =
     expect(stored).toEqual([['drawn', [...Buffer.from(canvasPng.split(',')[1], 'base64')]]])
     failure = new Error('synthetic full disk')
     await expect(requestChatData(input(), 'submodel')).rejects.toThrow('synthetic full disk')
+})
+
+it.each(['with the reply', 'through the plugin port'])('files a picture that arrives %s under the chat that was open when the request began', async way => {
+    const place = { characterId: 'character', conversationId: 'chat' }
+    const open = vi.spyOn(getPersistentDataRuntime(), 'captureSelectedConversationTarget').mockReturnValue(place)
+    const stored: unknown[] = []
+    configureActiveBlobStore(createStorageMutationGate(), {
+        putNewInlayImage: async (key: string, _data: Uint8Array, { metadata }: { metadata: unknown }) => {
+            stored.push([key, metadata])
+            return {}
+        },
+    } as unknown as BlobStore)
+    const picture = { key: 'drawn', data: canvasPng.split(',')[1] }
+    const port = way === 'through the plugin port'
+    const ended = deferred<unknown>()
+    const leave = () => { open.mockReturnValue({ characterId: 'other', conversationId: 'elsewhere' }) }
+    const replacer = (messages: unknown) => messages
+    if (port) pluginV2.replacerbeforeRequest.add(replacer as never)
+    onTestFinished(() => { pluginV2.replacerbeforeRequest.delete(replacer as never) })
+    bridge(() => {
+        if (port) return ended.promise
+        leave()
+        return { ...success, images: [picture] }
+    }, undefined, ({ serve, answer }) => {
+        if (answer) {
+            ended.resolve(success)
+            return { state: 'closed' }
+        }
+        if (!serve) return new Promise(() => {})
+        leave()
+        return { state: 'call', id: '1', call: { kind: 'storeInlay', ...picture } }
+    })
+    await expect(requestChatData(input(), 'submodel')).resolves.toStrictEqual(success)
+    expect(stored).toEqual([['drawn', { createdAt: expect.any(Number), charId: 'character', chatId: 'chat' }]])
 })
 
 it('lets a plugin model stream to runLLMModel through the native request', async () => {
@@ -727,28 +770,106 @@ it('keeps an explicit regeneration for the next render after its row unmounts', 
     await expect(getLLMCache(row)).resolves.toBe('updated')
 })
 
-it('keeps a translation whose image replaces the row that asked for it', async () => {
-    const row = '<p>sunset</p>'
-    const { render, requests, cancelled } = delayedTranslation(row)
-    const controller = new AbortController()
-    const replaced = new Error('row replaced')
-    let replacement: Promise<string> | undefined
+/** The rows of a stored chat, drawn anew under every key that its viewport gives them. */
+async function openTranslatedChat(texts: string[]) {
+    const store = new IndexedDbPersistentDataStore('translated-rows', new IDBFactory(), IDBKeyRange)
+    await store.open()
+    const database = structuredClone(fixtureDatabase)
+    const [{ chaId: characterId, chats: [chat] }] = database.characters
+    chat.message = texts.map((data, index) => ({ role: 'char', data, chatId: 'row-' + index }))
+    const { revision } = await store.replaceFromDatabase(database)
+    const place = { characterId, conversationId: chat.id }
+    const overlay = new WindowedConversationOverlay(characterId, chat.id, revision, texts.length)
+    const source = new PersistentConversationViewportSource({
+        ...place, revision, totalMessages: texts.length, rowBudget: 64, reader: store, overlay,
+    })
+    const rows = new Map<string, AbortController>()
+    const shown: string[] = []
+    let drawn = 0
+    const draw = () => {
+        const { keyAt } = source.snapshot()
+        const keys = texts.map((_, index) => keyAt(index))
+        for (const [key, controller] of rows) {
+            if (keys.includes(key)) continue
+            rows.delete(key)
+            controller.abort(new Error('row replaced'))
+        }
+        keys.forEach((key, index) => {
+            if (rows.has(key)) return
+            drawn++
+            const controller = new AbortController()
+            rows.set(key, controller)
+            translateHTML(texts[index], false, '', index, false, undefined, controller.signal)
+                .then(text => { shown[index] = text }, () => {})
+        })
+    }
+    source.subscribe(draw)
+    draw()
+    /** Commits something else of the library, as the store of a picture does. */
+    const commit = async () => {
+        const committed = await store.commit({ expectedRevision: overlay.revision, rootMutations: [{ type: 'set', key: 'username', value: 'Picture' }] })
+        const reader = await store.acquireRevision(committed.revision)
+        try {
+            const { epoch } = overlay
+            expect(await overlay.rebase(reader, texts.length)).toBe(true)
+            source.installProjection(reader.revision, overlay.storedCount, overlay.epoch !== epoch)
+        } finally { await reader.release() }
+    }
+    return { commit, shown, drawn: () => drawn }
+}
+
+it.each(['with the reply', 'through the plugin port'])('asks once for each row while the pictures that arrive %s draw every row again', async way => {
+    const texts = ['harbour', 'lighthouse', 'pier', 'dunes', 'marsh'].map(text => `<p>${text} ${way}</p>`)
+    const [known, ...asked] = texts
+    await setLLMCache(known, 'known')
+    const { cancelled } = delayedTranslation(known)
+    const requests: { id: string, text: string, reply: (value: unknown) => void }[] = []
+    const answer = (index: number) => ({ ...success, result: `translated ${index}\n\n{{inlayeddata::drawn-${index}}}` })
+    const picture = (index: number) => ({ key: 'drawn-' + index, data: canvasPng.split(',')[1] })
+    const port = way === 'through the plugin port'
+    const replacer = (messages: unknown) => messages
+    if (port) pluginV2.replacerbeforeRequest.add(replacer as never)
+    onTestFinished(() => { pluginV2.replacerbeforeRequest.delete(replacer as never) })
+    const answering = new Set<string>()
+    bridge(request => new Promise(resolve => {
+        requests.push({ id: request.requestId, text: request.messages.at(-1).content, reply: resolve })
+    }), id => {
+        cancelled.push(id)
+        requests.find(request => request.id === id).reply(aborted)
+    }, async ({ requestId, serve, answer: stored }) => {
+        const index = requests.findIndex(({ id }) => id === requestId)
+        if (stored) {
+            requests[index].reply(answer(index))
+            return { state: 'closed' }
+        }
+        if (!serve) return new Promise(() => {})
+        await vi.waitFor(() => expect(answering).toContain(requestId))
+        return { state: 'call', id: '1', call: { kind: 'storeInlay', ...picture(index) } }
+    })
+    let chat: Awaited<ReturnType<typeof openTranslatedChat>>
     configureActiveBlobStore(createStorageMutationGate(), {
         putNewInlayImage: async () => {
-            controller.abort(replaced)
-            replacement = render()
+            await chat.commit()
             return {}
         },
     } as unknown as BlobStore)
-    const original = render(false, controller.signal)
-    await vi.waitFor(() => expect(requests).toHaveLength(1))
-    const translated = 'dusk\n\n{{inlayeddata::drawn}}'
-    requests[0].reply(translated, [{ key: 'drawn', data: canvasPng.split(',')[1] }])
-    await expect(original).rejects.toBe(replaced)
-    await expect(replacement).resolves.toBe(translated)
-    expect(requests).toHaveLength(1)
-    expect(cancelled).toEqual([])
-    await expect(getLLMCache(row)).resolves.toBe(translated)
+    chat = await openTranslatedChat(texts)
+    await vi.waitFor(() => expect(requests).toHaveLength(asked.length))
+    // The provider answers one row after the other.
+    for (let index = 0; index < requests.length && index < 20; index++) {
+        const { id, reply } = requests[index]
+        const { length } = cancelled
+        const drawn = chat.drawn()
+        if (port) answering.add(id)
+        else reply({ ...answer(index), images: [picture(index)] })
+        if (!cancelled.includes(id)) await vi.waitFor(() => expect([chat.drawn() > drawn, cancelled.length > length]).toContain(true))
+        await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    expect({ requests: requests.length, cancelled: cancelled.length }).toEqual({ requests: asked.length, cancelled: 0 })
+    expect(requests.map(({ text }) => text)).toEqual(asked)
+    // Each of the pictures drew all rows again.
+    expect(chat.drawn()).toBe(texts.length * (1 + asked.length))
+    await vi.waitFor(() => expect(chat.shown).toEqual(['known', ...asked.map((_, index) => answer(index).result)]))
 })
 
 it.each(['edit', 'import', 'clear'])('respects a cache %s during regeneration despite a late reply', async action => {
@@ -761,21 +882,25 @@ it.each(['edit', 'import', 'clear'])('respects a cache %s during regeneration de
     if (action === 'edit') await setLLMCache(key, 'manual')
     if (action === 'import') await importLLMCacheFromJSON({ [key]: 'manual' })
     if (action === 'clear') await clearLLMCache()
-    requests[0].reply('obsolete')
-    await expect(pending).resolves.toBe(action === 'clear' ? row : 'manual')
-    await expect(getLLMCache(row)).resolves.toBe(action === 'clear' ? null : 'manual')
+    requests[0].reply('late')
+    // Clearing the cache does not end a translation under way.
+    const kept = action === 'clear' ? 'late' : 'manual'
+    await expect(pending).resolves.toBe(kept)
+    await expect(getLLMCache(row)).resolves.toBe(kept)
+    expect(requests).toHaveLength(1)
 })
 
-it('retries a cleared composer translation and uses an imported correction in the same session', async () => {
+it('translates a composer text again after a clear and uses an imported correction in the same session', async () => {
     const draft = '맑은 하늘'
     const { requests } = delayedTranslation(draft)
     getDatabase().translator = 'ko'
     const compose = () => translate(draft, true, undefined, 'throw')
-    const interrupted = compose()
+    const waiting = compose()
     await vi.waitFor(() => expect(requests).toHaveLength(1))
     await clearLLMCache()
-    requests[0].reply('obsolete')
-    await expect(interrupted).resolves.toBe(draft)
+    requests[0].reply('bright skies')
+    await expect(waiting).resolves.toBe('bright skies')
+    await clearLLMCache()
 
     bridge(() => ({ ...success, result: 'clear skies' }))
     await expect(compose()).resolves.toBe('clear skies')
@@ -784,20 +909,24 @@ it('retries a cleared composer translation and uses an imported correction in th
     await expect(compose()).resolves.toBe('clear sky')
 })
 
-it.each([true, false])('cancels abandoned translations only without another reader (shared: %s)', async shared => {
-    const row = '<p>sunset ' + shared + '</p>'
+it('finishes the translation of a row that has gone and keeps it for the next one', async () => {
+    const row = '<p>sunset</p>'
     const { render, requests, cancelled } = delayedTranslation(row)
-    const controller = new AbortController()
-    const original = render(false, controller.signal)
-    await vi.waitFor(() => expect(requests).toHaveLength(1))
-    const other = shared ? render() : undefined
-    controller.abort(new Error('row removed'))
-    requests[0].reply('sunset translation')
-    await expect(original).rejects.toBe(controller.signal.reason)
-    expect(cancelled).toEqual(shared ? [] : [requests[0].id])
-    if (other) await expect(other).resolves.toBe('sunset translation')
+    const leave = async () => {
+        const controller = new AbortController()
+        const left = render(false, controller.signal)
+        await vi.waitFor(() => expect(requests).toHaveLength(1))
+        controller.abort(new Error('row removed'))
+        await expect(left).rejects.toBe(controller.signal.reason)
+    }
+    await leave()
+    // The next row joins the request, and it can go as well.
+    await leave()
+    expect(cancelled).toEqual([])
+    requests[0].reply('dusk')
+    await vi.waitFor(async () => expect(await getLLMCache(row)).toBe('dusk'))
+    await expect(render()).resolves.toBe('dusk')
     expect(requests).toHaveLength(1)
-    await expect(getLLMCache(row)).resolves.toBe(shared ? 'sunset translation' : null)
 })
 
 it('reports a native translation failure without replay and retries with the explicit note on the next request', async () => {
@@ -948,21 +1077,33 @@ it('returns Aborted without dispatch for an already cancelled request', async ()
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
 })
 
-it.each(['remove', 'add'])('stops native retries when the live character set rules change (%s)', async action => {
+it.each(['remove', 'add'])('hands character set rules that change to the running request (%s)', async action => {
     const db = getDatabase()
     db.banCharacterset = ['Hangul']
+    const live = action === 'remove' ? [] : ['Hangul', 'Latin']
     let captured: string[]
-    let cancelled: string
+    let sent: string
+    const cancelled: string[] = []
+    const updated: unknown[] = []
+    const held = deferred<void>()
     bridge(async request => {
-        captured = request.options.banCharacterset
+        sent = request.requestId
+        captured = [...request.options.banCharacterset]
         if (action === 'remove') db.banCharacterset = []
         else db.banCharacterset.push('Latin')
-        await tick()
+        await held.promise
         return success
-    }, id => { cancelled = id })
-    await expect(requestChatData(input(), 'submodel')).resolves.toEqual(aborted)
+    }, id => cancelled.push(id), undefined, update => {
+        updated.push(update)
+        // The first update overtakes its request.
+        if (updated.length === 1) return false
+        held.resolve()
+        return true
+    })
+    await expect(requestChatData(input(), 'submodel')).resolves.toEqual(success)
     expect(captured).toEqual(['Hangul'])
-    expect(cancelled).toEqual(expect.any(String))
+    expect(updated).toEqual(Array(2).fill({ requestId: sent, banCharacterset: live }))
+    expect(cancelled).toEqual([])
 })
 
 it.each(['abort', 'pagehide'])('cancels the matching native request on %s and ignores its late answer', async reason => {

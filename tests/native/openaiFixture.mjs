@@ -60,7 +60,7 @@ function validate(entry) {
  * A synthetic OpenAI-compatible chat completions endpoint on the loopback interface, with a second origin it also
  * owns as a redirect target. Every request except a CORS preflight and a control request takes the next reply of the
  * script, or the default reply once the script is empty, whatever its method or path; the caller checks both from
- * the record. It never contacts another host.
+ * the record. It never contacts another host. A reply with `delayMs` leaves that much later than its request arrived.
  *
  * Holding: `hold` keeps later replies back before their status line, `holdBody` sends the status line and a nonempty
  * prefix and keeps the rest, `step` advances each held reply by one part (the status line, then one body segment),
@@ -152,6 +152,11 @@ export async function startOpenAiFixture({ control = false, corsOrigin } = {}) {
             held.push(entry)
             writeHead(entry)
             writeSegment(entry)
+            return
+        }
+        if (next.delayMs) {
+            const timer = setTimeout(() => finish(entry), next.delayMs)
+            response.on('close', () => clearTimeout(timer))
             return
         }
         finish(entry)

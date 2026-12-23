@@ -53,6 +53,8 @@ pub mod native_file_jobs;
 pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
+#[cfg(any(windows, target_os = "linux"))]
+mod heap_trim;
 mod native_generation;
 mod asset_lists;
 mod cbs_records;
@@ -1003,6 +1005,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_generation::commands::native_generation_aux_request,
         native_generation::commands::native_generation_aux_host_exchange,
         native_generation::commands::native_generation_aux_cancel,
+        native_generation::commands::native_generation_aux_bans,
         native_generation::commands::native_generation_preview_host_exchange,
         native_generation::embedding_search::native_embedding_search,
         native_generation::embedding_search::native_embedding_host_exchange,
