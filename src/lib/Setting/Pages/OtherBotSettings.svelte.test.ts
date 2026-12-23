@@ -1,230 +1,124 @@
-import { readFileSync } from 'node:fs'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+
+// Startup store effects normally run after a database has loaded.
+vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
+
 import { mount, tick, unmount } from 'svelte'
-import { writable } from 'svelte/store'
 import { language } from 'src/lang'
-import { DBState } from 'src/ts/stores.svelte'
-import { tokenizePreset } from 'src/ts/process/prompt'
-import { getCharToken } from 'src/ts/tokenizer'
-import { alertError, alertNormal } from 'src/ts/alert'
-import { createHypaV3Preset } from 'src/ts/process/memory/hypav3'
-import { isLibraryFileOperationReserved, registerLibraryFileOperationGate } from 'src/ts/storage/libraryFileOperation'
+import { alertStore } from 'src/ts/stores.svelte'
+import { getDatabase, setDatabaseLite, type Database } from 'src/ts/storage/database.svelte'
 import OtherBotSettings from './OtherBotSettings.svelte'
 
-const picker = vi.hoisted(() => ({ native: false, open: vi.fn(), invoke: vi.fn(), readFile: vi.fn() }))
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({
-    runtime: picker.native ? 'tauri' : 'web', os: 'windows',
-})))
-vi.mock('@tauri-apps/api/core', async original => ({
-    ...await original<typeof import('@tauri-apps/api/core')>(), invoke: picker.invoke,
-}))
-vi.mock('@tauri-apps/plugin-dialog', async original => ({
-    ...await original<typeof import('@tauri-apps/plugin-dialog')>(), open: picker.open,
-}))
-vi.mock('@tauri-apps/plugin-fs', async () => (await import('src/ts/storage/tauriFs.testSupport')).pluginFsModule({
-    readFile: picker.readFile,
-}))
-vi.mock('src/ts/mobileBackgroundTask', async () => (await import('src/ts/mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
-vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => DBState.db }))
-vi.mock('src/ts/stores.svelte', () => {
-    const DBState = $state({ db: {} })
-    return { DBState, selIdState: { selId: 0 }, selectedCharID: writable(0) }
-})
-vi.mock('src/ts/process/prompt', () => ({ tokenizePreset: vi.fn() }))
-vi.mock('src/ts/tokenizer', async () => (await import('src/ts/tokenizer.testSupport')).tokenizerStubModule({
-    getCharToken: vi.fn(),
-}))
-vi.mock('src/ts/process/transformers', () => ({ runEmbedding: vi.fn() }))
-vi.mock('src/ts/process/request/request', () => ({ requestChatData: vi.fn() }))
-vi.mock('src/ts/process/webllm', () => ({ chatCompletion: vi.fn(), unloadEngine: vi.fn() }))
-vi.mock('src/ts/globalApi.svelte', () => ({ saveAsset: vi.fn(), downloadFile: vi.fn(), globalFetch: vi.fn() }))
-vi.mock('src/ts/characters', () => ({ getCharImage: vi.fn(async () => '') }))
-vi.mock('src/ts/alert', () => ({ alertError: vi.fn(), alertInput: vi.fn(), alertConfirm: vi.fn(), alertNormal: vi.fn() }))
-vi.mock('src/lib/Others/Help.svelte', () => ({ default: () => {} }))
-vi.mock('src/lib/UI/GUI/TextAreaInput.svelte', () => ({ default: () => {} }))
+const edit = { model_id: 'a/edit', name: 'Zoom', base_price: 0.1, type: 'image-to-image', loras: true }
+const draw = { model_id: 'z/draw', name: 'Draw', base_price: 0.02, type: 'text-to-image', loras: false }
+const unpriced = { model_id: 'm/unpriced', name: 'Mist', type: 'text-to-image', loras: false }
+const saved = [1, 2, 3, 4].map((i) => ({ path: `owner/lora-${i}`, scale: i / 10 }))
 
-let instance: ReturnType<typeof mount> | undefined
-
-function deferred<T>() {
-    let resolve!: (value: T) => void
-    const promise = new Promise<T>((done) => { resolve = done })
-    return { promise, resolve }
+function button(label: string) {
+    return [...document.querySelectorAll('button')].find((node) => node.textContent.trim() === label)!
 }
 
-afterEach(async () => {
-    picker.native = false
-    vi.clearAllMocks()
-    if (instance) await unmount(instance)
-    instance = undefined
-    document.body.replaceChildren()
-})
+function option(id: string) {
+    return document.querySelector<HTMLOptionElement>(`option[value="${id}"]`)
+}
 
-it('counts the prompt template and the character together for the HypaV3 memory ratio', async () => {
-    const template = deferred<number>()
-    const character = deferred<{ persistant: number, dynamic: number }>()
-    vi.mocked(tokenizePreset).mockReturnValue(template.promise)
-    vi.mocked(getCharToken).mockReturnValue(character.promise)
-    DBState.db = {
-        useLegacyGUI: false,
-        hypaV3: true,
-        hypaV3PresetId: 0,
-        hypaV3Presets: [{ name: 'Default', settings: { recentMemoryRatio: 0.4, similarMemoryRatio: 0.4 } }],
-        characters: [{ name: 'Char', chaId: 'char' }],
-        promptTemplate: [],
-        maxContext: 1000,
-        maxResponse: 100,
-        loreBookToken: 200,
-        supaModelType: 'none',
-    } as any
-    instance = mount(OtherBotSettings, { target: document.body })
-
-    await vi.waitFor(() => expect(getCharToken).toHaveBeenCalledOnce())
-    expect(tokenizePreset).toHaveBeenCalledOnce()
-    template.resolve(100)
-    character.resolve({ persistant: 50, dynamic: 500 })
-
-    // One minus (100 + 50 + 200 + 100 * 3) / 1000.
-    const ratio = () => [...document.querySelectorAll('span')]
-        .find((span) => span.textContent === language.hypaV3Settings.maxMemoryTokensRatioLabel)
-        ?.nextElementSibling as HTMLInputElement | undefined
-    await vi.waitFor(() => expect(ratio()?.value).toBe('0.35'))
-})
-
-const path = '/chosen/memory.json'
-const settings = { summarizationPrompt: 'write\n{{char}}', maxChatsPerSummary: 7, alwaysToggleOn: true }
-const input = { type: 'risu', ver: 99, data: { name: 'Memory', settings: { ...settings, queryChatCount: '8', unknown: 42 } } }
-const defaults = JSON.parse(readFileSync('crates/core/formats/src/defaults_constants.json', 'utf8')).hypaV3Settings
-
-async function mountAndUpload() {
-    instance = mount(OtherBotSettings, { target: document.body })
+async function openSettings(model: string) {
+    const db = getDatabase()
+    db.wavespeedImage = {
+        key: 'synthetic-key',
+        model,
+        loras: structuredClone(saved),
+        reference_mode: 'character',
+        reference_image: 'assets/synthetic.png',
+        reference_base64image: 'AP8=',
+    }
+    const settings = mount(OtherBotSettings, { target: document.body })
+    onTestFinished(() => unmount(settings))
     await tick()
-    const presets = [...document.querySelectorAll('select')].find(select => select.options[0]?.textContent === 'Default')!
-    presets.nextElementSibling!.querySelectorAll('button')[4].click()
+    return db.wavespeedImage
 }
 
-async function startImport(code?: string, waitingForSync = false) {
-    picker.native = true
-    const selection = deferred<string | null>()
-    picker.open.mockReturnValueOnce(selection.promise)
-    picker.invoke.mockImplementation(async (command: string) => {
-        if (command === 'native_file_job_start') return { jobId: 'hypa-job' }
-        if (command === 'native_file_job_status') return {
-            kind: 'prepare-content-import', jobId: 'hypa-job', state: code ? 'failed' : 'succeeded', phase: 'complete',
-            progress: { completedBytes: 80, completedItems: 1 },
-            ...(code && { error: { code, message: 'Synthetic preset error' } }),
-        }
-        if (command === 'native_file_job_prepared_content') return {
-            casSessionId: 'hypa-job', format: 'hypa-v3-preset-json', assets: [], metadata: {},
-            nativeMapping: { outcome: 'mapped', preset: { name: 'Memory', settings: { ...defaults, ...settings } } },
-        }
-        if (command === 'asset_cas_job_release' || command === 'native_file_job_forget') return true
-        throw new Error(command)
+async function loadModels() {
+    button(language.imageGeneration).click()
+    await tick()
+    button('Refresh Models').click()
+    await vi.waitFor(() => expect(option(draw.model_id)).not.toBeNull())
+}
+
+async function selectModel(id: string) {
+    const selector = option(edit.model_id)!.closest('select')!
+    // Happy DOM implements :checked for inputs only. Svelte queries it on select elements.
+    const querySelector = selector.querySelector.bind(selector)
+    vi.spyOn(selector, 'querySelector').mockImplementation((query: string) => query === ':checked'
+        ? [...selector.options].find((candidate) => candidate.selected) ?? null
+        : querySelector(query))
+    selector.value = id
+    selector.dispatchEvent(new Event('change', { bubbles: true }))
+    await tick()
+}
+
+beforeEach(() => {
+    setDatabaseLite({
+        supaModelType: 'none',
+        sdProvider: 'wavespeed',
+        usePlainFetch: true,
+    } as Database)
+    vi.stubGlobal('fetch', async () => Response.json({
+        code: 200,
+        data: [edit, unpriced, draw].map(({ loras, ...model }) => ({
+            ...model,
+            api_schema: { api_schemas: [{ request_schema: { properties: loras ? { loras: {} } : {} } }] },
+        })),
+    }))
+})
+
+afterEach(() => {
+    alertStore.set({ type: 'none', msg: '' })
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+})
+
+describe('WaveSpeed settings', () => {
+    it('keeps saved LoRAs when the page opens and while one is edited', async () => {
+        const config = await openSettings(edit.model_id)
+        expect(config.loras).toEqual(saved)
+
+        await loadModels()
+        const input = [...document.querySelectorAll('input')].find((field) => field.value === saved[0].path)!
+        input.value = 'owner/updated'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await tick()
+        expect(config.loras).toEqual([{ ...saved[0], path: 'owner/updated' }, ...saved.slice(1)])
+
+        await selectModel('')
+        expect(config.loras).toHaveLength(saved.length)
+        await selectModel(draw.model_id)
+        expect(config.loras).toBeUndefined()
     })
-    vi.mocked(tokenizePreset).mockResolvedValue(100)
-    vi.mocked(getCharToken).mockResolvedValue({ persistant: 50, dynamic: 500 })
-    DBState.db = {
-        useLegacyGUI: false, hypaV3: true, hypaV3PresetId: 0, hypaV3Presets: [createHypaV3Preset('Default')],
-        characters: [{ name: 'Char', chaId: 'char' }], promptTemplate: [], maxContext: 1000,
-        maxResponse: 100, loreBookToken: 200, supaModelType: 'none',
-    } as any
-    await mountAndUpload()
-    if (waitingForSync) await vi.waitFor(() => expect(isLibraryFileOperationReserved()).toBe(true))
-    else await vi.waitFor(() => expect(picker.open).toHaveBeenCalledOnce())
-    return async (file: string | null = path) => {
-        selection.resolve(file)
-        await vi.waitFor(() => expect(isLibraryFileOperationReserved()).toBe(false))
-    }
-}
 
-it('appends and selects the prepared HypaV3 preset once', async () => {
-    const submit = await startImport()
-    DBState.db.hypaV3Presets.push(createHypaV3Preset('Concurrent'))
-    await submit()
-    expect(DBState.db.hypaV3Presets).toEqual([
-        createHypaV3Preset('Default'), createHypaV3Preset('Concurrent'), createHypaV3Preset(input.data.name, input.data.settings),
-    ])
-    expect(DBState.db.hypaV3PresetId).toBe(2)
-    expect(alertNormal).toHaveBeenCalledExactlyOnceWith(language.successImport)
-    expect(picker.invoke).toHaveBeenCalledWith('native_file_job_start', { request: {
-        kind: 'prepare-content-import', source: { type: 'desktopPath', path },
-        displayName: 'memory.json', importDestination: 'hypaV3PresetJson',
-    } })
-    expect(picker.invoke).toHaveBeenCalledWith('asset_cas_job_release', { sessionId: 'hypa-job', outcome: 'aborted' })
-    expect(picker.readFile).not.toHaveBeenCalled()
-})
+    it('lists models by name and shows a price only when there is one', async () => {
+        await openSettings('')
+        await loadModels()
 
-it.each(['save switch', 'unmount'])('discards the pending HypaV3 preset on %s', async change => {
-    const submit = await startImport()
-    const original = DBState.db
-    if (change === 'save switch') {
-        DBState.db = { ...original, hypaV3Presets: [createHypaV3Preset('Other')] }
-    } else {
-        await unmount(instance!)
-        instance = undefined
-    }
-    await submit()
-    expect(original.hypaV3Presets).toEqual([createHypaV3Preset('Default')])
-    expect(DBState.db.hypaV3Presets).toEqual([createHypaV3Preset(change === 'save switch' ? 'Other' : 'Default')])
-    expect(DBState.db.hypaV3PresetId).toBe(0)
-    expect(alertNormal).not.toHaveBeenCalled()
-})
+        const labels = [draw, unpriced, edit].map((model) => option(model.model_id)!)
+        expect([...labels[0].closest('select')!.options].slice(-3)).toEqual(labels)
+        expect(labels[0].textContent).toContain(`${language.modelSettings.price}: 0.02`)
+        expect(labels[1].textContent).not.toContain(language.modelSettings.price)
+        expect(labels[1].textContent).not.toContain('undefined')
+    })
 
-it('skips a stale HypaV3 picker after waiting for sync', async () => {
-    const sync = deferred<void>()
-    const unregister = registerLibraryFileOperationGate(() => sync.promise)
-    try {
-        const submit = await startImport(undefined, true)
-        DBState.db = { ...DBState.db, hypaV3Presets: [createHypaV3Preset('Other')] }
-        sync.resolve()
-        await submit(null)
-        expect(picker.open).not.toHaveBeenCalled()
-        expect(alertError).not.toHaveBeenCalled()
-    } finally {
-        sync.resolve()
-        unregister()
-        picker.open.mockReset()
-    }
-})
+    it('drops the reference image only for a model that takes no image', async () => {
+        const reference = {
+            reference_mode: 'character', reference_image: 'assets/synthetic.png', reference_base64image: 'AP8=',
+        }
+        const config = await openSettings('')
+        await loadModels()
 
-it('reports a busy HypaV3 import to a remounted editor', async () => {
-    const sync = deferred<void>()
-    const unregister = registerLibraryFileOperationGate(() => sync.promise)
-    const submit = await startImport(undefined, true)
-    try {
-        await unmount(instance!)
-        await mountAndUpload()
-        await vi.waitFor(() => expect(alertError).toHaveBeenCalledWith(expect.stringContaining('NativeFileOperationBusyError')))
-    } finally {
-        unregister()
-        sync.resolve()
-        await submit(null)
-        picker.open.mockReset()
-    }
-    expect(picker.open).not.toHaveBeenCalled()
-})
-
-it('ignores a cancelled HypaV3 picker', async () => {
-    const submit = await startImport()
-    await submit(null)
-    expect(picker.invoke).not.toHaveBeenCalled()
-    expect(alertError).not.toHaveBeenCalled()
-    expect(alertNormal).not.toHaveBeenCalled()
-})
-
-it('ignores an invalid HypaV3 envelope', async () => {
-    const submit = await startImport('invalid-hypa-preset-file')
-    await submit()
-    expect(DBState.db.hypaV3Presets).toEqual([createHypaV3Preset('Default')])
-    expect(picker.readFile).not.toHaveBeenCalled()
-    expect(alertError).not.toHaveBeenCalled()
-    expect(alertNormal).not.toHaveBeenCalled()
-})
-
-it('imports the selected HypaV3 file through the factory on native limit', async () => {
-    const submit = await startImport('native-hypa-preset-import-limit')
-    picker.readFile.mockResolvedValueOnce(new TextEncoder().encode(JSON.stringify(input)))
-    await submit()
-    expect(picker.readFile).toHaveBeenCalledExactlyOnceWith(path)
-    expect(DBState.db.hypaV3Presets).toEqual([createHypaV3Preset('Default'), { name: 'Memory', settings: { ...defaults, ...settings } }])
-    expect(DBState.db.hypaV3PresetId).toBe(1)
+        await selectModel(edit.model_id)
+        expect(config).toMatchObject(reference)
+        await selectModel(draw.model_id)
+        expect(config).toMatchObject({
+            reference_mode: '', reference_image: undefined, reference_base64image: undefined,
+        })
+    })
 })
