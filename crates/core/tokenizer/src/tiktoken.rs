@@ -28,8 +28,8 @@ pub struct DisallowedSpecial {
 pub enum Refusal {
     /// `Tiktoken.encode` throws for this text.
     DisallowedSpecial(DisallowedSpecial),
-    /// The `Unsupported` name of text tiktoken-rs cannot finish: `tokenizer-regex-limit` for a whitespace run longer
-    /// than 900,000 code points (tiktoken-rs panics from 999,999).
+    /// The `Unsupported` name of text the pattern may not finish: `tokenizer-regex-limit` for a whitespace run longer
+    /// than 900,000 code points (fancy-regex fails from 999,999).
     Declined(&'static str),
 }
 

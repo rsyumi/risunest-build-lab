@@ -276,8 +276,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
     http::global_fetch_url_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     // A charset retry keeps the original offers, but cannot run a tool again.
-    let mut tools = tools.filter(|session| config.answers_calls() && !session.tools_ran());
-    let risu_access = tools.as_mut().is_some_and(|session| session.tools_mut().has_risu_access());
+    let tools = tools.filter(|session| config.answers_calls() && !session.tools_ran());
     // The reply alone starts a round. Claude can call a tool that the request does not declare.
     if let Some(session) = tools {
         let stage = Stage::BufferedJson;
@@ -288,8 +287,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
             bedrock: false,
         };
         let mut machine = ClaudeToolLoop::new(built, options, budget).map_err(at)?;
-        // With RisuAccess, resolve even unlisted calls against the registry, whether or not the module was selected.
-        if !risu_access && !config.offered.is_empty() { machine.restrict_to_listed(&config.offered, budget).map_err(at)?; }
         let reply_keys = Arc::new(reply_keys);
         machine.set_reply_filter(http::tool_reply_filter(&reply_keys));
         let mut sender = ClaudeSender { config, limits };

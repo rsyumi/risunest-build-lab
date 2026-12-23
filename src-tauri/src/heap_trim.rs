@@ -1,16 +1,20 @@
 //! Gives memory back after work that allocates much. The allocator of the platform keeps most of what a send or a
 //! display frees, which soon is more than the app still uses.
 
-use std::{sync::{mpsc, LazyLock}, thread, time::Duration};
+use std::{sync::{mpsc, OnceLock}, thread, time::Duration};
 
 /// How long no work may end before the heap is trimmed: the displays of a streamed reply end one after another.
 const QUIET: Duration = Duration::from_secs(2);
 
 /// Trims the heap once no more work ends for a moment.
 pub(crate) fn soon() {
-    static ENDED: LazyLock<mpsc::SyncSender<()>> = LazyLock::new(|| start(QUIET, || { trim(); }));
+    static ENDED: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
+    after(&ENDED, QUIET, || { trim(); });
+}
+
+fn after(ended: &OnceLock<mpsc::SyncSender<()>>, quiet: Duration, trim: impl Fn() + Send + 'static) {
     // A full queue already holds a call the thread has not seen.
-    let _ = ENDED.try_send(());
+    let _ = ended.get_or_init(|| start(quiet, trim)).try_send(());
 }
 
 fn start(quiet: Duration, trim: impl Fn() + Send + 'static) -> mpsc::SyncSender<()> {
@@ -45,14 +49,19 @@ mod tests {
     fn the_heap_is_trimmed_once_after_the_last_work_of_each_burst() {
         let quiet = Duration::from_millis(400);
         let (trimmed, trims) = mpsc::channel();
-        let ended = start(quiet, move || trimmed.send(Instant::now()).unwrap());
-        for _ in 0..2 {
-            for _ in 0..2 {
-                let _ = ended.try_send(());
+        let ended = OnceLock::new();
+        let work_ends = || {
+            let trimmed = trimmed.clone();
+            after(&ended, quiet, move || trimmed.send(Instant::now()).unwrap());
+        };
+        // The first burst is a single call, which arrives before the thread waits for one.
+        for earlier in [0, 2, 2] {
+            for _ in 0..earlier {
+                work_ends();
                 thread::sleep(quiet / 4);
             }
             let last = Instant::now();
-            let _ = ended.try_send(());
+            work_ends();
             assert!(trims.recv_timeout(Duration::from_secs(20)).unwrap() >= last + quiet);
         }
         assert!(trims.recv_timeout(quiet * 2).is_err());

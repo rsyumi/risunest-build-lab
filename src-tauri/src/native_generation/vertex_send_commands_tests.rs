@@ -274,15 +274,15 @@ async fn vertex_retries_and_redacts() {
 
 #[tokio::test]
 async fn vertex_image_send_mints_once_and_saves_the_gallery_alias() {
-    vertex_image_round(false).await;
+    for asked in [true, false] { vertex_image_round(false, asked).await; }
 }
 
 #[tokio::test]
 async fn vertex_image_tool_failure_keeps_the_published_inlay_without_retry() {
-    vertex_image_round(true).await;
+    for asked in [true, false] { vertex_image_round(true, asked).await; }
 }
 
-async fn vertex_image_round(with_tool: bool) {
+async fn vertex_image_round(with_tool: bool, asked: bool) {
     let _guard = VERTEX_SENDS.lock().await;
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(3, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
@@ -306,9 +306,11 @@ async fn vertex_image_round(with_tool: bool) {
         replies.push(Reply::Respond { status: "503 Service Unavailable", body: b"Busy".to_vec() });
     }
     let server = loopback::serve(replies).await;
-    root["useStreaming"] = json!(true);
+    // An image model never streams.
+    root["useStreaming"] = json!(asked);
     root["risunestInlayFormat"] = json!("original");
-    let model = "gemini-2.5-flash-image-vertex";
+    let sent_model = if asked { "gemini-2.5-flash-image" } else { "gemini-2.5-flash" };
+    let model = format!("{sent_model}-vertex");
     let mut harness = widened_harness(json!({"aiModel":model}), root);
     let _app = bind_image_writer(&mut harness);
     let mut ready = harness.ready().await;
@@ -323,9 +325,9 @@ async fn vertex_image_round(with_tool: bool) {
     let sent = &requests[1];
     assert_bearer(sent, MINTED);
     assert_eq!(sent.header("host"), Some("us-central1-aiplatform.googleapis.com"));
-    assert!(sent.path == "/v1/projects/synthetic-project/locations/us-central1/publishers/google/models/gemini-2.5-flash-image:generateContent");
+    assert!(sent.path == format!("/v1/projects/synthetic-project/locations/us-central1/publishers/google/models/{sent_model}:generateContent"));
     let body: Value = serde_json::from_slice(&sent.body).unwrap();
-    assert_eq!(body["generation_config"]["responseModalities"], json!(["TEXT","IMAGE"]));
+    assert_eq!(body["generation_config"]["responseModalities"], if asked { json!(["TEXT","IMAGE"]) } else { Value::Null });
     if with_tool {
         assert!(body["tools"]["functionDeclarations"].as_array().unwrap().iter().any(|tool| tool["name"] == "rollDice"));
         let follow = &requests[2];

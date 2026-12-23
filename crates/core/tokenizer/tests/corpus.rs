@@ -127,6 +127,10 @@ fn ids_match_tiktoken_rs() {
             }
             assert_eq!(encoding.encode(&text).unwrap(), reference.encode_ordinary(&text), "{encoding:?}: {text:?}");
         }
+        // Contractions in capitals, which split differently from other letters after an apostrophe.
+        for text in ["'Stop", "'Million", "THAT'Street"] {
+            assert_eq!(encoding.encode(text).unwrap(), reference.encode_ordinary(text), "{encoding:?}: {text:?}");
+        }
     }
 }
 
@@ -138,8 +142,8 @@ fn counts_preserve_empty_and_duplicate_texts() {
     assert_eq!(["hello", "안녕하세요"].map(|text| Encoding::Cl100kBase.count(text).unwrap()), [1, 5]);
 }
 
-// tiktoken-rs panics on a whitespace run its regex engine cannot finish (from 999,999 code points), so the encoders
-// encode runs up to 900,000 and decline longer ones, which a count takes in pieces. tiktoken-rs 0.12.1 encodes 900,000
+// fancy-regex cannot finish some whitespace runs from 999,999 code points, so the encoders encode runs up to 900,000
+// and decline longer ones, which a count takes in pieces. tiktoken-rs 0.12.1 encodes 900,000
 // spaces and an `x` as 7,033 tokens under both encodings, 128 spaces in each, so one more space adds no token.
 #[test]
 fn whitespace_runs_past_the_regex_bound_are_counted_but_not_encoded() {

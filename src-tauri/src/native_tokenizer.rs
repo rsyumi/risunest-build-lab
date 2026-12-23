@@ -1322,7 +1322,7 @@ pub(crate) mod tests {
         );
     }
 
-    // tiktoken-rs panics on a whitespace run of 999,999 code points; the encoder declines a run longer than 900,000
+    // fancy-regex fails on a whitespace run of 999,999 code points; the encoder declines a run longer than 900,000
     // instead, and both TS callers fall back to the JavaScript tokenizer on any error.
     #[test]
     fn a_whitespace_run_the_encoder_cannot_finish_is_declined_with_its_batch_index() {

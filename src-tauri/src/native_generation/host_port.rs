@@ -37,6 +37,8 @@ struct Call {
     // Another document cannot take a page call pending on the original document.
     bound: bool,
     inlay_ack: bool,
+    // An image that a reply brought. It waits for the open call, and the next call waits for it.
+    image: bool,
     provider: bool,
     main_request: bool,
     variables: Option<ScriptVariables>,
@@ -264,6 +266,24 @@ impl HostPort {
         }
     }
 
+    /// Several requests of a script can be open at once, and an image comes with the reply of any of them.
+    async fn image_turn(&self, image: bool, cancel: &Cancellation) -> Result<(), HostAnswer> {
+        loop {
+            let ready = self.changed.notified();
+            tokio::pin!(ready);
+            ready.as_mut().enable();
+            {
+                let state = self.state();
+                let waits = state.call.as_ref().is_some_and(|open| image || open.image) || image && state.stream.is_some();
+                if state.closed || !waits { return Ok(()); }
+            }
+            tokio::select! { biased;
+                _ = cancel.cancelled() => return Err(HostAnswer::Cancelled),
+                _ = ready => (),
+            }
+        }
+    }
+
     // Preview and nested requests can use the same replacers and mode as the issued request.
     pub(super) fn main_request(&self) -> Self {
         Self { main_request: true, ..self.clone() }
@@ -303,7 +323,7 @@ impl HostPort {
     pub(super) fn observe_document(&self) {
         if !self.document_lost() { return; }
         let mut state = self.state();
-        if state.call.as_ref().is_some_and(|call| call.bound) { state.call = None; }
+        if state.call.take_if(|call| call.bound).is_some() { self.changed.notify_waiters(); }
         if state.script.as_ref().is_some_and(|call| call.bound) { state.script = None; }
         state.dialogs.clear();
     }
@@ -366,6 +386,7 @@ impl HostPort {
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let _turn = match self.turn(cancel).await { Ok(turn) => turn, Err(error) => return error };
+        if let Err(error) = self.image_turn(matches!(call, HostCall::StoreInlay { .. }), cancel).await { return error; }
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -411,6 +432,7 @@ impl HostPort {
         -> Result<DialogReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
         self.acknowledge_inlays(true, cancel, budget).await?;
+        self.image_turn(false, cancel).await?;
         let (opened, ready) = oneshot::channel();
         let (id, answer) = self.offer(HostCall::Dialog(call), cancel, budget, MAX_REQUEST_BYTES, Some(opened), None)?;
         tokio::select! { biased;
@@ -436,6 +458,7 @@ impl HostPort {
     pub(super) async fn provider_in_turn<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation,
         budget: &'a Budget) -> Result<ProviderReply<'a>, HostAnswer> {
         let turn = self.turn(cancel).await?;
+        self.image_turn(false, cancel).await?;
         let mut reply = self.provider(name, argument, read_stream, cancel, budget)?;
         reply._turn = turn;
         Ok(reply)
@@ -578,6 +601,7 @@ impl HostPort {
         let bound = nested || call.bound();
         let provider = matches!(call, HostCall::Provider { .. });
         let inlay_ack = matches!(call, HostCall::InlayPublished { .. });
+        let image = matches!(call, HostCall::StoreInlay { .. });
         let script = matches!(call, HostCall::Script { .. } | HostCall::Dialog(_) | HostCall::LuaAvatar { .. });
         let main_request = self.main_request && !self.preparing && matches!(&call,
             HostCall::ReplacerBefore { mode, .. } | HostCall::ReplacerAfter { mode, .. } if mode.equals_ascii(b"model"));
@@ -596,7 +620,7 @@ impl HostPort {
         let (reply, receive) = oneshot::channel();
         let slot = if nested { &mut state.script } else { &mut state.call };
         *slot = Some(Call { id, payload: Arc::new(payload), budget: budget.clone(), cancel: cancel.clone(),
-            reply, opened, parts: None, answer_limit, bound, inlay_ack, provider, main_request, variables });
+            reply, opened, parts: None, answer_limit, bound, inlay_ack, image, provider, main_request, variables });
         state.heard();
         self.changed.notify_waiters();
         Ok((id, receive))
@@ -626,7 +650,7 @@ impl HostPort {
                 if let Some(part) = answer.take() {
                     let last = part.last;
                     let reply = state.apply(part, &mut holding);
-                    if last { self.changed.notify_waiters(); }
+                    if last || state.call.is_none() { self.changed.notify_waiters(); }
                     if let Some(reply) = reply { return Ok(reply); }
                 }
                 // The foreground can advance from a replacer or preview before its observation returns.
@@ -1303,6 +1327,35 @@ mod tests {
         for _ in 0..8 { tokio::time::advance(PARK).await; port.page_runs(); }
         let ended = timeout(TEST_DEADLINE, async { tokio::join!(first, second) }).await;
         assert!(matches!(ended, Ok((HostAnswer::Lost, HostAnswer::Lost))), "a call kept waiting for its turn");
+    }
+
+    // A script can have several requests open, and an image comes with the reply of one of them at any time.
+    #[tokio::test]
+    async fn an_image_waits_for_the_open_call_and_the_next_call_waits_for_the_image() {
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let text = |value| Text::from_str(value, &budget).unwrap();
+        let port = HostPort::default();
+        let open = port.call(call(&budget), &cancel, &budget);
+        let image = port.call(HostCall::StoreInlay { key: text("drawn"), data: text("AAAA") }, &cancel, &budget);
+        let next = port.call(call(&budget), &cancel, &budget);
+        tokio::pin!(open, image, next);
+        started(open.as_mut());
+        let (id, _) = take(&port, DOCUMENT).await;
+        started(image.as_mut());
+        step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true}"#))).await;
+        assert!(matches!(open.await, HostAnswer::Unchanged));
+        started(image.as_mut());
+        let (id, offered) = take(&port, DOCUMENT).await;
+        assert_eq!(offered["call"]["kind"], "storeInlay");
+        started(next.as_mut());
+        step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true}"#))).await;
+        assert!(matches!(image.await, HostAnswer::Unchanged));
+        started(next.as_mut());
+        let (id, offered) = take(&port, DOCUMENT).await;
+        assert_eq!(offered["call"]["kind"], "replacerBeforeRequest");
+        step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true}"#))).await;
+        assert!(matches!(next.await, HostAnswer::Unchanged));
     }
 
     // The hooks that follow a stored reply belong to the page that sent it. A new document gets none of them.

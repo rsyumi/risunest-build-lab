@@ -65,33 +65,35 @@ async fn a_direct_request_asks_for_the_choices_the_page_holds() {
 
 #[tokio::test]
 async fn a_paid_image_that_cannot_be_stored_ends_the_request_without_another() {
-    let server = serve(vec![drawn(), drawn(), drawn()]).await;
-    let settings = json!({"customModels":[model(&server, "drawing", 5, &[1])],"subModel":"xcustom:::drawing","requestRetrys":2,
-        "fallbackModels":{"submodel":["xcustom:::drawing"]}});
-    let port = Arc::<HostPort>::default();
-    let page = async {
-        let consumer = uuid::Uuid::new_v4();
-        let HostExchange::Call { id, .. } = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap()
-            else { panic!("the image was not offered") };
-        port.exchange(consumer, true, Some(id), part(id, json!({"ok":false,"message":"The storage is full."})), Duration::ZERO).await.unwrap();
-    };
-    let (response, ()) = tokio::join!(page_request(&server, settings, json!({"storesImages":true}), Some(port.clone())), page);
-    assert_eq!(response, json!({"type":"fail","result":"The storage is full.","thrown":true}));
-    assert_eq!(server.requests().len(), 1);
+    for flags in [&[1][..], &[]] {
+        let server = serve(vec![drawn(), drawn(), drawn()]).await;
+        let settings = json!({"customModels":[model(&server, "drawing", 5, flags)],"subModel":"xcustom:::drawing","requestRetrys":2,
+            "fallbackModels":{"submodel":["xcustom:::drawing"]}});
+        let port = Arc::<HostPort>::default();
+        let page = async {
+            let consumer = uuid::Uuid::new_v4();
+            let HostExchange::Call { id, .. } = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap()
+                else { panic!("{flags:?}: the image was not offered") };
+            port.exchange(consumer, true, Some(id), part(id, json!({"ok":false,"message":"The storage is full."})), Duration::ZERO).await.unwrap();
+        };
+        let (response, ()) = tokio::join!(page_request(&server, settings, json!({}), Some(port.clone())), page);
+        assert_eq!(response, json!({"type":"fail","result":"The storage is full.","thrown":true}), "{flags:?}");
+        assert_eq!(server.requests().len(), 1, "{flags:?}");
+    }
 }
 
-/// A trigger and an image view ask an image model. The page stores each image before anything uses the text that names it.
+/// A trigger and an image view get an image, whether the settings call the model an image model or not. The page stores each image before anything uses the text that names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_page_stores_the_images_that_a_send_gets_from_its_other_requests() {
     let (_, expected) = view_hooks::oracle();
     let records = expected["cases"].as_array().unwrap();
-    for id in ["continue-hooks", "image-hooks"] {
+    for (id, flags) in [("continue-hooks", &[1][..]), ("continue-hooks", &[]), ("image-hooks", &[1]), ("image-hooks", &[])] {
         let result = &records.iter().find(|record| record["id"] == id).unwrap()["result"];
         let main = || answer(json!({"choices":[{"message":{"role":"assistant","content":"Calm."}}]}));
         let continuing = id == "continue-hooks";
         let server = serve(if continuing { vec![drawn(), main()] } else { vec![main(), drawn()] }).await;
         let mut database = view_hooks::database(records, result, &server);
-        database["customModels"] = json!([model(&server, "drawing", 5, &[1])]);
+        database["customModels"] = json!([model(&server, "drawing", 5, flags)]);
         database["botPresets"][0]["subModel"] = json!("xcustom:::drawing");
         let plugins = json!({"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":0,"replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0});
         let page = Page::reserve(id, database, &server, json!({"kind":if continuing { "continue" } else { "ordinary" }}), plugins).await;
@@ -101,17 +103,28 @@ async fn the_page_stores_the_images_that_a_send_gets_from_its_other_requests() {
             assert!(page.settled().await.image_view);
             Some(page.view())
         };
-        let (call_id, call) = page.plugin_call(!continuing).await.expect("an image to store");
-        assert_eq!((&call["kind"], &call["data"]), (&json!("storeInlay"), &json!(PNG)), "{id}");
-        let shown = format!("Low tide.\n\n{{{{inlayeddata::{}}}}}", call["key"].as_str().unwrap());
-        page.answer(!continuing, call_id, json!({"ok":true})).await;
-        assert!(page.plugin_call(!continuing).await.is_none(), "{id}");
+        let shown = |image: &Value| {
+            assert_eq!(image["data"], PNG, "{id}");
+            format!("Low tide.\n\n{{{{inlayeddata::{}}}}}", image["key"].as_str().unwrap())
+        };
+        let mut stored = None;
+        if continuing {
+            let (call_id, call) = page.plugin_call(false).await.expect("an image to store");
+            assert_eq!(call["kind"], "storeInlay", "{id}");
+            stored = Some(shown(&call));
+            page.answer(false, call_id, json!({"ok":true})).await;
+            assert!(page.plugin_call(false).await.is_none(), "{id}");
+        }
         bounded(sending).await.unwrap().unwrap();
         let status = page.settled().await;
         assert_eq!(status.phase, Phase::Completed, "{id}: {:?}", status.failure);
         match view {
-            Some(view) => assert_eq!(bounded(view).await.unwrap()["image"]["prompt"], format!("draw {shown}")),
-            None => assert_eq!(page.records.conversation()["scriptstate"]["$tide"], shown),
+            // A view asks the page for nothing. Its result carries the image.
+            Some(view) => {
+                let outcome = bounded(view).await.unwrap();
+                assert_eq!(outcome["image"]["prompt"], format!("draw {}", shown(&outcome["images"][0])));
+            }
+            None => assert_eq!(page.records.conversation()["scriptstate"]["$tide"], stored.unwrap()),
         }
         assert_eq!(server.requests().len(), 2, "{id}");
     }
