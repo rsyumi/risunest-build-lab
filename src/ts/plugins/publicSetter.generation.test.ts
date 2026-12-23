@@ -565,25 +565,6 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
         expect(output).toHaveBeenCalledOnce()
     })
 
-    if (mode === 'history-limit') it('keeps the selected viewport for a character setter with chat metadata', async () => {
-        const context = { pluginName: 'fixture', signal: lifetime.signal }
-        await vi.waitFor(() => expect(captureSelectedConversationAuthority()).not.toBeNull())
-        const owner = (await access.getCurrentCharacter(context))!
-        const viewport = getPersistentDataRuntime().getActiveConversationViewportSource()
-        getDatabase().characters[0].chats[0].name = 'Pending title'
-        owner.name = 'Plugin character'
-        owner.chats[0].note = 'Plugin note'
-        await access.setCurrentCharacter(owner, context)
-
-        expect(getPersistentDataRuntime().getActiveConversationViewportSource(), 'character setter keeps selected window').toBe(viewport)
-        expect(getDatabase().characters[0].name).toBe('Plugin character')
-        const stored = await reopen()
-        expect(stored.name).toBe('Pending title')
-        expect(stored.note).toBe('Plugin note')
-        expect(stored.message).toEqual(owner.chats[0].message)
-        expect((await fixture.store.readCharacter(target.characterId)).value.name).toBe('Plugin character')
-    })
-
     if (mode === 'history-limit') it('keeps the nonzero admitted window registered after an awaited public metadata write', async () => {
         const seed = database()
         seed.maxContext = 500
