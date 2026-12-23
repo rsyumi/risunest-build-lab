@@ -59,8 +59,26 @@ const until = (target, source, steps = [pause('0.05', 1)]) => [
 ]
 /** `until`, which gives up after so many rounds. */
 const within = (rounds, ...condition) => [{ type: 'v2LoopNTimes', value: rounds, valueType: 'value', indent: 0 }, ...until(...condition).slice(1)]
+// The store returns the fields of an entry in this order.
+const entry = (comment, content) => ({ alwaysActive: false, comment, content, insertorder: 100, key: comment.toLowerCase(), mode: 'normal', secondkey: '',
+    selective: false })
+const theirs = { name: 'Theirs', desc: 'Theirs.', firstMessage: 'Hi.', backgroundHTML: 'theirs', replaceGlobalNote: 'Theirs.', globalLore: [entry('Theirs', 'theirs')] }
+const dialogWrite = entry => `${entry} = async(function(id)
+    local answer = alertInput(id, 'Question?')
+    setDescription(id, 'Mine.')
+    answer:await()
+    sleep(id, 1):await()
+    setChatVar(id, 'read', getDescription(id))
+end)`
 const lore = (length, content) => Array.from({ length }, (_, index) => ({ key: `key ${index}`, comment: `Entry ${index}`, content, mode: 'normal',
     insertorder: 100, alwaysActive: false, secondkey: '', selective: false }))
+const lackingLore = owner => ['key', 'secondkey', 'comment', 'content'].map(text => {
+    const { [text]: _, ...rest } = { alwaysActive: false, comment: text, content: `${owner} ${text}`, insertorder: 100, key: `${owner}-${text}`,
+        mode: 'normal', secondkey: 'second', selective: false }
+    return rest
+})
+const lacking = { stored: true, character: { globalLore: lackingLore('character') }, conversation: { localLore: lackingLore('chat') },
+    root: { modules: [module('module-a', [], { lorebook: lackingLore('module') })], enabledModules: ['module-a'] } }
 
 // `answers` close the dialogs that wait for one, in order. `during` changes the conversation while the first of them is
 // open, or with `later` a moment after the run stored the variable `waiting`. `variable-twice` changes the variable again
@@ -521,6 +539,307 @@ end)`)) },
     setChatVar(id, 'last', getChat(id, -1).data .. ' ' .. cbs('{{lastmessage}}'))
 end)` },
     ], 'input')) },
+    // Another writer changes a field that the scripts write, such as an editor of the page or a button.
+    { id: 'others-lore-sleep', action: input('Hello'), later: true, during: { chat: { localLore: [entry('Theirs', 'theirs')] } },
+        character: card(lua(`onInput = async(function(id)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', cbs('{{lorebook}}') .. getLoreBooks(id, 'Theirs')[1].content)
+    upsertLocalLoreBook(id, 'Mine', 'mine', {})
+end)`)) },
+    { id: 'others-lore-dialog', action: button('go'), answers: ['answer'], conversation: { localLore: [entry('Kept', 'kept'), entry('Changed', 'old')] },
+        during: { chat: { localLore: [entry('Added', 'added'), entry('Changed', 'theirs')] } },
+        character: card(lua(`onButtonClick = async(function(id)
+    setChatVar(id, 'typed', alertInput(id, 'Question?'):await())
+    upsertLocalLoreBook(id, 'Mine', 'mine', {})
+end)`)) },
+    { id: 'others-lore-own', action: button('go'), answers: ['answer'], conversation: { localLore: [entry('Kept', 'kept')] },
+        during: { chat: { localLore: [entry('Kept', 'theirs'), entry('Theirs', 'theirs')] } },
+        character: card(lua(`onButtonClick = async(function(id)
+    upsertLocalLoreBook(id, 'First', 'mine', {})
+    setChatVar(id, 'typed', alertInput(id, 'Question?'):await())
+    upsertLocalLoreBook(id, 'Second', 'mine', {})
+end)`), lua(`function onButtonClick(id)
+    setChatVar(id, 'seen', tostring(#getLoreBooks(id, 'Theirs')))
+end`)) },
+    { id: 'others-note-wait', action: input('Hello'), later: true, during: { chat: { note: 'theirs' } }, character: card(trigger('', [
+        waiting, pause(), { type: 'v2GetAuthorNote', outputVar: 'n', indent: 0 }, setvar('seen', '{{authornote}}'),
+        { type: 'v2SetAuthorNote', value: '{{getvar::n}} mine', valueType: 'value', indent: 0 },
+    ], 'input'), lua(`onInput = function(id) setChatVar(id, 'read', getAuthorsNote(id)) end`)) },
+    { id: 'others-note-linked', action: run('press'), later: true, during: { chat: { note: 'theirs', authorNotePreset: null } },
+        root: { authorNotePresets: [{ id: 'shared', name: 'Synthetic shared', text: 'Shared note.' }] },
+        conversation: { note: 'abc', authorNotePreset: { id: 'shared', fingerprint: '3:1a47e90b' } }, character: card(trigger('press', [
+            { type: 'v2GetAuthorNote', outputVar: 'before', indent: 0 }, waiting, pause(), { type: 'v2GetAuthorNote', outputVar: 'after', indent: 0 },
+            { type: 'triggerlua', code: `press = function(id) setChatVar(id, 'read', getAuthorsNote(id)) end` },
+        ])) },
+    { id: 'others-note-own', action: run('press'), later: true, during: { chat: { note: 'theirs' } }, character: card(trigger('press', [
+        { type: 'v2SetAuthorNote', value: 'mine', valueType: 'value', indent: 0 }, waiting, pause(),
+        { type: 'v2GetAuthorNote', outputVar: 'after', indent: 0 },
+    ])) },
+    { id: 'others-note-same', action: run('press'), later: true, during: { chat: { note: 'theirs' } }, conversation: { note: 'same' }, character: card(
+        trigger('press', [{ type: 'v2SetAuthorNote', value: 'same', valueType: 'value', indent: 0 }, waiting, pause()])) },
+    // The other writer is a script itself.
+    ...['', "upsertLocalLoreBook(id, 'First', 'mine', {})"].map(first => ({ id: `others-lore-pressed${first && '-own'}`, action: input('Hello'), later: true,
+        during: { press: button('theirs') }, conversation: { localLore: [entry('Kept', 'kept')] }, character: card(lua(`onInput = async(function(id)
+    ${first}
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    upsertLocalLoreBook(id, 'Mine', 'mine', {})
+end)
+function onButtonClick(id)
+    upsertLocalLoreBook(id, 'Theirs', 'theirs', {})
+end`)) })),
+    ...['', 'first', 'same'].map(first => ({ id: `others-note-pressed${first && `-${first}`}`, action: input('Hello'), later: true,
+        during: { press: run('theirs') }, conversation: { note: 'same' }, character: card(trigger('', [
+            ...first ? [{ type: 'v2SetAuthorNote', value: first, valueType: 'value', indent: 0 }] : [],
+            waiting, pause(), { type: 'v2GetAuthorNote', outputVar: 'n', indent: 0 },
+            ...first ? [] : [{ type: 'v2SetAuthorNote', value: '{{getvar::n}} mine', valueType: 'value', indent: 0 }],
+        ], 'input'), trigger('theirs', [{ type: 'v2SetAuthorNote', value: 'theirs', valueType: 'value', indent: 0 }])) })),
+    // A script writes a field of the character only while it is the one the script started with.
+    { id: 'others-character-button', action: button('go'), answers: ['answer'], during: { character: theirs }, character: card(lua(`onButtonClick = async(function(id)
+    setBackgroundEmbedding(id, 'Mine first.')
+    setChatVar(id, 'typed', alertInput(id, 'Question?'):await())
+    setChatVar(id, 'read', getName(id) .. getDescription(id) .. getCharacterFirstMessage(id) .. getBackgroundEmbedding(id))
+    setChatVar(id, 'cbs', cbs('{{char}} {{description}} {{previouscharchat}} {{lorebook}}'))
+    setChatVar(id, 'lore', getLoreBooks(id, 'Theirs')[1].content)
+    setName(id, 'Mine')
+    setDescription(id, 'Mine.')
+    setChatVar(id, 'written', tostring(setCharacterFirstMessage(id, 'Mine.')) .. tostring(setBackgroundEmbedding(id, 'Mine.')))
+end)`), lua(`function onButtonClick(id)
+    setChatVar(id, 'again', getBackgroundEmbedding(id))
+    setDescription(id, getDescription(id) .. ' mine')
+end`)) },
+    // The script writes a field while a dialog waits, and stores it with its next wait.
+    ...['button', 'trigger'].map(kind => ({ id: `others-character-dialog-${kind}`, action: kind === 'button' ? button('go') : run('press'), answers: ['answer'],
+        during: { character: theirs }, character: card(kind === 'button' ? lua(dialogWrite('onButtonClick'))
+            : trigger('press', [{ type: 'triggerlua', code: dialogWrite('press') }])) })),
+    // A trigger goes on with its own copy of the character and writes it over the other writer's.
+    { id: 'others-character-trigger', action: run('press'), later: true, during: { character: theirs }, character: card(trigger('press', [
+        waiting, pause(), setvar('cbs', '{{char}} {{description}} {{previouscharchat}} {{lorebook}}'),
+        { type: 'v2GetCharacterDesc', outputVar: 'desc', indent: 0 }, { type: 'v2GetReplaceGlobalNote', outputVar: 'note', indent: 0 },
+        { type: 'v2GetLorebookCountNew', outputVar: 'count', indent: 0 },
+        { type: 'triggerlua', code: `press = function(id)
+    setChatVar(id, 'read', getName(id) .. getDescription(id) .. getCharacterFirstMessage(id) .. getBackgroundEmbedding(id))
+    setChatVar(id, 'luacbs', cbs('{{char}} {{description}} {{previouscharchat}} {{lorebook}}'))
+    setChatVar(id, 'lore', getLoreBooks(id, 'Theirs')[1].content)
+end` },
+        { type: 'v2SetReplaceGlobalNote', value: '{{getvar::note}} mine', valueType: 'value', indent: 0 },
+    ])) },
+    { id: 'others-character-over', action: run('press'), later: true, during: { character: theirs }, character: card(trigger('press', [
+        waiting, pause(), { type: 'v2GetCharacterDesc', outputVar: 'desc', indent: 0 },
+        { type: 'v2SetCharacterDesc', value: '{{getvar::desc}} mine', valueType: 'value', indent: 0 },
+        { type: 'v2CreateLorebook', name: 'Mine', nameType: 'value', key: 'mine', keyType: 'value', content: 'mine', contentType: 'value',
+            insertOrder: '100', insertOrderType: 'value', indent: 0 },
+        setvar('cbs', '{{description}} {{lorebook}}'),
+    ])) },
+    // What the trigger wrote before the wait is stored by then, and the other writer's value stays over it.
+    { id: 'others-character-before', action: run('press'), later: true, during: { character: theirs, persona: 'Theirs.' }, character: card(trigger('press', [
+        { type: 'v2SetCharacterDesc', value: 'Mine.', valueType: 'value', indent: 0 }, { type: 'v2SetPersonaDesc', value: 'Mine.', valueType: 'value', indent: 0 },
+        waiting, pause(), { type: 'v2GetCharacterDesc', outputVar: 'desc', indent: 0 }, { type: 'v2GetPersonaDesc', outputVar: 'persona', indent: 0 },
+        { type: 'triggerlua', code: `press = function(id) setChatVar(id, 'read', getDescription(id) .. getPersonaDescription(id)) end` },
+    ])) },
+    { id: 'others-character-script', action: run('press'), later: true, during: { character: theirs }, character: card(trigger('press', [
+        { type: 'triggerlua', code: `press = async(function(id)
+    setDescription(id, 'Mine.')
+    setName(id, 'Mine')
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'read', getName(id) .. getDescription(id))
+end)` },
+        { type: 'v2GetCharacterDesc', outputVar: 'desc', indent: 0 }, setvar('cbs', '{{char}} {{description}}'),
+        { type: 'triggerlua', code: `press = function(id) setChatVar(id, 'again', getName(id) .. getDescription(id)) end` },
+    ])) },
+    { id: 'others-persona-wait', action: run('press'), later: true, during: { persona: 'Theirs.' }, character: card(trigger('press', [
+        waiting, pause(), { type: 'v2GetPersonaDesc', outputVar: 'persona', indent: 0 }, setvar('cbs', '{{persona}}'),
+        { type: 'triggerlua', code: `press = function(id) setChatVar(id, 'read', getPersonaDescription(id)) end` },
+        { type: 'v2SetPersonaDesc', value: '{{getvar::persona}} mine', valueType: 'value', indent: 0 },
+    ])) },
+    // The other writer changes the field after the loop's trigger wrote it.
+    { id: 'others-character-loop', action: run('press'), later: true, during: { character: theirs, persona: 'Theirs.', variables: { shared: 'theirs' } },
+        character: card(trigger('press', [
+            waiting, pause('0.01'), { type: 'v2SetCharacterDesc', value: 'Mine.', valueType: 'value', indent: 0 },
+            { type: 'v2SetPersonaDesc', value: 'Mine.', valueType: 'value', indent: 0 }, ...until('shared', 'theirs', []),
+        ])) },
+    // The run's edits and new messages move onto the messages another writer leaves, so that it can go on editing them.
+    { id: 'own-add-sleep-remove', action: input('Hello'), later: true, during: 'insert-before', character: card(lua(`onInput = async(function(id)
+    setChat(id, 1, 'Mine.')
+    addChat(id, 'char', 'Added.')
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, 0).data .. getChat(id, 2).data .. getChat(id, -1).data .. cbs('{{lastmessage}}'))
+    setChat(id, 2, getChat(id, 2).data .. ' Again.')
+    removeChat(id, 1)
+end)`)) },
+    { id: 'own-add-sleep-insert', action: input('Hello'), later: true, during: 'append', character: card(lua(`onInput = async(function(id)
+    addChat(id, 'char', 'Loading.')
+    setChatRole(id, 0, 'char')
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChat(id, -1, 'Added.')
+    insertChat(id, 0, 'char', 'First.')
+    sleep(id, 10):await()
+    setChatVar(id, 'count', tostring(getChatLength(id)))
+end)`)) },
+    { id: 'own-edit-wait-cut', action: input('Hello'), later: true, during: 'append', character: card(trigger('', [
+        ...editSecond, { type: 'impersonate', role: 'char', value: 'Added.' }, waiting, pause(),
+        { type: 'v2GetMessageCount', outputVar: 'count', indent: 0 }, { type: 'v2GetLastMessage', outputVar: 'last', indent: 0 },
+        setvar('cbs', '{{lastmessage}}'), { type: 'cutchat', start: '1', end: '9' },
+    ], 'input')) },
+    { id: 'own-add-edit-wait', action: input('Hello'), later: true, during: 'append', character: card(trigger('', [
+        { type: 'impersonate', role: 'char', value: 'Loading.' }, { type: 'modifychat', index: '3', value: 'Added.' }, waiting, pause(),
+        { type: 'v2GetLastMessage', outputVar: 'last', indent: 0 }, { type: 'cutchat', start: '1', end: '9' },
+    ], 'input')) },
+    // The button leaves every message in its place, so the typed one is still added.
+    { id: 'own-edit-sleep-pressed', action: input('Hello'), later: true, during: { press: button('theirs') }, character: card(trigger('', [
+        { type: 'modifychat', index: '2', value: 'Mine.' }, { type: 'triggerlua', code: `onInput = async(function(id)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    removeChat(id, 0)
+    sleep(id, 1):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, -1).data)
+end)` },
+    ], 'input'), lua(`function onButtonClick(id)
+    setChatRole(id, 0, 'user')
+    setChatRole(id, -1, 'char')
+end`)) },
+    { id: 'own-edit-wait-gone', action: input('Hello'), later: true, during: 'remove-edited', character: card(trigger('', [
+        ...editSecond, waiting, pause(), { type: 'v2GetMessageAtIndex', index: '1', indexType: 'value', outputVar: 'second', indent: 0 },
+        { type: 'modifychat', index: '1', value: 'Mine.' }, { type: 'cutchat', start: '1', end: '9' },
+    ], 'input')) },
+    // An edit that left a message as it was is none.
+    { id: 'own-same-sleep-remove', action: button('go'), later: true, during: 'edit-other', character: card(lua(`onButtonClick = async(function(id)
+    setChat(id, 0, getChat(id, 0).data)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChat(id, 0).data)
+    removeChat(id, 1)
+end)`)) },
+    // The next script and the rest of the trigger go on with them too.
+    { id: 'own-trigger-script-sleep', action: run('press'), later: true, during: 'insert-before', character: card(trigger('press', [
+        ...editSecond, { type: 'triggerlua', code: `press = async(function(id)
+    addChat(id, 'char', 'Script.')
+    setChat(id, 2, 'Script third.')
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, 2).data .. getChat(id, 3).data .. getChat(id, -1).data)
+    setChat(id, 2, 'Script second.')
+end)` }, { type: 'v2GetMessageCount', outputVar: 'count', indent: 0 }, { type: 'v2GetLastMessage', outputVar: 'last', indent: 0 },
+        { type: 'modifychat', index: '4', value: '{{lastmessage}} Trigger.' }, { type: 'cutchat', start: '0', end: '4' },
+    ])) },
+    { id: 'own-button-scripts-sleep', action: button('go'), later: true, during: 'insert-before', character: card(lua(`onButtonClick = async(function(id)
+    addChat(id, 'char', 'First script.')
+    setChat(id, 1, 'First script second.')
+end)`), lua(`onButtonClick = async(function(id)
+    addChat(id, 'char', 'Second script.')
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, 2).data .. getChat(id, -2).data)
+    setChat(id, 2, getChat(id, 2).data .. ' Again.')
+end)`), lua(`function onButtonClick(id)
+    setChatVar(id, 'last', getChatLength(id) .. getChat(id, 2).data .. getChat(id, -1).data)
+    removeChat(id, 0)
+end`)) },
+    // A listener reads the messages the input trigger left, and what others change of them.
+    { id: 'own-listener-sleep', action: input('Hello'), later: true, during: 'insert-before', character: card(
+        trigger('', [...editSecond, { type: 'impersonate', role: 'char', value: 'Trigger.' }], 'input'),
+        lua(`listenEdit('editInput', function(id, text)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, 0).data .. getChat(id, 2).data .. getChat(id, -1).data)
+    return text .. '!'
+end)`),
+    ) },
+    { id: 'own-listener-cut', action: input('Hello'), later: true, during: 'append', character: card(
+        trigger('', [{ type: 'cutchat', start: '1', end: '9' }], 'input'),
+        lua(`listenEdit('editInput', function(id, text)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, -1).data)
+    return text .. '!'
+end)`),
+    ) },
+    // Nobody else writes. The rows that the trigger left are the ones the listener's edits are over.
+    { id: 'own-listener-remove', action: input('Hello'), character: card(
+        trigger('', [{ type: 'cutchat', start: '0', end: '2' }], 'input'),
+        lua(`listenEdit('editInput', function(id, text)
+    removeChat(id, 0)
+    sleep(id, 1):await()
+    setChat(id, -1, 'Mine.')
+    return text .. '!'
+end)`),
+    ) },
+    { id: 'own-listener-full', action: input('Hello'), character: card(
+        trigger('', [{ type: 'cutchat', start: '1', end: '9' }, { type: 'impersonate', role: 'char', value: 'Trigger.' }], 'input'),
+        lua(`listenEdit('editInput', function(id, text)
+    local all = getFullChat(id)
+    table.insert(all, 1, { role = 'user', data = 'Listener.' })
+    setFullChat(id, all)
+    sleep(id, 1):await()
+    setChat(id, -1, getChat(id, -1).data .. ' Mine.')
+    return text .. '!'
+end)`),
+    ) },
+    // Stored entries can lack a text, which a script reads as an empty one.
+    ...[
+        ['read', ''],
+        ['local', `upsertLocalLoreBook(id, 'Mine', 'mine', {})`],
+        ['local-unnamed', `upsertLocalLoreBook(id, '', 'mine', {})`],
+    ].map(([name, write]) => ({ id: `lacking-lore-${name}`, action: button('go'), later: true, during: 'variable', ...lacking,
+        character: { ...lacking.character, ...card(lua(`onButtonClick = async(function(id)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    local seen = {}
+    for _, name in ipairs({ 'key', 'secondkey', 'content', '' }) do
+        for _, entry in ipairs(getLoreBooks(id, name)) do
+            table.insert(seen, table.concat({ tostring(entry.comment), tostring(entry.key), tostring(entry.secondkey), tostring(entry.content) }, '|'))
+        end
+    end
+    setChatVar(id, 'seen', table.concat(seen, ' '))
+    ${write}
+end)`)) } })),
+    { id: 'lacking-lore-global', action: run('press'), later: true, during: 'variable', ...lacking, character: { ...lacking.character, ...card(
+        trigger('press', [waiting, pause(), { type: 'v2CreateLorebook', name: 'Mine', nameType: 'value', key: 'mine', keyType: 'value', content: 'mine',
+            contentType: 'value', insertOrder: '100', insertOrderType: 'value', indent: 0 }])) } },
+    // Once a script wrote the note or the lorebook, it counts messages in the list it had then.
+    { id: 'own-note-wait-edit', action: input('Hello'), later: true, during: 'insert-before', character: card(trigger('', [
+        { type: 'v2SetAuthorNote', value: 'My note.', valueType: 'value', indent: 0 }, waiting, pause(),
+        { type: 'v2GetMessageCount', outputVar: 'count', indent: 0 }, { type: 'modifychat', index: '0', value: 'Mine.' },
+    ], 'input')) },
+    { id: 'own-listener-note', action: input('Hello'), later: true, during: 'insert-before', character: card(
+        trigger('', [{ type: 'v2SetAuthorNote', value: 'My note.', valueType: 'value', indent: 0 }], 'input'),
+        lua(`listenEdit('editInput', function(id, text)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, 0).data)
+    setChat(id, 0, 'Mine.')
+    return text .. '!'
+end)`),
+    ) },
+    { id: 'own-lore-sleep-edit', action: button('go'), later: true, during: 'remove-edited', character: card(lua(`onButtonClick = async(function(id)
+    upsertLocalLoreBook(id, 'Mine', 'mine', {})
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, 1).data)
+    setChat(id, 2, 'Mine.')
+end)`)) },
+    // An edit that moves messages keeps the run at the ones it knew, and is refused.
+    { id: 'own-remove-sleep', action: button('go'), later: true, during: 'append', character: card(lua(`onButtonClick = async(function(id)
+    removeChat(id, 0)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, -1).data)
+    addChat(id, 'char', 'Added.')
+end)`)) },
+    { id: 'own-full-sleep', action: button('go'), later: true, during: 'append', character: card(lua(`onButtonClick = async(function(id)
+    local all = getFullChat(id)
+    all[1].data = 'Mine.'
+    setFullChat(id, all)
+    setChatVar(id, 'waiting', '1')
+    sleep(id, 400):await()
+    setChatVar(id, 'seen', getChatLength(id) .. getChat(id, -1).data)
+    all[2].data = 'Mine too.'
+    setFullChat(id, all)
+end)`)) },
     // Each field keeps the last of its writes, also where a wait or another message edit lies between them.
     { id: 'trigger-lore-loop', action: run('press'), character: { ...card(trigger('press', [
         { type: 'v2SetVar', operator: '=', var: 'i', valueType: 'value', value: '0', indent: 0 },

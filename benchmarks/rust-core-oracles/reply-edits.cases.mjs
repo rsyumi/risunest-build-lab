@@ -1,8 +1,12 @@
 // Writes tests/fixtures/rust-core/reply-edits/send.cases.json, sends whose output trigger changes other messages than
 // the reply (`reply-edits.oracle.test.ts`). Each case overrides the Ollama baseline
 // (`tests/fixtures/native-generation/ollama-text.json`): `root`, `preset`, `character` and `conversation` are merged into
-// it and `messages` replaces its messages. `effects` are the effects of one output trigger, `lua` the code of one more,
-// and `pressed` the effects of a button that the person presses while the first answer is awaited.
+// it and `messages` replaces its messages. `effects` are the effects of one output trigger, `start` those of one start
+// trigger, `lua` the code of one more, and `pressed` the effects of a button that the person presses while the first
+// answer is awaited, or with `during: 'wait'` once a trigger of the send stored the variable `waiting` and waits. With
+// `during: 'toggle'` the person switches the toggle `go` of the sidebar at that moment instead, and with an object
+// `{ chat, character, persona, variables }` edits those fields in the page. `records: true` also records the stored
+// lorebooks and character texts.
 // `replies` are the synthetic provider's answers in request order: `{ content }` from Ollama, `{ stream }` as Ollama
 // content chunks with streaming on, or `{ multiline }` as OpenAI choices. Add cases here, run
 // `node benchmarks/rust-core-oracles/reply-edits.cases.mjs`, then regenerate the expected file with RUST_CORE_ORACLE_WRITE=1.
@@ -126,6 +130,155 @@ add('listen-stream-continue-insert', { continue: true, messages: continued, lua:
 add('pressed-append', { pressed: [say('user', 'Added by a button.'), set('pressed', 'yes')], effects: [count('rows'), last('seen')], replies: [reply] })
 add('pressed-continue-append', { continue: true, messages: continued, pressed: [say('user', 'Added by a button.')], replies: [{ content: ' answer.' }] })
 add('pressed-edit-cut', { pressed: [modify('0', 'Edited by a button.'), cut('0', '1')], effects: [count('rows')], replies: [{ stream: ['Synthetic ', 'reply.'] }] })
+
+const waiting = [set('waiting', 'yes'), { type: 'v2Wait', ...value('value', '0.02'), indent: 0 }]
+/** Loops until the variable `name` has the value, and gives up after `rounds`. Without a wait in the loop only the pause of a long one lets others go on. */
+const until = (name, text, body = [], rounds = '100', wait = [{ type: 'v2Wait', ...value('value', '0.05'), indent: 1 }]) => [
+    { type: 'v2LoopNTimes', ...value('value', rounds), indent: 0 }, ...wait, ...body.map((effect) => ({ ...effect, indent: 1 })),
+    { type: 'v2IfAdvanced', condition: '=', source: name, sourceType: 'var', ...value('target', text), indent: 1 },
+    { type: 'v2BreakLoop', indent: 2 }, { type: 'v2EndIndent', indent: 2 }, { type: 'v2EndIndent', indent: 1, endOfLoop: true },
+]
+const seen = (name) => set('seen', `{{getvar::${name}}}`)
+const pick = [set('picked', 'yes'), set('shared', 'theirs')]
+const added = [say('user', 'Added by a button.')]
+const once = (entry, body) => `${entry} = async(function(id)
+    setChatVar(id, 'waiting', 'yes')
+    for i = 1, 100 do
+        sleep(id, 50):await()
+        ${body}
+    end
+end)`
+for (const [mode, effects, entry] of [['start', 'start', 'onStart'], ['output', 'effects', 'onOutput']]) {
+    add(`${mode}-wait-variable`, { during: 'wait', pressed: pick, replies: [reply],
+        [effects]: [set('shared', 'mine'), ...waiting, ...until('picked', 'yes'), seen('picked'), set('after', '{{getvar::shared}}')] })
+    add(`${mode}-wait-message`, { during: 'wait', pressed: added, replies: [reply],
+        [effects]: [...waiting, ...until('last', 'Added by a button.', [last('last')]), seen('last'), count('rows')] })
+    add(`${mode}-wait-loop-pause`, { during: 'wait', pressed: pick, replies: [reply],
+        [effects]: [...waiting, ...until('picked', 'yes', [], '200000', []), seen('picked')] })
+    // The button answers with what the trigger wrote before it waited.
+    add(`${mode}-wait-answer`, { during: 'wait', pressed: [set('picked', '{{getvar::asked}}')], replies: [reply],
+        [effects]: [set('asked', 'question'), ...waiting, ...until('picked', 'question'), seen('picked')] })
+    add(`${mode}-wait-message-edit`, { during: 'wait', pressed: added, replies: [reply],
+        [effects]: [...waiting, ...until('last', 'Added by a button.', [last('last')]), modify('1', 'Edited after the wait.'), cut('1', '9'), count('rows')] })
+    add(`${mode}-wait-message-pause`, { during: 'wait', pressed: added, replies: [reply],
+        [effects]: [...waiting, ...until('last', 'Added by a button.', [last('last')], '200000', []), seen('last')] })
+    add(`${mode}-wait-script`, { during: 'wait', pressed: pick, replies: [reply],
+        lua: once(entry, `if getChatVar(id, 'picked') == 'yes' then setChatVar(id, 'seen', cbs('{{getvar::shared}}')) break end`) })
+    add(`${mode}-wait-script-message`, { during: 'wait', pressed: added, replies: [reply],
+        lua: once(entry, `if getChat(id, -1).data == 'Added by a button.' then setChat(id, 0, 'Edited after the wait.') setChatVar(id, 'seen', cbs('{{lastmessage}}')) break end`) })
+    add(`${mode}-wait-toggle`, { during: 'toggle', replies: [reply],
+        [effects]: [...waiting, ...until('on', '1', [set('on', '{{getglobalvar::toggle_go}}')]), seen('on')] })
+}
+// Other writers change the fields that scripts and triggers write.
+// The store returns the fields of an entry in this order.
+const entry = (name, text) => ({ alwaysActive: false, comment: name, content: text, insertorder: 100, key: name.toLowerCase(), mode: 'normal', secondkey: '', selective: false })
+const lacking = (owner) => ['key', 'secondkey', 'comment', 'content'].map((text) => {
+    const { [text]: _, ...rest } = { alwaysActive: false, bookVersion: 2, comment: text, content: `${owner} ${text}`, insertorder: 100, key: `${owner}-${text}`,
+        mode: 'normal', secondkey: 'second', selective: false }
+    return rest
+})
+const texts = { name: 'Their name', desc: 'Their description.', firstMessage: 'Their greeting.', replaceGlobalNote: 'Their global note.', backgroundHTML: 'Their page.' }
+const theirs = { chat: { note: 'Their note.', localLore: [entry('Theirs', 'theirs')] }, character: { ...texts, globalLore: [entry('Their shared', 'theirs')] },
+    persona: 'Their persona.', variables: { picked: 'yes' } }
+const script = (code) => ({ type: 'triggerlua', code, indent: 0 })
+const write = (type, text) => ({ type, ...value('value', text), indent: 0 })
+const readFields = [{ type: 'v2GetAuthorNote', outputVar: 'note', indent: 0 }, { type: 'v2GetCharacterDesc', outputVar: 'desc', indent: 0 },
+    { type: 'v2GetPersonaDesc', outputVar: 'persona', indent: 0 }, { type: 'v2GetReplaceGlobalNote', outputVar: 'global', indent: 0 },
+    { type: 'v2GetLorebookCountNew', outputVar: 'count', indent: 0 }]
+const writeFields = (text) => [note(text('note')), write('v2SetCharacterDesc', text('desc')), write('v2SetPersonaDesc', text('persona')),
+    write('v2SetReplaceGlobalNote', text('global'))]
+const local = { conversation: { localLore: [entry('Kept', 'kept')], note: 'Old note.' }, records: true, replies: [reply] }
+const presser = (code) => [script(`_G['Synthetic button'] = async(function(id) ${code} setChatVar(id, 'picked', 'yes') end)`)]
+const picked = (body) => `if getChatVar(id, 'picked') == 'yes' then ${body} break end`
+for (const [mode, effects, entryPoint] of [['start', 'start', 'onStart'], ['output', 'effects', 'onOutput']]) {
+    const after = (body) => once(entryPoint, picked(body))
+    const before = (first, body) => after(body).replace("setChatVar(id, 'waiting'", () => `${first}\n    setChatVar(id, 'waiting'`)
+    // A listener of the request reads the character after the start trigger, whose own copy is gone.
+    add(`${mode}-wait-fields`, { ...local, during: theirs, ...(mode === 'start' && { lua: `listenEdit('editRequest', function(id, value)
+    setChatVar(id, 'later', table.concat({ getDescription(id), getPersonaDescription(id), cbs('{{description}} {{persona}} {{lorebook}}') }, ' '))
+    return value
+end)`, character: { customscript: [{ comment: '', in: 'in no message', out: '@@repeat_back end', type: 'editprocess' }] } }),
+    [effects]: [...waiting, ...until('picked', 'yes'), ...readFields,
+        set('cbs', '{{char}} {{description}} {{persona}} {{authornote}} {{previouscharchat}} {{lorebook}}'),
+        script(`${entryPoint} = function(id)
+    setChatVar(id, 'read', table.concat({ getName(id), getDescription(id), getPersonaDescription(id), getAuthorsNote(id), getCharacterFirstMessage(id),
+        getBackgroundEmbedding(id), getLoreBooks(id, 'Theirs')[1].content, getLoreBooks(id, 'Their shared')[1].content }, ' '))
+    setChatVar(id, 'macros', cbs('{{char}} {{description}} {{persona}} {{authornote}} {{lorebook}}'))
+end`)] })
+    add(`${mode}-wait-fields-over`, { ...local, during: theirs, [effects]: [...waiting, ...until('picked', 'yes'), ...readFields,
+        ...writeFields((name) => `{{getvar::${name}}} mine`)] })
+    add(`${mode}-wait-fields-own`, { ...local, during: theirs, [effects]: [...writeFields((name) => `Mine for ${name}.`), ...waiting, ...until('picked', 'yes'),
+        ...readFields] })
+    // A script that follows reads what the trigger wrote before the wait where nobody wrote it since.
+    add(`${mode}-wait-own-script`, { ...local, during: { ...theirs, variables: { picked: 'yes', shared: 'theirs' } },
+        [effects]: [set('shared', 'mine'), set('kept', 'mine'), ...writeFields((name) => `Mine for ${name}.`).slice(1), ...waiting, ...until('picked', 'yes'),
+            script(`${entryPoint} = function(id)
+    setChatVar(id, 'read', table.concat({ getChatVar(id, 'shared'), getChatVar(id, 'kept'), getDescription(id), getPersonaDescription(id) }, ' '))
+    setChatVar(id, 'macros', cbs('{{getvar::shared}} {{getvar::kept}} {{description}} {{persona}}'))
+end`)] })
+    add(`${mode}-wait-script-fields`, { ...local, during: theirs, lua: before("setBackgroundEmbedding(id, 'Mine first.')", `
+            setChatVar(id, 'read', table.concat({ getName(id), getDescription(id), getPersonaDescription(id), getAuthorsNote(id), getBackgroundEmbedding(id) }, ' '))
+            setName(id, 'Mine') setDescription(id, 'Mine.')
+            setChatVar(id, 'written', tostring(setCharacterFirstMessage(id, 'Mine.')) .. tostring(setBackgroundEmbedding(id, 'Mine.')))
+            upsertLocalLoreBook(id, 'Mine', 'mine', {})`) })
+    add(`${mode}-wait-lore-pressed`, { ...local, during: 'wait', pressed: presser("upsertLocalLoreBook(id, 'Theirs', 'theirs', {})"),
+        lua: after("upsertLocalLoreBook(id, 'Mine', 'mine', {}) setChatVar(id, 'seen', tostring(#getLoreBooks(id, 'Theirs')))") })
+    add(`${mode}-wait-lore-own`, { ...local, during: 'wait', pressed: presser("upsertLocalLoreBook(id, 'Theirs', 'theirs', {})"),
+        lua: before("upsertLocalLoreBook(id, 'First', 'mine', {})", "upsertLocalLoreBook(id, 'Mine', 'mine', {}) setChatVar(id, 'seen', tostring(#getLoreBooks(id, 'Theirs')))") })
+    // Stored entries can lack a text, which a script reads as an empty one.
+    add(`${mode}-wait-lore-lacking`, { ...local, conversation: { localLore: lacking('chat') }, character: { globalLore: lacking('character') },
+        during: { variables: { picked: 'yes' } }, [effects]: [...waiting, ...until('picked', 'yes'),
+            { type: 'v2CreateLorebook', ...value('name', 'Mine'), ...value('key', 'mine'), ...value('content', 'mine'), ...value('insertOrder', '100'), indent: 0 },
+            script(`${entryPoint} = function(id)
+    local seen = {}
+    for _, name in ipairs({ 'key', 'secondkey', 'content', '' }) do
+        for _, entry in ipairs(getLoreBooks(id, name)) do
+            table.insert(seen, table.concat({ tostring(entry.comment), tostring(entry.key), tostring(entry.secondkey), tostring(entry.content) }, '|'))
+        end
+    end
+    setChatVar(id, 'seen', table.concat(seen, ' '))
+    upsertLocalLoreBook(id, 'Mine', 'mine', {})
+end`)] })
+    // An effect that fails halfway changes the lorebook the trigger holds, which is no longer the stored one.
+    add(`${mode}-wait-lore-failed`, { ...local, character: { globalLore: [['number', 5], ['text', 'kept'], entry('Kept', 'kept')] },
+        during: { character: { globalLore: [entry('Their shared', 'theirs')] }, variables: { picked: 'yes' } },
+        [effects]: [{ type: 'v2ModifyLorebook', ...value('target', 'text'), ...value('value', 'mine'), indent: 0 }, ...waiting, ...until('picked', 'yes'),
+            { type: 'v2GetLorebook', ...value('target', 'number'), outputVar: 'number', indent: 0 },
+            { type: 'v2ModifyLorebookByIndex', ...value('index', '2'), ...value('name', 'Mine'), ...value('key', 'mine'), ...value('content', 'mine'),
+                insertOrder: 'number', insertOrderType: 'var', indent: 0 }] })
+    // Not the text that somebody types in the other cases, which a script of the same test process must not have stored.
+    add(`${mode}-wait-note-pressed`, { ...local, during: 'wait', pressed: [note('Note of a button.'), ...pick],
+        [effects]: [note('My note.'), ...waiting, ...until('picked', 'yes'), { type: 'v2GetAuthorNote', outputVar: 'seen', indent: 0 }] })
+    // The trigger edits and adds messages before another writer changes the list, and moves messages afterwards.
+    add(`${mode}-wait-moved`, { during: 'wait', pressed: [...added, ...pick], replies: [reply],
+        [effects]: [modify('0', 'Mine.'), say('char', 'Added by the trigger.'), ...waiting, ...until('picked', 'yes'), last('last'), count('rows'), cut('1', '9')] })
+    add(`${mode}-wait-moved-front`, { during: 'wait', pressed: [cut('1', '9'), ...pick], replies: [reply],
+        [effects]: [modify('1', 'Mine.'), say('char', 'Added by the trigger.'), ...waiting, ...until('picked', 'yes'), last('last'), count('rows'), modify('0', 'Mine too.')] })
+    // The button inserts a message in front during each of two waits, over the edits of the trigger and of its script.
+    add(`${mode}-wait-moved-twice`, { during: 'twice', pressed: presser("insertChat(id, 0, 'user', 'Inserted by a button.')"), replies: [reply],
+        [effects]: [modify('0', 'Mine.'), script(`${entryPoint} = async(function(id)
+    local rows = getChatLength(id)
+    setChat(id, 1, 'Mine too.')
+    for round, name in ipairs({ 'yes', 'again' }) do
+        setChatVar(id, 'waiting', name)
+        for i = 1, 100 do
+            sleep(id, 50):await()
+            if getChatLength(id) == rows + round then break end
+        end
+    end
+    setChatVar(id, 'seen', table.concat({ getChat(id, 1).data, getChat(id, 2).data, getChat(id, 3).data }, ' '))
+end)`), last('last'), count('rows')] })
+    add(`${mode}-wait-own-cut`, { during: 'wait', pressed: [...added, ...pick], replies: [reply],
+        [effects]: [cut('1', '9'), ...waiting, ...until('picked', 'yes'), last('last'), count('rows')] })
+    add(`${mode}-wait-continue`, { during: 'wait', continue: true, messages: continued, pressed: [modify('0', 'Edited by a button.'), ...pick], replies: [{ content: ' answer.' }],
+        [effects]: [modify('1', 'Mine.'), ...waiting, ...until('picked', 'yes'), seen('picked'), last('last'), count('rows')] })
+}
+add('output-wait-reply-edit', { during: 'wait', pressed: [modify('3', 'Edited by a button.')], replies: [reply],
+    effects: [...waiting, ...until('last', 'Edited by a button.', [last('last')]), seen('last')] })
+add('output-wait-own-edit', { during: 'wait', pressed: pick, replies: [reply],
+    effects: [modify('0', 'Edited before the wait.'), ...waiting, ...until('picked', 'yes'), seen('picked')] })
+add('output-wait-stream', { during: 'wait', pressed: [...added, ...pick], replies: [{ stream: ['Synthetic ', 'reply.'] }],
+    effects: [...waiting, ...until('last', 'Added by a button.', [last('last')]), seen('picked'), cut('2', '9')] })
 
 const file = fileURLToPath(new URL('../../tests/fixtures/rust-core/reply-edits/send.cases.json', import.meta.url))
 writeFileSync(file, `{"schema":1,"cases":[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`)
