@@ -52,8 +52,8 @@ pub(super) async fn replay_multigen(harness: &Harness, mut ready: ReadyOllama, h
             assert!(call.get("listenerCommitted").is_none());
         }
         if let Some(previous) = hook.get("previous") { assert_eq!(&rows[rows.len() - 2]["data"], previous); }
-        // Lose the choice acknowledgement after SQLite commits.
-        harness.faults(vec![Some(Fault::LoseReply)]);
+        // Lose the choice acknowledgement after SQLite commits. The owner first reads what changed during the hook.
+        harness.faults(vec![None, Some(Fault::LoseReply)]);
         delivered = answer(&port, consumer, id, &json!({"ok":true,"value":hook["value"]}).to_string()).await;
         assert_eq!(call["text"], hook["text"]);
         let latest = rows.last().unwrap();

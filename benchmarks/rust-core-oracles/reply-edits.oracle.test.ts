@@ -191,10 +191,18 @@ it('records the stored conversation after output triggers that move messages', a
         if (entry.within === 'plugin') pluginV2.editoutput.add(plugin)
         const lease = entry.reroll && await runtime.acquireCompleteConversation(entry.id)
         const send = () => sendChat({ historyLimit: false, continue: entry.continue === true, signal: stop.signal }, reservation)
+        // The messages that a Stop would take back at the end of the send.
+        let outputs: string[] | undefined
+        const reroll = async () => {
+            const sent = await send()
+            const { message, rerollRecovery } = getCurrentChat()
+            outputs = message.filter(row => rerollRecovery?.outputs[row.chatId ?? '']).map(row => row.data)
+            return sent
+        }
         try {
             returned = await (entry.reroll ? generateResponseCandidate({ chat: getCurrentChat(), currentChat: getCurrentChat,
                 session: () => runtime.getActiveConversationSession(), isCurrent: () => true, createId: () => crypto.randomUUID(),
-                flush: () => runtime.flushPendingDataLocally('reroll'), generate: send, aborted: () => false }) : send())
+                flush: () => runtime.flushPendingDataLocally('reroll'), generate: reroll, aborted: () => false }) : send())
         }
         catch (error) { returned = { error: error instanceof Error ? error.message : String(error) } }
         finally {
@@ -208,17 +216,16 @@ it('records the stored conversation after output triggers that move messages', a
         const known = new Set(entry.messages.map(row => row.chatId))
         const messages = chat.message.map(row => {
             // Only the send that wrote a reply gives it generation data.
-            if (row.generationInfo) {
-                const variants = row.responseVariants?.candidates.map(candidate => candidate.messages.map(({ role, data }) => ({ role, data })))
-                return { reply: true, role: row.role, data: row.data, ...(variants && { variants }) }
-            }
-            return known.has(row.chatId) ? { ...row } : { ...row, chatId: 'new' }
+            const { responseVariants, ...own } = row
+            const variants = responseVariants?.candidates.map(candidate => candidate.messages.map(({ role, data }) => ({ role, data })))
+            const seen = row.generationInfo ? { reply: true, role: row.role, data: row.data } : known.has(row.chatId) ? own : { ...own, chatId: 'new' }
+            return variants ? { ...seen, variants } : seen
         })
         const variables = { ...chat.scriptstate }
         const { name, desc, firstMessage, replaceGlobalNote, backgroundHTML, globalLore } = (await store.readCharacter('character'))!.value as unknown as RecordValue
         const records = entry.records && { localLore: chat.localLore, character: { name, desc, firstMessage, replaceGlobalNote, backgroundHTML, globalLore },
             persona: getDatabase().personas[0]?.personaPrompt, prompt: bodies.at(-1)?.messages }
-        results.push(JSON.parse(JSON.stringify({ returned, alerts: [...alerts.errors], requests: bodies.length, unanswered: answers.length,
+        results.push(JSON.parse(JSON.stringify({ returned, outputs, alerts: [...alerts.errors], requests: bodies.length, unanswered: answers.length,
             lastPrompt: (bodies.at(-1)?.messages as RecordValue[] | undefined)?.slice(-3) ?? null,
             messages, note: chat.note ?? null, scriptstate: variables, records })))
     }

@@ -59,6 +59,8 @@ pub(crate) struct ReplyEdits {
     /// Where the edits leave the reply, or the last message when the reply has no choices. `None` when they removed it.
     pub reply: Option<usize>,
     pub reply_role: Option<Value>,
+    /// How many messages a new reply had between it and the question of a reroll, once its listeners had moved theirs.
+    pub ahead: Option<usize>,
 }
 
 /// The memory field preparation writes, including removal for `undefined`, and the value it read.
@@ -762,12 +764,28 @@ impl SavedResponse {
             Slot { origin: Origin::New(None), changes: row }
         };
         let reply = || Slot { origin: Origin::Reply, changes: Map::new() };
+        let id = |slot: &Slot| match (slot.changes.get("chatId"), slot.origin) {
+            (_, Origin::Reply) => Some(self.reply_id.clone()),
+            (Some(id), _) => id.as_str().map(str::to_owned),
+            (None, Origin::History(index)) => row_id(&rows[index]),
+            (None, Origin::New(_)) => None,
+        };
+        let recovery = &snapshot.history.conversation["rerollRecovery"];
+        let count_ahead = |slots: &[Slot]| {
+            let anchor = recovery["anchorId"].as_str().filter(|anchor| !anchor.is_empty());
+            let start = match anchor.and_then(|anchor| slots.iter().position(|slot| id(slot).as_deref() == Some(anchor))) {
+                Some(at) => at + 1,
+                None => usize::try_from(recovery["startIndex"].as_u64()?).ok()?.saturating_sub(offset),
+            };
+            Some(slots.len().saturating_sub(start))
+        };
+        let mut ahead = None;
         let mut slots: Vec<_> = (0..rows.len()).map(|index| Slot { origin: self.origin(index), changes: Map::new() }).collect();
         let mut waiting = self.reply_at == Some(rows.len());
         for effect in effects.iter().skip(self.from) {
             let edit = match effect {
                 ResponseEffect::Conversation(Effect::Message(edit)) => edit,
-                ResponseEffect::AppendMessage(_) if waiting => { slots.push(reply()); waiting = false; continue }
+                ResponseEffect::AppendMessage(_) if waiting => { ahead = count_ahead(&slots); slots.push(reply()); waiting = false; continue }
                 // A continued reply is written as the character's.
                 ResponseEffect::SetMessage { message: Ir::Object(message), .. } => {
                     let role = message.as_slice().iter().find(|(field, _)| field.equals_ascii(b"role")).map(|(_, role)| value(role));
@@ -805,7 +823,7 @@ impl SavedResponse {
                 _ => return Err(PreparationError::Invalid("effect".into())),
             }
         }
-        if waiting { slots.push(reply()); }
+        if waiting { ahead = count_ahead(&slots); slots.push(reply()); }
         // The response stage holds the reply's text.
         for slot in slots.iter_mut().filter(|slot| slot.origin == Origin::Reply) { slot.changes.retain(|field, _| field == "role"); }
 
@@ -829,12 +847,6 @@ impl SavedResponse {
         for (at, slot) in base.iter().enumerate() { if let Origin::History(index) = slot.origin { places[index] = Some(at); } }
         let mut was = vec![None; rows.len()];
         for (at, slot) in base[start..base.len() - end].iter().enumerate() { if let Some(index) = slot.origin.history() { was[index] = Some(at); } }
-        let id = |slot: &Slot| match (slot.changes.get("chatId"), slot.origin) {
-            (_, Origin::Reply) => Some(self.reply_id.clone()),
-            (Some(id), _) => id.as_str().map(str::to_owned),
-            (None, Origin::History(index)) => row_id(&rows[index]),
-            (None, Origin::New(_)) => None,
-        };
         let replaced = base[start..base.len() - end].iter().map(id).collect();
         let before = start.checked_sub(1).and_then(|at| id(&base[at]));
         let at = slots.iter().position(|slot| slot.origin == Origin::Reply);
@@ -862,7 +874,7 @@ impl SavedResponse {
                         EditedRow::New { row, base: was[index] }
                     }
                 },
-            }).collect(), reply: at.map(|at| offset + at), reply_role }))
+            }).collect(), reply: at.map(|at| offset + at), reply_role, ahead }))
     }
 
     /// The rows of a replaced list. A stored message or the reply is found by its id, and a stored one keeps its row

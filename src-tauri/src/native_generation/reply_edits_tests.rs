@@ -85,7 +85,9 @@ async fn answer_page(case: &Value, store: &mut PersistentStore, port: &HostPort)
 }
 
 async fn ready(harness: &mut Harness, server: &loopback::Server) -> ReadyOllama {
-    let mut ready = harness.ready().await;
+    let ticket = harness.reserve();
+    harness.store.generation_bind_reroll(&ticket, "live").unwrap();
+    let mut ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
     if harness.store.read_root(None).unwrap().value["genTime"] == 2 {
         ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
     }
@@ -97,20 +99,20 @@ fn stored(harness: &Harness, case: &Value) -> Value {
     let reopened = PersistentStore::open(harness.directory.path()).unwrap();
     let mut chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     take_unread(&mut chat["message"], &case["messages"]);
-    let known: Vec<_> = case["messages"].as_array().unwrap().iter().map(|row| row["chatId"].clone()).collect();
+    let former = case["conversation"]["rerollRecovery"]["original"].as_array();
+    let known: Vec<_> = case["messages"].as_array().into_iter().chain(former).flatten().map(|row| row["chatId"].clone()).collect();
     let messages: Vec<_> = chat["message"].as_array().unwrap().iter().map(|row| {
-        if row.get("generationInfo").is_some() {
-            let mut seen = json!({"reply":true,"role":row["role"],"data":row["data"]});
-            if let Some(candidates) = row["responseVariants"]["candidates"].as_array() {
-                seen["variants"] = candidates.iter().map(|candidate| candidate["messages"].as_array().unwrap().iter()
-                    .map(|row| json!({"role":row["role"],"data":row["data"]})).collect::<Vec<_>>()).collect();
-            }
-            return seen;
-        }
         let mut row = row.clone();
-        if !known.contains(&row["chatId"]) {
+        let variants = row.as_object_mut().unwrap().shift_remove("responseVariants");
+        if row.get("generationInfo").is_some() {
+            row = json!({"reply":true,"role":row["role"],"data":row["data"]});
+        } else if !known.contains(&row["chatId"]) {
             assert!(row["chatId"].as_str().is_some_and(|id| !id.is_empty()), "{row}");
             row["chatId"] = json!("new");
+        }
+        if let Some(variants) = variants {
+            row["variants"] = variants["candidates"].as_array().unwrap().iter().map(|candidate| candidate["messages"].as_array().unwrap().iter()
+                .map(|row| json!({"role":row["role"],"data":row["data"]})).collect::<Vec<_>>()).collect();
         }
         row
     }).collect();
@@ -239,6 +241,7 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
             harness.intent.mode = SendMode::Continue { used_continue_tokens };
             harness.intent.target.expected_revision = harness.store.revision().unwrap();
             let (child, ..) = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, Some(&ticket)).unwrap();
+            harness.store.generation_bind_reroll(&child, "live").unwrap();
             next = harness.ready_for(&child, RegistryLimits::PRODUCTION).await;
         } else if resends(&harness, &ticket) {
             harness.intent.target.expected_revision = harness.store.revision().unwrap();
@@ -248,6 +251,10 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
         }
     };
     if rerolls {
+        let conversation = harness.store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+        let outputs: Vec<_> = conversation["message"].as_array().unwrap().iter()
+            .filter(|row| row["chatId"].as_str().is_some_and(|id| conversation["rerollRecovery"]["outputs"].get(id).is_some())).map(|row| &row["data"]).collect();
+        assert_eq!(json!(outputs), expected["outputs"], "{id}");
         let finished = harness.store.generation_finish_reroll(&ticket, generation::RerollAction::Commit, "live").unwrap();
         assert!(matches!(finished, generation::RerollDisposition::Projected(_)), "{id}: {finished:?}, {:?}", execution.diagnostic);
     }
@@ -318,7 +325,7 @@ fn makes_the_cut(id: &str, expected: &mut Value) {
 async fn a_waiting_start_trigger_goes_on_with_what_others_stored() {
     let failed = failing(&["start-wait-variable", "start-wait-message", "start-wait-loop-pause", "start-wait-answer", "start-wait-message-edit",
         "start-wait-message-pause", "start-wait-script", "start-wait-script-message", "start-wait-toggle", "start-wait-fields", "start-wait-fields-over",
-        "start-wait-fields-own", "start-wait-own-script", "start-wait-script-fields", "start-wait-lore-pressed", "start-wait-lore-own", "start-wait-lore-lacking",
+        "start-wait-fields-own", "start-wait-own-script", "start-wait-script-fields", "start-wait-script-desc", "start-wait-script-shared", "start-wait-lore-pressed", "start-wait-lore-own", "start-wait-lore-lacking",
         "start-wait-lore-held", "start-wait-lore-held-error", "start-wait-lore-held-trigger",
         "start-wait-note-pressed", "start-wait-moved-twice", "start-wait-own-cut", "start-wait-moved",
         "start-wait-moved-front", "start-wait-continue", "start-wait-listener", "start-wait-listener-fields", "start-wait-listener-twice", "start-wait-fields-extended",
@@ -344,7 +351,7 @@ async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
     let failed = failing(&["output-wait-variable", "output-wait-message", "output-wait-loop-pause", "output-wait-answer", "output-wait-message-edit",
         "output-wait-message-pause", "output-wait-script", "output-wait-script-message", "output-wait-toggle", "output-wait-reply-edit",
         "output-wait-own-edit", "output-wait-stream", "output-wait-fields", "output-wait-fields-over", "output-wait-fields-own", "output-wait-own-script",
-        "output-wait-script-fields",
+        "output-wait-script-fields", "output-wait-script-desc", "output-wait-script-shared",
         "output-wait-lore-pressed", "output-wait-lore-own", "output-wait-lore-lacking", "output-wait-lore-failed", "output-wait-note-pressed",
         "output-wait-lore-held", "output-wait-lore-held-error", "output-wait-lore-held-trigger", "output-wait-lore-held-failed",
         "output-wait-moved", "output-wait-moved-front", "output-wait-moved-twice", "output-wait-own-cut", "output-wait-continue",
@@ -373,7 +380,7 @@ async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
 async fn a_run_that_puts_the_earlier_values_back_after_a_wait_leaves_them_stored() {
     let failed = failing(&["start-back-script", "start-back-script-twice", "start-back-script-again", "start-back-script-failed",
         "start-back-listener", "start-back-listener-twice", "start-back-listener-again", "start-back-listener-failed",
-        "start-back-trigger", "start-back-trigger-twice", "start-back-late", "start-reroll-back",
+        "start-back-trigger", "start-back-trigger-twice", "start-back-late", "start-reroll-back", "output-reroll-back",
         "output-back-script", "output-back-script-twice", "output-back-script-again", "output-back-script-failed",
         "output-back-listener", "output-back-listener-twice", "output-back-listener-again", "output-back-listener-failed",
         "output-back-trigger", "output-back-trigger-twice", "output-back-listener-choices", "output-back-listener-stream",
@@ -551,7 +558,8 @@ async fn an_output_trigger_can_remove_the_reply_it_follows() {
 
 #[tokio::test]
 async fn the_requests_after_a_reply_read_the_messages_its_output_trigger_left() {
-    for id in ["append-resend", "igp-after-append", "auto-continue-after-append", "auto-continue-after-cut"] { replay(id).await; }
+    for id in ["append-resend", "igp-after-append", "auto-continue-after-append", "auto-continue-after-cut",
+        "auto-continue-started", "auto-continue-started-front", "auto-continue-started-cut", "auto-continue-started-request", "auto-continue-started-stream"] { replay(id).await; }
 }
 
 #[tokio::test]
@@ -721,6 +729,9 @@ async fn edits_after_a_reply_keep_the_messages_before_the_history_window() {
         ("listen-choices-second-cut", &[("cutChat(id, 1, 9)", "cutChat(id, 3, 11)")]),
         ("listen-continue-insert", &[("insertChat(id, 0,", "insertChat(id, 2,")]),
         ("listen-stream-cut", &[("cutChat(id, 1, 9)", "cutChat(id, 3, 11)")]),
+        ("output-reroll-char-user", &[]),
+        ("output-reroll-before", &[("insertChat(id, 3,", "insertChat(id, 5,")]),
+        ("output-reroll-listener", &[]),
     ] {
         let (case, mut expected) = recorded(id);
         let mut source = case.to_string();
@@ -936,4 +947,179 @@ async fn a_rerolled_reply_keeps_its_variants_when_its_output_trigger_moves_messa
     assert_eq!((&finished[0], &finished[2]), (&rows[0], &rows[2]));
     let candidates = finished[1]["responseVariants"]["candidates"].as_array().unwrap();
     assert_eq!(candidates.iter().map(|candidate| &candidate["messages"][0]["data"]).collect::<Vec<_>>(), ["Original.", "Synthetic reply."]);
+}
+
+#[tokio::test]
+async fn a_rerolled_reply_takes_the_messages_of_its_send_into_its_candidate() {
+    let failed = failing(&["output-reroll-char", "output-reroll-user", "output-reroll-char-user", "output-reroll-user-char", "output-reroll-remark",
+        "output-reroll-edited", "output-reroll-cut", "output-reroll-char-wait", "output-reroll-stream", "output-reroll-choices", "output-reroll-chosen",
+        "output-reroll-before", "output-reroll-listener", "output-reroll-listener-before", "output-reroll-listener-front", "output-reroll-listener-stream",
+        "output-reroll-listener-choices", "output-reroll-begun-moved", "output-reroll-continue", "output-reroll-continue-twice",
+        "output-reroll-begun-continue", "output-reroll-begun-continue-request", "output-reroll-begun-continue-stream"], |id, expected| {
+        // The question stays before the candidate. TypeScript takes it in, and the next reroll asks without it.
+        if id == "output-reroll-begun-moved" {
+            let candidate = expected["messages"].as_array_mut().unwrap().last_mut().unwrap()["variants"][1].as_array_mut().unwrap();
+            assert_eq!(candidate.remove(0)["data"], "Second question.");
+        }
+    }).await;
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+// A button adds its message between two of the trigger, which then writes on it. The page that asked for the candidate can be gone when the send ends.
+#[tokio::test]
+async fn a_rerolled_reply_leaves_the_messages_of_others_behind_its_candidate() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let id = "output-reroll-char-wait";
+    let (mut case, _) = recorded(id);
+    case["effects"] = Value::Null;
+    case["lua"] = json!("onOutput = async(function(id)
+    addChat(id, 'char', 'Said.') setChatVar(id, 'waiting', 'yes')
+    for i = 1, 100 do
+        sleep(id, 50):await()
+        if getChatVar(id, 'picked') == 'yes' then
+            for index, row in ipairs(getFullChat(id)) do
+                if row.data == 'Added by a button.' then setChat(id, index - 1, 'Added by a button, read.') end
+            end
+            addChat(id, 'char', 'Said later.') break
+        end
+    end
+end)");
+    case["pressed"] = json!([{"type":"v2Impersonate","role":"char","value":"Added by a button.","valueType":"value","indent":0},
+        {"type":"v2SetVar","var":"picked","operator":"=","value":"yes","valueType":"value","indent":0}]);
+    let case = begin_reroll(&case);
+    for gone in [false, true] {
+        let server = serve(tape(&case)).await;
+        let mut harness = case_harness(&server.origin, &case);
+        let ready = ready(&mut harness, &server).await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        change_during_wait(id, &case, &mut harness.store, || task.is_finished()).await;
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+        let texts = |rows: &Value| rows.as_array().unwrap().iter().map(|row| row["data"].clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&json!(harness.messages()))[3..], ["Synthetic reply.", "Added by a button, read.", "Said.", "Said later."]);
+        let mut store = PersistentStore::open(harness.directory.path()).unwrap();
+        let finished = if gone { store.generation_finish_reroll(&ticket, generation::RerollAction::Recover, "replacement") }
+            else { store.generation_finish_reroll(&ticket, generation::RerollAction::Commit, "live") }.unwrap();
+        assert!(matches!(finished, generation::RerollDisposition::Projected(_)), "{gone}: {finished:?}");
+        let rows = &stored(&harness, &case)["messages"];
+        assert_eq!(texts(rows)[3..], ["Synthetic reply.", "Said.", "Said later.", "Added by a button, read."], "{gone}");
+        assert_eq!(rows[5]["variants"].as_array().unwrap().iter().map(&texts).collect::<Vec<_>>(),
+            [vec!["Original."], vec!["Synthetic reply.", "Said.", "Said later."]], "{gone}");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ending { Stop, Ends, LostReceipt }
+
+fn add_theirs(store: &mut PersistentStore) {
+    let chat = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![ConversationMutation::ReplaceRange {
+        character_id: "character".into(), conversation_id: "conversation".into(), start: chat["message"].as_array().unwrap().len() as i64, delete_count: 0,
+        messages: vec![json!({"role":"user","data":"Theirs.","chatId":"theirs"})], conversation: None, configured_index: None, patch: None }]),
+        ..Default::default() }).unwrap();
+}
+
+// Sends the case with its automatic Continues, until only `after` of the faults are left. Also tells which segment ended each request.
+async fn send_until(case: &Value, after: usize, faults: impl FnOnce(&Arc<Mutex<Option<Ticket>>>) -> Vec<Option<Fault>>) -> (Harness, Ticket, bool, Vec<usize>) {
+    use crate::native_generation::operation::FollowUp;
+    let server = serve(tape(case)).await;
+    let mut harness = case_harness(&server.origin, case);
+    let sending = Arc::new(Mutex::new(None));
+    let faults = faults(&sending);
+    let given = faults.len();
+    harness.faults(faults);
+    let left = |harness: &Harness| harness.access.faults.lock().unwrap().len();
+    let (mut ticket, mut answered) = (harness.reserve(), Vec::new());
+    loop {
+        *sending.lock().unwrap() = Some(ticket.clone());
+        harness.store.generation_bind_reroll(&ticket, "live").unwrap();
+        let Ok(ReadyPreparation::Ready(ready)) = harness.prepare(&ticket).await else { break };
+        let execution = finish(harness.execute(ready)).await;
+        answered.push(given - left(&harness) - 1);
+        let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
+        let Some(FollowUp::Continue { used_continue_tokens, .. }) = follow_up.filter(|_| left(&harness) > after) else { break };
+        harness.intent.mode = SendMode::Continue { used_continue_tokens };
+        harness.intent.target.expected_revision = harness.store.revision().unwrap();
+        ticket = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, Some(&ticket)).unwrap().0;
+    }
+    let ended = left(&harness) <= after;
+    (harness, ticket, ended, answered)
+}
+
+// Where the send stored something and where a reply ended, somebody stops it or the process ends, also before it read the receipt.
+#[tokio::test]
+async fn a_send_that_goes_on_by_itself_takes_back_only_its_replies_after_a_stop_or_a_restart() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let text = |row: &Value| row["data"].as_str().unwrap().to_owned();
+    let is_reply = |row: &Value| "Unfinished reply and its end.".starts_with(&text(row));
+    // The start trigger of the second request leaves the question last, and the reply goes on from that.
+    let moved = "onStart = async(function(id)
+    if getChatVar(id, 'begun') == 'yes' then local chat = getFullChat(id) table.insert(chat, 1, table.remove(chat)) setFullChat(id, chat) end
+    setChatVar(id, 'begun', 'yes')
+end)";
+    for (id, lua) in [("output-reroll-begun-continue-stream", None), ("output-reroll-begun-continue", Some(moved)), ("output-reroll-continue", None),
+        ("auto-continue-started", None)] {
+        let (mut case, _) = recorded(id);
+        if let Some(lua) = lua { (case["start"], case["lua"]) = (Value::Null, json!(lua)); }
+        let rerolls = case["reroll"] == true;
+        if rerolls { case = begin_reroll(&case); }
+        let revisions = Arc::new(Mutex::new(Vec::new()));
+        let (sent, _, _, answered) = send_until(&case, 0, |_| (0..200).map(|_| {
+            let revisions = revisions.clone();
+            Some(Fault::After(Box::new(move |store| revisions.lock().unwrap().push(store.revision().unwrap()))))
+        }).collect()).await;
+        let stored: Vec<_> = revisions.lock().unwrap().windows(2).enumerate().filter(|(_, pair)| pair[0] != pair[1]).map(|(at, _)| at + 1).collect();
+        assert!(answered.len() == 2 && stored.len() > 3 && sent.messages().iter().any(|row| text(row).ends_with(" and its end.")), "{id}: {answered:?}, {stored:?}");
+        for ending in [Ending::Stop, Ending::Ends, Ending::LostReceipt] {
+            let steps = stored.iter().chain(answered.iter().filter(|_| ending != Ending::LostReceipt));
+            for (nth, step) in steps.copied().enumerate() {
+                let beside = (nth + ending as usize) % 2 == 1;
+                let label = format!("{id}, moved {}, {ending:?} at {step} of {stored:?}, beside another writer {beside}", lua.is_some());
+                let seen = Arc::new(Mutex::new(Vec::new()));
+                let slot = seen.clone();
+                let after = if ending == Ending::Stop { 0 } else { ends().len() };
+                let (mut harness, ticket, ended, _) = send_until(&case, after, |sending| {
+                    let sending = sending.clone();
+                    let mut faults = vec![match ending {
+                        Ending::Stop => Some(Fault::After(Box::new(move |store| {
+                            if beside { add_theirs(store); }
+                            let chat = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+                            *slot.lock().unwrap() = chat["message"].as_array().unwrap().clone();
+                            let ticket = sending.lock().unwrap().clone().unwrap();
+                            service::cancel_generation_for(store, &ticket, generation::CancelReason::User).unwrap();
+                        }))),
+                        Ending::Ends => None,
+                        Ending::LostReceipt => Some(Fault::LoseReply),
+                    }];
+                    if ending != Ending::Stop { faults.extend(ends()); }
+                    at(step, faults)
+                }).await;
+                // A streamed reply can be stored in other segments this time.
+                if harness.access.store.is_poisoned() { continue; }
+                assert!(ended, "{label}");
+                if ending != Ending::Stop {
+                    restart_owner(&harness.store, &ticket);
+                    if beside { add_theirs(&mut harness.store); }
+                    *seen.lock().unwrap() = harness.messages();
+                    harness.store.generation_recover(&ticket).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                }
+                let status = harness.store.generation_status(&ticket).unwrap();
+                assert!(status.phase.terminal() && !status.pending_commit, "{label}: {status:?}");
+                let chat = harness.conversation();
+                if rerolls {
+                    // The page takes back what the record holds, unless the reroll became a candidate.
+                    let outputs = chat["rerollRecovery"]["outputs"].as_object().unwrap();
+                    assert!(outputs.values().all(is_reply), "{label}: {outputs:?}");
+                    let (action, document) = if ending == Ending::Stop { (generation::RerollAction::Release, "live") } else { (generation::RerollAction::Recover, "replacement") };
+                    harness.store.generation_finish_reroll(&ticket, action, document).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                }
+                let mut rows: Vec<_> = harness.messages().iter().map(text).collect();
+                for row in seen.lock().unwrap().iter().filter(|row| !rerolls || !is_reply(row)).map(text) {
+                    let kept = rows.iter().position(|kept| *kept == row).or_else(|| rows.iter().position(|kept| kept.starts_with(&row)));
+                    rows.remove(kept.unwrap_or_else(|| panic!("{label}: {row} is gone from {rows:?}")));
+                }
+            }
+        }
+    }
 }

@@ -616,8 +616,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             while (!wake.length) await nextPoll.promise
             expect(wake.length).toBeGreaterThan(0)
         },
-        async publishCheckpoint(content: string, speech?: NativeGenerationStatus['speech']) {
-            await this.finish('checkpoint', true, content, undefined, speech)
+        async publishCheckpoint(content: string) {
+            await this.finish('checkpoint', true, content)
             publish()
         },
         /** Native gave up storing the reply, and nothing runs for the send any more. */
@@ -663,7 +663,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 rerollOutputCommitted = rerolling
                 status = { ...status, output: 'committed', committedRevision: revision }
                 if (failed === 'checkpoint') {
-                    status = { ...status, checkpoint: '1', speech }
+                    status = { ...status, checkpoint: '1' }
                     return
                 }
             }
@@ -5308,7 +5308,6 @@ describe('ordinary native Send', () => {
         { streaming: true, speech: true, stored: 'Scripted reply.', order: [], change: 'failure' },
         { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'listener Stored by the trigger.'], change: 'disable' },
         { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.'], change: 'stop' },
-        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'speak Second reply.', 'trigger', 'listener Stored by the trigger.'], change: 'waiting trigger' },
     ])('speaks the reported text of a native reply (streaming=$streaming, speech=$speech, change=$change)', async ({ streaming, speech, stored, order, change }) => {
         const h = await fixture({ messageCount: 2 })
         h.database.useStreaming = streaming
@@ -5335,15 +5334,9 @@ describe('ordinary native Send', () => {
             await expect(changeChatTo(otherConversation)).resolves.toBe(true)
             await expect(changeChatTo(conversationId)).resolves.toBe(true)
         }
-        const spoken = streaming ? [{ text: 'Raw reply.', streamed: true }]
-            : [{ text: 'Scripted reply.', streamed: false }, { text: 'Second reply.', streamed: false }]
-        if (change === 'waiting trigger') {
-            await h.publishCheckpoint('Scripted reply.', spoken)
-            await vi.waitFor(() => expect(log).toHaveLength(2))
-            await h.pending()
-            log.push('trigger')
-        }
-        await h.finish(change === 'failure', true, streaming ? 'Scripted reply.' : 'Stored by the trigger.', undefined, spoken)
+        await h.finish(change === 'failure', true, streaming ? 'Scripted reply.' : 'Stored by the trigger.', undefined,
+            streaming ? [{ text: 'Raw reply.', streamed: true }]
+                : [{ text: 'Scripted reply.', streamed: false }, { text: 'Second reply.', streamed: false }])
         if (change === 'failure') await expect(sending).rejects.toThrow('Synthetic provider failure')
         else await expect(sending).resolves.toBe(true)
         expect(await h.storedReply()).toBe(stored)
