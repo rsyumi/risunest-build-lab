@@ -526,14 +526,17 @@ fn absent_numeric_lore_settings_fall_back_to_root_depth_and_budget() {
 #[test]
 fn stored_greeting_index_and_structured_lore_id_use_native_normalization() {
     let budget = budget();
-    let database = case_database(r#"{"character":{"globalLore":[
-        {"key":"dragon","content":"@@is_greeting 2\n@@keep_activate_after_match\nKept.",
-         "comment":"Greeting","id":[1,2],"insertorder":100}]},
-        "chat":{"fmIndex":"1","message":[{"role":"user","data":"dragon"}]}}"#, &budget);
     // TypeScript adds 1 by concatenating "1" with "1". Rust reads the numeric index first.
-    let replayed = select(&database, Vec::new(), JsPatternEngine::default(), &budget);
-    assert_eq!(sources(&replayed.result), ["Greeting"]);
-    assert_variable_prefix(&replayed.result.unwrap().effects, &["__internal_ka_"]);
+    // A chat without an index shows the character's.
+    for (own, chat) in [("-1", r#""1""#), ("1", "null")] {
+        let database = case_database(&format!(r#"{{"character":{{"firstMsgIndex":{own},"globalLore":[
+            {{"key":"dragon","content":"@@is_greeting 2\n@@keep_activate_after_match\nKept.",
+             "comment":"Greeting","id":[1,2],"insertorder":100}}]}},
+            "chat":{{"fmIndex":{chat},"message":[{{"role":"user","data":"dragon"}}]}}}}"#), &budget);
+        let replayed = select(&database, Vec::new(), JsPatternEngine::default(), &budget);
+        assert_eq!(sources(&replayed.result), ["Greeting"], "{chat}");
+        assert_variable_prefix(&replayed.result.unwrap().effects, &["__internal_ka_"]);
+    }
 }
 
 #[test]
@@ -1030,44 +1033,4 @@ fn copies_of_a_growing_target_and_parent_scans_are_charged_as_work() {
     };
     assert!(under_work_limit(&entries("normal"), WORK_LIMIT).unwrap().fragments.is_empty());
     assert_eq!(under_work_limit(&entries("child"), WORK_LIMIT).unwrap_err(), StageError::Limit(Cow::Borrowed("work")));
-}
-
-/// A pattern whose search limit leaves its key out, as `KeyPatterns` of a send does.
-struct Softened(Box<dyn Pattern + Send>);
-impl Pattern for Softened {
-    fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<risunest_ir::stage::PatternMatch>, StageError> {
-        match self.0.exec_units(input, last_index, budget) {
-            Err(StageError::Limit(name)) if name.starts_with("regex-") => { println!("PROBE limit {name}"); Ok(None) }
-            other => other,
-        }
-    }
-    fn group_names(&self) -> &[(Text, usize)] { self.0.group_names() }
-}
-struct SoftEngine(JsPatternEngine);
-impl PatternEngine for SoftEngine {
-    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
-        Ok(Box::new(Softened(self.0.compile(source, flags, budget)?)))
-    }
-}
-
-#[test]
-fn probe_books() {
-    let Ok(path) = std::env::var("RFP_BOOK") else { return };
-    let cases: Vec<(String, String)> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    for (id, case) in cases {
-        let budget = budget();
-        let database = case_database(&case, &budget);
-        let input = LoreInput::from_database(&database, 0, &budget).unwrap();
-        let mut selection = LoreSelection::with_policy(input, processor(&[]), plugin(), SoftEngine(JsPatternEngine::default()), Tape::new(Vec::new()), LorePolicy::Owned);
-        let began = std::time::Instant::now();
-        let mut step = selection.select(&budget);
-        let output = loop {
-            match step {
-                Ok(Step::NeedsHost(_)) => step = selection.resume(two_tokens(0), &budget),
-                Ok(Step::Done(output)) => break output,
-                Err(error) => panic!("{id}: {error:?}"),
-            }
-        };
-        println!("PROBE book {id}: {} ms, {} entries active", began.elapsed().as_millis(), output.fragments.len());
-    }
 }

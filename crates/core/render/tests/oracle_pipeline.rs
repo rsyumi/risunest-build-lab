@@ -188,12 +188,12 @@ struct StyleRecord { output: Units, elements: Vec<StyleElement>, styles: Vec<Uni
 
 fn budget() -> Budget {
     let limits = Limits {
-        max_owned_bytes: 64 << 20,
-        max_json_bytes: 64 << 20,
-        max_text_units: 16 << 20,
-        max_values: 1 << 20,
+        max_owned_bytes: 1 << 30,
+        max_json_bytes: 1 << 24,
+        max_text_units: 1 << 24,
+        max_values: 1 << 22,
         max_depth: 128,
-        max_work: 1 << 31,
+        max_work: 1 << 30,
     };
     Budget::new(limits, Arc::new(AtomicBool::new(false))).expect("limits")
 }
@@ -785,33 +785,4 @@ fn a_session_drops_what_its_stages_have_read() {
     let held = budget.owned_bytes() - base;
     println!("held {held} bytes, the request {request_bytes}");
     assert!(held < request_bytes * 3 / 2, "held {held} bytes, the request {request_bytes}");
-}
-
-/// The long texts of `probe-size.mjs` with the limits of a display session.
-#[test]
-fn probe_pipeline() {
-    std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
-        let cases: CaseFile = serde_json::from_slice(CASES).expect("cases");
-        let expected: ExpectedFile = serde_json::from_slice(EXPECTED).expect("expected");
-        let (mut same, mut different) = (0, 0);
-        for (case, recorded) in cases.cases.iter().zip(&expected.cases).filter(|(case, _)| case.id.starts_with("probe-")) {
-            let started = std::time::Instant::now();
-            let outcome = replay_case(case, &recorded.result, &cases.labels, Form::Session, &mut Vec::new());
-            let took = started.elapsed().as_millis();
-            match outcome {
-                Ok(()) => { same += 1; println!("PROBE same {} {took} ms", case.id); }
-                Err(error) => {
-                    different += 1;
-                    let lines: Vec<Vec<char>> = error.lines().map(|line| line.chars().skip_while(|unit| *unit != '"').collect()).collect();
-                    let shown = if lines.len() == 3 {
-                        let at = lines[1].iter().zip(&lines[2]).take_while(|(left, right)| left == right).count();
-                        let near = |line: &[char]| line.iter().skip(at.saturating_sub(60)).take(200).collect::<String>();
-                        format!("at {at}\n    rust {}\n    js   {}", near(&lines[1]), near(&lines[2]))
-                    } else { error.chars().take(400).collect() };
-                    println!("PROBE DIFFERENT {} {took} ms: {shown}", case.id);
-                }
-            }
-        }
-        println!("PROBE total pipeline same {same} different {different}");
-    }).unwrap().join().unwrap();
 }

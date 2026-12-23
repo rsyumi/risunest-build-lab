@@ -6,7 +6,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { probeCases } from './probe.cases.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/prompt')
 const out = process.argv.slice(2).find(value => !value.startsWith('--')) ?? defaultOut
@@ -424,7 +423,6 @@ function writeSend() {
             ['user', 'Next.'],
         ], { root: { ...high, supaModelType: 'distilbart' }, character: { supaMemory: true }, preset: { maxContext: 400 } }),
     )
-    if (process.env.PROBE) cases.splice(0, cases.length, ...probeCases())
     write('send', { schema: 1, base, cases })
     return cases.length
 }

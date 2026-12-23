@@ -21,7 +21,6 @@
 // `database` sets database fields for the case. `decline` names the `Unsupported` the Rust side must answer.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { renderCases } from './probe-size.mjs'
 import { fileURLToPath } from 'node:url'
 
 const dir = fileURLToPath(new URL('../../tests/fixtures/rust-core/render/', import.meta.url))
@@ -183,6 +182,5 @@ c('cbs-syntax', 'cbs-syntax', {
 
 // The language strings the Rust pipeline takes as inputs; the oracle checks them against the language file.
 const labels = { cot: 'Chain of Thoughts', toolCalled: "Tool '{{tool}}' Called", error: 'Error' }
-if (process.env.PROBE) cases.splice(0, cases.length, ...renderCases())
 writeFileSync(join(dir, 'pipeline.cases.json'), `{"schema": 1, "labels": ${JSON.stringify(labels)}, "cases": [\n${cases.map(entry => JSON.stringify(entry)).join(',\n')}\n]}\n`)
 console.log('pipeline', cases.length)

@@ -13,7 +13,6 @@
 // last message, which the display scheduler shows at its interval in place of `text`. `continues` marks a reply that
 // extends a stored message; any other one is not in `stored`.
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { displayCases } from './probe-size.mjs'
 import { fileURLToPath } from 'node:url'
 
 const dir = fileURLToPath(new URL('../../tests/fixtures/rust-core/render/', import.meta.url))
@@ -171,6 +170,5 @@ c('stream-continues-the-last-message', 3, 'Quiet today. Code 9. Then rain.', lua
 c('handler-timeout', 1, 'Hi.', lua(append('|a'), listen(`setChatVar(id, 'mood', 'late')\nwhile true do end`), append('|c')), { repeat: 2 })
 c('load-timeout', 1, 'Hi.', lua(append('|a'), `while true do end`, append('|c')), { repeat: 2 })
 
-if (process.env.PROBE) cases.splice(0, cases.length, ...displayCases())
 writeFileSync(`${dir}display-listeners.cases.json`, `{"schema":1,"now":${now},"base":${JSON.stringify(base)},"cases":[\n${cases.map(entry => JSON.stringify(entry)).join(',\n')}\n]}\n`)
 console.log(`${cases.length} cases`)

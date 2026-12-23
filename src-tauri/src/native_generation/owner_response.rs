@@ -272,7 +272,9 @@ impl Response {
         self.output_trigger_notice = trigger;
     }
 
-    pub(super) fn set_output_limits(&mut self, limits: Arc<OutputLimits>) { self.output_limits = limits; }
+    pub(super) fn set_regex_notice(&mut self, notice: Arc<dyn Fn() + Send + Sync>) {
+        self.output_limits = Arc::new(OutputLimits::new(Some(notice)));
+    }
 
     pub(super) fn output_limits(&self) -> Arc<OutputLimits> { self.output_limits.clone() }
 

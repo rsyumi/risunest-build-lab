@@ -416,10 +416,7 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
     if (writeSettingsOnly) return
 
     const results: unknown[] = []
-    const probe = !!process.env.PROBE
-    if (probe) { vi.stubGlobal('innerWidth', 390); vi.stubGlobal('innerHeight', 844) }
     for (const entry of sendSet.cases) {
-        if (probe) process.stderr.write(`PROBE send ${entry.id}\n`)
         const database = prepared(databaseFor(sendBase, entry))
         await activate(database, `prompt-send-${entry.id}`)
         const view = await nativeView()
@@ -466,15 +463,10 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         const previousSettings = getDeviceSettings()
         if (historyWindow) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1 })
         debug.mockClear()
-        const nativeHost = probe && entry.timeZone !== undefined ? captureNativeHost() : undefined
-        let failure: string | undefined
         const reads = entry.inlays ? await recordInlays(host) : undefined
-        const began = performance.now()
         const sent = await sendChat({ historyLimit: !!historyWindow, continue: entry.continue }).catch((error: unknown) => {
-            if (probe) { failure = String(error); return false }
             throw new Error(`sendChat failed in ${entry.id}`, { cause: error })
         }).finally(() => {
-            if (probe) process.stderr.write(`PROBE ts ${entry.id} ${Math.round(performance.now() - began)} ms\n`)
             reads?.restore()
             restore()
             if (historyWindow) updateDeviceSettings({
@@ -520,7 +512,7 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
             lastMemory: saved.lastMemory ?? null,
             scriptstate: saved.scriptstate ?? null,
             rewritten, flushError,
-            errors: [...alerts.errors], failure, nativeHost,
+            errors: [...alerts.errors],
             host, tokens, imageInput: entry.inlays ? files.supportsInlayImage() : undefined, supa: reads?.result(),
         }))
         pluginV2.providers.clear()
@@ -545,7 +537,6 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
     expect(settleOracle(sendSet, compact, { generator: import.meta.url, tsSources: [...tsSources,
         'src/ts/process/files/inlays.ts', 'src/ts/process/files/inlayProviderImage.ts', 'src/ts/globalApi.svelte.ts',
         'src/ts/process/memory/supaMemory.ts'], write: writeOllamaOnly ? false : undefined })).toMatch(/written|matched/)
-    if (probe) return
 
     // The Ollama IDs do not depend on how many send cases ran before them.
     ids.next = 0
