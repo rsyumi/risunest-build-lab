@@ -387,11 +387,8 @@ export const languageVietnamese = {
     "errors": {
         urlOpenFailed: "Không thể mở URL.",
         "toomuchtoken": "Lỗi: Số token tối thiểu cần cho yêu cầu vượt quá giới hạn “Kích thước ngữ cảnh tối đa”.",
-        chatTooLong: "Không thể gửi tin nhắn vì cuộc trò chuyện này quá dài. Hãy xóa các tin nhắn cũ hơn hoặc thử lại trong một cuộc trò chuyện mới.",
-        requestTooLarge: "Không thể gửi yêu cầu vì yêu cầu quá lớn. Hãy rút ngắn cuộc trò chuyện hoặc văn bản, hoặc giảm tổng dung lượng tệp đính kèm xuống tối đa 45 MB, rồi thử lại.",
         "unknownModel": "Lỗi: Đã chọn mô hình không xác định",
         "httpError": "Lỗi yêu cầu:",
-        unexpectedToolUse: "Mô hình đã yêu cầu một công cụ không được cung cấp.",
         "noData": "Tệp này có vẻ không hợp lệ hoặc dữ liệu đã bị hỏng.",
         "onlyOneChat": "Phải có ít nhất một cuộc trò chuyện",
         "noUserIcon": "Bạn phải đặt biểu tượng của mình trước.",
@@ -401,7 +398,7 @@ export const languageVietnamese = {
         "networkFetchWeb": "Đây có thể là lỗi CORS. Lỗi này chỉ xảy ra khi dùng bản web do giới hạn của trình duyệt. Hãy thử dùng ứng dụng RisuNest trên máy tính hoặc phiên bản khác.",
         "networkFetchPlain": "Đây có thể là lỗi gửi yêu cầu. Hãy thử tắt tùy chọn “Gửi yêu cầu trực tiếp” trong phần “Cài đặt”.",
         "requestLogRemoved": "Nhật ký yêu cầu này đã bị xóa.",
-        "requestLogRemovedDesc": "Nhật ký yêu cầu sẽ bị xóa khi ứng dụng khởi động lại hoặc được làm mới.",
+        "requestLogRemovedDesc": "Chỉ các nhật ký yêu cầu gần đây nhất được lưu và sẽ bị xóa khi ứng dụng khởi động lại hoặc được làm mới.",
         "vertexAuthError": "Thiếu thông tin xác thực Vertex AI.",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `Không thể khôi phục dữ liệu bộ nhớ lạnh của ${characterNames || "nhân vật không xác định"}.${unresolvedCount > 0 ? ` Có ${unresolvedCount} mục không thể liên kết với nhân vật.` : ""}\n\nNếu tiếp tục, ${unavailableCount} mục bộ nhớ lạnh sẽ vẫn không khả dụng và dữ liệu nhân vật hoặc cuộc trò chuyện bị ảnh hưởng có thể bị mất vĩnh viễn.${includeQuestion ? "\n\nVẫn tiếp tục khôi phục không đầy đủ?" : ""}`
@@ -1890,7 +1887,6 @@ export const languageVietnamese = {
         downloadThenConnect: "Tải xuống rồi kết nối",
         downloadFailedNotConnected: "Không thể tải xuống các tệp nên chưa kết nối. Hãy thử lại hoặc kết nối mà không tải xuống.",
         previousStorageUnavailable: "Không thể lấy các tệp chỉ được lưu trên máy chủ hoặc kho lưu trữ ngoài đã dùng trước đó nên đồng bộ đã dừng. Hãy thử lại khi có thể truy cập.",
-        disconnectServerFirst: "Trong phần cài đặt, hãy chọn “Ngắt kết nối” ở mục “Máy chủ đồng bộ cá nhân” rồi kết nối lại.",
         registrationRevoked: "Đăng ký của thiết bị này đã bị xóa trên máy chủ nên không thể đồng bộ. Hãy đăng ký lại thiết bị này trên máy chủ, sau đó nhập mã đăng ký mới.",
         registrationUsed: "Không thể kết nối bằng mã đăng ký đã dùng. Trên máy chủ đồng bộ, hãy nhấn “기기 등록” để tạo mã đăng ký mới rồi nhập mã mới.",
         registrationUsedOnboarding: "Không thể kết nối bằng mã đăng ký đã dùng. Trên máy chủ đồng bộ, hãy nhấn “기기 등록” để tạo mã đăng ký mới rồi nhập mã mới.",
