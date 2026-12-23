@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, LazyLock, Mutex};
 
 /// The WebView state the pass reads besides the stored records, sampled by the request.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -90,12 +90,9 @@ impl DisplayScriptOutput {
 }
 
 /// The rules and trigger patterns a limit stopped in a display: no later row waits for them again.
-static LIMITS: LazyLock<Mutex<Arc<OutputLimits>>> = LazyLock::new(Mutex::default);
+static LIMITS: LazyLock<Arc<OutputLimits>> = LazyLock::new(Arc::default);
 
-pub(crate) fn display_limits() -> Arc<OutputLimits> { LIMITS.lock().unwrap_or_else(PoisonError::into_inner).clone() }
-
-/// A page that loads again tries every rule again. A display of the page before keeps the record that it began with.
-pub(crate) fn reset_display_limits() { *LIMITS.lock().unwrap_or_else(PoisonError::into_inner) = Arc::default(); }
+pub(crate) fn display_limits() -> Arc<OutputLimits> { LIMITS.clone() }
 
 fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
     let mut emotions = Vec::new();

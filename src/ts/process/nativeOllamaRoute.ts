@@ -23,9 +23,8 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
-import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
+import { capturePreparingProviders, captureStartedHost, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
-import { storeReplyImage } from './nativeReplyImage'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
@@ -179,8 +178,6 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
             return hostFailure && !signal?.aborted && options.isPreparationTargetCurrent()
                 ? lostExchangeMessage(hostFailure.error) : undefined
         }
-        for (const image of result.images ?? []) await storeReplyImage(image, signal)
-        if (hidden || !current()) return
         if (result.name !== undefined) {
             const images = await readEmotionImages(runtime, target.characterId)
             if (hidden || !current()) return
@@ -628,27 +625,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         primary = { messageId, message: current.speech?.at(-1)?.text ?? row.data, continuedIndex }
         if (!ownsOutput()) throw new PersistentMutationFencedError()
         options.rerollDeparture?.throwIfAborted()
-        await speaking
-        if (choiceFailure) throw choiceFailure.error
         await options.onIgpPrimary?.(messageId, current.speech?.slice(consumedChoices), chatOutputSampled, hostSignal, ownsOutput, continuedIndex)
         options.rerollDeparture?.throwIfAborted()
     }
     let choiceFailure: { error: unknown } | undefined
-    let speaking: Promise<void> | undefined
-    // As TS does, speaks a stored reply while its output trigger can still wait. The status can show a choice before its
-    // `beforeNextChoice` arrives.
-    const speakStored = (current: NativeGenerationStatus) => {
-        const speech = current.speech?.slice(consumedChoices)
-        if (primary || !speech?.length || speech.some(item => item.streamed) || signal?.aborted
-            || options.rerollDeparture?.aborted || !ownsOutput()) return
-        consumedChoices += speech.length
-        speaking = Promise.resolve(speaking).then(() => options.speakBufferedOutput?.(speech))
-            .catch(error => { if (!signal?.aborted) choiceFailure ??= { error } })
-    }
-    let hookedChoices = 0
     const beforeNextChoice = async (text: string | undefined, live: AbortSignal, listenerCommitted: boolean) => {
         try {
-            if (listenerCommitted || hookedChoices === 0) {
+            if (listenerCommitted || consumedChoices === 0) {
                 const checkpoint = await proof(live)
                 signal?.throwIfAborted()
                 live.throwIfAborted()
@@ -662,13 +645,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             assertAuthority()
             if (!ownsOutput() || text === undefined) return ownsOutput
             // A disabled or offscreen utterance is also final. A later setting change affects only later choices.
-            if (hookedChoices++ < consumedChoices) {
-                await speaking
-                if (choiceFailure) throw choiceFailure.error
-            } else {
-                consumedChoices++
-                if (!options.rerollDeparture?.aborted) await options.speakBufferedOutput?.([{ text, streamed: false }])
-            }
+            consumedChoices++
+            if (!options.rerollDeparture?.aborted) await options.speakBufferedOutput?.([{ text, streamed: false }])
             signal?.throwIfAborted()
             return ownsOutput
         } catch (error) {
@@ -731,7 +709,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
-            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+            // Native has no port for a view that asks the page for nothing, which ends its host at once.
+            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length || selectsImageModel()
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
@@ -889,7 +868,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                         await adopt(saved)
                     }
                 }
-                speakStored(status)
                 showRedraws()
                 status = await readStatus()
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
@@ -908,7 +886,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const settlement = await settle(status)
         showRedraws()
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
-        if (!signal?.aborted) await speaking
         if (choiceFailure) throw choiceFailure.error
         // The names belong to the adopted reply, even when the send then fails or stops.
         if (status.output === 'committed' && status.emotions?.length) {

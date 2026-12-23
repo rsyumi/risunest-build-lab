@@ -53,6 +53,8 @@ pub mod native_file_jobs;
 pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
+#[cfg(windows)]
+mod heap_trim;
 mod native_generation;
 mod asset_lists;
 mod cbs_records;
@@ -394,7 +396,6 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(owner) = app.try_state::<native_mcp::McpOwner>() {
         owner.reset();
     }
-    render_display_regex::reset_display_limits();
     native_script::input_host::reset();
     native_generation::interaction::reset();
     native_generation::commands::reset_previews();
@@ -541,11 +542,7 @@ fn builder_with_main_window(
     }
     #[cfg(target_os = "android")]
     {
-        // Registered here and not in the setup, which runs after the window is created.
-        // Registration waits for the UI thread while holding the plugin lock, and the
-        // first WebView navigation needs that lock on the UI thread.
         builder = builder
-            .plugin(tauri_plugin_barcode_scanner::init())
             .manage(android_commit_transport::native_state().clone())
             .on_page_load(|webview, payload| {
                 if webview.label() == "main"
@@ -647,9 +644,16 @@ fn builder_with_main_window(
             app.manage(native_file_jobs::NativeFileJobState::initialize(
                 app_data_dir.join("native-file-jobs"),
             ));
-            // Precedes every renderer call where the window is created below. A window
-            // that the configuration creates, as on Android, exists already.
+            // Before the WebView exists, so no renderer call can precede it.
             let renderer_access = app_paths::permit_renderer_access(app.handle());
+            // Android plugin registration waits for the UI thread while holding the
+            // plugin lock. The first WebView navigation needs that lock on the UI thread.
+            #[cfg(target_os = "android")]
+            let renderer_access = renderer_access.and_then(|()| {
+                app.handle()
+                    .plugin(tauri_plugin_barcode_scanner::init())
+                    .map_err(|error| format!("barcode scanner initialization failed: {error}"))
+            });
             if let Err(error) = &renderer_access {
                 let native_file_gate = app.state::<native_file_jobs::NativeFileJobState>().admission.file(true).ok();
                 let persistent_gate = app.state::<persistent_store::PersistentStoreState>().acquire_device_maintenance().ok();

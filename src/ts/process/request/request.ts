@@ -43,8 +43,6 @@ export interface OutputPluginDispatch {
 interface requestDataArgument{
     /** The native engine may answer on its builds. `'stream'` is for a caller that also reads a streamed reply. */
     nativeAux?: boolean | 'stream'
-    /** Called when a native auxiliary reply is in, before the page stores its images. */
-    onNativeReply?: () => void
     formated: OpenAIChat[]
     bias: {[key:number]:number}
     biasString?: [string,number][]

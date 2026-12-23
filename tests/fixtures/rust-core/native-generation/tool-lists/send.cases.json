@@ -7,7 +7,6 @@
     { "id": "ollama-stream", "targets": ["ollama"], "stream": true, "replies": ["answer"] },
     { "id": "mistral-retry", "targets": ["mistral"], "retries": 1, "replies": ["failure", "answer"] },
     { "id": "cohere-then-chat", "targets": ["cohere", "chat"], "replies": ["failure", "call", "answer"] },
-    { "id": "claude-unlisted", "targets": ["claude"], "replies": ["unlisted", "answer"] },
     { "id": "claude-stream", "targets": ["claude"], "stream": true, "replies": ["call"] },
     { "id": "claude-stream-call-only", "targets": ["claude"], "stream": true, "replies": ["call-only"] },
     { "id": "claude-stream-then-chat", "targets": ["claude", "chat"], "stream": true, "replies": ["failure", "call", "answer"] },

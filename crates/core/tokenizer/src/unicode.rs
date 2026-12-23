@@ -57,7 +57,7 @@ fn whitespace_runs(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     })
 }
 
-/// Where tiktoken-rs needs `text` cut.
+/// Where the tiktoken encoders need `text` cut.
 pub(crate) fn tiktoken_cuts(text: &str) -> Vec<usize> { cuts(text, whitespace_runs(text), MAX_TIKTOKEN_WHITESPACE_RUN) }
 
 /// Where every Hugging Face family with a pattern needs `text` cut, out of order.

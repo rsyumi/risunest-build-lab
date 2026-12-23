@@ -3,7 +3,7 @@
 
 use super::{
     aux_request::{self, AuxPlan, Overrides}, cbs::{Draws, HostCapture},
-    emotion_logic, emotion_similarity, gemini_transport::ReplyImage, host_port::HostPort, image_view,
+    emotion_logic, emotion_similarity, host_port::HostPort, image_view,
     inputs::{array, effective_settings, truth, PreparationError, PreparationSnapshot},
     memory_http::Operation, preparation_effects::saved_text, prepare,
 };
@@ -188,16 +188,14 @@ impl Pending {
                     Failure::Thrown(cause) => Failure::Image(cause),
                     error => error,
                 })?;
-                let images = request.aux_mut().map(|aux| aux.take_images()).unwrap_or_default();
-                return Ok(Outcome { image: Some(image), images, ..Outcome::default() });
+                return Ok(Outcome { image: Some(image), ..Outcome::default() });
             }
             Ok(Plan::Model(model)) => model.run(&result, &self.names, recent, &mut OsEntropy, operation, plugins()).await,
             Ok(Plan::Similarity(search)) => search.run(&result, &self.names, recent, operation, cache, port).await.map_err(Failure::Thrown),
             Err(PreparationError::Unsupported(field)) => Err(StageError::Unsupported(field.clone().into()).into()),
             Err(_) => Err(StageError::Invalid("emotion".into()).into()),
         }?;
-        let images = match &mut self.plan { Ok(Plan::Model(model)) => model.aux_mut().take_images(), _ => Vec::new() };
-        Ok(Outcome { name, images, ..Outcome::default() })
+        Ok(Outcome { name, ..Outcome::default() })
     }
 }
 
@@ -207,9 +205,6 @@ pub(crate) struct Outcome {
     pub(crate) name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) image: Option<image_view::Image>,
-    /// What the page stores: the images of the model's own reply.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) images: Vec<ReplyImage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]

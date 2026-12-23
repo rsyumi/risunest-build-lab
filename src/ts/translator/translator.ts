@@ -76,8 +76,7 @@ interface LLMConsumer {
 interface PendingLLMTranslation {
     controller: AbortController
     consumers: Set<LLMConsumer>
-    /** Finishes without a consumer, for the next row that asks. */
-    keep: boolean
+    refresh: boolean
 }
 
 const pendingLLMTranslations = new Map<string, PendingLLMTranslation>()
@@ -611,7 +610,7 @@ function translateLLM(text:string, arg:{to:string, from:string, regenerate?:bool
         const previous = pending
         const controller = new AbortController()
         // A retranslation refreshes the cache even if its initiating row is replaced.
-        pending = { controller, consumers: previous?.consumers ?? new Set(), keep: !!arg.regenerate }
+        pending = { controller, consumers: previous?.consumers ?? new Set(), refresh: !!arg.regenerate }
         pendingLLMTranslations.set(key, pending)
         previous?.controller.abort()
         const finish = (deliver: (consumer: LLMConsumer) => void) => {
@@ -619,11 +618,7 @@ function translateLLM(text:string, arg:{to:string, from:string, regenerate?:bool
             pendingLLMTranslations.delete(key)
             pending.consumers.forEach(deliver)
         }
-        const answered = () => {
-            // The store of the reply's images reloads the chat. The new row must not pay for the same text again.
-            pending.keep = true
-        }
-        requestLLMTranslation(text, arg, captureContext, controller.signal, answered).then(
+        requestLLMTranslation(text, arg, captureContext, controller.signal).then(
             result => finish(consumer => consumer.resolve(result)),
             error => finish(consumer => consumer.reject(error)),
         )
@@ -633,7 +628,7 @@ function translateLLM(text:string, arg:{to:string, from:string, regenerate?:bool
         const abort = () => {
             pending.consumers.delete(consumer)
             reject(signal.reason)
-            if(!pending.keep && !pending.consumers.size){
+            if(!pending.refresh && !pending.consumers.size){
                 if(pendingLLMTranslations.get(key) !== pending) return
                 pendingLLMTranslations.delete(key)
                 pending.controller.abort()
@@ -669,7 +664,7 @@ function cancelPendingLLMTranslations() {
 
 if(typeof window !== 'undefined') window.addEventListener('pagehide', cancelPendingLLMTranslations)
 
-async function requestLLMTranslation(text:string, arg:{to:string, from:string, regenerate?:boolean,translatorNote?:string}, captureContext: TranslateHTMLContext | undefined, signal: AbortSignal, onNativeReply: () => void):Promise<string>{
+async function requestLLMTranslation(text:string, arg:{to:string, from:string, regenerate?:boolean,translatorNote?:string}, captureContext: TranslateHTMLContext | undefined, signal: AbortSignal):Promise<string>{
     const cacheKey = normalizeLLMCacheKey(text)
     if(!arg.regenerate){
         const cacheMatch = await LLMCacheStorage.getItem(cacheKey)
@@ -717,7 +712,6 @@ async function requestLLMTranslation(text:string, arg:{to:string, from:string, r
     }
     const rq = await requestChatData({
         nativeAux: true,
-        onNativeReply,
         formated,
         bias: {},
         useStreaming: false,

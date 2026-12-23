@@ -683,21 +683,20 @@ async fn a_send_beside_another_writer_settles_after_a_restart_when_its_reply_is_
         case["second"] = json!(true);
         let sent = Moved { moved: edited(&expected["messages"]), replied: Value::Null, case };
         let mut removed = 0;
-        for commit in 0.. {
-            let label = format!("{id}, receipt {commit} lost");
+        for lost in 2..12 {
+            let label = format!("{id}, segment {lost} lost");
             let server = serve(tape(&sent.case)).await;
             let mut harness = case_harness(&server.origin, &sent.case);
             let ready = ready(&mut harness, &server).await;
             let ticket = ready.ticket().clone();
             let mut faults = at(1, edited_elsewhere());
-            faults.push(Some(Fault::EndAtCommit(commit)));
+            faults.extend(at(lost - 2, vec![Some(Fault::LoseReply)]));
+            faults.extend(ends());
             harness.faults(faults);
-            let mut limits = OwnerLimits::production();
-            // No periodic save of a slow stream adds a commit to one attempt only.
-            limits.stream_checkpoint_interval = std::time::Duration::from_secs(120);
-            let _ = finish(harness.execute_with(ready, limits)).await;
-            // The send has no more commits.
-            if matches!(harness.access.faults.lock().unwrap().front(), Some(Some(Fault::EndAtCommit(_)))) { break; }
+            let _ = finish(harness.execute(ready)).await;
+            // A segment without a commit loses nothing.
+            if harness.access.store.is_poisoned() { continue; }
+            if harness.access.faults.lock().unwrap().len() > ends().len() { break; }
             restart_owner(&harness.store, &ticket);
             let recovered = harness.store.generation_recover(&ticket).unwrap_or_else(|error| panic!("{label}: {error:?}"));
             assert!(recovered.phase.terminal() && !recovered.pending_commit, "{label}: {recovered:?}");

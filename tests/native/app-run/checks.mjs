@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from './app.mjs'
-import { emotions, hookPlugin, localToolModule, pixel, token, tokenPattern, toolModule } from './fixture.mjs'
+import { emotions, hookPlugin, localToolModule, token, tokenPattern, toolModule } from './fixture.mjs'
 import { picture } from './provider.mjs'
 
-export const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
-export const last = messages => messages.at(-1)
+const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
+const last = messages => messages.at(-1)
 /** The earlier messages stay as they were. A difference names the messages, which a dump of 2,000 would hide. */
-export function unchanged(message, before) {
+function unchanged(message, before) {
     const changed = before.flatMap((value, index) => {
         const now = message[index] ?? {}
         const fields = [...new Set([...Object.keys(value), ...Object.keys(now)])].filter(key => JSON.stringify(value[key]) !== JSON.stringify(now[key]))
@@ -18,13 +21,13 @@ export function unchanged(message, before) {
     })
     assert.equal(changed.length, 0, `${changed.length} earlier messages changed: ${JSON.stringify(changed.slice(0, 3)).slice(0, 1200)}`)
 }
-export const total = (messages, text) => messages.filter(({ data }) => data.includes(text)).length
+const total = (messages, text) => messages.filter(({ data }) => data.includes(text)).length
 
 /**
  * Sends one question whose planned reply ends in full, and checks that it is stored once and shown once. A send stores
  * the evaluated CBS of the earlier messages: `evaluated` gives the text one has afterwards.
  */
-export async function exchange(s, { character = 'long', chat = 'long-a', question, label, plan = { parts: words(label, 6) }, expected = plan.parts.join('').trim(),
+async function exchange(s, { character = 'long', chat = 'long-a', question, label, plan = { parts: words(label, 6) }, expected = plan.parts.join('').trim(),
     evaluated = text => text }) {
     await s.at(character, chat)
     const before = (await s.conversation(character, chat)).message
@@ -104,13 +107,12 @@ async function rootField(s, field) {
 /** How many messages of a seeded chat the page's own heap still holds. */
 async function held(s, prefix) {
     const { usedSize, found, retainers } = await s.app.heap(tokenPattern(prefix))
-    if (!found) return { pageMB: Math.round(usedSize / 1e6), held: 'not measured' }
     const result = { heapMB: Math.round(usedSize / 1e6), held: found.size }
     return found.size < 400 ? result : { ...result, by: retainers(token(prefix, 700)) }
 }
 function holdsLittle(s, { held, by }, when) {
     // The TypeScript route keeps a chat whole once a send has loaded it.
-    if (held !== 'not measured' && s.route === 'native') assert.ok(held < 400, `the page holds ${held} messages ${when}: ${by?.join(' | ')}`)
+    if (s.route === 'native') assert.ok(held < 400, `the page holds ${held} messages ${when}: ${by?.join(' | ')}`)
 }
 
 /** Turns the wheel over the chat; the chat loads older messages only for the user's own scrolling. */
@@ -160,10 +162,8 @@ const start = [
     ['1.3 older messages load while scrolling up', async s => {
         await s.at('long', 'long-a')
         await scrollUp(s, 1900)
-        const rows = await until(async () => {
-            const shown = (await s.rows()).filter(({ index }) => index >= 0)
-            return shown.every(({ index, text }) => text.includes(token('A', index))) && shown
-        }, 'every message with its own text')
+        const rows = (await s.rows()).filter(({ index }) => index >= 0)
+        for (const { index, text } of rows) assert.ok(text.includes(token('A', index)), `message ${index} shows its own text`)
         await scrollDown(s)
         return { rows: rows.length, ...await held(s, 'A') }
     }],
@@ -196,7 +196,7 @@ const start = [
 ]
 
 /** Sends a question whose streamed reply stops in the middle until the provider releases it. */
-export async function heldReply(s, question, label) {
+async function heldReply(s, question, label) {
     await s.at('long', 'long-a')
     const { message } = await s.conversation('long', 'long-a')
     const from = s.main().length
@@ -232,7 +232,7 @@ async function rowsStay(s, index) {
 }
 
 /** Continues the last reply of the chat and returns what is stored. */
-export async function continues(s, label) {
+async function continues(s, label) {
     const before = (await s.conversation('long', 'long-a')).message
     const from = s.main().length
     s.plans.push({ parts: [`${label} `, 'here ', 'to ', 'the ', 'close.'], delayMs: 60 })
@@ -516,8 +516,6 @@ const sends = [
         await s.submit('Question eleven.')
         const request = await s.request(from)
         await until(() => request.held, 'the held stream')
-        // Until the page shows the reply, the app refuses to leave the chat.
-        await s.shown('LEFTCHAT')
         const native = s.route === 'native'
         const done = s.expect()
         const leaving = s.mark()
@@ -588,8 +586,6 @@ const sends = [
         const { message: shortened } = await s.stored('scripted', 'scripted-long', value => value.length === expected.length, 'one message less')
         unchanged(shortened, expected)
         await done()
-        // The composer stands below the last message.
-        await scrollDown(s)
         const result = await exchange(s, { character: 'scripted', chat: 'scripted-long', question: 'Beside the other.', label: 'ANSWEREDBESIDE',
             evaluated: text => text.replace(/\{\{lastmessageid\}\}.*$/, '1999 of -1 bright') })
         assert.equal((await s.conversation('long', 'long-a')).message.length, message.length, 'the first chat stays as it was')
@@ -786,7 +782,10 @@ const display = [
         await s.do('click', '[data-recent]')
         const range = await s.app.evaluate(() => __appRun.all('[role="dialog"] input[type="number"]').map(input => input.value))
         await s.do('click', '[data-capture]')
-        await s.app.saveDialog()
+        const pressed = spawn('pwsh', ['-NoProfile', '-File', fileURLToPath(new URL('./saveDialog.ps1', import.meta.url)),
+            '-ProcessId', String(s.app.child.pid)], { stdio: 'ignore', windowsHide: true })
+        const [code] = await once(pressed, 'exit')
+        assert.equal(code, 0, 'no save dialog opened')
         await s.dialog('Screenshot Saved', () => s.choose('OK'), 90_000)
         await done()
         const { counts, display } = await s.evidence(mark)
@@ -977,35 +976,6 @@ const views = [
         return { consents: s.consents }
     }],
 ]
-
-const images = [
-    ['9.1 a reply with images', async s => {
-        await s.at('second', 'second-c')
-        const before = (await s.conversation('second', 'second-c')).message
-        const mark = s.mark()
-        s.plans.push({ parts: ['IMAGEREPLY '], images: [picture, pixel(200, 0, 0)] })
-        await s.submit('What does it look like?')
-        await s.shown('IMAGEREPLY')
-        await s.idle()
-        const { message } = await s.stored('second', 'second-c', value => value.length === before.length + 2, 'the stored reply')
-        unchanged(message, before)
-        assert.match(last(message).data, /^IMAGEREPLY(?:\s+\{\{inlayeddata::[^}]+\}\}){2}$/)
-        await imagesOf(s, 'IMAGEREPLY', 2)
-        const { counts } = await s.ranOnRoute(mark)
-        return { stored: last(message).data, counts }
-    }],
-    ['9.2 the images are there after a restart', async s => {
-        await s.app.restart()
-        await s.ready()
-        await s.at('second', 'second-c')
-        return { sources: await imagesOf(s, 'IMAGEREPLY', 2) }
-    }],
-]
-/** The images that the message with this text shows, once all are drawn. */
-const imagesOf = (s, text, count) => until(() => s.app.evaluate((value, wanted) => {
-    const shown = __appRun.all('.chattext').filter(element => element.textContent.includes(value)).flatMap(element => __appRun.all('img', element))
-    return shown.length === wanted && shown.every(image => image.complete && image.naturalWidth === 1) && shown.map(image => image.currentSrc.slice(0, 60))
-}, text, count), `${count} images in ${text}`)
 
 /** A reply that asks for a tool once. `approve` answers the question that a program on this computer brings. */
 async function toolReply(s, tool, result, marker, approve) {
@@ -1203,8 +1173,6 @@ export const groups = [
     { id: 'edits', checks: edits },
     { id: 'views', short: true, options: origin => ({ root: { plugins: [hookPlugin], emotionPrompt2: 'EMOTION-PROMPT: choose one word.', emotionProcesser: 'submodel',
         sdProvider: 'openai-compat', openaiCompatImage: { url: `${origin}/v1/images/generations`, key: 'sk-synthetic', model: 'app-run-image', size: '1024x1024', quality: 'auto' } } }), checks: views },
-    { id: 'images', short: true, options: origin => ({ root: { useStreaming: false }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
-        customProxyRequestModel: 'gemini-app-run', outputImageModal: true } }), checks: images },
     { id: 'cards', short: true, options: origin => ({ root: { modules: [toolModule(origin)], enabledModules: ['app-run-tools'] } }), checks: cards },
     { id: 'local', options: () => ({ root: { modules: [localToolModule], enabledModules: ['app-run-tools'] } }), checks: localTools },
     { id: 'receive', checks: receives },

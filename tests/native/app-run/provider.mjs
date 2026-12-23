@@ -10,9 +10,7 @@ import { pixel } from './fixture.mjs'
  * @property {number} [status] An error status, answered with `message` in the endpoint's error shape.
  * @property {string} [message]
  * @property {{ name: string, arguments: object }} [tool] A streamed chat completion that calls this tool instead of answering.
- * @property {boolean} [picture] A buffered Google reply that starts with a picture.
  * @property {number} [cutAfter] Destroys the connection once this many parts are out.
- * @property {string[]} [images] PNG files in base64 behind the text of a buffered Gemini reply.
  */
 
 const ENDPOINTS = {
@@ -32,11 +30,6 @@ const ENDPOINTS = {
         end: () => JSON.stringify({ model: 'app-run', created_at: '2026-01-01T00:00:00Z', message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop' }) + '\n',
         whole: text => ({ model: 'app-run', created_at: '2026-01-01T00:00:00Z', message: { role: 'assistant', content: text }, done: true }),
         error: message => ({ error: message }),
-    },
-    '/gemini/models/gemini-app-run:generateContent': {
-        whole: (text, images = []) => ({ candidates: [{ content: { role: 'model', parts: [{ text },
-            ...images.map(data => ({ inlineData: { mimeType: 'image/png', data } }))] }, finishReason: 'STOP' }] }),
-        error: message => ({ error: { code: 400, message, status: 'INVALID_ARGUMENT' } }),
     },
 }
 
@@ -95,13 +88,6 @@ export async function startProvider(answer) {
             else json(200, { jsonrpc: '2.0', id: body.id, ...(results[body.method] ? { result: results[body.method] } : { error: { code: -32601, message: 'Unknown method' } }) })
             return
         }
-        if (path.startsWith('/v1beta/models/') && path.endsWith(':generateContent')) {
-            const reply = answer(record) ?? {}
-            await delay(reply.delayMs ?? 0)
-            json(200, { candidates: [{ content: { role: 'model', parts: [...(reply.picture ? [{ inlineData: { mimeType: 'image/png', data: picture } }] : []),
-                { text: (reply.parts ?? ['Hello.']).join('') }] }, finishReason: 'STOP', index: 0 }] })
-            return
-        }
         const endpoint = ENDPOINTS[path]
         if (!endpoint) { json(404, { error: 'not found' }); return }
         /** @type {Reply} */
@@ -118,7 +104,7 @@ export async function startProvider(answer) {
             await delay(reply.delayMs ?? 0)
             await held()
             if (reply.cutAfter !== undefined) { response.destroy(); return }
-            if (!response.destroyed) json(200, endpoint.whole(parts.join(''), reply.images))
+            if (!response.destroyed) json(200, endpoint.whole(parts.join('')))
             return
         }
         response.writeHead(200, { 'content-type': endpoint.type, 'cache-control': 'no-store', ...cors(request) })
