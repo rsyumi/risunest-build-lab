@@ -16,11 +16,10 @@ vi.mock('svelte/internal/client', async (original) => {
         return () => dispose?.()
     } }
 })
-const alerts = vi.hoisted(() => ({ errors: [] as string[], input: async () => '' }))
+const alerts = vi.hoisted(() => ({ errors: [] as string[] }))
 vi.mock('../../src/ts/alert', async (original) => {
     const actual = await original<typeof import('../../src/ts/alert')>()
-    return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(message instanceof Error ? message.message : message) },
-        alertInput: () => alerts.input() }
+    return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(message instanceof Error ? message.message : message) } }
 })
 vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('../generation-send/happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
 
@@ -35,7 +34,6 @@ import { sendChat } from '../../src/ts/process/index.svelte'
 import { generateResponseCandidate } from '../../src/ts/durableReroll'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { reserveGeneration } from '../../src/ts/process/generationState'
-import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { runInteractionInTypeScript } from '../../src/ts/process/interactionFallback'
 import { setToggleValue } from '../../src/ts/sidebarToggles'
 import luaRuntimeWasmUrl from 'wasmoon/dist/glue.wasm?url'
@@ -44,7 +42,7 @@ import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 type RecordValue = Record<string, unknown>
 /** Fields of the chat, the character and the selected persona, and chat variables. */
 type Fields = { chat?: RecordValue; character?: RecordValue; persona?: string; variables?: Record<string, string> }
-type During = 'wait' | 'twice' | 'toggle' | 'stop' | Fields
+type During = 'wait' | 'twice' | 'toggle' | Fields
 type Reply = { content: string } | { stream: string[] } | { multiline: string[] }
 type Case = {
     id: string
@@ -57,8 +55,6 @@ type Case = {
     lua?: string
     pressed?: RecordValue[]
     during?: During
-    /** `during` happens in the first call of a plugin that edits the output, or while the first dialog of a script is open. */
-    within?: 'plugin' | 'dialog'
     records?: true
     replies: Reply[]
 }
@@ -105,10 +101,9 @@ function answer(reply: Reply) {
     return new Response(line(reply.content, true), { status: 200, headers: { 'Content-Type': 'application/json' } })
 }
 
-/** Presses the button or Stop, switches the toggle or edits fields of the page once a trigger of the send waits. */
-async function changeDuringWait(during: During, stop: AbortController, waits: () => boolean = () => getCurrentChat().scriptstate?.$waiting === 'yes') {
-    while (!waits()) await sleep(1)
-    if (during === 'stop') return stop.abort()
+/** Presses the button, switches the toggle or edits fields of the page once a trigger of the send waits. */
+async function changeDuringWait(during: During) {
+    while (getCurrentChat().scriptstate?.$waiting !== 'yes') await sleep(1)
     if (during === 'toggle') return void setToggleValue('toggle_go', '1')
     if (typeof during === 'object') {
         // As the editors of the page assign them.
@@ -179,26 +174,24 @@ it('records the stored conversation after output triggers that move messages', a
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)
         let returned: boolean | { error: string }
-        const stop = new AbortController()
-        const press = entry.during && !entry.within && changeDuringWait(entry.during, stop)
-        let calls = 0
-        const within = async () => {
-            if (calls++ === 0) await changeDuringWait(entry.during!, stop, () => true)
-            return 'Edited.'
-        }
-        alerts.input = within
-        const plugin = async (text: string) => `${text} ${await within()}`
-        if (entry.within === 'plugin') pluginV2.editoutput.add(plugin)
+        const press = entry.during && changeDuringWait(entry.during)
         const lease = entry.reroll && await runtime.acquireCompleteConversation(entry.id)
-        const send = () => sendChat({ historyLimit: false, continue: entry.continue === true, signal: stop.signal }, reservation)
+        const send = () => sendChat({ historyLimit: false, continue: entry.continue === true }, reservation)
+        // The messages that a Stop would take back at the end of the send.
+        let outputs: string[] | undefined
+        const reroll = async () => {
+            const sent = await send()
+            const { message, rerollRecovery } = getCurrentChat()
+            outputs = message.filter(row => rerollRecovery?.outputs[row.chatId ?? '']).map(row => row.data)
+            return sent
+        }
         try {
             returned = await (entry.reroll ? generateResponseCandidate({ chat: getCurrentChat(), currentChat: getCurrentChat,
                 session: () => runtime.getActiveConversationSession(), isCurrent: () => true, createId: () => crypto.randomUUID(),
-                flush: () => runtime.flushPendingDataLocally('reroll'), generate: send, aborted: () => false }) : send())
+                flush: () => runtime.flushPendingDataLocally('reroll'), generate: reroll, aborted: () => false }) : send())
         }
         catch (error) { returned = { error: error instanceof Error ? error.message : String(error) } }
         finally {
-            pluginV2.editoutput.delete(plugin)
             reservation.release()
             if (lease) lease.release()
         }
@@ -208,17 +201,16 @@ it('records the stored conversation after output triggers that move messages', a
         const known = new Set(entry.messages.map(row => row.chatId))
         const messages = chat.message.map(row => {
             // Only the send that wrote a reply gives it generation data.
-            if (row.generationInfo) {
-                const variants = row.responseVariants?.candidates.map(candidate => candidate.messages.map(({ role, data }) => ({ role, data })))
-                return { reply: true, role: row.role, data: row.data, ...(variants && { variants }) }
-            }
-            return known.has(row.chatId) ? { ...row } : { ...row, chatId: 'new' }
+            const { responseVariants, ...own } = row
+            const variants = responseVariants?.candidates.map(candidate => candidate.messages.map(({ role, data }) => ({ role, data })))
+            const seen = row.generationInfo ? { reply: true, role: row.role, data: row.data } : known.has(row.chatId) ? own : { ...own, chatId: 'new' }
+            return variants ? { ...seen, variants } : seen
         })
         const variables = { ...chat.scriptstate }
         const { name, desc, firstMessage, replaceGlobalNote, backgroundHTML, globalLore } = (await store.readCharacter('character'))!.value as unknown as RecordValue
         const records = entry.records && { localLore: chat.localLore, character: { name, desc, firstMessage, replaceGlobalNote, backgroundHTML, globalLore },
             persona: getDatabase().personas[0]?.personaPrompt, prompt: bodies.at(-1)?.messages }
-        results.push(JSON.parse(JSON.stringify({ returned, alerts: [...alerts.errors], requests: bodies.length, unanswered: answers.length,
+        results.push(JSON.parse(JSON.stringify({ returned, outputs, alerts: [...alerts.errors], requests: bodies.length, unanswered: answers.length,
             lastPrompt: (bodies.at(-1)?.messages as RecordValue[] | undefined)?.slice(-3) ?? null,
             messages, note: chat.note ?? null, scriptstate: variables, records })))
     }

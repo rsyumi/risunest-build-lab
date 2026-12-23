@@ -3,7 +3,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreignMessages } from './foreignMessages.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/mistral')
 const out = process.argv[2] ?? defaultOut
@@ -161,7 +160,6 @@ function writeRequests() {
     raw('raw-empty-contents-kept', [sys(''), user(''), bot('')], { db: { newOAIHandle: false } })
     raw('raw-function-media-kept', [sys('S'), { role: 'function', content: '', name: 'lookup', multimodals: [{ type: 'image', base64: 'data:image/png;base64,AAAA' }] }, user('A')])
     add('other-format-declines', { model: 'gpt4o', messages: chat, declines: 'format' })
-    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     write('requests', cases)
 }
 

@@ -47,7 +47,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('uuid', () => ({ v4: () => `card-id-${++mocks.nextId}` }))
 vi.mock('./characters', () => ({
     changeChar: vi.fn(),
-    createBlankChar: () => ({ type: 'character', chats: [] }),
     characterFormatUpdate: (value: unknown) => value,
     commitDetachedCharacter: mocks.commitDetachedCharacter,
     // The update comparison brings lorebooks to the current format.
@@ -210,7 +209,6 @@ import { readUpdateBaseFile } from './contentUpdate/baseFile'
 import { CHARACTER_UPDATE, UPDATE_BASE_EXTENSION_KEY, planUpdate } from './contentUpdate/merge'
 import { onboardingHold } from 'src/lib/Others/Onboarding/onboardingGate'
 import { recordShownDefaults } from './storage/shownDefaults'
-import { convertModuleToCharacter } from './interchangeability'
 
 describe('character card additions', () => {
     beforeEach(() => {
@@ -1042,32 +1040,6 @@ describe('character card additions', () => {
         expect(stored).not.toHaveProperty('creation_date')
     })
 
-    it.each(['json', 'png', 'charx', 'ccv2', 'module'] as const)('writes a stored lorebook entry without its texts to %s', async (format) => {
-        const entry = { mode: 'normal', insertorder: 100, alwaysActive: false, selective: true }
-        const stored = { type: 'character', chaId: 'bare-entry', name: 'Bare entry', image: 'assets/avatar.png', chats: [], globalLore: [{ ...entry }] } as any
-        mocks.database.characters = [stored]
-        mocks.alertCardExport.mockResolvedValue(format === 'ccv2' ? { type: 'ccv2' } : { type: '', type2: format } as any)
-        let card: any
-        // The page projects the character that the store holds when the native export declines it.
-        mocks.exportNativeCharacterCardFromPicker.mockImplementation(async (input) => { card = input.projectCharacter(stored) })
-        mocks.exportNativeCharacterCharxFromPicker.mockImplementation(async (input) => {
-            const projected = input.projectCharacter(stored)
-            card = projected.card
-            // It refuses a module whose lorebook is not the stored one.
-            expect(projected.module.lorebook).toEqual([entry])
-        })
-
-        if (format === 'module') {
-            const module = convertModuleToCharacter({ id: 'bare-module', name: 'Bare module', description: '', icon: 'assets/avatar.png', lorebook: stored.globalLore })
-            await exportCharacterCard(module, 'charx', { spec: 'v3', writer: {} as any })
-        } else await exportChar(0)
-
-        expect(mocks.alertError).not.toHaveBeenCalled()
-        if (format === 'module') card = JSON.parse(new TextDecoder().decode(mocks.charxWrites.find(({ key }) => key === 'card.json')?.data))
-        expect(card.data.character_book.entries).toMatchObject([{ keys: [''], secondary_keys: [''], content: '', comment: '' }])
-        expect(stored.globalLore).toEqual([entry])
-    })
-
     it('routes selected CCv3 JSON through native export without renderer payload bytes', async () => {
         const readChats = vi.fn(() => [{ name: 'Synthetic chat', message: [{ data: 'Synthetic history' }] }])
         const character = {
@@ -1177,8 +1149,12 @@ describe('character card additions', () => {
         expect(input).toMatchObject({ characterId: 'native-v2', suggestedName: 'Before dialog.png', format: 'png-card-v2' })
         if (outcome === 'saved') {
             const { globalLore: _globalLore, ...incomplete } = pinned
-            recordShownDefaults(incomplete, 1, { ...pinned, viewScreen: 'none', chats: [{ id: 'chat', message: [] }] } as any)
-            expect(input.projectCharacter(incomplete).data).toMatchObject({ character_book: { entries: [] }, extensions: { risuai: { viewScreen: 'none' } } })
+            recordShownDefaults(incomplete, 1, { ...pinned, chats: [{ id: 'chat', message: [] }] } as any)
+            expect(input.projectCharacter(incomplete).data.character_book.entries).toEqual([])
+            const bareEntry = { mode: 'normal', insertorder: 100, alwaysActive: false, selective: true }
+            expect(input.projectCharacter({ ...pinned, globalLore: [bareEntry] }).data.character_book.entries).toMatchObject([
+                { keys: [''], secondary_keys: [''], content: '', comment: '' },
+            ])
             const metadata = input.projectCharacter(pinned)
             expect(metadata).toMatchObject({
                 spec: 'chara_card_v2',

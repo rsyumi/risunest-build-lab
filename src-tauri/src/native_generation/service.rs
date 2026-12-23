@@ -528,12 +528,6 @@ pub(super) fn cancel_before_reply(store: &mut PersistentStore, ticket: &Ticket) 
     finish_cancel(store, &scope, ticket, CancelReason::User, presence, closing).map(Some)
 }
 
-/// Cancels a send whose request has not left. The decision comes first, because the signal would stop a request that has.
-pub(super) fn cancel_before_dispatch(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Option<Status>> {
-    if !store.generation_cancel_unsent(ticket, reason)? { return Ok(None); }
-    cancel_generation_for(store, ticket, reason).map(Some)
-}
-
 fn finish_cancel(store: &mut PersistentStore, scope: &str, ticket: &Ticket, reason: CancelReason,
     presence: owner::Presence, closing: Option<(Owner, StreamClosing)>) -> StoreResult<Status> {
     let status = store.generation_cancel_with_output(ticket, reason, closing.as_ref())?;
@@ -594,13 +588,13 @@ pub(crate) fn project_normalization(store: &PersistentStore, ticket: &Ticket, wi
 
 #[cfg(test)]
 fn failed<T>(store: &mut PersistentStore, owner: &Owner, error: PreparationError) -> StoreResult<Outcome<T>> {
-    let status = store.generation_fail_preparation(owner, error.recorded())?;
+    let status = store.generation_fail_preparation(owner, error.clone())?;
     Ok(if status.phase == Phase::Failed { Outcome::Failed { error, status } } else { Outcome::Existing(status) })
 }
 
 #[cfg(test)]
 fn failed_with_variables<T>(store: &mut PersistentStore, owner: &Owner, error: PreparationError, variables: &PreparedVariablePlan) -> StoreResult<Outcome<T>> {
-    let status = store.generation_fail_preparation_with_variables(owner, error.recorded(), variables)?;
+    let status = store.generation_fail_preparation_with_variables(owner, error.clone(), variables)?;
     Ok(if status.phase == Phase::Failed { Outcome::Failed { error, status } } else { Outcome::Existing(status) })
 }
 
@@ -910,7 +904,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     if let Some(error) = error.filter(|_| !stoppable_memory_failure || status.phase == Phase::Failed) {
         if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
         let error = match (&status.preparation_error, &error) {
-            (Some(stored), PreparationError::Trigger { .. }) if *stored == error.recorded() => error,
+            (Some(stored), PreparationError::TriggerLlm(_)) if *stored == error.recorded() => error,
             (Some(PreparationError::MemoryFailed), PreparationError::Memory(_))
                 | (Some(PreparationError::PluginFailed(_)), PreparationError::Plugin { .. }) => error,
             (Some(PreparationError::Invalid(field)), PreparationError::Inlay(_)) if field == "inlay-read" => error,

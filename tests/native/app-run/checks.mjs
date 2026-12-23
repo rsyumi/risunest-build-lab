@@ -459,25 +459,25 @@ const sends = [
         const before = (await s.conversation('long', 'long-a')).message
         const index = before.length - 1
         const from = s.main().length
-        s.plans.push({ parts: words('HELDREROLL', 20), delayMs: 40, holdAfter: 8 })
+        s.plans.push({ parts: words('REROLLRELOADED', 20), delayMs: 40, holdAfter: 8 })
         await s.press(index, '.button-icon-reroll')
         const request = await s.request(from)
         await until(() => request.held, 'the held stream')
-        await s.shown('HELDREROLL')
+        await s.shown('REROLLRELOADED')
         const done = s.expect()
         await s.app.reload()
         await done()
         await s.ready()
         const native = s.route === 'native'
         await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
-        if (native) await s.shown('HELDREROLL')
+        if (native) await s.shown('REROLLRELOADED')
         s.provider.release()
         const { message } = await s.stored('long', 'long-a', (value, chat) => !chat.rerollRecovery && value.length === before.length, 'the settled reroll')
         unchanged(message.slice(0, -1), before.slice(0, -1))
         const former = last(before).responseVariants.candidates.length
         const { candidates } = last(message).responseVariants
         assert.equal(candidates.length, former + (native ? 1 : 0), 'the variants')
-        assert.equal(last(message).data.startsWith('HELDREROLL'), native)
+        assert.equal(last(message).data.startsWith('REROLLRELOADED'), native)
         await s.idle()
         const { data } = await continues(s, 'AFTERTHERELOAD')
         await atRest(s)

@@ -179,10 +179,7 @@ impl PersistentStore {
         require_owner(&previous, owner)?;
         let previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
         let execution = previous.execution.as_ref().ok_or_else(|| invalid("execution-evidence-lost"))?;
-        // A listener that runs when the user stops the send goes on to its end. Behind a stored choice or a continued reply
-        // it no longer writes.
-        let stopped = execution.cancel == Some(CancelReason::User) && choice.is_none() && !continues(&previous);
-        if previous.phase != Phase::Running || execution.cancel.is_some() && !stopped || execution.terminal.is_some() {
+        if previous.phase != Phase::Running || execution.cancel.is_some() || execution.terminal.is_some() {
             return Ok(ListenerCommit::Closed);
         }
         if execution.dispatch_id.is_none() { return Err(invalid("dispatch-required")); }
@@ -243,7 +240,7 @@ impl PersistentStore {
                 }
                 if record.preparation.as_ref().is_some_and(|value| value.reroll_attempt.is_some()) {
                     let index = output_index(record);
-                    if !send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], &tail) { return Ok(None); }
+                    if !record.rerolls(&snapshot.conversation["rerollRecovery"], &tail) { return Ok(None); }
                     units.push(reroll_mutation(&store.connection, record, &mut snapshot.conversation, &keys, next, index, Some(&tail))?);
                     written.insert(ListenerUnit::Reroll);
                 }
@@ -394,7 +391,7 @@ impl PersistentStore {
             }
             let rerolling = previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
             if rerolling && (continuing && previous.checkpoint == 0 || replacing_choice || igp_append)
-                && !existing.as_ref().is_some_and(|row| send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], row)) {
+                && !existing.as_ref().is_some_and(|row| previous.rerolls(&snapshot.conversation["rerollRecovery"], row)) {
                 return self.checkpoint_stale(owner, &previous, closing);
             }
             let written = existing.as_ref().filter(|_| rerolling).cloned();
@@ -506,6 +503,11 @@ impl PersistentStore {
             let records_written = units.iter().flatten().map(UnitMutation::key)
                 .filter(|key| ![&keys.variables, &keys.note, &keys.note_preset].contains(key)).map(|key| key.as_str().to_owned()).collect();
             if !empty_choices && !reply_removed && rerolling {
+                // The reply was stored before the messages its listeners had put in front of it.
+                if let Some(ahead) = effects.and_then(|plan| plan.reply_edits.as_ref()?.ahead) {
+                    let first = snapshot.conversation.pointer_mut("/rerollRecovery/firstOutput").filter(|first| first["id"] == message["chatId"]);
+                    if let Some(first) = first { first["offset"] = json!(ahead); }
+                }
                 units.get_or_insert_with(Vec::new).push(reroll_mutation(&self.connection, &previous, &mut snapshot.conversation, &keys,
                     &mut message, index, written.as_ref())?);
             }

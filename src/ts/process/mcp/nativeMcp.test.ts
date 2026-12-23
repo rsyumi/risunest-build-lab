@@ -18,18 +18,19 @@ const content = [{ type: 'text', text: 'found' }, { type: 'image', data: 'iVBORw
 const toolError = [{ type: 'text', text: 'Error calling broken: {"code":-32601,"message":"Method not found"}' }]
 const failed = (tool: string, message: string) => [{ type: 'text', text: `Error calling ${tool}: Error: ${message}` }]
 
-/** The page as the app starts it. */
-async function load() {
+/** The page as the app starts it: in the WebView or not, with remote entries on the native client or not. */
+async function load({ tauri, gate }: { tauri: boolean, gate: boolean }) {
     vi.resetModules()
-    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+    if (tauri) Object.defineProperty(window, '__TAURI_INTERNALS__', {
         configurable: true,
         value: { metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } } },
     })
+    localStorage.setItem('risuNestNativeOllamaGeneration', gate ? 'true' : 'false')
     const markers = await import('src/ts/storage/deviceMarkers')
     markers.installDeviceMarkers(markers.createLocalDeviceMarkers(localStorage))
     const { invoke } = await import('@tauri-apps/api/core')
     vi.mocked(invoke).mockReset()
-    return { invoke: vi.mocked(invoke), native: { ...await import('./nativeMcp'), ...await import('./remoteClient.native') } }
+    return { invoke: vi.mocked(invoke), native: await import('./nativeMcp') }
 }
 
 type Command = { command: string, args: Record<string, unknown> }
@@ -81,7 +82,7 @@ async function loadGooglePageStores() {
 }
 
 async function servedPage() {
-    const { invoke, native } = await load()
+    const { invoke, native } = await load({ tauri: true, gate: true })
     const { DBState, alertStore } = await loadGooglePageStores()
     let deliver!: (batch: unknown) => void
     const answers = new Map<number, unknown>()
@@ -187,7 +188,7 @@ describe('native Hugging Face models', () => {
 
 describe('native MCP forwarding', () => {
     it('resumes an interrupted page poll from the last received batch', async () => {
-        const { invoke, native } = await load()
+        const { invoke, native } = await load({ tauri: true, gate: true })
         const url = 'https://auth.test/authorize'
         let close!: () => void
         const closed = new Promise<void>(resolve => { close = resolve })
@@ -217,9 +218,9 @@ describe('native MCP forwarding', () => {
     })
 
     it('returns what the client returned and gives a failed call as its text', async () => {
-        const { invoke, native } = await load()
+        const { invoke, native } = await load({ tauri: true, gate: true })
         const sent = owner(invoke, standard)
-        const client = await native.openRemoteMCP('entry-a', 'https://remote.test/mcp')
+        const client = await native.openRemoteMCP('entry-a', 'https://remote.test/mcp', () => { throw new Error('TypeScript client') })
         expect(client).toBeInstanceOf(native.NativeMCPClient)
         expect(client.serverInfo).toBeUndefined()
 
@@ -243,12 +244,12 @@ describe('native MCP forwarding', () => {
     })
 
     it('rethrows what TypeScript threw as it was', async () => {
-        const { invoke, native } = await load()
+        const { invoke, native } = await load({ tauri: true, gate: true })
         const thrown = ['MCP Handshake Failed', 'TypeError: Failed to fetch', 'AbortError: The operation was aborted.']
         owner(invoke, ({ command }) => command === 'native_mcp_open'
             ? { state: 'opened', instance: 1 }
             : { state: 'threw', error: thrown.shift() })
-        const client = await native.openRemoteMCP('entry-b', 'https://remote.test/mcp')
+        const client = await native.openRemoteMCP('entry-b', 'https://remote.test/mcp', () => null)
         await expect(client!.checkHandshake()).rejects.toBe('MCP Handshake Failed')
         const unreachable = await client!.checkHandshake().catch((error: unknown) => error)
         expect(unreachable).toBeInstanceOf(TypeError)
@@ -258,7 +259,7 @@ describe('native MCP forwarding', () => {
     })
 
     it('replaces a client the native owner stopped, and ends the calls of one that destroy() cut off', async () => {
-        const { invoke, native } = await load()
+        const { invoke, native } = await load({ tauri: true, gate: true })
         let instance = 0
         let cutOff: ((reply: unknown) => void) | undefined
         const sent = owner(invoke, (call) => {
@@ -272,7 +273,7 @@ describe('native MCP forwarding', () => {
             }
             return standard(call)
         })
-        const client = await native.openRemoteMCP('entry-c', 'https://remote.test/mcp')
+        const client = await native.openRemoteMCP('entry-c', 'https://remote.test/mcp', () => null)
         await expect(client!.getToolList()).resolves.toEqual(tools)
         await expect(client!.callTool('lookup', {})).resolves.toEqual(content)
         await expect(client!.callTool('stale', {})).resolves.toEqual(content)
@@ -292,10 +293,18 @@ describe('native MCP forwarding', () => {
         ])
     })
 
-    it.each([{ state: 'declined' }, { state: 'failed', message: 'No client' }])('opens no other client for an entry the app core answers with $state', async (answer) => {
-        const { invoke, native } = await load()
-        const sent = owner(invoke, () => answer)
-        await expect(native.openRemoteMCP('entry-d', 'https://remote.test/mcp')).rejects.toThrow('message' in answer ? answer.message : 'MCP client stopped')
+    it('keeps the TypeScript client on a decline, on the web build and with the native route off', async () => {
+        const typescript = { kind: 'TypeScript client' }
+        const declining = await load({ tauri: true, gate: true })
+        const sent = owner(declining.invoke, () => ({ state: 'declined' }))
+        await expect(declining.native.openRemoteMCP('https://[::1]/mcp', 'https://[::1]/mcp', () => typescript)).resolves.toBe(typescript)
         expect(sent.map(({ command }) => command)).toEqual(['native_mcp_open'])
+
+        for (const shape of [{ tauri: false, gate: true }, { tauri: true, gate: false }]) {
+            Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
+            const { invoke, native } = await load(shape)
+            await expect(native.openRemoteMCP('entry-d', 'https://remote.test/mcp', () => typescript)).resolves.toBe(typescript)
+            expect(invoke).not.toHaveBeenCalled()
+        }
     })
 })

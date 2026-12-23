@@ -26,7 +26,7 @@ use super::{
     root_defaults,
     trigger_similarity::Search,
     triggers,
-    wait_reads::{follows, global_variables, globals, ir, message_edits, message_list, moved, put_note, put_persona, put_record, record_effect, record_units, rewritten, stored_note, variable, Globals,
+    wait_reads::{follows, global_variables, globals, ir, message_edits, message_list, moved, put_note, put_persona, put_record, record_effect, record_units, stored_note, variable, Globals,
         Note, Places, RecordFence, StoredNote},
 };
 use crate::native_script::input::failure_name;
@@ -1167,11 +1167,6 @@ impl Thread {
             services.serve(call)
         });
         self.adopt(records)?;
-        if let Ok(HostReply::Lua(reply)) = &reply {
-            let published = &self.ledger.published;
-            let effects = rewritten(&reply.effects, |name| published.get(&variable_key(name.to_owned())).map(Option::as_ref), self.env.operation.budget())?;
-            self.ledger.changed.extend(effects);
-        }
         reply
     }
 

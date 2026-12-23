@@ -1,5 +1,5 @@
 use super::{finish, gemini_send::{replay_reply, widened_harness}, journal, loopback, openai_send_oracle_support::assert_reopened_send,
-    page_host, phase, service, setup_database, Harness, OwnerExecution, Phase, Reply};
+    phase, service, setup_database, Harness, OwnerExecution, Phase, Reply};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
 
@@ -400,7 +400,6 @@ async fn vertex_send_matches_typescript() {
         root["botPresets"] = json!([db["preset"]]);
         root["characters"] = json!([db["character"]]);
         let mut harness = setup_database(root);
-        harness.intent.host = Some(page_host());
         let _app = (id == "image-preset").then(|| bind_image_writer(&mut harness));
         let before = harness.store.read_root(None).unwrap().value;
         let start = server.requests().len();

@@ -141,13 +141,13 @@ async fn replay_case(case: &Value) {
     let history = active["message"].as_array().unwrap();
     let recovery = &active["rerollRecovery"];
     if mode == "prepared" {
-        // The page ends a leftover record before it reserves the send.
-        assert!(recovery.is_null(), "{id}");
+        assert_eq!(recovery["phase"], "prepared", "{id}");
+        assert_eq!(recovery["startIndex"], history.len() - 1, "{id}");
     } else {
         assert_eq!(recovery["phase"], "generating", "{id}");
         assert_eq!(recovery["startIndex"], history.len(), "{id}");
-        assert_eq!(recovery["original"][0]["data"], "Original reply.", "{id}");
     }
+    assert_eq!(recovery["original"][0]["data"], "Original reply.", "{id}");
 
     let expected_requests = case["requests"].as_array().unwrap();
     assert_eq!(expected_requests.len(), 1, "{id}");

@@ -3,17 +3,16 @@ import { test } from 'node:test'
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { assertInventory, assertListedTestsExist, discoverTestEntries, discoverNodeTestEntries, extendedAppTests, nativeAppTests, nodeAppTests, luaWorkerTests, ownerOf, selectNodeTests } from './suiteOwnership.mjs'
+import { assertInventory, assertListedTestsExist, discoverTestEntries, discoverNodeTestEntries, extendedAppTests, nodeAppTests, luaWorkerTests, ownerOf, selectNodeTests } from './suiteOwnership.mjs'
 import { parseVitestInventory, webExportInventory } from './testInventory.mjs'
 
 const ordinary = 'src/ts/storage/newRegression.test.ts'
 const extended = 'src/ts/storage/selectedConversationEvictionCorpus.test.ts'
 const nodeOnly = nodeAppTests[0]
-const nativeOnly = nativeAppTests[0]
 
 test('classifies ordinary, extended, harness, Node and independent entries', () => {
   for (const [path, expected] of [
-    [ordinary, 'app'], [extended, 'app-extended'], [nodeOnly, 'app-node'], [nativeOnly, 'app-native'],
+    [ordinary, 'app'], [extended, 'app-extended'], [nodeOnly, 'app-node'],
     ['scripts/example.spec.mjs', 'app'],
     ['src-tauri/src/newRegression.test.ts', 'app'],
     ['benchmarks/tokenizer/nativeTokenizerBenchmark.test.ts', 'harness'],
@@ -48,18 +47,17 @@ test('detects exclusions, duplicate ownership and missing runner owners', () => 
   assert.throws(() => assertInventory([extended], { app: [extended] }), /Unexpected/)
 })
 
-test('every listed entry of a project exists', () => {
-  const listed = [...extendedAppTests, ...nativeAppTests, ...nodeAppTests, ...luaWorkerTests]
+test('every listed extended and node entry exists', () => {
+  const listed = [...extendedAppTests, ...nodeAppTests, ...luaWorkerTests]
   assert.doesNotThrow(() => assertListedTestsExist(listed))
   assert.throws(() => assertListedTestsExist(listed.filter(path => path !== nodeOnly)), new RegExp(nodeOnly))
-  assert.throws(() => assertListedTestsExist(listed.filter(path => path !== nativeOnly)), new RegExp(nativeOnly))
 })
 
 test('accepts the installed CLI JSON shape and rejects unexpected output', () => {
   const root = join(tmpdir(), 'inventory')
   const listed = [{ file: join(root, ordinary), projectName: 'app' }, { file: join(root, nodeOnly), projectName: 'app-node' }]
   assert.deepEqual(parseVitestInventory(JSON.stringify(listed), root), {
-    app: [ordinary], 'app-native': [], 'app-node': [nodeOnly], 'app-extended': [], 'app-lua-worker': [], harness: [],
+    app: [ordinary], 'app-node': [nodeOnly], 'app-extended': [], 'app-lua-worker': [], harness: [],
   })
   for (const invalid of ['warning\n[]', '{}', '[]', '[{}]', JSON.stringify([{ file: join(root, ordinary), projectName: 'unknown' }])]) {
     assert.throws(() => parseVitestInventory(invalid, root))
