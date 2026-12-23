@@ -50,6 +50,7 @@ import {
 } from '../storage/persistentRecordIterator'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
 import { isConversationSummaryStub } from '../storage/conversationResidency'
+import { queryShownConversations, readingShownDefaults, readShownConversationWindow } from '../storage/shownDefaults'
 import { resolveLifecyclePluginStorageOwner, toPluginStorageJsonValue } from './pluginStorageStore'
 import type { PluginStorageMeta } from './pluginOwner'
 import { attachPluginReadProvenance, PluginReadBaselineError, PluginReadBaselines, collectPluginReadProvenance, type PluginReadProvenance } from './pluginReadBaselines'
@@ -703,6 +704,7 @@ export function createPluginDatabaseAccess(
         return [unit.type === 'set' ? { type: 'set' as const, owner, key, value: unit.value } : { type: 'delete' as const, owner, key }]
     }))
     const readBaselines = new PluginReadBaselines(dependencies.owner, dependencies.getStorageAuthorityEpoch)
+    const acquirePin = async (revision: DataRevision) => readingShownDefaults(await dependencies.store.acquireRevision(revision))
     // A database diff never looks past the submitted keys, so admission copies only those from the working copy.
     const admissionDatabase = (submitted: Record<string, unknown>) => {
         const live = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
@@ -870,7 +872,7 @@ export function createPluginDatabaseAccess(
     // The page's revision, or the present one when another writer, such as a running send, stored a revision the page has not adopted.
     const acquireAdmissionReader = (): Promise<ScopedRevisionLease> => {
         const revision = dependencies.getPersistentRevision()
-        return dependencies.store.acquireRevision(revision).catch(error => {
+        return acquirePin(revision).catch(error => {
             if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
             return acquireCurrentRevisionReader()
         })
@@ -1032,7 +1034,7 @@ export function createPluginDatabaseAccess(
         const reader = await acquireCurrentRevisionWithRetry(
             (revision) => {
                 beforePin?.()
-                return dependencies.store.acquireRevision(revision)
+                return acquirePin(revision)
             },
             () => readCurrentRevision(dependencies.store),
         )
@@ -1515,7 +1517,7 @@ export function createPluginDatabaseAccess(
                 PLUGIN_SUMMARY_QUERY_MAX_LIMIT,
             )
             await prepareQuery()
-            return dependencies.store.queryConversations({
+            return queryShownConversations(dependencies.store, {
                 characterId: input.characterId,
                 order: input.order ?? 'configured',
                 limit,
@@ -1534,7 +1536,7 @@ export function createPluginDatabaseAccess(
 
             await prepareQuery(input.signal)
             throwIfQueryAborted(input.signal)
-            const result = await dependencies.store.readConversationWindow(query)
+            const result = await readShownConversationWindow(dependencies.store, query)
             throwIfQueryAborted(input.signal)
             return result ? { ...result.value, revision: result.revision } : null
         },
@@ -1985,7 +1987,7 @@ export function createProductionPluginChatOutputProjector(
                 await owner.adoptRevision(error.actualRevision)
             }
         }
-        return withPersistentRevisionLease(lease, async (reader) => {
+        return withPersistentRevisionLease(readingShownDefaults(lease), async (reader) => {
             const detail = await reader.readCharacter(input.characterId)
             if (!detail) throw new Error(`Missing listener character ${input.characterId}`)
             assertPinnedRevision(reader.revision, detail.revision, 'Listener character')

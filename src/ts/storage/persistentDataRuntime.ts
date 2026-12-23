@@ -515,7 +515,7 @@ export interface PersistentDataRuntime {
     flushPendingData(reason: string): Promise<void>
     flushPendingDataLocally(reason: string): Promise<void>
     /** A local flush at a generation checkpoint; false when a storage failure took the background save path. */
-    flushPendingDataLocallyForCheckpoint(reason: string): Promise<boolean>
+    flushPendingDataLocallyForCheckpoint(reason: string, untilSettled?: boolean): Promise<boolean>
     /** Whether complete conversations are saved against immutable captured values. */
     capturesImmutableCharacters(): boolean
     /** Unacknowledged conversation mutation events and the age of the oldest, for diagnostics. */
@@ -1998,6 +1998,8 @@ export function createPersistentDataRuntime(
         isConversationOperationActive: dependencies.state.isConversationOperationActive,
         subscribeConversationOperationActive:
             dependencies.state.subscribeConversationOperationActive,
+        isConversationAwaitingReply: (characterId, conversationId) => nativeGuard.snapshot().some(entry =>
+            entry.characterId === characterId && entry.conversationId === conversationId),
         onConversationOwnerChange: () => {
             recheckGenerationOutputOwners()
             repinNativeBaselines()
@@ -2827,6 +2829,8 @@ export function createPersistentDataRuntime(
         }
         if (!receivedPublication) notifyReceivedChanges()
         if (!projectionObserver && !recovery?.discard) refreshSelectedSession()
+        // The session of a deleted chat is closed now, so no further row can follow.
+        if (reselect && !recovery?.discard) coordinator.dropDeletedConversationMutations(result.affectedKeys)
         notifyDisplayedDataChange(result.affectedKeys)
         for (const key of result.affectedKeys) {
             const [kind, owner, name] = JSON.parse(key)
@@ -3596,9 +3600,9 @@ export function createPersistentDataRuntime(
             // edits reach them first.
             dependencies.state.beforeCapture?.()
             const translated = translatePersistentRootUnitIntents(mutations)
-            const affectedKeys = unitIntentAffectedKeys(translated, conversations ?? [])
-            for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
-            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision) => {
+            await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision, units) => {
+                const affectedKeys = unitIntentAffectedKeys(units, conversations ?? [])
+                for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
                 const windowed = workingSet.selectedConversationMode === 'windowed'
                 try { await projectAppliedUnits({ revision, affectedKeys }, undefined, true, projectionObserver) }
                 catch (error) {
@@ -3767,8 +3771,8 @@ export function createPersistentDataRuntime(
         flushPendingData: (reason) => coordinator.flushPendingData(reason),
         flushPendingDataLocally: (reason) =>
             coordinator.flushPendingDataLocally(reason),
-        flushPendingDataLocallyForCheckpoint: (reason) =>
-            coordinator.flushPendingDataLocallyForCheckpoint(reason),
+        flushPendingDataLocallyForCheckpoint: (reason, untilSettled) =>
+            coordinator.flushPendingDataLocallyForCheckpoint(reason, untilSettled),
         capturesImmutableCharacters: () => coordinator.capturesImmutableCharacters,
         pendingConversationMutationDiagnostics: () => coordinator.pendingConversationMutationDiagnostics,
         async acknowledgeGenerationCompletion(expectedAuthorityEpoch = coordinator.storageAuthorityEpoch) {

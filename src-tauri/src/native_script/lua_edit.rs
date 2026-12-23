@@ -1169,6 +1169,14 @@ fn lore_books(source: &dyn Conversation, search: Option<&[u16]>, budget: &Budget
     Ok(Value::Text(json::stringify(&Value::Array(found), budget).map_err(ir)?.ok_or("lore has no JSON text")?))
 }
 
+/// A character text, which opening the character shows as empty while the record has none.
+fn character_text(source: &dyn Conversation, field: &str, budget: &Budget) -> Result<Value, String> {
+    Ok(match record_value(source, "character", field, budget)? {
+        None | Some(Value::Null | Value::Undefined) => Value::Text(Text::from_str("", budget).map_err(|error| format!("ir: {error:?}"))?),
+        Some(value) => value,
+    })
+}
+
 fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name: &str, args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.borrow().as_ref().cloned().ok_or("Lua invocation ended")?;
     if matches!(name, "getDescription" | "getBackgroundEmbedding") && (!current.permissions.safe()
@@ -1182,9 +1190,9 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
     let result = (|| -> Result<Option<VariableValue>, String> {
         let value = match name {
             "getName" => record_value(&**source, "character", "name", &budget)?,
-            "getDescription" => record_value(&**source, "character", "desc", &budget)?,
-            "getBackgroundEmbedding" => record_value(&**source, "character", "backgroundHTML", &budget)?,
-            "getCharacterFirstMessage" => record_value(&**source, "character", "firstMessage", &budget)?,
+            "getDescription" => Some(character_text(&**source, "desc", &budget)?),
+            "getBackgroundEmbedding" => Some(character_text(&**source, "backgroundHTML", &budget)?),
+            "getCharacterFirstMessage" => Some(character_text(&**source, "firstMessage", &budget)?),
             "getPersonaName" => persona_field(&**source, "name", "User", &budget)?,
             "cbs" => {
                 let units = args.first().and_then(VariableValue::text_units).ok_or("lua-script-error:cbs expects text")?;
@@ -1229,10 +1237,7 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
                             .map(|value| variable_input(&value, limits, &budget)).transpose();
                     }
                 }
-                if role == "char" { Some(match record_value(&**source, "character", "firstMessage", &budget)? {
-                    None | Some(Value::Null | Value::Undefined) => Value::Text(Text::from_str("", &budget).map_err(|error| format!("ir: {error:?}"))?),
-                    Some(value) => value,
-                }) }
+                if role == "char" { Some(character_text(&**source, "firstMessage", &budget)?) }
                 else { Some(Value::Text(Text::from_str("", &budget).map_err(|error| format!("ir: {error:?}"))?)) }
             }
             _ => return Err("unsupported record API".into()),

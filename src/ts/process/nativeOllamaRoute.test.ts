@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import type { Channel } from '@tauri-apps/api/core'
-import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
+import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId, interactionSiblingId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Chat, Database, Message } from '../storage/database.svelte'
 import type {
     NativeGenerationFailure, NativeGenerationFinishRerollResult, NativeGenerationPreview, NativeGenerationPreviewReply, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket,
@@ -4155,7 +4155,7 @@ describe('ordinary native Send', () => {
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
         execution?: string; ran?: boolean; interrupted?: boolean
-        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'stalledRecovery' | 'replyLimit' }>([
+        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' | 'replyLimit' | 'stalledRecovery' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4173,6 +4173,7 @@ describe('ordinary native Send', () => {
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
+        { name: 'a Continue of an unfinished reroll', reservation: 'invalid:continue-reroll', message: 'continueReroll' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
         { name: 'a chat whose last send could not be settled', execution: 'target-active', message: 'stalledRecovery' },
     ])('presents $name in the app language without sending again', async ({ failure, reservation, execution, ran, interrupted, message }) => {
@@ -4208,56 +4209,6 @@ describe('ordinary native Send', () => {
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
-    })
-
-    // Vitest resolves './index.svelte' to the browser entry, so the entry of the native builds is named here.
-    it.each((['index.svelte', 'index.svelte.native'] as const).flatMap(entry =>
-        (['complete', 'limited', 'windowed'] as const).flatMap(history =>
-            (['ordinary', 'continue'] as const).map(intent => ({ entry, history, intent })))),
-    )('ends an unfinished reroll and keeps its edited reply before $entry reserves $intent ($history)', async ({ entry, history, intent }) => {
-        const h = await fixture(history === 'windowed' ? {} : { messageCount: 2 })
-        if (history === 'limited') {
-            const device = await import('../storage/deviceSettings')
-            device.updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1.5 })
-        }
-        const lease = await h.runtime.acquireCompleteConversation('test-unfinished-reroll')
-        let edited: Message, start: number
-        try {
-            const chat = h.current.selected().chats[h.current.selected().chatPage]
-            start = chat.message.length - 1
-            edited = safeStructuredClone(chat.message[start])
-            chat.rerollRecovery = {
-                attemptId: 'synthetic-attempt', phase: 'generating', startIndex: start, anchorId: chat.message[start - 1].chatId,
-                original: [{ role: 'char', data: 'Synthetic former reply', chatId: 'former' }], responseCount: 1,
-                outputs: { [edited.chatId!]: { ...edited, data: 'Synthetic unfinished reply' } },
-                firstOutput: { id: edited.chatId!, offset: 0 },
-            }
-            await h.runtime.flushPendingDataLocally('test-unfinished-reroll')
-        } finally { lease.release() }
-        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.conversation.rerollRecovery).toBeDefined()
-
-        let reserved: Chat | undefined
-        h.options.onReserve = async () => { reserved = (await h.current.raw.readConversation(characterId, conversationId))!.value }
-        const { sendChat } = entry === 'index.svelte' ? await import('./index.svelte') : await import('./index.svelte.native')
-        const released = deferred<'released'>()
-        const held = vi.spyOn(h.runtime, 'waitForNativeGenerationTarget').mockReturnValueOnce(released.promise)
-        const sending = sendChat({ nativeIntent: 'ordinary', historyLimit: history !== 'complete', continue: intent === 'continue' })
-        await vi.waitFor(() => expect(held).toHaveBeenCalled())
-        await h.runtime.flushPendingDataLocally('test-held-conversation')
-        // Native can still store its reply beside the record.
-        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.conversation.rerollRecovery).toBeDefined()
-        released.resolve('released')
-        await h.pending()
-
-        expect(reserved!.rerollRecovery).toBeUndefined()
-        expect(reserved!.message).toHaveLength(start + 1)
-        const kept = reserved!.message[start]
-        expect(kept.data).toBe(edited.data)
-        expect(kept.responseVariants!.candidates.map(candidate => candidate.messages.map(row => row.data)))
-            .toEqual([['Synthetic former reply'], [edited.data]])
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-        expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
     it.each([false, true])('distinguishes the MultiGen tool conflict from a thrown listing error (conflict=%s)', async conflict => {
@@ -6359,16 +6310,8 @@ describe('ordinary native Send', () => {
                 expect(get(alerts)).toMatchObject({ type: 'error', msg: `${title}: ${codeIntentQuarantinedHelp}` })
                 expect(h.commands).not.toContain('native_generation_finish_reroll')
                 // The reply that native stores later still belongs beside the original.
-                const waiting = { message: generating.message, rerollRecovery: generating.rerollRecovery }
-                expect((await h.current.raw.readConversation(characterId, conversationId))!.value).toMatchObject(waiting)
-                for (const { sendChat } of [await import('./index.svelte'), await import('./index.svelte.native')]) {
-                    alerts.set({ type: 'none', msg: '' })
-                    await expect(sendChat({ nativeIntent: 'ordinary', continue: true })).resolves.toBe(false)
-                    expect(get(alerts)).toMatchObject({ type: 'error', msg: `${title}: ${codeIntentQuarantinedHelp}` })
-                    await h.runtime.flushPendingDataLocally('test-refused-send')
-                    expect((await h.current.raw.readConversation(characterId, conversationId))!.value).toMatchObject(waiting)
-                }
-                expect(h.reserveRequests).toHaveLength(1)
+                expect((await h.current.raw.readConversation(characterId, conversationId))!.value).toMatchObject({
+                    message: generating.message, rerollRecovery: generating.rerollRecovery })
                 // Without a reply the original comes back.
                 await h.finish('stale', false)
                 await vi.waitFor(async () => {
@@ -7139,9 +7082,9 @@ describe('ordinary native Send', () => {
                 return value
             }
             const readCharacter = store.readCharacter.bind(store)
-            const readConversation = store.readConversation.bind(store)
+            const readMetadata = store.readConversationMetadata.bind(store)
             if (kind === 'character') vi.spyOn(store, 'readCharacter').mockImplementationOnce((...args) => hold(readCharacter(...args)))
-            else vi.spyOn(store, 'readConversation').mockImplementationOnce((...args) => hold(readConversation(...args)))
+            else vi.spyOn(store, 'readConversationMetadata').mockImplementationOnce((...args) => hold(readMetadata(...args)))
             const otherIndex = h.current.database.getDatabase().characters.findIndex(value => value.chaId === otherCharacter)
             const switching = kind === 'character' ? h.current.characters.changeChar(otherIndex) : changeChatTo(otherConversation)
             await reading.promise
@@ -7222,6 +7165,63 @@ describe('ordinary native Send', () => {
         expect(current[0].char.chats[current[0].chatIndex]).not.toHaveProperty('message')
         expect((await h.current.raw.readConversationMetadata(characterId, otherConversation))!.value.totalMessages).toBe(0)
         expect((await h.current.raw.readConversationMetadata(otherCharacter, 'synthetic-navigation-chat'))!.value.totalMessages).toBe(0)
+    })
+
+    it.each([
+        ['chat', 'before'], ['chat', 'after'], ['character', 'before'], ['character', 'after'],
+    ] as const)('pages in another %s opened during a reply, and opens the answered chat again %s its end', async (kind, moment) => {
+        const otherCharacter = 'synthetic-navigation-owner'
+        const sibling = Array.from({ length: 200 }, (_, index) => (
+            { role: index % 2 ? 'char' : 'user', data: `Sibling row ${index}`, chatId: `sibling-${index}` } as const))
+        const h = await fixture({ messageCount: 300, sibling, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
+        const { changeChatTo } = await import('../globalApi.svelte')
+        const wholeReads = vi.spyOn(h.runtime.store, 'readConversation')
+        const open = async (which: 'other' | 'answered') => {
+            const owner = which === 'other' ? otherCharacter : characterId
+            const index = h.current.database.getDatabase().characters.findIndex(value => value.chaId === owner)
+            await expect(kind === 'character' ? h.current.characters.changeChar(index)
+                : changeChatTo(which === 'other' ? interactionSiblingId : conversationId)).resolves.toBe(true)
+        }
+        const scrollUp = async () => {
+            const source = h.runtime.getActiveConversationViewportSource()!
+            const rows: (string | undefined)[] = []
+            for (const startIndex of [150, 0]) {
+                await source.ensureRange({ startIndex, limit: 20, reason: 'viewport' })
+                rows.push(source.snapshot().rowAt(startIndex)?.message.data)
+            }
+            return { rows, total: source.snapshot().totalMessages }
+        }
+        const answered = { rows: ['Synthetic interaction row 150', 'Synthetic interaction row 0'], total: 300 }
+        const expectOther = async () => {
+            expect(h.runtime.getSelectedConversationMode()).toBe('windowed')
+            expect(wholeReads).not.toHaveBeenCalled()
+            if (kind === 'chat') await expect(scrollUp()).resolves.toEqual({ rows: ['Sibling row 150', 'Sibling row 0'], total: 200 })
+        }
+
+        const sending = h.sendChat({ nativeIntent: 'ordinary', historyLimit: true })
+        await h.pending()
+        await open('other')
+        await expectOther()
+        if (moment === 'before') {
+            await open('answered')
+            await expect(scrollUp()).resolves.toEqual(answered)
+        }
+        await h.finish()
+        await expect(sending).resolves.toBe(true)
+        if (moment === 'after') {
+            await expectOther()
+            await open('answered')
+            expect(wholeReads).not.toHaveBeenCalled()
+        }
+        await expect(h.visibleReply()).resolves.toBe('Synthetic native reply')
+        await expect(scrollUp()).resolves.toEqual({ ...answered, total: 301 })
+        await expect(h.visibleReply()).resolves.toBe('Synthetic native reply')
+        await vi.waitFor(() => expect(h.runtime.getSelectedConversationMode()).toBe('windowed'))
+        expect(h.cancelReasons).toEqual([])
+        const stored = (await h.current.raw.readConversation(characterId, conversationId))!.value.message
+        expect(stored.map(row => row.data)).toEqual([
+            ...Array.from({ length: 300 }, (_, index) => `Synthetic interaction row ${index}`), 'Synthetic native reply'])
+        expect((await h.current.raw.readConversation(characterId, interactionSiblingId))!.value.message).toEqual(sibling)
     })
 
     it('settles a rejected execute that remains Reserved without holding the save queue', async () => {
@@ -8963,6 +8963,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             { role: 'user', data: 'Synthetic autopilot first' }, { role: 'char', data: 'Synthetic native reply' },
             { role: 'user', data: 'Synthetic autopilot second' }, { role: 'char', data: 'Synthetic TS reply' },
         ])
+        // The stored chat has no greeting of its own, so the page goes on showing the default one.
+        expect(h.current.database.getCurrentChat().fmIndex).toBe(-1)
         expect(provider).toHaveBeenCalledTimes(1)
         expect(String(provider.mock.calls[0][1]?.body)).toContain('Synthetic native reply')
     }, 30_000)
