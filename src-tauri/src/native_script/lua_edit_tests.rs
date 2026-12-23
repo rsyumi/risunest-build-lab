@@ -1388,6 +1388,20 @@ fn author_note_reads_follow_a_prior_view_note_and_the_persona_processor() {
 }
 
 #[test]
+fn character_texts_a_record_lacks_read_as_the_empty_ones_opening_it_shows() {
+    let budget = budget();
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,
+        character: json!({"name":"stored"}),
+        conversation: json!({}), messages: vec![], root: json!({}) });
+    let code = r#"function onStart(id)
+        return '['..table.concat({getDescription(id),getBackgroundEmbedding(id),getCharacterFirstMessage(id),getCharacterLastMessage(id)}, '|')..']'
+    end"#;
+    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView { effects: vec![], locals: vec![] }, &budget);
+    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
+    assert_eq!(text_of(&reply.value), Some("[|||]"));
+}
+
+#[test]
 fn d5_record_reads_follow_the_view_and_the_typescript_key_checks() {
     let budget = budget();
     let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,

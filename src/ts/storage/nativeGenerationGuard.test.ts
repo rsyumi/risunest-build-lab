@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { Mutex } from '../mutex'
-import type { ConversationMetadataPatch, WorkingSetCommit } from './persistentDataStore'
+import type { ContentChangeKey, ConversationMetadataPatch, WorkingSetCommit } from './persistentDataStore'
 import type { PreparedUnitIntent } from './saveCoordinator'
 import {
     NativeGenerationGuard,
     touchesNativeGenerationTarget,
     type NativeGenerationFenceEvent,
-    type NativeGenerationGuardCancelReason,
     type NativeGenerationGuardHooks,
     type NativeGenerationGuardPhase,
     type NativeGenerationGuardStatus,
@@ -24,6 +23,7 @@ const status = (
     pendingCommit = false,
 ): NativeGenerationGuardStatus => ({ ticket: ticket(sequence), phase, output, pendingCommit })
 const targetEdit: NativeGenerationTargetWrite = { unitMutations: [{ key: key('messages', 'char-a', 'chat-a') }] }
+const targetChange: ContentChangeKey = { kind: 'conversation', key1: 'char-a', key2: 'chat-a' }
 const otherConversationEdit: NativeGenerationTargetWrite = { unitMutations: [{ key: key('messages', 'char-a', 'chat-b') }] }
 
 function manualClock() {
@@ -65,20 +65,22 @@ function track<T>(promise: Promise<T>) {
 }
 
 function createGuard(hooks: Partial<NativeGenerationGuardHooks<NativeGenerationGuardStatus>> = {}) {
-    const cancels: [NativeGenerationGuardTicket, NativeGenerationGuardCancelReason][] = []
+    const cancels: NativeGenerationGuardTicket[] = []
+    const catchUps: [string, number][] = []
     const fences: NativeGenerationFenceEvent<NativeGenerationGuardStatus>[] = []
     const adoptions: NativeGenerationGuardStatus[] = []
     const errors: unknown[] = []
     const clock = manualClock()
     const guard = new NativeGenerationGuard({
-        cancel: (value, reason) => { cancels.push([value, reason]) },
+        cancel: (value) => { cancels.push(value) },
+        catchUp: (value, revision) => { catchUps.push([value.sequence, revision]) },
         adopt: async (value) => { adoptions.push(value) },
         fence: (event) => { fences.push(event) },
         onError: (error) => { errors.push(error) },
         clock: clock.clock,
         ...hooks,
     })
-    return { guard, cancels, fences, adoptions, errors, clock }
+    return { guard, cancels, catchUps, fences, adoptions, errors, clock }
 }
 
 describe('native generation guard', () => {
@@ -134,38 +136,45 @@ describe('native generation guard', () => {
         expect(() => touchesNativeGenerationTarget(targetEdit, target, ['statics'])).toThrow(TypeError)
     })
 
-    it('holds every target write and cancels the ticket on the first one only', () => {
-        const { guard, cancels } = createGuard()
-        guard.install(ticket('1'), target)
-        const first = guard.holdWrite(targetEdit)
-        const second = guard.holdWrite({ conversations: [{ type: 'replace-range', characterId: 'char-a', conversationId: 'chat-a' }] }, 'plugin')
-        expect(first?.tickets).toEqual([ticket('1')])
-        expect(second?.tickets).toEqual([ticket('1')])
-        expect(cancels).toEqual([[ticket('1'), 'edit']])
+    it('holds no write of a running ticket and every target write while its commits are adopted', async () => {
+        let finishAdoption!: () => void
+        const { guard, cancels } = createGuard({ adopt: () => new Promise<void>((resolve) => { finishAdoption = resolve }) })
+        const effect = key('character', 'char-a', 'lastInteraction')
+        const variables = key('conversation', 'char-a', 'chat-a', 'scriptstate')
+        const targetWrites: NativeGenerationTargetWrite[] = [
+            targetEdit,
+            { unitMutations: [{ key: effect }] },
+            { unitMutations: [{ key: variables }] },
+            { conversations: [{ type: 'replace-range', characterId: 'char-a', conversationId: 'chat-a' }] },
+            { conversations: [{ type: 'delete', characterId: 'char-a', conversationId: 'chat-a' }] },
+        ]
+        const unrelatedWrites: NativeGenerationTargetWrite[] = [
+            otherConversationEdit,
+            { unitMutations: [{ key: key('character', 'char-a', 'name') }] },
+            { rootMutations: [{ key: 'username' }] },
+            { conversations: [{ type: 'reorder', characterId: 'char-a' }] },
+        ]
+        const held = () => [...targetWrites, ...unrelatedWrites].map((write) => guard.holdWrite(write)?.tickets.map((value) => value.sequence) ?? null)
+        guard.install(ticket('1'), target, [effect])
         guard.install(ticket('2'), { characterId: 'char-b', conversationId: 'chat-b' })
-        guard.holdWrite({ unitMutations: [{ key: key('messages', 'char-b', 'chat-b') }] }, 'plugin')
-        guard.holdWrite({ unitMutations: [{ key: key('messages', 'char-b', 'chat-b') }] })
-        expect(cancels).toEqual([[ticket('1'), 'edit'], [ticket('2'), 'plugin']])
-        expect(guard.snapshot().map((entry) => [entry.ticket.sequence, entry.cancelled])).toEqual([['1', true], ['2', true]])
-    })
-
-    it('reports a held write synchronously and resolves its parked promise when the ticket settles', async () => {
-        const { guard } = createGuard()
-        guard.install(ticket('1'), target)
+        const none = [...targetWrites, ...unrelatedWrites].map(() => null)
+        expect(held()).toEqual(none)
+        expect(await guard.settle(status('1', 'running'))).toBe('pending')
+        expect(await guard.settle(status('1', 'cancelled', 'none', true))).toBe('pending')
+        expect(held()).toEqual(none)
+        const settling = guard.settle(status('1', 'completed', 'committed'))
+        expect(held()).toEqual([...targetWrites.map(() => ['1']), ...unrelatedWrites.map(() => null)])
         const hold = guard.holdWrite(targetEdit)!
-        expect(hold).not.toBeNull()
         expect((hold as unknown as PromiseLike<unknown>).then).toBeUndefined()
         const parked = track(hold.settled)
         await drain()
         expect(parked.settled).toBe(false)
-        expect(await guard.settle(status('1', 'running'))).toBe('pending')
-        await drain()
-        expect(parked.settled).toBe(false)
-        expect(await guard.settle(status('1', 'cancelled'))).toBe('released')
-        await drain()
-        expect(parked).toEqual({ settled: true, value: 'released' })
-        expect(guard.holdWrite(targetEdit)).toBeNull()
+        finishAdoption()
+        expect(await settling).toBe('released')
+        expect(await hold.settled).toBe('released')
+        expect(held()).toEqual(none)
         expect(await guard.settle(status('1', 'cancelled'))).toBe('unknown')
+        expect(cancels).toEqual([])
     })
 
     it('lets a request callback patch only the rows and variables of its own conversation', () => {
@@ -182,68 +191,22 @@ describe('native generation guard', () => {
         expect(patched(variables, 'chat-b')).toBe(false)
     })
 
-    it('never holds or cancels a write that misses every guarded target', () => {
-        const { guard, cancels } = createGuard()
-        guard.install(ticket('1'), target, [key('character', 'char-a', 'lastInteraction')])
-        expect(guard.holdWrite(otherConversationEdit)).toBeNull()
-        expect(guard.holdWrite({ unitMutations: [{ key: key('character', 'char-a', 'name') }] })).toBeNull()
-        expect(guard.holdWrite({ rootMutations: [{ key: 'username' }] })).toBeNull()
-        expect(guard.holdWrite({ conversations: [{ type: 'reorder', characterId: 'char-a' }] }, 'plugin')).toBeNull()
-        expect(cancels).toEqual([])
-        expect(guard.holdWrite(targetEdit)).not.toBeNull()
-        expect(guard.holdWrite(otherConversationEdit)).toBeNull()
-        expect(cancels).toEqual([[ticket('1'), 'edit']])
-    })
-
-    it('lets writes of the chat variables alone pass while the ticket runs', async () => {
-        const { guard, cancels } = createGuard()
-        guard.install(ticket('1'), target)
-        const variables = { key: key('conversation', 'char-a', 'chat-a', 'scriptstate') }
-        const recorded = { type: 'replace-range', characterId: 'char-a', conversationId: 'chat-a', variablesOnly: true }
-        const saved = { type: 'replace-range', characterId: 'char-a', conversationId: 'chat-a', start: 0, deleteCount: 0, messages: [],
-            patch: { set: [], delete: [], scriptstate: { set: [['$mood', 'calm']], delete: ['$old'] } } }
-        expect(guard.holdWrite({ unitMutations: [variables], conversations: [recorded, saved] }, 'plugin')).toBeNull()
-        expect(guard.holdWrite({ conversations: [{ ...saved, patch: { set: [['scriptstate', {}]], delete: [] } }] })).toBeNull()
-        expect(cancels).toEqual([])
-        // The reply being adopted replaces the map that write was made against.
-        const settled = guard.settle(status('1', 'completed', 'committed'))
-        expect(guard.holdWrite({ unitMutations: [variables] })).not.toBeNull()
-        expect(guard.holdWrite({ conversations: [recorded] })).not.toBeNull()
-        expect(guard.holdWrite({ conversations: [saved] })).not.toBeNull()
-        await settled
-
-        guard.install(ticket('2'), target)
-        expect(guard.holdWrite({ unitMutations: [variables, { key: key('conversation', 'char-a', 'chat-a', 'note') }] })).not.toBeNull()
-        guard.install(ticket('3'), { characterId: 'char-a', conversationId: 'chat-c' })
-        expect(guard.holdWrite({ conversations: [recorded, { ...recorded, conversationId: 'chat-c', variablesOnly: false }] })?.tickets).toEqual([ticket('3')])
-        expect(cancels).toEqual([[ticket('2'), 'edit'], [ticket('3'), 'edit']])
-
-        const edits = [
-            { patch: { ...saved.patch, set: [['note', 'changed']] } }, { patch: { ...saved.patch, delete: ['note'] } },
-            { messages: [{}] }, { deleteCount: 1 }, { conversation: {} }, { type: 'delete' },
-        ] as const
-        edits.forEach((edit, index) => {
-            const sequence = String(index + 4)
-            guard.install(ticket(sequence), { characterId: 'char-a', conversationId: `edited-${index}` })
-            expect(guard.holdWrite({ conversations: [{ ...saved, conversationId: `edited-${index}`, ...edit }] })?.tickets).toEqual([ticket(sequence)])
-        })
-    })
-
-    it('adopts terminal preparation without output and keeps holding while its commit is unresolved', async () => {
+    it('adopts terminal preparation without output once its commit is resolved', async () => {
         const { guard, adoptions } = createGuard()
         const phases = ['cancelled', 'failed', 'interrupted', 'stale'] as const
         for (const [index, phase] of phases.entries()) {
             const sequence = String(index + 1)
             guard.install(ticket(sequence), target)
-            const parked = track(guard.holdWrite(targetEdit)!.settled)
+            const waiting = track(guard.holdConflict([targetChange])!.settled)
             expect(await guard.settle(status(sequence, phase, 'none', true))).toBe('pending')
-            expect(guard.holdWrite(targetEdit)?.tickets).toEqual([ticket(sequence)])
+            await drain()
+            expect(waiting.settled).toBe(false)
             expect(await guard.settle(status(sequence, phase))).toBe('released')
             await drain()
-            expect(parked.value).toBe('released')
+            expect(waiting.value).toBe('released')
         }
         expect(adoptions.map(value => value.phase)).toEqual(phases)
-        expect(guard.holdWrite(targetEdit)).toBeNull()
+        expect(guard.snapshot()).toEqual([])
     })
 
     it('keeps no-output preparation fenced until required adoption succeeds', async () => {
@@ -274,7 +237,9 @@ describe('native generation guard', () => {
             },
         })
         guard.install(ticket('1'), target)
-        const parked = track(guard.holdWrite(targetEdit)!.settled)
+        const during = guard.mark()
+        expect(guard.guardedSince(target, during)).toBe(true)
+        const parked = track(guard.holdConflict([targetChange])!.settled)
         const settling = track(guard.settle(status('1', 'completed', 'committed')))
         await drain()
         expect(adopted).toEqual([status('1', 'completed', 'committed')])
@@ -290,6 +255,9 @@ describe('native generation guard', () => {
         expect(await repeated).toBe('released')
         expect(adopted).toHaveLength(1)
         expect(guard.holdWrite(targetEdit)).toBeNull()
+        expect(guard.guardedSince(target, during)).toBe(true)
+        expect(guard.guardedSince({ ...target, conversationId: 'chat-b' }, during)).toBe(false)
+        expect(guard.guardedSince(target, guard.mark())).toBe(false)
 
         // A failure with a committed fallback row and a cancel after the output commit adopt too.
         const { guard: other, adoptions } = createGuard()
@@ -307,16 +275,17 @@ describe('native generation guard', () => {
             adopt: async () => { if (failing) throw failure },
         })
         guard.install(ticket('1'), target)
-        const parked = track(guard.holdWrite(targetEdit)!.settled)
+        const parked = track(guard.holdConflict([targetChange], 5)!.settled)
         expect(await guard.settle(status('1', 'completed', 'committed'))).toBe('fenced')
         await drain()
         expect(parked.value).toBe('fenced')
         expect(fences).toEqual([{
             ticket: ticket('1'), target, status: status('1', 'completed', 'committed'), reason: 'adoption-failed', error: failure,
         }])
-        // Target edits stay held behind the fence, and the settled ticket is not cancelled again.
+        // Target edits stay held behind the fence.
         expect(await guard.holdWrite(targetEdit)!.settled).toBe('fenced')
-        expect(cancels).toEqual([[ticket('1'), 'edit']])
+        expect(await guard.holdConflict([targetChange], 6)!.settled).toBe('fenced')
+        expect(cancels).toEqual([])
         expect(guard.holdWrite(otherConversationEdit)).toBeNull()
         expect(await guard.retryAdoption(ticket('1'))).toBe('fenced')
         failing = false
@@ -337,9 +306,11 @@ describe('native generation guard', () => {
         const { guard, cancels, fences, clock } = createGuard()
         guard.install(ticket('1'), target)
         guard.install(ticket('2'), { characterId: 'char-b', conversationId: 'chat-b' })
-        const parked = track(guard.holdWrite({ unitMutations: [{ key: key('messages', 'char-b', 'chat-b') }] })!.settled)
+        const parked = track(guard.holdConflict([{ kind: 'conversation', key1: 'char-b', key2: 'chat-b' }], 5)!.settled)
         const closing = track(guard.close(5_000))
-        expect(cancels).toEqual([[ticket('2'), 'edit'], [ticket('1'), 'lifecycle']])
+        expect(cancels).toEqual([ticket('1'), ticket('2')])
+        void guard.close(5_000)
+        expect(cancels).toHaveLength(2)
         expect(await guard.settle(status('1', 'cancelled'))).toBe('released')
         clock.advance(4_999)
         await drain()
@@ -364,32 +335,36 @@ describe('native generation guard', () => {
         expect(idle.fences).toEqual([])
     })
 
-    it('restores the hold from the active ticket list after a reload', async () => {
+    it('guards the tickets of the active list again after a reload', async () => {
         const { guard, cancels } = createGuard()
         const effect = key('character', 'char-a', 'lastInteraction')
-        expect(guard.holdWrite(targetEdit)).toBeNull()
         guard.reinstall([{ status: status('1', 'running'), ...target, effectKeys: [effect] }])
-        const hold = guard.holdWrite({ unitMutations: [{ key: effect }] })
-        expect(hold?.tickets).toEqual([ticket('1')])
-        expect(cancels).toEqual([[ticket('1'), 'edit']])
-        expect(guard.holdWrite(targetEdit)?.tickets).toEqual([ticket('1')])
-        expect(guard.holdWrite(otherConversationEdit)).toBeNull()
-        expect(await guard.settle(status('1', 'interrupted'))).toBe('released')
-        expect(await hold!.settled).toBe('released')
+        expect(guard.snapshot()).toEqual([{ ticket: ticket('1'), ...target, state: 'holding', cancelled: false }])
+        const settling = guard.settle(status('1', 'interrupted'))
+        expect(guard.holdWrite({ unitMutations: [{ key: effect }] })?.tickets).toEqual([ticket('1')])
+        expect(await settling).toBe('released')
+        expect(guard.snapshot()).toEqual([])
+        expect(cancels).toEqual([])
     })
 
-    it('parks a flush that lost the revision race to a guarded conversation without cancelling', async () => {
-        const { guard, cancels } = createGuard()
+    it('parks a write that lost the revision race to a guarded conversation until that revision is adopted', async () => {
+        const { guard, cancels, catchUps } = createGuard()
         guard.install(ticket('1'), target)
         expect(guard.holdConflict([
             { kind: 'conversation', key1: 'char-a', key2: 'chat-b' },
             { kind: 'character', key1: 'char-a', key2: '' },
-        ])).toBeNull()
-        const hold = guard.holdConflict([{ kind: 'conversation', key1: 'char-a', key2: 'chat-a' }])!
-        expect(hold.tickets).toEqual([ticket('1')])
+        ], 5)).toBeNull()
+        expect(catchUps).toEqual([])
+        const [first, second, terminal] = [5, 7, undefined].map((revision) => track(guard.holdConflict([targetChange], revision)!.settled))
+        expect(catchUps).toEqual([['1', 5], ['1', 7]])
+        guard.releaseAdoptedConflicts(ticket('1'), 6)
+        await drain()
+        expect([first.value, second.settled, terminal.settled]).toEqual(['released', false, false])
+        expect(guard.snapshot()).toMatchObject([{ state: 'holding', cancelled: false }])
         expect(cancels).toEqual([])
         expect(await guard.settle(status('1', 'completed', 'committed'))).toBe('released')
-        expect(await hold.settled).toBe('released')
+        await drain()
+        expect([second.value, terminal.value]).toEqual(['released', 'released'])
     })
 
     it('leaves the save queue free while a write is held, so adoption queued behind it runs', async () => {
@@ -400,7 +375,7 @@ describe('native generation guard', () => {
         })
         guard.install(ticket('1'), target)
         const flushOnce = () => queue.runExclusive(async () => {
-            const hold = guard.holdWrite(targetEdit)
+            const hold = log.includes('adopt') ? null : guard.holdConflict([targetChange])
             log.push(hold ? 'held' : 'commit')
             return hold
         })
