@@ -2239,6 +2239,27 @@ fn persona_history_refresh_keeps_full_coordinates_of_windowed_access() {
     assert_eq!(conversation(&store)["message"][1]["data"], "edited");
 }
 
+#[test]
+fn a_script_that_writes_one_place_again_and_again_holds_its_last_write() {
+    let records = one_row();
+    let peak = |write: &str, rounds: usize| {
+        let budget = budget();
+        let code = format!("function onStart(id) local long = string.rep('x', 20000) for i = 1, {rounds} do {write} end end");
+        let request = trigger_request(&code, "start", false, LuaDeadline::UserStarted, LuaView::default(), &budget);
+        let reply = answer(&mut host(), request, Context { owner: "char-b", triggers: &[], records: Records::Preparation(&records, None),
+            cancellation: &Cancellation::default(), budget: &budget });
+        let Ok(HostReply::Lua(reply)) = reply else { panic!("{write}: {reply:?}") };
+        let [effect] = reply.effects.as_slice() else { panic!("{write}: {} writes", reply.effects.len()) };
+        assert!(format!("{effect:?}").contains(&format!("{rounds}:xxx")), "{write}");
+        budget.peak_bytes()
+    };
+    for write in ["setChatVar(id, 'state', i .. ':' .. long)", "setState(id, 'state', { i .. ':' .. long })", "setDescription(id, i .. ':' .. long)",
+        "upsertLocalLoreBook(id, 'topic', i .. ':' .. long, {})", "setChat(id, 0, i .. ':' .. long)"] {
+        let (once, twice) = (peak(write, 20), peak(write, 40));
+        assert!(twice < once + 20_000, "{write}: {once} bytes for 20 rounds and {twice} for 40");
+    }
+}
+
 // `addChat` appends through `appendMessage`: dropping its edits flushes the variables against the original values.
 #[test]
 fn an_overlay_append_opens_message_edits_for_the_variable_projection() {
