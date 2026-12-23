@@ -218,8 +218,24 @@ async function nativeRuntime(options: {
     let conflict: PersistentReceiveConflict | null = null
     const saveFailures: unknown[] = []
     const backgroundErrors: unknown[] = []
+    // Every runtime of this file shares the live database, so none may save after its test.
+    const timers = new Set<unknown>()
+    let ended = false
+    disposers.push(() => {
+        ended = true
+        for (const timer of timers) clearTimeout(timer as ReturnType<typeof setTimeout>)
+    })
     const runtime: PersistentDataRuntime = createPersistentDataRuntime({
         store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
+        clock: {
+            setTimeout(callback, delay) {
+                if (ended) return undefined
+                const timer = setTimeout(callback, delay)
+                timers.add(timer)
+                return timer
+            },
+            clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+        },
         onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
         onBackgroundError: (error) => backgroundErrors.push(error),
         onReceiveConflictChanged: value => { conflict = value },

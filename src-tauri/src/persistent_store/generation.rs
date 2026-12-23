@@ -10,7 +10,7 @@ use crate::native_generation::preparation_effects::{selected_persona_id, Prepare
 use follow::{Joined, RerollRows, StreamPlace};
 use merge::MessageEdits;
 use reply_edits::ReplyPlace;
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, root_defaults, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -293,15 +293,6 @@ fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str)
     UnitKey::new(&parts).map_err(|_| invalid("invalid-target"))
 }
 
-// Whether the stored `current` is what the script's write started from. A send reads a lorebook with the texts its entries lack.
-fn holds_original(record: &PreparedRecord, current: Option<&Value>) -> bool {
-    let original = record.original.as_ref();
-    current == original || matches!(record.unit, RecordUnit::LocalLore | RecordUnit::Character("globalLore")) && {
-        let loaded = |lorebook: Option<&Value>| lorebook.map(|lorebook| root_defaults::record_lorebook(lorebook.clone()));
-        loaded(current) == loaded(original)
-    }
-}
-
 // Generation compares the live field to the original first. Input fences the entire revision that supplied it.
 pub(super) fn record_mutation(record: &PreparedRecord, character_id: &str, conversation_id: &str) -> StoreResult<Option<UnitMutation>> {
     let key = record_unit_key(&record.unit, character_id, conversation_id)?;
@@ -427,7 +418,7 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
                 persona.get("personaPrompt")
             }
         };
-        if !holds_original(write, current) { continue; }
+        if current != write.original.as_ref() { continue; }
         if let Some(mutation) = record_mutation(write, &record.target.character_id, &record.target.conversation_id)? { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
@@ -1895,7 +1886,7 @@ fn same_generation_target(left: &Target, right: &Target) -> bool {
 }
 
 fn reroll_mutation(db: &Connection, record: &Record, conversation: &mut Value, keys: &SendEffectKeys, message: &mut Value, index: i64,
-    predecessor: Option<&str>) -> StoreResult<UnitMutation> {
+    written: Option<&Value>) -> StoreResult<UnitMutation> {
     let absolute_index = usize::try_from(index).map_err(|_| invalid("reroll-recovery"))?;
     // Recovery compares the row with its saved copy. The LWW unit stores nested keys in canonical order.
     let canonical = risunest_sync_wire::payload_value::encode(message).map_err(super::lww::error)?;
@@ -1905,10 +1896,7 @@ fn reroll_mutation(db: &Connection, record: &Record, conversation: &mut Value, k
     if send_mode::awaits_first_reroll_output(recovery) {
         if let Some(start) = reroll::reroll_start(db, record, recovery, index)? { recovery["startIndex"] = Value::from(start); }
     }
-    let tracked = if let Some(predecessor) = predecessor {
-        send_mode::replace_tracked_reroll(recovery, predecessor, message, absolute_index)
-    } else { send_mode::track_reroll(recovery, message, absolute_index) };
-    tracked.ok_or_else(|| invalid("reroll-recovery"))?;
+    send_mode::track_reroll(recovery, written, message, absolute_index).ok_or_else(|| invalid("reroll-recovery"))?;
     Ok(UnitMutation::Set { key: keys.reroll_recovery.clone(), value: std::mem::take(recovery) })
 }
 
@@ -4157,7 +4145,7 @@ impl PersistentStore {
                 else { return Err(invalid("request-patch")); };
             let next = messages.get_mut(at).ok_or_else(|| invalid("request-patch"))?;
             let keys = send_effect_unit_keys(&previous.target)?;
-            let recovery = reroll_mutation(db, &previous, &mut snapshot.conversation, &keys, next, index, id)?;
+            let recovery = reroll_mutation(db, &previous, &mut snapshot.conversation, &keys, next, index, Some(&tail))?;
             commit.unit_mutations.get_or_insert_with(Vec::new).push(recovery);
             units.insert(ListenerUnit::Reroll);
             Ok(Some((units, Some(request_digest), graph_changed)))

@@ -1,8 +1,6 @@
-//! The asset lists and lorebooks of a character, its chat and its modules. A long one stays out of the records an
-//! evaluation parses: the record holds a reference, and the list is read once something looks an asset up or reads the
-//! lorebook.
+//! The asset lists of a character and its modules. A long one stays out of the records an evaluation parses: the record
+//! holds a reference, and the list is read, and its names are indexed, once something looks an asset up.
 
-use crate::native_generation::root_defaults::loaded_lorebook;
 use crate::persistent_store::asset_lists::{long_list, member};
 use crate::render_display_cbs::history::StoredConversation;
 use risunest_cbs_experimental::cbs::processor::{AssetEntries, AssetReader};
@@ -11,7 +9,7 @@ use risunest_ir::{budget::Charge, json::{parse_json, stringify}, Budget, Limits,
 use serde_json::value::RawValue;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The longest list a record holds itself.
 pub(crate) const INLINE_BYTES: usize = 16 * 1024;
@@ -26,11 +24,6 @@ pub(crate) enum AssetOwner {
     Emotions,
     /// Of the module at this position among the stored ones.
     Module(usize),
-    GlobalLore,
-    /// Of the open chat.
-    LocalLore,
-    /// The lorebook of the module at this position among the stored ones.
-    ModuleLore(usize),
     /// The page sent it, at this position among those it sent.
     Unsaved(usize),
 }
@@ -42,9 +35,6 @@ impl AssetOwner {
             Self::Additional => ("additional", 0),
             Self::Emotions => ("emotions", 0),
             Self::Module(position) => ("module", position),
-            Self::GlobalLore => ("globalLore", 0),
-            Self::LocalLore => ("localLore", 0),
-            Self::ModuleLore(position) => ("moduleLore", position),
             Self::Unsaved(position) => ("unsaved", position),
         };
         format!(r#"{{"{REFERENCE}":["{kind}",{position}]}}"#)
@@ -54,36 +44,9 @@ impl AssetOwner {
     pub(crate) fn of(value: Option<&Value>, budget: &Budget) -> Result<Option<Self>, StageError> {
         let Some(value @ Value::Object(_)) = value else { return Ok(None) };
         let Some([Value::Text(kind), Value::Number(position)]) = value.get(REFERENCE.as_bytes(), budget)?.and_then(Value::array) else { return Ok(None) };
-        Ok(kind.as_unicode().and_then(|kind| Self::named(kind, *position as usize)))
-    }
-
-    /// As [`Self::of`], for a record that was not parsed for an evaluation.
-    pub(crate) fn of_json(value: &serde_json::Value) -> Option<Self> {
-        let [kind, position] = value.as_object()?.get(REFERENCE)?.as_array()?.as_slice() else { return None };
-        Self::named(kind.as_str()?, usize::try_from(position.as_u64()?).ok()?)
-    }
-
-    fn named(kind: &str, position: usize) -> Option<Self> {
-        Some(match kind {
-            "additional" => Self::Additional,
-            "emotions" => Self::Emotions,
-            "module" => Self::Module(position),
-            "globalLore" => Self::GlobalLore,
-            "localLore" => Self::LocalLore,
-            "moduleLore" => Self::ModuleLore(position),
-            "unsaved" => Self::Unsaved(position),
-            _ => return None,
-        })
-    }
-
-    fn is_lorebook(self) -> bool { matches!(self, Self::GlobalLore | Self::LocalLore | Self::ModuleLore(_)) }
-
-    fn kind(self) -> ListKind {
-        match self {
-            Self::GlobalLore | Self::LocalLore => ListKind::Lorebook,
-            Self::ModuleLore(_) => ListKind::ModuleLorebook,
-            _ => ListKind::Plain,
-        }
+        let position = *position as usize;
+        Ok([("additional", Self::Additional), ("emotions", Self::Emotions), ("module", Self::Module(position)), ("unsaved", Self::Unsaved(position))]
+            .into_iter().find(|(name, _)| kind.equals_ascii(name.as_bytes())).map(|(_, owner)| owner))
     }
 }
 
@@ -137,24 +100,15 @@ type Name = (Box<str>, u32);
 /// A name similar ones are compared with, by its position among the names.
 type Similar = (u32, Box<[u16]>);
 
-/// What a load does to a stored list.
-#[derive(Clone, Copy, PartialEq)]
-enum ListKind { Plain, Lorebook, ModuleLorebook }
-
-/// One list as JSON. Its entries are found and indexed by the first lookup that needs them, for the later ones too.
+/// One asset list as JSON. Its entries are found and indexed by the first lookup that needs them, for the later ones too.
 pub(crate) struct AssetList {
-    stored: String,
-    kind: ListKind,
-    /// The list as the app loads it, unless that is the stored one.
-    loaded: OnceLock<Option<String>>,
+    json: String,
     /// Where each entry starts and ends.
     entries: Mutex<Option<Arc<[(u32, u32)]>>>,
     /// By name, and then in list order.
     names: Mutex<Option<Arc<[Name]>>>,
     /// The first entry of each name, in list order.
     similar: Mutex<Option<Arc<[Similar]>>>,
-    /// The entries of a lorebook. Whatever reads one goes through all of them.
-    values: Mutex<Option<Arc<[Value]>>>,
 }
 
 fn built<T: ?Sized>(index: &Mutex<Option<Arc<T>>>, build: impl FnOnce() -> Result<Arc<T>, StageError>) -> Result<Arc<T>, StageError> {
@@ -167,36 +121,24 @@ fn built<T: ?Sized>(index: &Mutex<Option<Arc<T>>>, build: impl FnOnce() -> Resul
 }
 
 impl AssetList {
-    pub(crate) fn new(json: String) -> Result<Self, StageError> { Self::stored(json, ListKind::Plain) }
-
-    fn stored(stored: String, kind: ListKind) -> Result<Self, StageError> {
-        if stored.len() > MAX_BYTES { return Err(StageError::Limit("asset-list".into())); }
-        Ok(Self { stored, kind, loaded: OnceLock::new(), entries: Mutex::default(), names: Mutex::default(), similar: Mutex::default(),
-            values: Mutex::default() })
-    }
-
-    pub(crate) fn json(&self) -> &str {
-        self.loaded.get_or_init(|| match self.kind {
-            ListKind::Plain => None,
-            ListKind::Lorebook => loaded_lorebook(&self.stored, false),
-            ListKind::ModuleLorebook => loaded_lorebook(&self.stored, true),
-        }).as_deref().unwrap_or(&self.stored)
+    pub(crate) fn new(json: String) -> Result<Self, StageError> {
+        if json.len() > MAX_BYTES { return Err(StageError::Limit("asset-list".into())); }
+        Ok(Self { json, entries: Mutex::default(), names: Mutex::default(), similar: Mutex::default() })
     }
 
     // A value that is no array reads as an empty list.
     fn entries(&self) -> Result<Arc<[(u32, u32)]>, StageError> {
         built(&self.entries, || {
-            let json = self.json();
-            if !json.starts_with('[') { return Ok(Arc::default()); }
-            let first = json.as_ptr() as usize;
-            Ok(serde_json::from_str::<Vec<&RawValue>>(json).map_err(|_| invalid())?.into_iter().map(|entry| {
+            if !self.json.starts_with('[') { return Ok(Arc::default()); }
+            let first = self.json.as_ptr() as usize;
+            Ok(serde_json::from_str::<Vec<&RawValue>>(&self.json).map_err(|_| invalid())?.into_iter().map(|entry| {
                 let start = entry.get().as_ptr() as usize - first;
                 (start as u32, (start + entry.get().len()) as u32)
             }).collect())
         })
     }
 
-    fn entry(&self, (start, end): (u32, u32)) -> &str { &self.json()[start as usize..end as usize] }
+    fn entry(&self, (start, end): (u32, u32)) -> &str { &self.json[start as usize..end as usize] }
 
     /// Passes the entries to `visit` in list order until it returns false.
     fn visit(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError> {
@@ -205,14 +147,6 @@ impl AssetList {
             if !visit(&parse_json(self.entry(*entry), &scratch)?) { break; }
         }
         Ok(())
-    }
-
-    /// The entries, which stay parsed for the next reader.
-    pub(crate) fn values(&self) -> Result<Arc<[Value]>, StageError> {
-        built(&self.values, || {
-            let scratch = scratch()?;
-            self.entries()?.iter().map(|entry| Ok(parse_json(self.entry(*entry), &scratch)?)).collect()
-        })
     }
 
     // An entry without a name or a path, which null is too, is no asset.
@@ -302,14 +236,10 @@ impl AssetList {
     }
 }
 
-/// Where a list was read: at a revision, and for the lorebook of a chat in that chat.
-#[derive(Clone, PartialEq)]
-pub(crate) struct ReadFrom { pub(crate) revision: i64, pub(crate) conversation_id: Option<String> }
-
-/// The lists that were looked up for a character.
+/// The lists that were looked up for a character, with the revision each was read at.
 struct KnownCharacter {
     id: Option<String>,
-    lists: HashMap<AssetOwner, (ReadFrom, Arc<AssetList>)>,
+    lists: HashMap<AssetOwner, (i64, Arc<AssetList>)>,
     /// The revision looked up last, and the lists that lost their place to another one there. A module can move.
     replaced: (i64, Vec<Arc<AssetList>>),
 }
@@ -333,25 +263,25 @@ impl KnownLists {
         known.truncate(Self::CHARACTERS);
     }
 
-    /// The list of `owner` for the character `id` at `from`, whose JSON `read` gives.
-    pub(crate) fn list(&self, id: Option<&str>, owner: AssetOwner, from: ReadFrom, read: impl FnOnce() -> Result<String, StageError>)
+    /// The list of `owner` for the character `id` at `revision`, whose JSON `read` gives.
+    pub(crate) fn list(&self, id: Option<&str>, owner: AssetOwner, revision: i64, read: impl FnOnce() -> Result<String, StageError>)
         -> Result<Arc<AssetList>, StageError> {
         let list = self.lock().iter().find(|known| known.id.as_deref() == id).and_then(|known| known.lists.get(&owner).cloned());
-        if let Some((_, list)) = list.filter(|(at, _)| *at == from) { return Ok(list); }
+        if let Some((_, list)) = list.filter(|(at, _)| *at == revision) { return Ok(list); }
         // Whoever opens records holds the store and waits for this lock, so it is free while the store is read.
         let json = read()?;
-        let list = match self.same(&json, owner.kind()) { Some(list) => list, None => Arc::new(AssetList::stored(json, owner.kind())?) };
+        let list = match self.same(&json) { Some(list) => list, None => Arc::new(AssetList::new(json)?) };
         if let Some(known) = self.lock().iter_mut().find(|known| known.id.as_deref() == id) {
-            if known.replaced.0 != from.revision { known.replaced = (from.revision, Vec::new()); }
-            let former = known.lists.insert(owner, (from, list.clone()));
+            if known.replaced.0 != revision { known.replaced = (revision, Vec::new()); }
+            let former = known.lists.insert(owner, (revision, list.clone()));
             known.replaced.1.extend(former.map(|(_, former)| former).filter(|former| !Arc::ptr_eq(former, &list)));
         }
         Ok(list)
     }
 
-    fn same(&self, json: &str, kind: ListKind) -> Option<Arc<AssetList>> {
+    fn same(&self, json: &str) -> Option<Arc<AssetList>> {
         self.lock().iter().flat_map(|known| known.lists.values().map(|(_, list)| list).chain(&known.replaced.1))
-            .find(|list| list.kind == kind && list.stored == json).cloned()
+            .find(|list| list.json == json).cloned()
     }
 }
 
@@ -405,13 +335,8 @@ impl AssetLists {
     pub(crate) fn list(&self, owner: AssetOwner) -> Result<Arc<AssetList>, StageError> {
         match owner {
             AssetOwner::Unsaved(position) => self.unsaved.get(position).cloned().ok_or_else(invalid),
-            owner => self.stored.list(owner),
+            owner => self.stored.assets(owner),
         }
-    }
-
-    /// The entries of the lorebook that `value`, of a record that was not parsed for an evaluation, refers to.
-    pub(crate) fn lorebook(&self, value: &serde_json::Value) -> Result<Option<Arc<AssetList>>, StageError> {
-        AssetOwner::of_json(value).map(|owner| self.list(owner)).transpose()
     }
 }
 
@@ -422,12 +347,7 @@ impl fmt::Debug for Reader {
 }
 
 impl AssetReader for Reader {
-    fn read(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError> {
-        let list = self.lists.list(self.owner)?;
-        if !self.owner.is_lorebook() { return list.visit(visit); }
-        list.values()?.iter().all(visit);
-        Ok(())
-    }
+    fn read(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError> { self.lists.list(self.owner)?.visit(visit) }
 }
 
 fn lists_of(lists: Option<&AssetLists>) -> Result<&AssetLists, StageError> { lists.ok_or(StageError::Unsupported("asset-list".into())) }
@@ -468,38 +388,25 @@ impl AssetSource {
 fn apart(json: &str, field: &str, known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
     let Some(list) = long_list(json, field) else { return Ok(None) };
     let owner = AssetOwner::Unsaved(unsaved.len());
-    unsaved.push(match known.same(&json[list.clone()], ListKind::Plain) { Some(list) => list, None => Arc::new(AssetList::new(json[list.clone()].to_owned())?) });
+    unsaved.push(match known.same(&json[list.clone()]) { Some(list) => list, None => Arc::new(AssetList::new(json[list.clone()].to_owned())?) });
     Ok(Some([&json[..list.start], &owner.reference(), &json[list.end..]].concat()))
 }
 
-/// As [`apart`], for each of `fields`.
-fn all_apart(json: &str, fields: &[&str], known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
-    let mut rest = None;
-    for field in fields {
-        let next = apart(rest.as_deref().unwrap_or(json), field, known, unsaved)?;
-        rest = next.or(rest);
-    }
-    Ok(rest)
-}
-
-/// The unsaved character fields `json` without the long lists.
+/// The unsaved character fields `json` without its long asset lists.
 pub(crate) fn unsaved_character(json: &str, known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
-    all_apart(json, &["additionalAssets", "emotionImages", "globalLore"], known, unsaved)
+    let character = apart(json, "additionalAssets", known, unsaved)?;
+    let emotions = apart(character.as_deref().unwrap_or(json), "emotionImages", known, unsaved)?;
+    Ok(emotions.or(character))
 }
 
-/// The unsaved chat fields `json` without a long lorebook.
-pub(crate) fn unsaved_conversation(json: &str, known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
-    apart(json, "localLore", known, unsaved)
-}
-
-/// The unsaved settings `json` without the long lists of its modules.
+/// The unsaved settings `json` without the long asset lists of its modules.
 pub(crate) fn unsaved_settings(json: &str, known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
     if json.len() <= INLINE_BYTES { return Ok(None); }
     let Some(range) = member(json, "modules") else { return Ok(None) };
     let Ok(modules) = serde_json::from_str::<Vec<&RawValue>>(&json[range.clone()]) else { return Ok(None) };
     let before = unsaved.len();
     let mut texts = Vec::with_capacity(modules.len());
-    for module in modules { texts.push(all_apart(module.get(), &["assets", "lorebook"], known, unsaved)?.unwrap_or_else(|| module.get().to_owned())); }
+    for module in modules { texts.push(apart(module.get(), "assets", known, unsaved)?.unwrap_or_else(|| module.get().to_owned())); }
     Ok((unsaved.len() > before).then(|| [&json[..range.start], "[", &texts.join(","), "]", &json[range.end..]].concat()))
 }
 

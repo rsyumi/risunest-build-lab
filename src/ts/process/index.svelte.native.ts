@@ -5,7 +5,7 @@ import { alertError, alertNormal, alertToast } from '../alert'
 import { effectiveAuthorNote } from '../authorNotePresets'
 import { planChatParserHistory } from '../chatParserHistory'
 import { notifyDesktop } from '../desktopNotifications'
-import type { NativeRerollAttempt } from '../durableReroll'
+import { activeRerollConversations, type NativeRerollAttempt } from '../durableReroll'
 import {
     generationDiagnostics,
     type GenerationDiagnosticAdmission,
@@ -81,6 +81,7 @@ import {
 import { attachHistoryWindow, getHistoryWindowStart, registerActiveHistoryWindow } from './historyWindowIndex'
 import { readHistoryWindowTail, type HistoryWindowReader, type HistoryWindowSelection } from './historyWindowSelection'
 import type { OpenAIChat, sendChat as SendChat } from './index.svelte'
+import { settleInterruptedReroll } from './interruptedReroll'
 import { getCurrentHypaV3Preset } from './memory/hypav3'
 import { getModuleLorebooks, getModuleRegexScripts, getModuleTriggers } from './modules'
 import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
@@ -181,6 +182,14 @@ export function getHistoryWindowMemoryMode(historyLimit: boolean | undefined): H
         hypav2: !!DBState.db.hypav2,
         hypaV3: !!DBState.db.hypaV3,
     })
+}
+
+/**
+ * Whether work on the last response opens only the end of the conversation. In the app the core reads the rest, and
+ * loading and dropping it in the page would build every row on screen again.
+ */
+export function opensResponseTail(): boolean {
+    return true
 }
 
 function sameConversationTarget(
@@ -609,7 +618,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         throw error
     }
     const initialCharacter = DBState.db.characters[get(selectedCharID)]
-    const initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
+    let initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
     const { nativeReroll } = arg
     if (nativeReroll && (nativeReroll.page?.departure.aborted || initialConversation?.rerollRecovery?.attemptId !== nativeReroll.attemptId)) return false
     const characterId = initialCharacter?.chaId
@@ -762,6 +771,19 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     try {
         window.addEventListener('pagehide', documentHidden, { once: true })
         if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
+        // Before the route is chosen, so that no engine has to go on from the record of a reroll that no longer runs.
+        if (lifecycle.reroll && !nativeReroll && !arg.preview && !arg.previewPrompt && !get(activeRerollConversations).includes(conversationId)) {
+            const openTail = (tailStart: (total: number) => number) => openSelectedHistoryWindow({ tailStart, signal: arg.signal })
+            const refusal = await settleInterruptedReroll(openTail, arg.onConversationCommit, arg.signal)
+            if (refusal !== null) {
+                if (isTargetCurrent() && !arg.signal?.aborted) alertError(refusal)
+                return false
+            }
+            if (!isTargetCurrent()) return false
+            lifecycle.reroll = false
+            const character = DBState.db.characters[get(selectedCharID)]
+            initialConversation = character.chats[character.chatPage]
+        }
         let preparedPreset: (() => boolean) | undefined
         if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
             const runtime = getPersistentDataRuntime()

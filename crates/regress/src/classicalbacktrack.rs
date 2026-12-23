@@ -57,10 +57,8 @@ enum BacktrackInsn<Input: InputIndexer> {
 
     NonGreedyLoop1Char {
         continuation: IP,
-        // Where the loop ended last.
-        pos: Input::Position,
-        // How many characters it may still take.
-        left: usize,
+        min: Input::Position,
+        max: Input::Position,
     },
 }
 
@@ -131,34 +129,6 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         }
     }
 
-    /// Remembers a capture group before it changes. An entry on top that restores the same group is undone together
-    /// with this one and has the last word, so it is enough on its own.
-    #[inline(always)]
-    fn save_group(
-        policy: &mut Policy,
-        bts: &mut Vec<BacktrackInsn<Input>>,
-        group: CaptureGroupID,
-        data: GroupData<Input::Position>,
-    ) -> Result<(), Policy::Error> {
-        if matches!(bts.last(), Some(BacktrackInsn::SetCaptureGroup { id, .. }) if *id == group) {
-            return Ok(());
-        }
-        Self::push_to(policy, bts, BacktrackInsn::SetCaptureGroup { id: group, data })
-    }
-
-    /// As `save_group`, for the state of a loop.
-    fn save_loop(
-        policy: &mut Policy,
-        bts: &mut Vec<BacktrackInsn<Input>>,
-        loop_fields: &LoopFields,
-        data: LoopData<Input::Position>,
-    ) -> Result<(), Policy::Error> {
-        if matches!(bts.last(), Some(BacktrackInsn::SetLoopData { id, .. }) if *id == loop_fields.loop_id) {
-            return Ok(());
-        }
-        Self::push_to(policy, bts, BacktrackInsn::SetLoopData { id: loop_fields.loop_id, data })
-    }
-
     fn prepare_to_enter_loop(
         policy: &mut Policy,
         bts: &mut Vec<BacktrackInsn<Input>>,
@@ -166,7 +136,10 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         loop_fields: &LoopFields,
         loop_data: &mut LoopData<Input::Position>,
     ) -> Result<(), Policy::Error> {
-        Self::save_loop(policy, bts, loop_fields, *loop_data)?;
+        Self::push_to(policy, bts, BacktrackInsn::SetLoopData {
+            id: loop_fields.loop_id,
+            data: *loop_data,
+        })?;
         loop_data.iters += 1;
         loop_data.entry = pos;
         Ok(())
@@ -269,6 +242,27 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         Ok(Some((min_pos, max_pos)))
     }
 
+    // Compute the maximum position from a starting position, up to a limit.
+    // This is used for lazy computation in non-greedy loops.
+    fn compute_max_pos<Dir: Direction, Scm: SingleCharMatcher<Input, Dir>>(
+        policy: &mut Policy,
+        input: &Input,
+        mut pos: Input::Position,
+        limit: usize,
+        dir: Dir,
+        matcher: Scm,
+    ) -> Result<Input::Position, Policy::Error> {
+        for _ in 0..limit {
+            policy.charge(1)?;
+            let saved = pos;
+            if !matcher.matches(input, dir, &mut pos) {
+                pos = saved;
+                break;
+            }
+        }
+        Ok(pos)
+    }
+
     // Helper function to extract the duplicated match blocks that handle different instruction types
     // with different matcher functions. This significantly reduces code duplication and compile times.
     fn with_scm_loop_impl<Dir: Direction>(
@@ -279,9 +273,9 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         min: usize,
         max: usize,
         dir: Dir,
-        body: IP,
+        ip: IP,
     ) -> Result<Option<(Input::Position, Input::Position)>, Policy::Error> {
-        match re.insns.iat(body) {
+        match re.insns.iat(ip + 1) {
             &Insn::Char(c) => {
                 let Some(c) = <<Input as InputIndexer>::Element as ElementType>::try_from(c) else { return Ok(None); };
                 Self::run_scm_loop_impl(policy, input, pos, min, max, dir, scm::Char { c })
@@ -340,9 +334,76 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
                 Self::run_scm_loop_impl(policy, input, pos, min, max, dir, scm::MatchByteSeq(bytes))
             }
             _ => {
-                unreachable!("Missing SCM: {:?}", re.insns.iat(body));
+                unreachable!("Missing SCM: {:?}", re.insns.iat(ip + 1));
             }
         }
+    }
+
+    // Helper function for compute_max_pos to avoid duplication
+    fn with_scm_compute_max<Dir: Direction>(
+        policy: &mut Policy,
+        re: &CompiledRegex,
+        input: &Input,
+        pos: Input::Position,
+        limit: usize,
+        dir: Dir,
+        ip: IP,
+    ) -> Result<Option<Input::Position>, Policy::Error> {
+        let result = match re.insns.iat(ip + 1) {
+            &Insn::Char(c) => {
+                let Some(c) = <<Input as InputIndexer>::Element as ElementType>::try_from(c) else { return Ok(None); };
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::Char { c })
+            }
+            &Insn::Bracket(idx) => {
+                let bc = &re.brackets[idx];
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::Bracket { bc })
+            }
+            Insn::AsciiBracket(bitmap) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteSet { bytes: bitmap })
+            }
+            Insn::MatchAny => Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchAny::new()),
+            Insn::MatchAnyExceptLineTerminator => Self::compute_max_pos(
+                policy, input,
+                pos,
+                limit,
+                dir,
+                scm::MatchAnyExceptLineTerminator::new(),
+            ),
+            Insn::CharSet(chars) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::CharSet { chars })
+            }
+            &Insn::ByteSet2(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteArraySet(bytes))
+            }
+            &Insn::ByteSet3(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteArraySet(bytes))
+            }
+            &Insn::ByteSet4(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteArraySet(bytes))
+            }
+            Insn::ByteSeq1(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteSeq(bytes))
+            }
+            Insn::ByteSeq2(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteSeq(bytes))
+            }
+            Insn::ByteSeq3(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteSeq(bytes))
+            }
+            Insn::ByteSeq4(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteSeq(bytes))
+            }
+            Insn::ByteSeq5(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteSeq(bytes))
+            }
+            Insn::ByteSeq6(bytes) => {
+                Self::compute_max_pos(policy, input, pos, limit, dir, scm::MatchByteSeq(bytes))
+            }
+            _ => {
+                unreachable!("Missing SCM: {:?}", re.insns.iat(ip + 1));
+            }
+        };
+        Ok(Some(result?))
     }
 
     // Given that ip points at a loop whose body matches exactly one character, run
@@ -361,13 +422,23 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         ip: IP,
         greedy: bool,
     ) -> Result<Option<IP>, Policy::Error> {
-        // Oh no where is the continuation? It's one past the loop body, which is one
-        // past the loop. Strap in!
-        let continuation = ip + 2;
-        // A greedy loop takes all it can, a non-greedy loop only its minimum until backtracking asks for more.
-        let first = if greedy { max } else { min };
-        let Some((min_pos, max_pos)) = Self::with_scm_loop_impl(&mut self.policy, self.re, input, *pos, min, first, dir, ip + 1)? else {
-            return Ok(None);
+        // For non-greedy loops, we can avoid computing the maximum match eagerly.
+        // We'll only compute it when we need to set up backtracking.
+        let (min_pos, max_pos) = if greedy {
+            // For greedy loops, compute both min and max positions
+            match Self::with_scm_loop_impl(&mut self.policy, self.re, input, *pos, min, max, dir, ip)? { Some(positions) => positions, None => return Ok(None) }
+        } else {
+            // For non-greedy loops, initially only compute the minimum position
+            let Some((min_pos, _)) = Self::with_scm_loop_impl(&mut self.policy, self.re, input, *pos, min, min, dir, ip)? else { return Ok(None); };
+
+            // For non-greedy loops, we only compute the max position if we need to set up backtracking
+            let max_pos = if min < max {
+                // We need to compute the max for backtracking purposes
+                match Self::with_scm_compute_max(&mut self.policy, self.re, input, min_pos, max - min, dir, ip)? { Some(position) => position, None => return Ok(None) }
+            } else {
+                min_pos
+            };
+            (min_pos, max_pos)
         };
 
         debug_assert!(
@@ -378,22 +449,30 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
             },
             "min should be <= (>=) max if cursor is tracking forwards (backwards)"
         );
-        if greedy && min_pos != max_pos {
-            self.push_backtrack(BacktrackInsn::GreedyLoop1Char {
-                continuation,
-                min: min_pos,
-                max: max_pos,
-            })?;
-        } else if !greedy && min < max {
-            self.push_backtrack(BacktrackInsn::NonGreedyLoop1Char {
-                continuation,
-                pos: min_pos,
-                left: max - min,
-            })?;
+
+        // Oh no where is the continuation? It's one past the loop body, which is one
+        // past the loop. Strap in!
+        let continuation = ip + 2;
+        if min_pos != max_pos {
+            // Backtracking is possible.
+            let bti = if greedy {
+                BacktrackInsn::GreedyLoop1Char {
+                    continuation,
+                    min: min_pos,
+                    max: max_pos,
+                }
+            } else {
+                BacktrackInsn::NonGreedyLoop1Char {
+                    continuation,
+                    min: min_pos,
+                    max: max_pos,
+                }
+            };
+            self.push_backtrack(bti)?;
         }
 
         // Start at the max (min) if greedy (nongreedy).
-        *pos = max_pos;
+        *pos = if greedy { max_pos } else { min_pos };
         Ok(Some(continuation))
     }
 
@@ -428,7 +507,6 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         core::mem::swap(&mut self.bts, &mut saved_bts);
         let outcome = self.try_at_pos(*input, ip, pos, Dir::new());
         core::mem::swap(&mut self.bts, &mut saved_bts);
-        self.policy.release(saved_bts);
         // A terminal inner error must propagate before assertion negation.
         let matched = outcome?.is_some();
         if matched && !negate {
@@ -440,12 +518,11 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
                 })?;
             }
         } else {
-            for (slot, saved) in range.zip(&saved_groups) {
+            for (slot, saved) in range.zip(saved_groups) {
                 self.policy.charge(1)?;
-                self.s.groups[slot] = *saved;
+                self.s.groups[slot] = saved;
             }
         }
-        self.policy.release(saved_groups);
         Ok(matched != negate)
     }
 
@@ -552,23 +629,31 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
 
                 BacktrackInsn::NonGreedyLoop1Char {
                     continuation,
-                    pos: last,
-                    left,
+                    min,
+                    max,
                 } => {
-                    // The match failed where the loop ended last. Move in the direction of the cursor.
-                    let next = if *left == 0 {
-                        None
-                    } else {
-                        Self::with_scm_loop_impl(&mut self.policy, self.re, input, *last, 1, 1, Dir::new(), *continuation - 1)?
-                    };
-                    let Some((_, next)) = next else {
+                    // The match failed at the min location.
+                    debug_assert!(
+                        if Dir::FORWARD { max >= min } else { max <= min },
+                        "max should be >= min (or <= if tracking backwards)"
+                    );
+                    if *max == *min {
                         // We have backtracked this loop as far as possible.
                         self.bts.pop();
                         continue;
+                    }
+                    // Move in the direction of the cursor.
+                    let newmin = if Dir::FORWARD {
+                        input.next_right_pos(*min)
+                    } else {
+                        input.next_left_pos(*min)
                     };
-                    *pos = next;
-                    *last = next;
-                    *left -= 1;
+                    if let Some(newmin) = newmin {
+                        *pos = newmin;
+                        *min = newmin;
+                    } else {
+                        rs_unreachable!("Should always be able to advance since min != max")
+                    }
                     *ip = *continuation;
                     return Ok(true);
                 }
@@ -765,7 +850,10 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
 
                     &Insn::BeginCaptureGroup(cg_idx) => {
                         let cg = self.s.groups.mat(cg_idx as usize);
-                        Self::save_group(&mut self.policy, &mut self.bts, cg_idx, *cg)?;
+                        Self::push_to(&mut self.policy, &mut self.bts, BacktrackInsn::SetCaptureGroup {
+                            id: cg_idx,
+                            data: *cg,
+                        })?;
                         if Dir::FORWARD {
                             cg.start = Some(pos);
                             debug_assert!(
@@ -802,7 +890,10 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
 
                     &Insn::ResetCaptureGroup(cg_idx) => {
                         let cg = self.s.groups.mat(cg_idx as usize);
-                        Self::save_group(&mut self.policy, &mut self.bts, cg_idx, *cg)?;
+                        Self::push_to(&mut self.policy, &mut self.bts, BacktrackInsn::SetCaptureGroup {
+                            id: cg_idx,
+                            data: *cg,
+                        })?;
                         cg.reset();
                         next_or_bt!(true)
                     }
@@ -877,13 +968,8 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
                     }
 
                     Insn::EnterLoop(fields) => {
-                        // Entering a loop, not re-entering it. The count of an earlier entry holds again if an
-                        // enclosing loop goes back to it.
-                        let loop_data = self.s.loops.mat(fields.loop_id as usize);
-                        if loop_data.iters != 0 {
-                            Self::save_loop(&mut self.policy, &mut self.bts, fields, *loop_data)?;
-                            loop_data.iters = 0;
-                        }
+                        // Entering a loop, not re-entering it.
+                        self.s.loops.mat(fields.loop_id as usize).iters = 0;
                         match self.run_loop(fields, pos, ip)? {
                             Some(next_ip) => {
                                 ip = next_ip;
@@ -1117,72 +1203,8 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, AsciiInput<'t>> {
 }
 
 #[cfg(all(feature = "std", feature = "utf16"))]
-/// Where each literal of [`SearchHints`](crate::hints::SearchHints) next is, behind the ones before it.
-struct Literals<Position>([Option<(Position, Position)>; crate::hints::MAX_LITERALS]);
-
-#[cfg(all(feature = "std", feature = "utf16"))]
-impl<Position: PositionType> Literals<Position> {
-    /// Moves on to a search from `from`, which is never before an earlier one. Returns whether they are all there, and
-    /// where the first one is. All these calls together read the input once for each literal at most.
-    fn advance<Input: InputIndexer<Position = Position>>(&mut self, literals: &[Vec<crate::hints::Chars>], input: &Input,
-        mut from: Position, budget: &mut crate::MatchBudget<'_>) -> Result<Option<Position>, crate::MatchAbort> {
-        for (literal, found) in literals.iter().zip(&mut self.0) {
-            if found.is_none_or(|(start, _)| start < from) {
-                let mut start = from;
-                *found = loop {
-                    budget.charge(1)?;
-                    let mut end = start;
-                    if literal.iter().all(|chars| scm::CharSet { chars }.matches(input, Forward::new(), &mut end)) {
-                        break Some((start, end));
-                    }
-                    let Some(next) = input.next_right_pos(start) else { return Ok(None) };
-                    start = next;
-                };
-            }
-            from = found.expect("found above").1;
-        }
-        Ok(Some(self.0[0].map_or(from, |(start, _)| start)))
-    }
-}
-
-#[cfg(all(feature = "std", feature = "utf16"))]
 /// With `anchored`, only a match that starts at `start` is tried.
 pub(crate) fn find_first_controlled<'r, Input: crate::indexing::ControlledInput>(
-    re: &'r CompiledRegex, input: Input, start: usize, anchored: bool, budget: &mut crate::MatchBudget<'_>,
-) -> Result<Option<crate::ControlledMatch<'r>>, crate::MatchAbort> {
-    budget.search(|budget| search_controlled(re, input, start, anchored, budget))
-}
-
-#[cfg(all(feature = "std", feature = "utf16"))]
-/// Where a match can start behind `pos`, from where an attempt has failed.
-fn next_start<Input: crate::indexing::ControlledInput>(
-    matcher: &mut MatchAttempter<'_, Input, crate::control::Checked<'_, '_>>, input: &Input, pos: Input::Position,
-    leading: &crate::hints::LeadingLoop,
-) -> Result<Option<Input::Position>, crate::MatchAbort> {
-    let mut end = pos;
-    let mut take = |insns: &[IP], max: usize| -> Result<bool, crate::MatchAbort> {
-        for &ip in insns {
-            let taken = MatchAttempter::with_scm_loop_impl(&mut matcher.policy, matcher.re, input, end, 1, max, Forward::new(), ip)?;
-            if let Some((_, next)) = taken {
-                end = next;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    };
-    for insns in &leading.before {
-        if !take(insns, 1)? { return Ok(input.next_right_pos(pos)); }
-    }
-    while take(&leading.body, usize::MAX)? {}
-    let Some(mut next) = input.next_right_pos(end) else { return Ok(None) };
-    for _ in &leading.before {
-        next = input.next_left_pos(next).expect("behind the start");
-    }
-    Ok(Some(next))
-}
-
-#[cfg(all(feature = "std", feature = "utf16"))]
-fn search_controlled<'r, Input: crate::indexing::ControlledInput>(
     re: &'r CompiledRegex, input: Input, start: usize, anchored: bool, budget: &mut crate::MatchBudget<'_>,
 ) -> Result<Option<crate::ControlledMatch<'r>>, crate::MatchAbort> {
     budget.check()?;
@@ -1191,16 +1213,8 @@ fn search_controlled<'r, Input: crate::indexing::ControlledInput>(
         return Ok(None);
     };
     let mut matcher = MatchAttempter::try_new(re, input.left_end(), crate::control::Checked(budget))?;
-    let mut literals = Literals([None; crate::hints::MAX_LITERALS]);
     loop {
         matcher.policy.0.charge(1)?;
-        if !anchored && !re.hints.literals.is_empty() {
-            let Some(first) = literals.advance(&re.hints.literals, &input, pos, matcher.policy.0)? else {
-                matcher.policy.0.check()?;
-                return Ok(None);
-            };
-            if re.hints.starts_with_literal { pos = first; }
-        }
         if let Some(end) = matcher.try_at_pos(input, 0, pos, Forward::new())? {
             let mut captures = Vec::new();
             matcher.policy.0.reserve(&mut captures, matcher.s.groups.len())?;
@@ -1215,11 +1229,7 @@ fn search_controlled<'r, Input: crate::indexing::ControlledInput>(
                 group_names: &re.group_names,
             }));
         }
-        let next = match &re.hints.leading_loop {
-            _ if anchored => None,
-            Some(leading) => next_start(&mut matcher, &input, pos, leading)?,
-            None => input.next_right_pos(pos),
-        };
+        let next = if anchored { None } else { input.next_right_pos(pos) };
         let Some(next) = next else { matcher.policy.0.check()?; return Ok(None); };
         pos = next;
     }

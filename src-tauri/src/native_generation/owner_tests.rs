@@ -6614,14 +6614,12 @@ async fn a_buffered_output_trigger_reads_the_name_and_description_its_lua_wrote(
         for (nickname, expected) in [("", "Nova"), ("Skipper", "Skipper")] {
             let server = serve(vec![reply(r#""Synthetic reply.""#, None)]).await;
             let mut harness = output_harness(&server.origin, &json!({"messages":messages,
-                "character":{"name":"Aria","nickname":nickname,"desc":"A test character","globalLore":[{"key":"harbor"}],"triggerscript":[
+                "character":{"name":"Aria","nickname":nickname,"desc":"A test character","triggerscript":[
                     {"type":"manual","comment":"","conditions":[],"effect":[
                         {"type":"triggerlua","code":"function onOutput(id) setName(id, 'Nova') setDescription(id, 'New captain') end"}
                     ]},
                     {"type":"output","comment":"","conditions":[],"effect":[
-                        {"type":"v2SetVar","operator":"=","var":"seen","valueType":"value","value":"{{char}}: {{description}}","indent":0},
-                        {"type":"v2CreateLorebook","nameType":"value","name":"Mira","keyType":"value","key":"k","contentType":"value",
-                            "content":"c","insertOrderType":"value","insertOrder":"100","indent":0}
+                        {"type":"v2SetVar","operator":"=","var":"seen","valueType":"value","value":"{{char}}: {{description}}","indent":0}
                     ]}
                 ]}
             }));
@@ -6637,7 +6635,6 @@ async fn a_buffered_output_trigger_reads_the_name_and_description_its_lua_wrote(
             assert_eq!(chat["scriptstate"]["$seen"], format!("{expected}: New captain"), "{case}");
             assert_eq!(card["name"], "Nova", "{case}");
             assert_eq!(card["desc"], "New captain", "{case}");
-            assert_eq!(card["globalLore"].as_array().map(|entries| (entries.len(), &entries[0]["key"])), Some((2, &json!("harbor"))), "{case}");
         }
     }
 }
@@ -6652,9 +6649,8 @@ async fn buffered_output_lua_keeps_record_writes_when_it_runs_out_of_memory() {
         ("trigger", format!("function onOutput(id) {writes} end")),
     ] {
         let server = serve(vec![reply(r#""Synthetic reply.""#, None)]).await;
-        // The stored entry lacks texts that the send reads as empty ones.
         let mut harness = output_harness(&server.origin, &json!({"character":{"triggerscript":[{"comment":"","type":"manual",
-            "conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}, "conversation":{"localLore":[{"key":"harbor", "alwaysActive":false}]}}));
+            "conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}}));
         let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
@@ -6663,7 +6659,7 @@ async fn buffered_output_lua_keeps_record_writes_when_it_runs_out_of_memory() {
         let records = output_records(&harness.store);
         assert_eq!(records["desc"], "Kept description.", "{site}");
         assert_eq!(records["localLore"].as_array().map(|entries| entries.iter().map(|entry| (&entry["comment"], &entry["alwaysActive"]))
-            .collect::<Vec<_>>()), Some(vec![(&json!(""), &json!(false)), (&json!("entry"), &json!("true"))]), "{site}");
+            .collect::<Vec<_>>()), Some(vec![(&json!("entry"), &json!("true"))]), "{site}");
         assert_eq!(server.requests().len(), 1, "{site}");
     }
 }
