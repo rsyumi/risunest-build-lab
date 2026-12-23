@@ -6,7 +6,6 @@
     import type { PreparedDisplayStyles } from 'src/ts/parser/parser.svelte'
     import { DBState, selIdState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
-    import { supersededReason } from 'src/ts/abortSignals'
     import { isTauri } from 'src/ts/platform'
     import { renderPostTranslation } from 'src/ts/text/textService'
     import { postTranslationParse } from 'src/ts/text/webParser'
@@ -788,7 +787,7 @@
         if (!job || job.disposed) return
         job.endRender()
         job.disposed = true
-        job.controller.abort(supersededReason)
+        job.controller.abort()
         job.nativeStyles?.cancel()
         job.nativeStyles = undefined
         job.removeExternalAbortListener()
@@ -959,7 +958,7 @@
         const result = markParsingResult
         if (activeParseJob !== result) {
             if (activeParseJob === displayedParseJob) {
-                activeParseJob?.controller.abort(supersededReason)
+                activeParseJob?.controller.abort()
                 activeParseJob?.removeExternalAbortListener()
             } else disposeParseJob(activeParseJob)
             activeParseJob = result
