@@ -10,6 +10,7 @@ import {
 } from './selectedConversationLiveParserProjection'
 import type { Chat, character, Database, Message } from './storage/database.svelte'
 import { createConversationSessionToken } from './storage/activeConversationSession'
+import { createMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
 
 const CHARACTER_ID = 'character-id'
 const CONVERSATION_ID = 'conversation-id'
@@ -81,6 +82,7 @@ function harness(options: {
     metadataOnly?: boolean
     advanceRevisionDuringAcquire?: boolean
     navigateDuringAcquire?: boolean
+    whole?: boolean
     maxProjectionMessages?: number
 } = {}) {
     const messages = options.messages ?? Array.from({ length: 8 }, (_, index) => message(index))
@@ -95,8 +97,9 @@ function harness(options: {
             enumerable: false,
         })
     }
+    if (options.whole) currentChat = conversation(messages)
     let currentCharacter = owner(currentChat)
-    let windowed = true
+    let windowed = !options.whole
     let releases = 0
     const boundedContextMessageCounts: number[] = []
     const completeContextMessageCounts: number[] = []
@@ -183,6 +186,11 @@ function harness(options: {
         messages,
         acquire: dependencies.runtime.acquireCompleteConversation,
         releases: () => releases,
+        pageOut() {
+            windowed = true
+            currentChat = createMetadataOnlySelectedConversation(currentChat)
+            currentCharacter = owner(currentChat)
+        },
         boundedContextMessageCounts,
         completeContextMessageCounts,
         forbiddenHistoryReads: () => forbiddenHistoryReads,
@@ -817,6 +825,33 @@ describe('selected conversation live parser projection', () => {
         ).toEqual(['message-7'])
         expect(testHarness.acquire).not.toHaveBeenCalled()
         expect(testHarness.boundedContextMessageCounts).toEqual([0])
+    })
+
+    test('reads a chat held whole without a lease, until the chat is paged out', async () => {
+        const messages = Array.from({ length: 8 }, (_, index) => message(index))
+        messages[7].data = '{{previouschatlog::2}}'
+        const testHarness = harness({ whole: true, messages })
+        const onStale = vi.fn()
+
+        const result = await testHarness.resolver.resolve({ row: row(7, messages[7]), totalMessages: 8, onStale })
+        expect(result.kind).toBe('bounded')
+        if (result.kind !== 'bounded') throw new Error('Expected bounded projection')
+        expect(testHarness.acquire).not.toHaveBeenCalled()
+        expect(result.context.parserContext.historyAccess!.row(2)?.data).toBe('message-2')
+
+        const greetingStale = vi.fn()
+        const greeting = (await testHarness.resolver.acquireConversationStart!({ greeting: 'hello', totalMessages: 8, onStale: greetingStale }))!
+
+        const prepareHistory = result.context.parserContext.prepareHistory!
+        const prepareGreeting = greeting.projection!.context.parserContext.prepareHistory!
+        messages[3].data = 'edited in place'
+        expect((await prepareHistory('{{previouschatlog::3}}', 7, false)).row(3)?.data).toBe('edited in place')
+        expect((await prepareGreeting('{{previouschatlog::3}}', -1, false)).row(3)?.data).toBe('edited in place')
+        testHarness.pageOut()
+        await expect(prepareHistory('{{previouschatlog::4}}', 7, false)).rejects.toMatchObject({ name: 'ChatParserHistoryProjectionStaleError' })
+        await expect(prepareGreeting('{{previouschatlog::4}}', -1, false)).rejects.toMatchObject({ name: 'ChatParserHistoryProjectionStaleError' })
+        expect(onStale).toHaveBeenCalled()
+        expect(greetingStale).toHaveBeenCalled()
     })
 
     test('promotes unsafe display parsing and exposes an idempotent complete lease', async () => {

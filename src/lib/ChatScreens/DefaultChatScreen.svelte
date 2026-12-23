@@ -1270,6 +1270,15 @@
         const current = captureCurrentParserConversation()
         return current ? createChatParserContextSeed(createBoundedLiveParserContext(current)) : null
     })
+    $effect(() => {
+        // Until it is read again, the seed keeps what it was made from, which is the whole chat after paging out.
+        // Read outside the effect: an untracked read inside it subscribes the values the seed derives from for good.
+        void conversationViewportSource
+        queueMicrotask(() => {
+            const current = captureCurrentParserConversation()
+            if (current && isMetadataOnlySelectedConversation(current.conversation)) void boundedLiveParserSeed
+        })
+    })
 
     const liveParserProjectionResolver = createSelectedConversationLiveParserProjectionResolver({
         runtime: persistentRuntime,
