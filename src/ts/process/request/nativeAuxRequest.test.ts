@@ -731,10 +731,11 @@ it('keeps a translation whose image replaces the row that asked for it', async (
     const row = '<p>sunset</p>'
     const { render, requests, cancelled } = delayedTranslation(row)
     const controller = new AbortController()
+    const replaced = new Error('row replaced')
     let replacement: Promise<string> | undefined
     configureActiveBlobStore(createStorageMutationGate(), {
         putNewInlayImage: async () => {
-            controller.abort(new Error('row replaced'))
+            controller.abort(replaced)
             replacement = render()
             return {}
         },
@@ -743,7 +744,7 @@ it('keeps a translation whose image replaces the row that asked for it', async (
     await vi.waitFor(() => expect(requests).toHaveLength(1))
     const translated = 'dusk\n\n{{inlayeddata::drawn}}'
     requests[0].reply(translated, [{ key: 'drawn', data: canvasPng.split(',')[1] }])
-    await expect(original).rejects.toBe(controller.signal.reason)
+    await expect(original).rejects.toBe(replaced)
     await expect(replacement).resolves.toBe(translated)
     expect(requests).toHaveLength(1)
     expect(cancelled).toEqual([])
