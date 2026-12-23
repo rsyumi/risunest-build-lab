@@ -2,8 +2,8 @@
 //! before the `editinput` plugin handlers, CBS over the input, the `editinput` regex scripts, then the
 //! user row, or the `*says nothing*` row for a blank input. The whole stage commits once unless handlers run.
 //! Then `trigger` commits first so the page can adopt its writes, `handlers` calls the WebView with writes
-//! unpaused, and `chained` runs the rest over their text and the updated store. Scripts that wait, loop or need the page,
-//! a model or token counts run as an interaction before the same later calls. Each commit is fenced by the revision the
+//! unpaused, and `chained` runs the rest over their text and the updated store. Scripts that need the page, a model
+//! or token counts run as an interaction before the same later calls. Each commit is fenced by the revision the
 //! WebView saved, and replaying its request id returns its first reply.
 
 use crate::cbs_records;
@@ -28,19 +28,20 @@ use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, ScriptMode, ScriptRequest, ScriptRunner, StageError, Step, TokenCounter, TokenInput,
     TriggerRunner};
-use risunest_ir::{json::parse_json, writes::Writes, Budget, Text, Value as Ir};
+use risunest_ir::{json::parse_json, Budget, Text, Value as Ir};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::history_window::{token_budget, Selector};
 use risunest_records::modules::SelectedModules;
 use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
 use risunest_tokenizer::tiktoken::Encoding;
 use risunest_triggers::input::MessageIds;
-use risunest_triggers::runner::{admit, reaches_loop, reaches_sends, reaches_tokenize, reaches_wait, Dependencies, TriggerRun};
+use risunest_triggers::runner::{admit, reaches_sends, reaches_tokenize, Dependencies, TriggerRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 /// The replies a replay can still find.
@@ -202,13 +203,6 @@ pub(crate) struct Records {
 /// does not load, so it runs as an interaction.
 const TOKENIZE: &str = "trigger-effect-v2Tokenize";
 
-/// The name of an `input` trigger that can reach `v2Wait`. The page's saves are held while the stage runs, and Stop does
-/// not end it, so a trigger that waits runs as an interaction.
-const WAIT: &str = "trigger-effect-v2Wait";
-
-/// The name of an `input` trigger that can reach a loop, which may go on until a button or Stop ends it.
-const LOOP: &str = "trigger-effect-v2Loop";
-
 /// The name of an `input` trigger that can reach `/multisend`, whose requests the page makes after an interaction.
 const SENDS: &str = "trigger-sends";
 
@@ -233,8 +227,6 @@ fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, b
     let request = input_request();
     admit(&triggers, &request, Dependencies { lua: true, records: true, ..Dependencies::default() }, budget)?;
     if reaches_tokenize(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(TOKENIZE))); }
-    if reaches_wait(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(WAIT))); }
-    if reaches_loop(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(LOOP))); }
     if reaches_sends(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(SENDS))); }
     lua_admission::screen_input(&triggers, &request, budget)
 }
@@ -272,6 +264,17 @@ fn effect_error(error: PreparationError) -> StageError {
     match error {
         PreparationError::Invalid(name) => StageError::Invalid(Cow::Owned(name)),
         _ => StageError::Invalid(Cow::Borrowed("effect")),
+    }
+}
+
+/// Let device maintenance drain the renderer permit even during a long `v2Wait`.
+fn wait(milliseconds: u32, budget: &Budget, sleep: impl Fn(Duration)) -> Result<(), StageError> {
+    let until = Instant::now() + Duration::from_millis(u64::from(milliseconds));
+    loop {
+        budget.check()?;
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return Ok(()); }
+        sleep(remaining.min(Duration::from_millis(50)));
     }
 }
 
@@ -320,13 +323,17 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     let text = Processor::with_clock(cbs, rng.clone(), clock);
     let mut run = TriggerRun::new(input, text, SkippedCounts, Patterns::new(None), rng, Ids(new_id)).with_lua().with_records();
     let mut step = run.run(input_request(), budget)?;
-    let mut effects = Writes::default();
+    let mut effects = Vec::new();
     loop {
         for row in run.take_refreshes() {
             if let Some(row) = trigger_row(row.as_ref()) { lua.redraw.push(row); }
         }
         match step {
             Step::Done(output) => { effects.extend(output.effects); break; }
+            Step::NeedsHost(HostRequest::Wait { milliseconds }) => {
+                wait(milliseconds, budget, std::thread::sleep)?;
+                step = run.resume(HostReply::Value(Ir::Undefined), budget)?;
+            }
             Step::NeedsHost(call @ HostRequest::Lua { .. }) => {
                 effects.extend(run.take_effects());
                 let reply = answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_trigger_notice, &mut lua.redraw, budget)?;
@@ -343,6 +350,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
                 match reply.value {
                     Ir::Text(text) => lua.text = Some(lossy(&text)),
                     Ir::Undefined | Ir::Null => {}
+                    // TypeScript's send ends with an error too.
                     _ => return Err(StageError::Invalid(Cow::Borrowed("lua-edit-result"))),
                 }
                 effects.extend(reply.effects);

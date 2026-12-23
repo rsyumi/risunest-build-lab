@@ -2,7 +2,7 @@
 //! conversation row by row. A listener that cannot run here is left out: the text and the writes made before it stay,
 //! and the listeners after it run.
 use super::super::access::{HistorySelection, NumberArgument};
-use super::super::lua_edit::{edit_reply, ir_limits, note, property_key, Batch, EditMode, LuaHost, OwnerCalls, Status};
+use super::super::lua_edit::{edit_reply, ir_limits, note, property_key, Batch, EditMode, LuaHost, Status};
 use super::super::lua_values::{project_rows, HistoryText, Rows};
 use super::super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
 use super::super::lua_view::{ir_value, Assigned, Conversation, Overlay, PersonaProcessor, RecordValues};
@@ -133,7 +133,7 @@ impl DisplayLua {
         let (sender, calls) = mpsc::sync_channel(CALL_QUEUE);
         let report = Arc::new(Report::default());
         let job = LuaJob { request, owner, triggers, snapshot, processor: Some(processor), budget: budget.clone(),
-            request_listener_notice: None, record_writes: false, interactions: true, output_waits: false, reread: false, calls: Some(sender) };
+            request_listener_notice: None, record_writes: false, interactions: true, output_waits: false, calls: Some(sender) };
         let cancellation = Cancellation::default();
         let display = DisplayTurn { rows, observe, timeouts: self.timeouts.clone(), requested, row, report: report.clone(),
             cancellation: cancellation.clone() };
@@ -251,15 +251,15 @@ pub(super) fn listener(host: &mut LuaHost, mut turn: Box<Turn>) -> ControlFlow<L
         let notice: RequestListenerNoticeSink = Arc::new(move |kind| {
             if matches!(kind, RequestListenerNotice::Timeout) { seen.store(true, Ordering::Relaxed); }
         });
-        host.calls = job.calls.take().map(|calls| OwnerCalls { calls, interactions: job.interactions, reread: false });
+        host.calls = job.calls.take().map(|calls| (calls, job.interactions));
         status = host.run_listeners(&batch, Some(&notice), false, listeners);
-        job.calls = host.calls.take().map(|owner| owner.calls);
+        job.calls = host.calls.take().map(|(calls, _)| calls);
         if late.load(Ordering::Relaxed) {
             timeouts().note(engine, row);
             // Only a handler that ran out of time is announced.
             if !matches!(status, Ok(Some(Status::Completed))) { display.report.timed_out.store(true, Ordering::Relaxed); }
         }
-        if matches!(status, Ok(Some(Status::Declined(_))) | Err(_)) {
+        if status.is_err() {
             note("lua-listener-skipped", EditMode::Display.listener());
             display.report.skipped.store(true, Ordering::Relaxed);
             status = Ok(None);
