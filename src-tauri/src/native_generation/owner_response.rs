@@ -416,10 +416,10 @@ impl Response {
     }
 
     pub(super) fn apply_after_request_fallback(&self, mut snapshot: PreparationSnapshot, text: Text,
-        budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
+        (cause, message): (&str, Option<Vec<u16>>), budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot);
-        let failure = descriptor("plugin", Some("result"), Some("replacer-after"));
-        raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
+        let failure = descriptor("plugin", Some(cause), Some("replacer-after"));
+        raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes).map(|stored| StorageText { message, ..stored })
     }
 
     /// A buffered reply with the send's `escapeOutput`, escaped before the after-request replacers and the stage see
@@ -992,7 +992,8 @@ impl Response {
                         let tail = snapshot.history.messages.get(applied.output).ok_or_else(missing_output)?;
                         if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
                             effects.messages = Some(preparation_effects::PreparedMessages { base_count: snapshot.history.total(),
-                                start: snapshot.history.offset() + applied.output, delete_count: 1, rows: vec![tail.clone()] });
+                                start: snapshot.history.offset() + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()],
+                                before: applied.output.checked_sub(1).and_then(|index| snapshot.history.messages[index]["chatId"].as_str()).map(str::to_owned) });
                         }
                     }
                     return Ok(StorageText { text: None, effects, failure: None, igp: false, resend_chat: applied.resend_chat, message: None,

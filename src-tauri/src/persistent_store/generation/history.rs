@@ -1,9 +1,10 @@
 //! How much of a conversation a send reads, and the reads at a lease.
 
 use super::*;
-use crate::native_generation::prepare::older_rows;
+use super::partial_rows::{is_partial, read_row, read_size, row_size};
+use crate::native_generation::prepare::{cbs_stored_rows, older_rows};
 
-/// The stored messages one send holds when its memory needs every message.
+/// The messages one send holds when its memory needs every message. This and the next limit leave out what no send reads.
 pub(crate) const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 /// Past this size a send whose memory allows it reads the newest messages, back to what its context can take.
 pub(crate) const COMPLETE_HISTORY_BYTES: usize = 16 * 1024 * 1024;
@@ -18,11 +19,15 @@ pub(super) enum HistoryRead<'a> {
     Metadata,
     Complete,
     Suffix(StoredWindow, &'a Fence),
+    /// Through the message a Continue takes or the one before a streamed reply. Another writer's messages can follow.
+    BeforeReply(&'a Record),
     AfterReply(&'a Record),
 }
 
 impl<'a> HistoryRead<'a> {
     pub(super) fn recorded(record: &'a Record) -> Self {
+        if record.joined.is_some() && (continues(record) || record.stream_place.is_some() && record.checkpoint == 0) && record.preparation.as_ref()
+            .is_some_and(|value| matches!(value.normalization, Normalization::Settled { .. })) { return Self::BeforeReply(record); }
         record.preparation.as_ref().and_then(|value| value.window)
             .map_or(Self::Complete, |window| Self::Suffix(window, &record.fence))
     }
@@ -30,7 +35,7 @@ impl<'a> HistoryRead<'a> {
     pub(super) fn window(self) -> Option<StoredWindow> {
         match self {
             Self::Suffix(window, _) => Some(window),
-            Self::AfterReply(record) => record.preparation.as_ref().and_then(|value| value.window),
+            Self::BeforeReply(record) | Self::AfterReply(record) => record.preparation.as_ref().and_then(|value| value.window),
             Self::Metadata | Self::Complete => None,
         }
     }
@@ -63,22 +68,15 @@ pub(super) fn prepared_history_fits(history: &StoredHistory, max_bytes: usize) -
 fn normalized_history_fits(messages: &[Value], max_bytes: usize, include_empty: impl Fn(usize, &Value) -> bool) -> StoreResult<()> {
     let mut bytes = 0usize;
     for (index, row) in messages.iter().enumerate() {
-        bytes = bytes.saturating_add(normalized_bytes(row, include_empty(index, row))?);
+        bytes = bytes.saturating_add(row_size(row, include_empty(index, row))?);
         if bytes > max_bytes { return Err(invalid("history-limit")); }
     }
     Ok(())
 }
 
-// The stored size of a message once it has an ID.
-fn normalized_bytes(row: &Value, include_empty: bool) -> StoreResult<usize> {
-    let mut normalized;
-    let value = if history_id_vacant(row, include_empty) {
-        normalized = row.clone();
-        normalized.as_object_mut().ok_or_else(|| invalid("invalid-message"))?
-            .insert("chatId".into(), json!("00000000-0000-4000-8000-000000000000"));
-        &normalized
-    } else { row };
-    Ok(serde_json::to_vec(value)?.len())
+/// The records whose texts a send evaluates.
+pub(super) fn text_records(snapshot: &PreparationSnapshot) -> [&Value; 4] {
+    [&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation]
 }
 
 impl PersistentStore {
@@ -97,7 +95,7 @@ impl PersistentStore {
     }
 
     pub(super) fn generation_read_history(&mut self, target: &Target, history: HistoryRead<'_>, max_bytes: usize) -> StoreResult<(StoredHistory, Fence)> {
-        self.generation_history_on_lease(target, |store, lease| store.generation_snapshot_at_lease(target, history, max_bytes, lease))
+        self.generation_history_on_lease(target, |store, lease| store.generation_snapshot_at_lease(target, history, &[], max_bytes, lease))
     }
 
     pub(super) fn generation_current_lease(&mut self, target: &Target) -> StoreResult<String> {
@@ -127,24 +125,62 @@ impl PersistentStore {
 }
 
 impl PersistentStore {
-    pub(crate) fn generation_aux_messages(&mut self, character_id: &str, conversation_id: &str, revision: i64)
+    pub(crate) fn generation_aux_messages(&mut self, character_id: &str, conversation_id: &str, revision: i64, whole: bool)
         -> Result<Vec<Value>, GenerationError> {
-        self.generation_aux_messages_limited(character_id, conversation_id, revision, MAX_HISTORY_BYTES)
+        self.generation_aux_messages_limited(character_id, conversation_id, revision, whole, MAX_HISTORY_BYTES)
     }
 
     pub(super) fn generation_aux_messages_limited(&mut self, character_id: &str, conversation_id: &str, revision: i64,
-        max_bytes: usize) -> Result<Vec<Value>, GenerationError> {
+        whole: bool, max_bytes: usize) -> Result<Vec<Value>, GenerationError> {
         // Never combine a caller's captured settings with a newer chat, even after a concurrent write.
         let lease = self.acquire_revision(revision)?.lease;
         let result = self.read_conversation_metadata(character_id, conversation_id, Some(&lease)).and_then(|metadata| {
             let total = metadata.ok_or_else(|| invalid("missing-conversation"))?.value.total_messages;
             let count = usize::try_from(total).map_err(|_| invalid("history-gap"))?;
-            self.generation_message_range(character_id, conversation_id, &lease, 0..count, max_bytes)
+            self.generation_read_rows(character_id, conversation_id, &lease, 0..count, whole, max_bytes)
         });
         self.release_revision(&lease)?;
         result.map_err(|error| history_error(error.into()))
     }
 
+    /// The messages in `range` as a send reads them: the last one whole, since a Continue and a reroll compare and write it, and the
+    /// others without the fields nothing reads. `max_bytes` leaves those fields out for each of them. With `whole`, or when
+    /// a message names a function that lists every field, all are whole while their stored text allows it.
+    pub(crate) fn generation_read_rows(&self, character_id: &str, conversation_id: &str, lease: &str, range: std::ops::Range<usize>,
+        whole: bool, max_bytes: usize) -> StoreResult<Vec<Value>> {
+        let count = range.end.checked_sub(range.start).ok_or_else(|| invalid("history-gap"))?;
+        let (db, read) = self.read_view(Some(lease))?;
+        let rows = range.start as i64..range.end as i64;
+        let visit = |visit: &mut dyn FnMut(i64, &str) -> StoreResult<bool>|
+            super::super::query::visit_messages(db, &read.generation, character_id, conversation_id, rows.clone(), false, visit);
+        let stored = super::super::query::message_bytes(db, &read.generation, character_id, conversation_id, rows.clone())?;
+        if stored > max_bytes {
+            let mut bytes = 0usize;
+            visit(&mut |_, text| {
+                bytes = bytes.saturating_add(read_size(text));
+                if bytes > max_bytes { return Err(invalid("history-limit")); }
+                Ok(true)
+            })?;
+        }
+        let load = |whole: bool| -> StoreResult<Vec<Value>> {
+            let mut messages = Vec::new();
+            visit(&mut |index, text| {
+                if index as usize != range.start + messages.len() { return Err(invalid("history-gap")); }
+                messages.push(if whole || index as usize + 1 == range.end { serde_json::from_str(text)? } else { read_row(text, index)? });
+                Ok(true)
+            })?;
+            if messages.len() != count { return Err(invalid("history-gap")); }
+            Ok(messages)
+        };
+        let fits = stored <= max_bytes.max(MAX_HISTORY_BYTES);
+        let messages = load(whole && fits)?;
+        if fits && messages.iter().any(is_partial) && messages.iter().any(|row| row["data"].as_str().is_some_and(cbs_stored_rows)) {
+            return load(true);
+        }
+        Ok(messages)
+    }
+
+    /// The messages in `range` whole. `max_bytes` counts all their text.
     pub(crate) fn generation_message_range(&self, character_id: &str, conversation_id: &str, lease: &str, range: std::ops::Range<usize>,
         max_bytes: usize) -> StoreResult<Vec<Value>> {
         let count = range.end.checked_sub(range.start).ok_or_else(|| invalid("history-gap"))?;
@@ -163,6 +199,18 @@ impl PersistentStore {
         Ok(messages)
     }
 
+    // A message that gets its missing ID is written back, so it is read whole at the revision `history` was read at.
+    pub(super) fn generation_complete_vacant_rows(&mut self, target: &Target, history: &mut StoredHistory) -> StoreResult<()> {
+        let windowed = history.window.is_some();
+        let vacant = |row: &Value| is_partial(row) && history_id_vacant(row, windowed);
+        if !history.messages.iter().any(vacant) { return Ok(()); }
+        let lease = self.acquire_revision(history.revision)?.lease;
+        let completed = self.read_view(Some(&lease)).and_then(|(db, read)| history.messages.iter_mut().filter(|row| vacant(row))
+            .try_for_each(|row| complete_rows(db, &read.generation, &target.character_id, &target.conversation_id, std::slice::from_mut(row))));
+        self.release_revision(&lease)?;
+        completed
+    }
+
     // The target's current fence and reroll record with the named character and conversation fields, without rows.
     pub(super) fn generation_fields_at_lease(&self, target: &Target, character: &[&'static str], conversation: &[&'static str], lease: &str)
         -> StoreResult<(StoredHistory, Fence)> {
@@ -179,7 +227,8 @@ impl PersistentStore {
             messages: Vec::new(), window: None }, fence))
     }
 
-    fn generation_snapshot_at_lease(&self, target: &Target, history: HistoryRead<'_>, max_bytes: usize, lease: &str) -> StoreResult<(StoredHistory, Fence)> {
+    fn generation_snapshot_at_lease(&self, target: &Target, history: HistoryRead<'_>, settings: &[&Value], max_bytes: usize, lease: &str)
+        -> StoreResult<(StoredHistory, Fence)> {
         let (db, read) = self.read_view(Some(lease))?;
         if read.generation != target.library_identity { return Err(invalid("stale-target")); }
         let character = self.read_character(&target.character_id, Some(lease))?.ok_or_else(|| invalid("missing-character"))?.value;
@@ -187,42 +236,49 @@ impl PersistentStore {
         let metadata = self.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
             .ok_or_else(|| invalid("missing-conversation"))?.value;
         let fence = capture_fence(db, target, metadata.total_messages)?;
-        let messages = self.generation_rows_at_lease(target, history, &fence, max_bytes, lease)?;
+        let whole = !matches!(history, HistoryRead::Metadata)
+            && names_stored_rows(settings.iter().copied().chain([&character, &metadata.conversation]));
+        let messages = self.generation_rows_at_lease(target, history, &fence, whole, max_bytes, lease)?;
         Ok((StoredHistory { revision: read.revision, character, conversation: metadata.conversation, messages, window: history.window() }, fence))
     }
 
-    // The rows `history` names, for records read on the same lease under `fence`.
-    pub(super) fn generation_rows_at_lease(&self, target: &Target, history: HistoryRead<'_>, fence: &Fence, max_bytes: usize, lease: &str)
+    // The rows `history` names, for records read on the same lease under `fence`. `whole` as `generation_read_rows` takes it.
+    pub(super) fn generation_rows_at_lease(&self, target: &Target, history: HistoryRead<'_>, fence: &Fence, whole: bool, max_bytes: usize, lease: &str)
         -> StoreResult<Vec<Value>> {
         let mut messages = Vec::new();
         // A concurrent edit can move the absolute window past EOF or over the limit.
         // Return the changed fence to the caller before interpreting that obsolete range.
         if !matches!(history, HistoryRead::Metadata)
             && !matches!(history, HistoryRead::Suffix(_, expected) if expected != fence)
-            && !matches!(history, HistoryRead::AfterReply(record) if record.fence != *fence) {
+            && !matches!(history, HistoryRead::BeforeReply(record) | HistoryRead::AfterReply(record) if record.fence != *fence) {
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
             let start = history.window().map_or(0, |window| window.start);
             // The owned output has its own byte limit. Keep the original limit on every other row.
             let end = match history {
+                HistoryRead::BeforeReply(record) => {
+                    let end = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))? + usize::from(continues(record));
+                    if end > total { return Err(invalid("stale-output")); }
+                    end
+                }
                 HistoryRead::AfterReply(record) => {
                     let index = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?;
-                    if index >= total || record.reply_place.is_none() && index + 1 != total { return Err(invalid("stale-output")); }
+                    if index >= total || record.reply_place.is_none() && record.joined.is_none() && index + 1 != total { return Err(invalid("stale-output")); }
                     index
                 }
                 _ => total,
             };
-            messages = self.generation_message_range(&target.character_id, &target.conversation_id, lease, start..end, max_bytes)?;
+            messages = self.generation_read_rows(&target.character_id, &target.conversation_id, lease, start..end, whole, max_bytes)?;
             if let HistoryRead::AfterReply(record) = history {
                 let row = self.generation_output_row(target, output_index(record), lease)?;
                 if row["chatId"].as_str() != Some(output_message_id(record))
                     || row["data"].as_str().is_none_or(|text| text.len() > MAX_OUTPUT_BYTES
-                        || record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
+                        || record.joined.is_none() && record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
                     return Err(invalid("stale-output"));
                 }
                 messages.push(row);
                 // An output trigger can leave messages after the reply.
                 if end + 1 < total {
-                    messages.extend(self.generation_message_range(&target.character_id, &target.conversation_id, lease, end + 1..total, max_bytes)?);
+                    messages.extend(self.generation_read_rows(&target.character_id, &target.conversation_id, lease, end + 1..total, whole, max_bytes)?);
                 }
             }
         }
@@ -277,13 +333,14 @@ impl PersistentStore {
             precheck_provider(&root, &preset, intent.mode, intent.host.as_ref())?;
             let (mut snapshot, fence) = store.generation_preparation_with_records(intent, lease, HistoryRead::Metadata, max_bytes, root, preset)?;
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
+            let whole = names_stored_rows(text_records(&snapshot));
             if intent.history_window.is_none() {
                 let complete_bytes = max_bytes.min(COMPLETE_HISTORY_BYTES);
                 let boundary = if selected_total == Some(total) && snapshot.history.conversation["rerollRecovery"].is_null() {
                     store.generation_hypa_v3_boundary(&intent.target, lease, total, &mut snapshot)?
                 } else { None };
                 let read = snapshot.history.window.map_or(HistoryRead::Complete, |window| HistoryRead::Suffix(window, &fence));
-                match store.generation_rows_at_lease(&intent.target, read, &fence, complete_bytes, lease) {
+                match store.generation_rows_at_lease(&intent.target, read, &fence, whole, complete_bytes, lease) {
                     Ok(messages) => snapshot.history.messages = messages,
                     Err(error) if error != invalid("history-limit") => return Err(error.into()),
                     Err(_) => {}
@@ -298,7 +355,7 @@ impl PersistentStore {
             }
             let multiplier = intent.history_window.map_or(LONG_HISTORY_MULTIPLIER, |request| request.multiplier);
             let Some((mut selector, counter, settings)) = history_window_selector(&snapshot, total, multiplier)? else {
-                snapshot.history.messages = store.generation_rows_at_lease(&intent.target, HistoryRead::Complete, &fence, max_bytes, lease)?;
+                snapshot.history.messages = store.generation_rows_at_lease(&intent.target, HistoryRead::Complete, &fence, whole, max_bytes, lease)?;
                 prepared_history_fits(&snapshot.history, max_bytes)?;
                 return Ok((snapshot, fence, None));
             };
@@ -306,7 +363,7 @@ impl PersistentStore {
                 let memos = store.generation_hypa_v3_memos(&intent.target, lease, total)?;
                 let plan = plan_hypa_v3_window(&snapshot, memos, settings.preserve_orphaned_memory)?;
                 if let Some(index) = plan.extend_to { selector.extend_to(index); }
-                snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: plan.effective_memos, boundary_memo: None });
+                snapshot.hypa_v3_window = Some(PreparedHypaV3Window { effective_memos: plan.effective_memos, greeting: plan.greeting, boundary_memo: None });
                 Some(HypaV3WindowRecord {
                     summary: store.generation_hypa_v3_summary_fence(&intent.target, lease)?,
                     boundary_sources: None,
@@ -336,21 +393,28 @@ impl PersistentStore {
         snapshot.history.window = Some(window);
         snapshot.history.messages = messages;
         if snapshot.history.total() != total { return Err(invalid("history-gap").into()); }
-        if !whole || window.start == 0 { return Ok(()); }
-        let older = older_rows(snapshot, total)?;
-        if older.start >= window.start { return Ok(()); }
-        match self.generation_message_range(character_id, conversation_id, lease, 0..total, max_bytes) {
-            Ok(messages) => {
-                let messages = std::mem::replace(&mut snapshot.history.messages, messages);
-                snapshot.history.window = None;
-                if prepared_history_fits(&snapshot.history, max_bytes).is_ok() { return Ok(()); }
-                snapshot.history.window = Some(window);
-                snapshot.history.messages = messages;
+        let stored = names_stored_rows(text_records(snapshot));
+        if whole && window.start > 0 {
+            let older = older_rows(snapshot, total)?;
+            if older.start < window.start {
+                match self.generation_read_rows(character_id, conversation_id, lease, 0..total, stored, max_bytes) {
+                    Ok(messages) => {
+                        let messages = std::mem::replace(&mut snapshot.history.messages, messages);
+                        snapshot.history.window = None;
+                        if prepared_history_fits(&snapshot.history, max_bytes).is_ok() { return Ok(()); }
+                        snapshot.history.window = Some(window);
+                        snapshot.history.messages = messages;
+                    }
+                    Err(error) if error != invalid("history-limit") => return Err(error.into()),
+                    Err(_) => {}
+                }
+                if older.lua { return Err(invalid("history-limit").into()); }
             }
-            Err(error) if error != invalid("history-limit") => return Err(error.into()),
-            Err(_) => {}
         }
-        if older.lua { return Err(invalid("history-limit").into()); }
+        let messages = &snapshot.history.messages;
+        if messages.iter().any(is_partial) && (stored || messages.iter().any(|row| row["data"].as_str().is_some_and(cbs_stored_rows))) {
+            snapshot.history.messages = self.generation_read_rows(character_id, conversation_id, lease, window.start..total, true, max_bytes)?;
+        }
         Ok(())
     }
 
@@ -386,10 +450,11 @@ impl PersistentStore {
             let end = last + 1;
             let start = end.saturating_sub(PAGE_SIZE);
             let mut full = false;
-            super::super::query::visit_message_rows_reverse(db, &read.generation, character_id, conversation_id,
-                start as i64..end as i64, |index, row| -> Result<bool, GenerationError> {
+            super::super::query::visit_messages(db, &read.generation, character_id, conversation_id,
+                start as i64..end as i64, true, |index, text| -> Result<bool, GenerationError> {
                     if Some(index as usize) != selector.next() { return Err(invalid("history-gap").into()); }
-                    bytes = bytes.saturating_add(normalized_bytes(&row, true)?);
+                    let row = if messages.is_empty() { serde_json::from_str(text).map_err(StoreError::from)? } else { read_row(text, index)? };
+                    bytes = bytes.saturating_add(row_size(&row, true)?);
                     if bytes > max_bytes {
                         // The rows a summary does not cover yet have to be read.
                         if messages.is_empty() || !selector.leave_older_rows() { return Err(invalid("history-limit").into()); }
@@ -488,7 +553,7 @@ impl PersistentStore {
     pub(super) fn generation_preparation_with_records(&self, intent: &OllamaIntent, lease: &str, history: HistoryRead<'_>, max_bytes: usize,
         root: Value, preset: Value) -> StoreResult<(PreparationSnapshot, Fence)>
     {
-        let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, max_bytes, lease)?;
+        let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, &[&root, &preset], max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
         Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
             hypa_v3_window: None, record_units: None }, fence))
