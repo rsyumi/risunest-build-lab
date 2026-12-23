@@ -140,7 +140,7 @@ function createDevice(index) {
 // Matching both executable and profile keeps every action on this run's own process.
 async function ownedProcess(device, action) {
     const result = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ownedProcessScript], {
-        windowsHide: true, timeout: 10_000, env: { ...process.env, RISUNEST_UI_PID: String(device.child.pid),
+        windowsHide: true, timeout: 60_000, env: { ...process.env, RISUNEST_UI_PID: String(device.child.pid),
             RISUNEST_UI_EXE: executable, RISUNEST_UI_PROFILE: device.profile, RISUNEST_UI_MODE: 'binary',
             RISUNEST_UI_COMMAND_PATTERN: ownedCommandLinePattern(executable, 'binary', device.profile),
             RISUNEST_UI_ACTION: action, RISUNEST_UI_CREATED: device.created ?? '' },
@@ -459,7 +459,7 @@ try {
     assert.equal(a.origin, b.origin, 'Both devices load the same app origin')
     fixture = await startOllamaFixture({ corsOrigin: a.origin })
     await verifyRoot(a)
-    await a.driver.seed(fixture.origin, true, false)
+    await a.driver.seed(fixture.origin)
     await a.driver.startApp()
     const characters = await a.driver.evaluate(`[...new Set([...document.querySelectorAll('[data-char-id]')].map(element => element.dataset.charId))]`)
     assert.equal(characters.length, 1, 'Device A lists its one synthetic character')

@@ -925,14 +925,13 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
     let output_waits = listener_waits || records.press || match &request {
         HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } => true,
         HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Start), .. } => records.start_waits,
-        HostRequest::Lua { mode: LuaMode::EditRequest, .. } => records.start_waits,
         // Called by an output trigger or a start trigger.
         HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. } => records.failed_records.is_some() || records.start_waits,
         _ => false,
     };
-    // A script reads on in the conversation as it is after each wait.
+    // A listener reads only its own text. A trigger reads on in the conversation as it is after each wait.
     let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
-        record_writes: records.record_writes, interactions, reread: output_waits, calls: Some(calls) };
+        record_writes: records.record_writes, interactions, reread: output_waits && !listener_waits, calls: Some(calls) };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure("lua-host:thread".into()), false)) };
     // Drain deliveries before taking the result. The closed job channel drops any unawaited

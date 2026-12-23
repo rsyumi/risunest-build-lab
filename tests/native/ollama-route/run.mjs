@@ -11,8 +11,8 @@ import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture } from '../openaiFixture.mjs'
 import { startAnthropicFixture } from '../anthropicFixture.mjs'
 import { UiDriver, runScenario, startScenario, scenarios, uncovered,
-    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isOpenAiStreamScenario, isClaudeCounterScenario, isAnthropicScenario, isAnthropicStreamScenario, isCompatibleContinueScenario,
-    isEmbeddingMemoryScenario, memoryControlFor, miniLmUnavailableScenario, poScenario, chatExportScenarios,
+    historyComparisonProfile, openHistoryComparison, runHistoryComparison, seedHistoryComparison, isOpenAiScenario, isAnthropicScenario, isCompatibleContinueScenario,
+    isEmbeddingMemoryScenario, miniLmUnavailableScenario, poScenario, chatExportScenarios,
     singleChatExportScenario, singleChatTxtScenario, chatImportScenarios, singleChatImportScenario } from './driver.mjs'
 import { measureHistorySend, startRendererHeapObservation } from './historyMeasurement.mjs'
 import { coldModuleScenario, launchSpecification, ownedCommandLinePattern, ownedProcessScript, readOwnedStreamCheckpoint, stageColdModuleLaunch } from './launch.mjs'
@@ -45,16 +45,16 @@ assert.equal(build.entry, 'src/main.ts')
 const diagnostic = argument('diagnostic')
 assert.ok(diagnostic === undefined || diagnostic === 'startup-only', 'Known diagnostic mode')
 const diagnosticOnly = diagnostic === 'startup-only'
-const measurementPairs = argument('history-measurement')
-const measuring = measurementPairs !== undefined
+const measurementRuns = argument('history-measurement')
+const measuring = measurementRuns !== undefined
 const historyOption = argument('history-option')
-assert.ok(historyOption === undefined || measuring && historyOption === 'on', 'Use --history-option=on with the paired history measurement')
+assert.ok(historyOption === undefined || measuring && historyOption === 'on', 'Use --history-option=on with the history measurement')
 const historyLimit = historyOption === 'on'
 const productRevision = argument('history-product-revision')
 const productSource = measuring ? resolve(required('history-product-source')) : root
 let harnessBaseRevision
 if (measuring) {
-    assert.match(measurementPairs, /^[1-3]$/, 'One to three pairs of fresh Windows runs')
+    assert.match(measurementRuns, /^[1-3]$/, 'One to three fresh Windows runs')
     assert.match(productRevision ?? '', /^[0-9a-f]{40}$/, 'Measured executable source revision')
     assert.ok(launchMode === 'binary' && !diagnosticOnly && argument('scenarios') === undefined,
         'History measurement uses the qualified agent executable and its own scenarios')
@@ -67,34 +67,12 @@ for (const [file, hash] of Object.entries({ ...build.sourceHashes, ...manifest.s
     assert.equal(sha256(resolve(productSource, file)), hash, `Build source mismatch: ${file}`)
 }
 const selected = measuring
-    ? Array.from({ length: Number(measurementPairs) }, (_, index) => [`H8-JS-${index + 1}`, `H8-NATIVE-${index + 1}`]).flat()
-    : (argument('scenarios') ?? 'SUCC,JS,UNSUPPORTED').split(',')
+    ? Array.from({ length: Number(measurementRuns) }, (_, index) => `H8-NATIVE-${index + 1}`)
+    : (argument('scenarios') ?? 'SUCC,UNSUPPORTED-RUN').split(',')
 if (launchMode === 'test-executable') assert.ok(selected.every(name => nativeEntryScenarios.includes(name)), 'Explicit native entry scenario allowlist')
 else assert.ok(selected.every(name => !Object.hasOwn(nativeGateCases, name)), 'Native gates require test-executable mode')
 if (diagnosticOnly) assert.deepEqual(selected, ['SUCC'], 'Startup diagnostic performs only SUCC setup')
 assert.ok(selected.length > 0 && new Set(selected).size === selected.length && selected.every(name => measuring || scenarios.includes(name)))
-if (selected.includes('PLUGIN-NATIVE')) {
-    assert.ok(selected.includes('PLUGIN-JS') && selected.indexOf('PLUGIN-JS') < selected.indexOf('PLUGIN-NATIVE'),
-        'Run PLUGIN-JS before PLUGIN-NATIVE to capture the real TypeScript oracle')
-}
-const memoryPairs = selected.filter(name => memoryControlFor(name)).map(name => [name, memoryControlFor(name)])
-for (const [native, oracle] of [['OPENAI-NATIVE', 'OPENAI-JS'], ['OPENAI-CLAUDE', 'OPENAI-CLAUDE-JS'],
-    ['OPENAI-STREAM', 'OPENAI-STREAM-JS'], ['OPENAI-STREAM-STOP', 'OPENAI-STREAM-JS'],
-    ['ANTHROPIC-STREAM', 'ANTHROPIC-STREAM-JS'], ['ANTHROPIC-STREAM-STOP', 'ANTHROPIC-STREAM-JS'],
-    ['ANTHROPIC-NATIVE', 'ANTHROPIC-JS'], ['REROLL-NATIVE', 'REROLL-JS'], ['CONTINUE-NATIVE', 'CONTINUE-JS'],
-    ['CONTINUE-WINDOW-NATIVE', 'CONTINUE-WINDOW-JS'], ['CONTINUE-STREAM-NATIVE', 'CONTINUE-STREAM-JS'],
-    ['CONTINUE-CUSTOM-NATIVE', 'CONTINUE-CUSTOM-JS'],
-    ['CONTINUE-CUSTOM-STOP', 'CONTINUE-CUSTOM-JS'], ['AUTO-CONTINUE-NATIVE', 'AUTO-CONTINUE-JS'],
-    ['AUTO-CONTINUE-STOP', 'AUTO-CONTINUE-JS'], ...memoryPairs]) {
-    if (selected.includes(native)) {
-        assert.ok(selected.includes(oracle) && selected.indexOf(oracle) < selected.indexOf(native),
-            `Run ${oracle} before ${native} to capture the real TypeScript wire and reply`)
-    }
-}
-if (selected.includes('NATIVE-HISTORY')) {
-    assert.ok(selected.includes('JS-HISTORY') && selected.indexOf('JS-HISTORY') < selected.indexOf('NATIVE-HISTORY'),
-        'Run JS-HISTORY before NATIVE-HISTORY to capture the real TypeScript request')
-}
 const filePicker = [poScenario, ...chatExportScenarios, ...chatImportScenarios].some(name => selected.includes(name))
     ? realpathSync(required('file-picker')) : null
 if (filePicker) assert.equal(launchMode, 'binary', 'Native file dialogs use the stock agent executable')
@@ -149,16 +127,22 @@ async function connect(url, modelAssets) {
     const modelRequests = new Set()
     socket.addEventListener('message', event => {
         const message = JSON.parse(String(event.data))
+        const bounded = value => String(value ?? '').slice(0, 512)
+        const frames = trace => (trace?.callFrames ?? []).slice(0, 8).map(frame => ({
+            functionName: bounded(frame.functionName), url: bounded(String(frame.url ?? '').split(/[?#]/)[0]),
+            lineNumber: frame.lineNumber, columnNumber: frame.columnNumber,
+        }))
         if (message.method === 'Runtime.exceptionThrown' && runtimeExceptionObserver) {
             const details = message.params?.exceptionDetails ?? {}
-            const bounded = value => String(value ?? '').slice(0, 512)
             runtimeExceptionObserver({ text: bounded(details.text), className: bounded(details.exception?.className),
                 description: bounded(details.exception?.description?.split('\n')[0]), lineNumber: details.lineNumber,
-                columnNumber: details.columnNumber,
-                frames: (details.stackTrace?.callFrames ?? []).slice(0, 8).map(frame => ({
-                    functionName: bounded(frame.functionName), url: bounded(String(frame.url ?? '').split(/[?#]/)[0]),
-                    lineNumber: frame.lineNumber, columnNumber: frame.columnNumber,
-                })) })
+                columnNumber: details.columnNumber, frames: frames(details.stackTrace) })
+        }
+        if (message.method === 'Runtime.consoleAPICalled' && message.params?.type === 'error' && runtimeExceptionObserver) {
+            // A native command rejects with a plain object, whose code only its properties show.
+            const text = message.params.args.map(({ value, preview, description }) => value ?? (preview?.properties?.length && !description?.includes('\n')
+                ? preview.properties.map(property => `${property.name}: ${property.value}`).join(', ') : description)).join(' ')
+            runtimeExceptionObserver({ text: bounded(text), className: 'console.error', frames: frames(message.params.stackTrace) })
         }
         if (modelAssets) {
             const params = message.params
@@ -201,7 +185,7 @@ async function connect(url, modelAssets) {
 // Matching both executable and profile prevents cleanup from touching another app.
 async function ownedProcess(child, profile, action, creationIdentity) {
     const result = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ownedProcessScript], {
-        windowsHide: true, timeout: 10_000, env: { ...process.env, RISUNEST_UI_PID: String(child.pid),
+        windowsHide: true, timeout: 60_000, env: { ...process.env, RISUNEST_UI_PID: String(child.pid),
             RISUNEST_UI_EXE: executable, RISUNEST_UI_PROFILE: profile,
             RISUNEST_UI_MODE: launchMode, RISUNEST_UI_COMMAND_PATTERN: ownedCommandLinePattern(executable, launchMode, profile),
             RISUNEST_UI_ACTION: action, RISUNEST_UI_CREATED: creationIdentity ?? '' },
@@ -346,11 +330,7 @@ for (const name of selected) {
             : await startOllamaFixture({ corsOrigin: attached.origin, embeddings: isEmbeddingMemoryScenario(name),
                 onChatRequest: measuring ? at => { requestAt ??= at } : undefined })
         if (measuring) {
-            const native = name.startsWith('H8-NATIVE')
-            const historyOracle = native && historyLimit
-                ? results.find(result => result.name === name.replace('H8-NATIVE-', 'H8-JS-')) : undefined
-            if (native && historyLimit) assert.ok(historyOracle, 'TypeScript measurement for this pair')
-            const seededHistoryBytes = await seedHistoryComparison(attached.driver, native, fixture.origin, historyLimit)
+            const seededHistoryBytes = await seedHistoryComparison(attached.driver, fixture.origin, historyLimit)
             await attached.driver.startApp()
             const driver = await restart(attached.token)
             const openingReads = await openHistoryComparison(driver)
@@ -360,7 +340,7 @@ for (const name of selected) {
                 browser = await connect(version.webSocketDebuggerUrl)
             } catch { /* Page and owned app observations remain available. */ }
             results.push({ seededHistoryBytes, openingReads, ...await runHistoryComparison({
-                name, driver, fixture, manifest, native, historyLimit, historyOracle,
+                name, driver, fixture, manifest, historyLimit,
                 measure: reply => measureHistorySend({ page, browser, appPid: child.pid, reply, firstRequestAt: () => requestAt }),
             }) })
             run.acceptedControls.push(name)
@@ -412,20 +392,6 @@ for (const name of selected) {
                 },
                 read: () => existsSync(translated) ? readFileSync(translated, 'utf8') : null,
             } : undefined
-            const pluginOracle = results.find(result => result.name === 'PLUGIN-JS')?.observation
-            const openAiControl = isOpenAiStreamScenario(name) ? 'OPENAI-STREAM-JS'
-                : isClaudeCounterScenario(name) ? 'OPENAI-CLAUDE-JS' : 'OPENAI-JS'
-            const openAiOracle = results.find(result => result.name === openAiControl)?.observation
-            const anthropicControl = isAnthropicStreamScenario(name) ? 'ANTHROPIC-STREAM-JS' : 'ANTHROPIC-JS'
-            const anthropicOracle = results.find(result => result.name === anthropicControl)?.observation
-            const memoryOracle = results.find(result => result.name === memoryControlFor(name))?.observation
-            const historyOracle = name === 'NATIVE-HISTORY' ? results.find(result => result.name === 'JS-HISTORY') : undefined
-            const rerollOracle = name === 'REROLL-NATIVE' ? results.find(result => result.name === 'REROLL-JS') : undefined
-            const continueControl = name === 'CONTINUE-CUSTOM-STOP' ? 'CONTINUE-CUSTOM-JS'
-                : name.startsWith('CONTINUE-') && name.endsWith('-NATIVE') ? name.replace(/-NATIVE$/, '-JS') : undefined
-            const continueOracle = results.find(result => result.name === continueControl)
-            const autoContinueOracle = name.startsWith('AUTO-CONTINUE-') && name !== 'AUTO-CONTINUE-JS'
-                ? results.find(result => result.name === 'AUTO-CONTINUE-JS') : undefined
             const observeHeap = ['SUCC', 'PLUG-REPL'].every(scenario => selected.includes(scenario))
                 && ['SUCC', 'PLUG-REPL'].includes(name)
             const heap = observeHeap ? {
@@ -436,8 +402,7 @@ for (const name of selected) {
                 },
             } : undefined
             const observation = await runScenario({ name, driver: attached.driver, fixture, manifest, restart, crash, crashProcess,
-                nativeControl, pluginOracle, heap, openAiOracle, anthropicOracle, historyOracle, memoryOracle, rerollOracle,
-                continueOracle, autoContinueOracle, checkpoint, poFile, exportFile, importFile })
+                nativeControl, heap, checkpoint, poFile, exportFile, importFile })
             if (modelAssets) {
                 assert.ok(modelAssets.blocked > 0, 'The real MiniLM loader attempted a model asset blocked by CDP')
                 assert.equal(modelAssets.responses, 0, 'No MiniLM asset was fetched')

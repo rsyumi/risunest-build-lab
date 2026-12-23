@@ -5,8 +5,6 @@ fn inactive(row: &Value) -> bool {
     row["isComment"] == true || row["disabled"] == true || row["disabled"] == "allBefore"
 }
 
-fn shown_reply(row: &Value) -> bool { !inactive(row) && row["role"] == "char" }
-
 fn snapshot<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Option<Vec<Value>> {
     rows.into_iter().map(|row| {
         let fields = row.as_object()?;
@@ -25,10 +23,13 @@ fn selected(variants: &Value) -> Option<(usize, usize)> {
 
 // A send may have added rows before or after its last response. Each new choice includes them.
 fn generated_choices(rows: &[&Value]) -> Option<Vec<Vec<Value>>> {
-    if !rows.iter().any(|row| shown_reply(row) && row["data"].as_str().is_some_and(|text| !text.is_empty())) { return None; }
-    let Some(last) = rows.iter().rposition(|row| shown_reply(row) && !row["responseVariants"].is_null())
-        else { return Some(vec![snapshot(rows.iter().copied())?]) };
-    let variants = &rows[last]["responseVariants"];
+    if !rows.iter().any(|row| !inactive(row) && row["role"] == "char"
+        && row["data"].as_str().is_some_and(|text| !text.is_empty())) { return None; }
+    let last = rows.iter().rposition(|row| !inactive(row))?;
+    let carrier = rows[last];
+    if carrier["role"] != "char" { return None; }
+    let variants = &carrier["responseVariants"];
+    if variants.is_null() { return Some(vec![snapshot(rows.iter().copied())?]); }
 
     // Capture the live selected range, including edits made after precomputed choices were saved.
     let (current, count) = selected(variants)?;
@@ -79,15 +80,12 @@ pub(super) fn project_reroll_tail(
         generated.push(row);
     }
     if !seen.contains(paid_id) || seen.len() != outputs.len() { return None; }
-    // A script can answer the finished reply or put a comment behind it. Such rows follow the candidate.
-    let behind = generated.split_off(generated.iter().rposition(|row| shown_reply(row))? + 1);
-    following.splice(..0, behind);
 
     let original = recovery["original"].as_array()?;
     let count = usize::try_from(recovery["responseCount"].as_u64()?).ok()?;
     let (response, trailing) = original.split_at_checked(count)?;
     let carrier = response.last()?;
-    if !shown_reply(carrier) || !trailing.iter().all(inactive) { return None; }
+    if carrier["role"] != "char" || inactive(carrier) || !trailing.iter().all(inactive) { return None; }
     let mut variants = carrier["responseVariants"].clone();
     if variants.is_null() {
         let id = create_id();
@@ -147,21 +145,20 @@ mod tests {
             {"id":"first","messages":[alternative]},
             {"id":"second","messages":[{"role":"char","data":"stale"},{"role":"char","data":"stale"}]}
         ]});
-        let added = json!({"role":"char","data":"added by a trigger","chatId":"added"});
         let suffix = json!({"role":"user","data":"reset","chatId":"reset","disabled":"allBefore"});
         let recovery = json!({"phase":"generating","original":[older,original,note,disabled],"responseCount":2,
             "followingIds":["following"],"outputs":{"part":{"role":"char","chatId":"part","data":"first part"},"output":output}});
-        let tail = [prefix.clone(), following.clone(), part.clone(), output, added.clone(), suffix.clone()];
+        let tail = [prefix.clone(), following.clone(), part.clone(), output, suffix.clone()];
         let mut ids = ["new-a", "new-b"].into_iter();
         let projected = project_reroll_tail(&recovery, &tail, "output", || ids.next().unwrap().into()).unwrap();
 
-        let mut carrier = added.clone();
+        let mut carrier = suffix.clone();
         carrier["chatId"] = json!("group");
         carrier["responseVariants"] = json!({"groupId":"group","selectedId":"new-a","candidates":[previous,forward,
-            {"id":"new-a","messages":[prefix,alternative,added]},
-            {"id":"new-b","messages":[prefix,part,live,added]}
+            {"id":"new-a","messages":[prefix,alternative,suffix]},
+            {"id":"new-b","messages":[prefix,part,live,suffix]}
         ]});
-        assert_eq!(projected, vec![prefix, alternative, carrier, note, disabled, suffix, following]);
+        assert_eq!(projected, vec![prefix, alternative, carrier, note, disabled, following]);
     }
 
     #[test]

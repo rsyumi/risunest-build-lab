@@ -69,7 +69,19 @@ export function installCommandWitness(internals) {
         'native_file_job_prepared_content', 'asset_cas_job_seal_prepared_content', 'asset_cas_job_release', 'native_file_job_forget'])
     const reservationCommands = new Set(['pds_read_revision', 'pds_read_library_identity', 'pds_lww_binding_state',
         'native_generation_host_init', 'native_generation_reserve_ollama', 'native_generation_status', 'native_generation_cancel'])
+    // A native command rejects with a code that the dialog about it does not show.
+    const refusals = []
     const invoke = async (command, args, options) => {
+        try { return await observe(command, args, options) }
+        catch (error) {
+            const code = String(error?.code ?? error?.message ?? error).slice(0, 160)
+            const known = refusals.find(value => value.command === command && value.code === code)
+            if (known) known.count++
+            else if (refusals.length < 40) refusals.push({ command, code, count: 1, after: order })
+            throw error
+        }
+    }
+    const observe = async (command, args, options) => {
         if (reservationOnly && !reservationCommands.has(command)) throw new Error('ollama-ui:reservation-only-command-refused')
         if (blockTokenizer && command === 'tokenize_batch') throw new Error('Command tokenize_batch not found')
         if (!active) return original(command, args, options)
@@ -309,7 +321,7 @@ export function installCommandWitness(internals) {
         },
         snapshot() { return clone({ events, generationEnds, notifications, openedModules, allChatsExports, allChatsImports,
             allChatsSourceReads, allChatsPluginReads, chatDuplicates, duplicateSourceBodyReads, duplicateDestinationReads,
-            blocked, active, conversationReads, nativeDisplayRows, pluginCalls, inputCalls }) },
+            blocked, active, conversationReads, nativeDisplayRows, pluginCalls, inputCalls, refusals }) },
         end() {
             if (blocked || barrier) throw new Error('ollama-ui:unresolved-barrier')
             active = false

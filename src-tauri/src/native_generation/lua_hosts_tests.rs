@@ -289,23 +289,36 @@ async fn scripts_that_build_names_edit_the_reply_and_move_messages_and_a_module_
     assert_eq!(harness.store.read_character("character", None).unwrap().unwrap().value["desc"], "after Reply. Put. Built.");
 }
 
-// A page that goes before the handler runs ends it at the call, with the reply stored.
+// A page that goes before the call or during it ends the script there, with the reply stored.
 #[tokio::test]
 async fn an_output_handler_asks_a_plugin_model_of_the_page() {
+    plugin_model_after_the_reply(json!([{"type":"triggerlua","code":
+        "onOutput = async(function(id) local ok, answer = pcall(axLLM, id, {{ role = 'user', content = getChatData(id, -1) }}, true) \
+            setChat(id, -1, ok and answer.success and answer.result or 'Caught.') end)"}])).await;
+}
+
+#[tokio::test]
+async fn an_output_trigger_asks_a_plugin_model_of_the_page() {
+    plugin_model_after_the_reply(json!([
+        {"type":"v2RunLLM","model":"submodel","value":"Rewrite {{lastmessage}}","valueType":"value","outputVar":"answer","indent":0},
+        {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"answer","valueType":"var","indent":0}])).await;
+}
+
+async fn plugin_model_after_the_reply(effects: Value) {
     commands::host_init(USER_AGENT).unwrap();
     for (case, units) in [
         ("text", vec![json!({"kind":"success","value":"From a plugin."})]),
         ("stream", vec![json!({"kind":"open"}), json!({"kind":"delta","value":"From "}), json!({"kind":"delta","value":"a plugin."}), json!({"kind":"end"})]),
-        ("lost", Vec::new()),
+        ("lost", Vec::new()), ("lost during", vec![json!({"kind":"open"}), json!({"kind":"delta","value":"From "})]),
     ] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""Reply.""#, None))]).await;
         let mut harness = output_harness(&server.origin, &json!({"preset":{"subModel":"pluginmodel:::synthetic"},
-            "character":{"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":
-                "onOutput = async(function(id) setChat(id, -1, axLLM(id, {{ role = 'user', content = getChatData(id, -1) }}, true).result) end)"}]}]}}));
+            "character":{"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":effects}]}}));
         let host = harness.intent.host.as_mut().unwrap();
         host.page_calls = true;
-        host.plugins = Some(PluginCapture { settled: true, script_providers: plugin_capture("provider").aux_providers, ..Default::default() });
+        let providers = plugin_capture("provider").aux_providers;
+        host.plugins = Some(PluginCapture { settled: true, script_providers: providers.clone(), aux_providers: providers, ..Default::default() });
         let mut ready = harness.ready().await;
         let reset = Arc::new(AtomicBool::new(false));
         let port = Arc::new(HostPort::for_page(reset.clone()));
@@ -330,11 +343,15 @@ async fn an_output_handler_asks_a_plugin_model_of_the_page() {
                 assert!(!chunk || matches!(next, HostExchange::More), "{case} {index}: {next:?}");
             }
         }
+        if case == "lost during" { port.close(); }
         let execution = finish(task).await;
         let stored = harness.conversation()["message"].as_array().unwrap().last().unwrap()["data"].clone();
-        if units.is_empty() {
-            assert_eq!((phase(&execution), stored), (Phase::Failed, json!("Reply.")), "{:?}", execution.diagnostic);
-            assert_eq!(execution.diagnostic.unwrap().failure.detail.as_deref(), Some("lua-host:LLMMain"));
+        if case.starts_with("lost") {
+            assert_eq!((phase(&execution), stored), (Phase::Failed, json!("Reply.")), "{case}: {:?}", execution.diagnostic);
+            let diagnostic = execution.diagnostic.unwrap();
+            assert_eq!((diagnostic.failure.category.as_str(), diagnostic.failure.detail.as_deref(), diagnostic.failure.stage.as_deref()),
+                ("plugin", Some("lost"), Some("output")));
+            assert_eq!(diagnostic.message.as_deref().map(String::from_utf16_lossy).as_deref(), Some("Plugin sandbox terminated"));
         } else {
             assert_eq!((phase(&execution), stored), (Phase::Completed, json!("From a plugin.")), "{case}: {:?}", execution.diagnostic);
         }

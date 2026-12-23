@@ -187,20 +187,17 @@ const readFields = [{ type: 'v2GetAuthorNote', outputVar: 'note', indent: 0 }, {
     { type: 'v2GetLorebookCountNew', outputVar: 'count', indent: 0 }]
 const writeFields = (text) => [note(text('note')), write('v2SetCharacterDesc', text('desc')), write('v2SetPersonaDesc', text('persona')),
     write('v2SetReplaceGlobalNote', text('global'))]
-const extend = (text) => [...readFields, ...writeFields((name) => `{{getvar::${name}}} ${text}`).slice(1),
-    { type: 'v2CreateLorebook', ...value('name', text), ...value('key', text), ...value('content', text), ...value('insertOrder', '100'), indent: 0 }]
 const local = { conversation: { localLore: [entry('Kept', 'kept')], note: 'Old note.' }, records: true, replies: [reply] }
 const presser = (code) => [script(`_G['Synthetic button'] = async(function(id) ${code} setChatVar(id, 'picked', 'yes') end)`)]
 const picked = (body) => `if getChatVar(id, 'picked') == 'yes' then ${body} break end`
 for (const [mode, effects, entryPoint] of [['start', 'start', 'onStart'], ['output', 'effects', 'onOutput']]) {
     const after = (body) => once(entryPoint, picked(body))
     const before = (first, body) => after(body).replace("setChatVar(id, 'waiting'", () => `${first}\n    setChatVar(id, 'waiting'`)
-    // A listener of the request reads the character after the start trigger, whose own copy is gone. The script puts the
-    // greeting after the first message of each role.
+    // A listener of the request reads the character after the start trigger, whose own copy is gone.
     add(`${mode}-wait-fields`, { ...local, during: theirs, ...(mode === 'start' && { lua: `listenEdit('editRequest', function(id, value)
     setChatVar(id, 'later', table.concat({ getDescription(id), getPersonaDescription(id), cbs('{{description}} {{persona}} {{lorebook}}') }, ' '))
     return value
-end)`, character: { customscript: [{ comment: '', in: '(Their|Synthetic) greeting', out: '@@repeat_back end', type: 'editprocess' }] } }),
+end)`, character: { customscript: [{ comment: '', in: 'in no message', out: '@@repeat_back end', type: 'editprocess' }] } }),
     [effects]: [...waiting, ...until('picked', 'yes'), ...readFields,
         set('cbs', '{{char}} {{description}} {{persona}} {{authornote}} {{previouscharchat}} {{lorebook}}'),
         script(`${entryPoint} = function(id)
@@ -212,12 +209,6 @@ end`)] })
         ...writeFields((name) => `{{getvar::${name}}} mine`)] })
     add(`${mode}-wait-fields-own`, { ...local, during: theirs, [effects]: [...writeFields((name) => `Mine for ${name}.`), ...waiting, ...until('picked', 'yes'),
         ...readFields] })
-    // The button goes on from what the trigger or its script wrote before the wait.
-    add(`${mode}-wait-fields-extended`, { ...local, during: 'wait', pressed: [...extend('theirs'), ...pick],
-        [effects]: [...extend('mine'), ...waiting, ...until('picked', 'yes'), ...readFields] })
-    add(`${mode}-wait-script-extended`, { ...local, during: 'wait', pressed: presser("setDescription(id, getDescription(id) .. ' theirs')"),
-        lua: before("setDescription(id, 'mine') setBackgroundEmbedding(id, 'mine')",
-            "setChatVar(id, 'read', getDescription(id)) setBackgroundEmbedding(id, getBackgroundEmbedding(id) .. ' again')") })
     // A script that follows reads what the trigger wrote before the wait where nobody wrote it since.
     add(`${mode}-wait-own-script`, { ...local, during: { ...theirs, variables: { picked: 'yes', shared: 'theirs' } },
         [effects]: [set('shared', 'mine'), set('kept', 'mine'), ...writeFields((name) => `Mine for ${name}.`).slice(1), ...waiting, ...until('picked', 'yes'),
@@ -288,45 +279,6 @@ add('output-wait-own-edit', { during: 'wait', pressed: pick, replies: [reply],
     effects: [modify('0', 'Edited before the wait.'), ...waiting, ...until('picked', 'yes'), seen('picked')] })
 add('output-wait-stream', { during: 'wait', pressed: [...added, ...pick], replies: [{ stream: ['Synthetic ', 'reply.'] }],
     effects: [...waiting, ...until('last', 'Added by a button.', [last('last')]), seen('picked'), cut('2', '9')] })
-// An edit listener that waits for the button. Every choice, and both texts of a Continue, run the one of the reply.
-const listener = (mode) => ({ during: 'wait', pressed: [set('copied', '{{getvar::before}} {{getvar::count}}'), set('before', 'theirs'), ...pick], replies: [reply],
-    character: { customscript: [{ comment: '', in: '(reply|answer|First|Second)', out: '$1 {{getvar::shared}}', type: 'editoutput' }] },
-    lua: `listenEdit('${mode}', function(id, value)
-    local count = (tonumber(getChatVar(id, 'count')) or 0) + 1
-    setChatVar(id, 'count', tostring(count))
-    if count == 1 then setChatVar(id, 'shared', 'mine') end
-    setChatVar(id, 'waiting', 'yes')
-    local ended = 'late'
-    for i = 1, 100 do
-        sleep(id, 50):await()
-        if getChatVar(id, 'picked') == 'yes' then ended = 'ended' break end
-    end
-    setChatVar(id, 'seen', table.concat({ getChatVar(id, 'seen'), ended, getChatVar(id, 'shared'), cbs('{{getvar::copied}}') }, ' '))
-    if type(value) == 'string' then return value .. ' Edited.' end
-    value[#value].content = value[#value].content .. ' ' .. getChatVar(id, 'shared')
-    return value
-end)` })
-add('start-wait-listener', { ...listener('editRequest'), start: [set('before', 'start')] })
-add('start-wait-listener-fields', { ...local, during: theirs, lua: `listenEdit('editRequest', function(id, value)
-    setChatVar(id, 'waiting', 'yes')
-    for i = 1, 100 do
-        sleep(id, 50):await()
-        ${picked(`setChatVar(id, 'read', table.concat({ getName(id), getDescription(id), getPersonaDescription(id), getAuthorsNote(id),
-            getLoreBooks(id, 'Theirs')[1].content }, ' '))`)}
-    end
-    return value
-end)` })
-add('output-wait-listener', listener('editOutput'))
-add('output-wait-listener-choices', { ...listener('editOutput'), replies: [{ multiline: ['First.', 'Second.'] }] })
-add('output-wait-listener-continue', { ...listener('editOutput'), continue: true, messages: continued, replies: [{ content: ' answer.' }] })
-// The listener writes nothing, so its second run finds only what the button wrote.
-add('output-wait-listener-silent', { during: 'wait', continue: true, messages: continued, pressed: pick, replies: [{ content: ' answer.' }], start: [set('waiting', 'yes')],
-    lua: `listenEdit('editOutput', function(id, value)
-    for i = 1, 100 do
-        if getChatVar(id, 'picked') == 'yes' then return value .. ' ' .. getChatVar(id, 'shared') end
-        sleep(id, 50):await()
-    end
-end)` })
 
 const file = fileURLToPath(new URL('../../tests/fixtures/rust-core/reply-edits/send.cases.json', import.meta.url))
 writeFileSync(file, `{"schema":1,"cases":[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`)

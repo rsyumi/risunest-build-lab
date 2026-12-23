@@ -80,7 +80,7 @@ impl Record {
     pub(super) fn join(&mut self, joined: Joined) {
         // A reply that is gone stays gone. One without choices has no row, so its place can be the end.
         if let Some(place) = &mut self.reply_place {
-            (place.index, place.count) = (place.index.and(Some(joined.index)).filter(|index| *index < joined.count), joined.count);
+            *place = ReplyPlace { index: place.index.and(Some(joined.index)).filter(|index| *index < joined.count), count: joined.count };
         }
         if let Some(window) = self.preparation.as_mut().and_then(|value| value.window.as_mut()) {
             window.start = window.start.min(usize::try_from(joined.index).unwrap_or(0));

@@ -142,10 +142,13 @@ async fn request(call: ModelCall, plan: AuxPlan, user_name: &str, host: ModelHos
     }
     let request = SubRequest { mode: Text::from_str(call.mode, budget)?, messages, options: Ir::Undefined,
         collect_plugin_stream: call.form == ModelReplyForm::Json };
+    let page = host.port.filter(|_| plan.needs_plugin_port());
     let mut config = AuxConfig::new(&Text::from_str(user_name, budget)?, plan, budget)?;
     let answered = preparation_owner::script_request(&request, &mut config, transport, operation, host.port, host.host, host.lost).await
         .map_err(stage_error)?;
     let (success, result) = match answered {
+        // The script gets no answer that it could store in place of the reply it works on.
+        HostReply::Llm(Err(_)) | HostReply::Failed { .. } if page.is_some_and(|port| !port.page_available()) => return Err(StageError::Cancelled),
         HostReply::Llm(Ok(mut output)) => match output.shape {
             // A reply of several lines is no success, but a script still gets its `[role, text]` pairs.
             OutputShape::Multiline(roles) if roles.len() == output.texts.len() => (false, ReplyValue::Lines(roles, output.texts)),
