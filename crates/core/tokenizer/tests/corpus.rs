@@ -109,6 +109,27 @@ fn special_token_errors_match_the_corpus() {
     assert_eq!(checked, 14);
 }
 
+// Texts of random tokens; every second one keeps their letters only, which is one long piece.
+#[test]
+fn ids_match_tiktoken_rs() {
+    let mut state = 1u64;
+    let mut random = |bound: u32| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as u32 % bound
+    };
+    for (encoding, reference, ranks) in [(Encoding::Cl100kBase, tiktoken_rs::cl100k_base().unwrap(), 100_256),
+        (Encoding::O200kBase, tiktoken_rs::o200k_base().unwrap(), 199_998)] {
+        for length in (1..300).chain([3_000, 3_001]) {
+            let mut text = String::new();
+            while text.len() < length {
+                let Ok(token) = String::from_utf8(reference.decode_bytes(&[random(ranks)]).unwrap()) else { continue };
+                text.extend(token.chars().filter(|letter| length % 2 == 1 || letter.is_alphabetic()));
+            }
+            assert_eq!(encoding.encode(&text).unwrap(), reference.encode_ordinary(&text), "{encoding:?}: {text:?}");
+        }
+    }
+}
+
 #[test]
 fn counts_preserve_empty_and_duplicate_texts() {
     assert_eq!(Encoding::Cl100kBase.encode("hello").unwrap(), vec![15339]);

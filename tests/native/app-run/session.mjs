@@ -54,7 +54,7 @@ export class Session {
     }
 
     answer(record) {
-        const prompt = JSON.stringify(record.body?.messages ?? record.body?.contents ?? [])
+        const prompt = JSON.stringify(record.body?.messages ?? [])
         const last = record.body?.messages?.at(-1)?.content ?? ''
         if (prompt.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
         if (prompt.includes('SUMMARY-PROMPT')) { record.kind = 'summary'; return { parts: [`Synthetic summary ${++this.summaries || (this.summaries = 1)}.`] } }
@@ -71,11 +71,6 @@ export class Session {
         const width = await this.app.evaluate('innerWidth')
         assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
         await until(() => this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0), 'the character list', 60_000)
-        await this.clear()
-    }
-
-    /** Accepts the terms and the plugin of the library. */
-    async clear() {
         await delay(500)
         await this.app.evaluate(() => {
             const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))
