@@ -37,7 +37,7 @@ const inNativeSend = ({ characterId, conversationId }: DisplayedRow) => isNative
 const conversationKey = ({ characterId, conversationId }: DisplayedRow) => JSON.stringify([characterId, conversationId])
 const rowKey = (row: DisplayedRow) => JSON.stringify([row.characterId, row.conversationId, row.message?.chatId ?? row.index])
 
-/** A message edit ends a native send of its conversation, so the edit of a pass waits for the send. */
+/** A changed reply row would lose the native send its place, so the edit of a pass waits for the send. */
 function waitForNativeSend(owner: () => DisplayOwner, row: DisplayedRow, data: string): boolean {
     if (!inNativeSend(row)) return false
     const conversation = conversationKey(row)

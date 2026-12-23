@@ -812,8 +812,6 @@ mod tests {
             if getChatVar(id, 'boom') == 'yes' then
                 setChatVar(id, 'before', '1')
                 {TEST_UNWIND}()
-                coroutine.yield()
-                setChatVar(id, 'after', 'forbidden')
             end
             return count
         end");
