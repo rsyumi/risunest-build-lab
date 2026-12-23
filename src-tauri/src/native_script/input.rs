@@ -17,6 +17,7 @@ use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
 use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, PREPARATION_LIMITS};
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
+use crate::native_generation::root_defaults;
 use crate::native_generation::service::{history_window_selector, GenerationError};
 use crate::native_tokenizer::GenerationCounter;
 use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_BYTES, LONG_HISTORY_MULTIPLIER, MAX_HISTORY_BYTES};
@@ -535,10 +536,11 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     -> Result<Records, ReadError> {
     let root = store.generation_root_at_lease(false, lease)?;
     let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(failed("preset"))) };
-    let character = store.read_character(&request.character_id, Some(lease))?
+    let mut character = store.read_character(&request.character_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-character")))?.value;
-    let metadata = store.read_conversation_metadata(&request.character_id, &request.conversation_id, Some(lease))?
+    let mut metadata = store.read_conversation_metadata(&request.character_id, &request.conversation_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-conversation")))?.value;
+    root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
     let total = usize::try_from(metadata.total_messages).map_err(|_| ReadError::Reply(stale("history-gap")))?;
     let mut snapshot = PreparationSnapshot {
         history: StoredHistory { revision: request.expected_revision, character, conversation: metadata.conversation, messages: Vec::new(), window: None },

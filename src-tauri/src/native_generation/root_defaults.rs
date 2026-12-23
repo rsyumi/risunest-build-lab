@@ -2,9 +2,9 @@
 //! The load does not write them back, so a root restored from another app's backup or saved before a setting existed
 //! stays as it is.
 
-use super::{inputs::{array, truth}, preparation_effects::stored as saved, prepare::{ir_value, PREPARATION_LIMITS}};
-use risunest_formats::{database_defaults::{normalize_database_defaults, Platform}, ids::RandomIds, persistence::check_new_format};
-use risunest_ir::{clock::System, rng::OsEntropy, stage::StageError, Budget, Text, Value as Ir};
+use super::{inputs::truth, preparation_effects::stored as saved, prepare::{ir_value, PREPARATION_LIMITS}};
+use risunest_formats::{database_defaults::{normalize_database_defaults, Platform}, ids::RandomIds};
+use risunest_ir::{rng::OsEntropy, stage::StageError, Budget, Text, Value as Ir};
 use serde_json::{json, Map, Value};
 use std::sync::{atomic::AtomicBool, Arc, LazyLock};
 
@@ -32,23 +32,80 @@ fn load<'a>(settings: impl Iterator<Item = (&'a str, &'a Value)>) -> Result<Ir, 
     normalize_database_defaults(&root, Platform::Tauri, &mut RandomIds(OsEntropy), &budget)
 }
 
-/// The token budget of the lorebook and the module lorebooks that `root` holds in the form of an older format version.
-fn update(root: &mut Map<String, Value>) -> Result<(), StageError> {
-    let older = |entry: &Value| entry["bookVersion"].as_f64().is_none_or(|version| version < 2.0);
-    let modules = array(root.get("modules").unwrap_or(&Value::Null));
-    let books: Vec<usize> = (0..modules.len()).filter(|index| array(&modules[*index]["lorebook"]).iter().any(older)).collect();
-    let version = root.get("formatversion").filter(|version| truth(version)).cloned().unwrap_or(json!(2));
-    if books.is_empty() && version.as_f64().is_some_and(|version| version >= 5.0) { return Ok(()); }
-    let stored = json!({"formatversion": version, "loreBookToken": root.get("loreBookToken"), "characters": [], "personas": [],
-        "modules": books.iter().map(|index| json!({"lorebook": modules[*index]["lorebook"]})).collect::<Vec<_>>()});
-    let budget = budget()?;
-    let loaded = check_new_format(&ir_value(&stored, 0, &budget)?, &System, &mut RandomIds(OsEntropy), &budget)?;
-    let Some(mut loaded) = saved(&loaded) else { return Ok(()) };
-    root.insert("loreBookToken".into(), loaded["loreBookToken"].take());
-    for (place, index) in books.into_iter().enumerate() {
-        root["modules"][index]["lorebook"] = loaded["modules"][place]["lorebook"].take();
+/// Gives the entries of a stored `lorebook` the texts that the app reads in place of missing ones, and those of a module
+/// also the current form (`updateLorebooks`). It returns whether that changed any. What the app cannot read stays as it is.
+fn load_lorebook(lorebook: &mut Value, module: bool) -> bool {
+    const REWRITTEN: [(&str, &str); 5] = [("@@@end", "@@depth 0"), ("@@end", "@@depth 0"), ("<char>", "{{char}}"), ("<bot>", "{{char}}"),
+        ("<user>", "{{user}}")];
+    let mut changed = false;
+    for entry in lorebook.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        for name in ["key", "secondkey", "comment", "content"] {
+            if entry.get(name).is_none_or(Value::is_null) {
+                entry.insert(name.into(), "".into());
+                changed = true;
+            }
+        }
+        if !module || entry.get("bookVersion").and_then(number).is_some_and(|version| version >= 2.0) { continue; }
+        let percent = match entry.get("activationPercent").filter(|percent| truth(percent)).map(text) {
+            Some(None) => continue,
+            percent => percent.flatten(),
+        };
+        let Some(Value::String(content)) = entry.get_mut("content") else { continue };
+        if let Some(percent) = &percent { content.insert_str(0, &format!("@@probability {percent}\n")); }
+        for (old, new) in REWRITTEN {
+            if content.contains(old) { *content = content.replace(old, new); }
+        }
+        if percent.is_some() { entry.insert("activationPercent".into(), Value::Null); }
+        entry.insert("bookVersion".into(), json!(2));
+        changed = true;
     }
-    Ok(())
+    changed
+}
+
+/// `String(value)`; `None` where that throws.
+fn text(value: &Value) -> Option<String> {
+    let budget = budget().ok()?;
+    ir_value(value, 0, &budget).ok()?.to_text(&budget).ok()?.as_unicode().map(str::to_owned)
+}
+
+/// `Number(value)` of a value that is no list or object.
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Null => Some(0.0),
+        Value::Number(value) => value.as_f64(),
+        value => {
+            let budget = budget().ok()?;
+            ir_value(value, 0, &budget).ok()?.stored_number(&budget).ok()?
+        }
+    }
+}
+
+/// The stored lorebook `json`, of a `module` or not, as the app loads it. `None` when it is that already.
+pub(crate) fn loaded_lorebook(json: &str, module: bool) -> Option<String> {
+    let mut lorebook = serde_json::from_str(json).ok()?;
+    load_lorebook(&mut lorebook, module).then(|| lorebook.to_string())
+}
+
+/// The stored `lorebook` of a character or a chat as [`load_lorebooks`] leaves it.
+pub(crate) fn record_lorebook(mut lorebook: Value) -> Value {
+    load_lorebook(&mut lorebook, false);
+    lorebook
+}
+
+/// Loads the lorebooks of a stored character and of one of its chats.
+pub(crate) fn load_lorebooks(character: &mut Value, conversation: &mut Value) {
+    for lorebook in [character.get_mut("globalLore"), conversation.get_mut("localLore")].into_iter().flatten() { load_lorebook(lorebook, false); }
+}
+
+/// Loads the module lorebooks of `root`, and its token budget of the lorebook from an older format version.
+fn update(root: &mut Map<String, Value>) {
+    for module in root.get_mut("modules").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(lorebook) = module.get_mut("lorebook") { load_lorebook(lorebook, true); }
+    }
+    let version = root.get("formatversion").filter(|version| truth(version)).map_or(Some(2.0), number);
+    if version.is_some_and(|version| version < 5.0) && root.get("loreBookToken").and_then(number).is_some_and(|tokens| tokens < 8000.0) {
+        root.insert("loreBookToken".into(), json!(8000));
+    }
 }
 
 pub(crate) fn fill(root: &mut Map<String, Value>) {
@@ -63,8 +120,7 @@ pub(crate) fn fill(root: &mut Map<String, Value>) {
         if root.get(key).is_some_and(|value| !value.is_null()) && !rebuilt.contains(&key) { continue; }
         if let Some(value) = saved(value) { root.insert(key.into(), value); }
     }
-    // The page asks what to do with a lorebook it cannot read, and until then uses the stored one.
-    let _ = update(root);
+    update(root);
 }
 
 /// The settings a load gives an empty root.
@@ -86,7 +142,7 @@ pub(crate) fn read_filled<E>(names: &[&str], read: impl FnOnce(&[&str]) -> Resul
             if fields.get(*name).is_some_and(|value| !value.is_null()) { continue; }
             if let Some(value) = DEFAULTS.get(*name) { fields.insert((*name).into(), value.clone()); }
         }
-        let _ = update(fields);
+        update(fields);
     }
     fields.retain(|name, _| names.contains(&name.as_str()));
     Ok(root)
@@ -95,9 +151,11 @@ pub(crate) fn read_filled<E>(names: &[&str], read: impl FnOnce(&[&str]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_generation::{aux_request, cbs::PluginProvider, inputs::effective_settings};
+    use crate::native_generation::{aux_request, cbs::PluginProvider, inputs::{array, effective_settings}};
     use crate::persistent_store::{generation::preparation_tests::{database, stored as library}, named_fields::FieldRecord};
     use crate::render_display_cbs::records::{PRESET_SETTINGS, ROOT_FIELDS as DISPLAY};
+    use risunest_formats::persistence::check_new_format;
+    use risunest_ir::clock::System;
 
     const CASES: &str = include_str!("../../../tests/fixtures/rust-core/formats/prepare.cases.json");
     const EXPECTED: &str = include_str!("../../../tests/fixtures/rust-core/formats/prepare.expected.json");
@@ -191,6 +249,57 @@ mod tests {
             compared += 1;
         }
         assert!(compared > 15, "{compared}");
+    }
+
+    // Each entry as `updateLorebooks` leaves it, beside entries the page cannot load.
+    #[test]
+    fn a_lorebook_entry_reads_as_the_app_loads_it_whatever_the_others_hold() {
+        let mut entries = Vec::new();
+        for content in [json!("Plain."), json!("@@end\n@@@end <char><bot> <user> @@@@end"), json!(null), json!("{{char}}<User>")] {
+            for percent in [json!(null), json!(0), json!(50), json!(12.5), json!("30<user>"), json!(true)] {
+                for version in [json!(null), json!(1), json!(1.5), json!(2), json!(3)] {
+                    let mut entry = json!({"comment":"Entry", "content":content, "activationPercent":percent, "bookVersion":version, "mode":"normal"});
+                    if version.is_null() { entry.as_object_mut().unwrap().remove("bookVersion"); }
+                    if percent == json!(0) { entry.as_object_mut().unwrap().insert("secondkey".into(), Value::Null); }
+                    entries.push(entry);
+                }
+            }
+        }
+        let root = |entries: &[Value]| json!({"formatversion":5, "loreBookToken":100, "characters":[], "personas":[], "modules":[{"lorebook":entries}]});
+        let budget = budget().unwrap();
+        let expected = check_new_format(&ir_value(&root(&entries), 0, &budget).unwrap(), &System, &mut RandomIds(OsEntropy), &budget).unwrap();
+        let expected = array(&saved(&expected).unwrap()["modules"][0]["lorebook"]).to_vec();
+        assert_eq!((expected.len(), &expected[2]["content"]), (120, &json!("Plain.")));
+
+        let odd = [json!({"content":7, "key":"", "secondkey":"", "comment":""}), json!("text"),
+            json!({"content":"<user>", "key":"", "secondkey":"", "comment":"", "bookVersion":"old"}),
+            json!({"content":"<user>", "key":"", "secondkey":"", "comment":"", "bookVersion":"3"})];
+        let stored = root(&[&odd[..], &entries].concat());
+        let mut filled = stored.clone();
+        fill(filled.as_object_mut().unwrap());
+        let mut loaded = [&odd[..], &expected].concat();
+        loaded[2] = json!({"content":"{{user}}", "key":"", "secondkey":"", "comment":"", "bookVersion":2});
+        for (at, entry) in array(&filled["modules"][0]["lorebook"]).iter().enumerate() {
+            assert_eq!(entry.to_string(), loaded[at].to_string(), "{}", stored["modules"][0]["lorebook"][at]);
+        }
+        let json = loaded_lorebook(&stored["modules"][0]["lorebook"].to_string(), true).unwrap();
+        assert_eq!(json, json!(loaded).to_string());
+        assert_eq!(loaded_lorebook(&json, true), None);
+        // A character and a chat only get the missing texts.
+        let (mut character, mut chat) = (json!({"globalLore":[{"content":"<user>"}]}), json!({"localLore":[{"key":null, "bookVersion":1}, null]}));
+        load_lorebooks(&mut character, &mut chat);
+        assert_eq!(character, json!({"globalLore":[{"content":"<user>", "key":"", "secondkey":"", "comment":""}]}));
+        assert_eq!(chat, json!({"localLore":[{"key":"", "bookVersion":1, "secondkey":"", "comment":"", "content":""}, null]}));
+    }
+
+    #[test]
+    fn an_older_token_budget_is_raised_whatever_the_modules_hold() {
+        for (version, tokens, raised) in [(json!(3), json!(800), json!(8000)), (json!(null), json!("500"), json!(8000)), (json!(4), json!(true), json!(8000)),
+            (json!(4), json!("many"), json!("many")), (json!(4), json!(9000), json!(9000)), (json!(5), json!(800), json!(800))] {
+            let mut root = json!({"formatversion":version, "loreBookToken":tokens, "modules":[{"lorebook":[{"content":7}]}, {"lorebook":5}, 5]});
+            fill(root.as_object_mut().unwrap());
+            assert_eq!(root["loreBookToken"], raised, "{version} {tokens}");
+        }
     }
 
     // The preset names no model and no provider, and the root holds others.

@@ -117,8 +117,9 @@ fn read_input(records: &TextRecords, budget: &Budget) -> Result<LoreInput, Displ
 
 pub(super) fn run<R: Rng + Send>(store: &StoreAccess, request: &TextLoreRequest, rng: R, budget: &Budget)
     -> Result<TextLoreReply, DisplayReadError> {
-    let records = TextRecords::read(store, &request.target, budget)?;
-    records.settled(select(&records, request, rng, budget))
+    let mut records = TextRecords::read(store, &request.target, budget)?;
+    let lorebooks = records.read_lorebooks(budget);
+    records.settled(lorebooks.map_err(Into::into).and_then(|()| select(&records, request, rng, budget)))
 }
 
 fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: R, budget: &Budget) -> Result<TextLoreReply, DisplayReadError> {

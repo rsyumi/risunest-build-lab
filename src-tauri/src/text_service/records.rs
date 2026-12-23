@@ -2,7 +2,7 @@
 //! only the messages the text asks for. The page's unsaved values replace the stored ones.
 
 use crate::persistent_store::StoreError;
-use crate::asset_lists::{unsaved_character, unsaved_settings, AssetLists, KnownLists};
+use crate::asset_lists::{unsaved_character, unsaved_conversation, unsaved_settings, AssetLists, AssetOwner, KnownLists};
 use crate::render_display_cbs::history::{History, MessageRange, StoreAccess, StoredConversation};
 use crate::render_display_cbs::records::RecordTarget;
 use crate::render_display_cbs::{record, DisplayReadError};
@@ -103,7 +103,7 @@ pub(super) struct TextRecords {
     pub(super) persona: UnsavedPersona,
     /// The conversation after the page's unsaved message edits.
     pub(super) history: History,
-    /// The asset lists `input` refers to.
+    /// The lists `input` refers to.
     pub(super) lists: AssetLists,
 }
 
@@ -132,7 +132,7 @@ impl TextRecords {
         let persona = UnsavedPersona { chosen_name: parsed(unsaved.user_name, budget)?, chosen_prompt: parsed(unsaved.persona_prompt, budget)?,
             name: setting("username")?, prompt: setting("personaPrompt")? };
         replace(&mut input.character, parsed_without(unsaved.character, unsaved_character, stored.known_lists(), &mut lists, budget)?, budget)?;
-        replace(&mut input.conversation, parsed(unsaved.conversation, budget)?, budget)?;
+        replace(&mut input.conversation, parsed_without(unsaved.conversation, unsaved_conversation, stored.known_lists(), &mut lists, budget)?, budget)?;
         let lists = AssetLists::new(stored.clone(), lists);
         let history = History::edited(stored, unsaved.messages.unwrap_or_default().into_iter().map(|edit| {
             let messages = edit.messages.into_iter().map(|message| {
@@ -148,6 +148,23 @@ impl TextRecords {
     }
 
     pub(super) fn revision(&self) -> i64 { self.history.stored().revision() }
+
+    /// Puts the lorebooks that `input` refers to into it, for a reader of the records themselves.
+    pub(super) fn read_lorebooks(&mut self, budget: &Budget) -> Result<(), StageError> {
+        let lists = &self.lists;
+        let put = |record: &mut Value, field: &str| -> Result<(), StageError> {
+            let Some(owner) = AssetOwner::of(record.get(field.as_bytes(), budget)?, budget)? else { return Ok(()) };
+            Ok(record.define(Text::from_str(field, budget)?, parse_json(lists.list(owner)?.json(), budget)?, budget)?)
+        };
+        put(&mut self.input.character, "globalLore")?;
+        put(&mut self.input.conversation, "localLore")?;
+        let Value::Object(root) = &mut self.input.root else { return Ok(()) };
+        for (name, value) in root.as_mut_slice() {
+            let Value::Array(modules) = value else { continue };
+            if name.equals_ascii(b"modules") { modules.as_mut_slice().iter_mut().try_for_each(|module| put(module, "lorebook"))?; }
+        }
+        Ok(())
+    }
 
     /// `result` with the store's failure behind it, if one stopped the evaluation.
     pub(super) fn settled<T>(&self, result: Result<T, DisplayReadError>) -> Result<T, DisplayReadError> {

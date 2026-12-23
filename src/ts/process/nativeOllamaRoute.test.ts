@@ -4155,7 +4155,7 @@ describe('ordinary native Send', () => {
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
         execution?: string; ran?: boolean; interrupted?: boolean
-        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'stalledRecovery' | 'replyLimit' }>([
+        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' | 'replyLimit' | 'stalledRecovery' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4173,6 +4173,7 @@ describe('ordinary native Send', () => {
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
+        { name: 'a Continue of an unfinished reroll', reservation: 'invalid:continue-reroll', message: 'continueReroll' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
         { name: 'a chat whose last send could not be settled', execution: 'target-active', message: 'stalledRecovery' },
     ])('presents $name in the app language without sending again', async ({ failure, reservation, execution, ran, interrupted, message }) => {
@@ -4208,64 +4209,6 @@ describe('ordinary native Send', () => {
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
-    })
-
-    // Vitest resolves './index.svelte' to the browser entry, so the entry of the native builds is named here.
-    it.each((['index.svelte', 'index.svelte.native'] as const).flatMap(entry =>
-        (['complete', 'limited', 'windowed'] as const).flatMap(history =>
-            (['ordinary', 'continue'] as const).map(intent => ({ entry, history, intent })))),
-    )('ends an unfinished reroll and keeps its edited reply before $entry reserves $intent ($history)', async ({ entry, history, intent }) => {
-        const h = await fixture(history === 'windowed' ? {} : { messageCount: 2 })
-        if (history === 'limited') {
-            const device = await import('../storage/deviceSettings')
-            device.updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1.5 })
-        }
-        const lease = await h.runtime.acquireCompleteConversation('test-unfinished-reroll')
-        let edited: Message, start: number
-        try {
-            const chat = h.current.selected().chats[h.current.selected().chatPage]
-            start = chat.message.length - 1
-            edited = safeStructuredClone(chat.message[start])
-            chat.rerollRecovery = {
-                attemptId: 'synthetic-attempt', phase: 'generating', startIndex: start, anchorId: chat.message[start - 1].chatId,
-                original: [{ role: 'char', data: 'Synthetic former reply', chatId: 'former' }], responseCount: 1,
-                outputs: { [edited.chatId!]: { ...edited, data: 'Synthetic unfinished reply' } },
-                firstOutput: { id: edited.chatId!, offset: 0 },
-            }
-            await h.runtime.flushPendingDataLocally('test-unfinished-reroll')
-        } finally { lease.release() }
-        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.conversation.rerollRecovery).toBeDefined()
-
-        let reserved: Chat | undefined
-        h.options.onReserve = async () => { reserved = (await h.current.raw.readConversation(characterId, conversationId))!.value }
-        const { sendChat } = entry === 'index.svelte' ? await import('./index.svelte') : await import('./index.svelte.native')
-        const released = deferred<'released'>()
-        const held = vi.spyOn(h.runtime, 'waitForNativeGenerationTarget').mockReturnValueOnce(released.promise)
-        const loads = vi.spyOn(h.runtime, 'acquireCompleteConversation')
-        const holder = history === 'complete' ? await h.runtime.acquireCompleteConversation('test-holding-caller') : null
-        loads.mockClear()
-        const onConversationCommit = vi.fn()
-        const sending = sendChat({ nativeIntent: 'ordinary', historyLimit: history !== 'complete', continue: intent === 'continue', onConversationCommit })
-        await vi.waitFor(() => expect(held).toHaveBeenCalled())
-        await h.runtime.flushPendingDataLocally('test-held-conversation')
-        // Native can still store its reply beside the record.
-        expect((await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.conversation.rerollRecovery).toBeDefined()
-        released.resolve('released')
-        await h.pending()
-
-        expect(reserved!.rerollRecovery).toBeUndefined()
-        expect(reserved!.message).toHaveLength(start + 1)
-        const kept = reserved!.message[start]
-        expect(kept.data).toBe(edited.data)
-        expect(kept.responseVariants!.candidates.map(candidate => candidate.messages.map(row => row.data)))
-            .toEqual([['Synthetic former reply'], [edited.data]])
-        // A caller that holds the chat takes the change for its own.
-        if (holder) expect(onConversationCommit).toHaveBeenCalled()
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-        holder?.release()
-        expect(loads).not.toHaveBeenCalled()
-        expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
     it.each([false, true])('distinguishes the MultiGen tool conflict from a thrown listing error (conflict=%s)', async conflict => {
@@ -6367,16 +6310,8 @@ describe('ordinary native Send', () => {
                 expect(get(alerts)).toMatchObject({ type: 'error', msg: `${title}: ${codeIntentQuarantinedHelp}` })
                 expect(h.commands).not.toContain('native_generation_finish_reroll')
                 // The reply that native stores later still belongs beside the original.
-                const waiting = { message: generating.message, rerollRecovery: generating.rerollRecovery }
-                expect((await h.current.raw.readConversation(characterId, conversationId))!.value).toMatchObject(waiting)
-                for (const { sendChat } of [await import('./index.svelte'), await import('./index.svelte.native')]) {
-                    alerts.set({ type: 'none', msg: '' })
-                    await expect(sendChat({ nativeIntent: 'ordinary', continue: true })).resolves.toBe(false)
-                    expect(get(alerts)).toMatchObject({ type: 'error', msg: `${title}: ${codeIntentQuarantinedHelp}` })
-                    await h.runtime.flushPendingDataLocally('test-refused-send')
-                    expect((await h.current.raw.readConversation(characterId, conversationId))!.value).toMatchObject(waiting)
-                }
-                expect(h.reserveRequests).toHaveLength(1)
+                expect((await h.current.raw.readConversation(characterId, conversationId))!.value).toMatchObject({
+                    message: generating.message, rerollRecovery: generating.rerollRecovery })
                 // Without a reply the original comes back.
                 await h.finish('stale', false)
                 await vi.waitFor(async () => {
@@ -9094,6 +9029,35 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             try { await runChatInteraction({ kind: 'button', data: 'press' }, () => 0, undefined) }
             finally { boundary.invoke.mockImplementation(invoke) }
         }
+
+        it('shows what a waiting start trigger stored, and stores the button press that it waits for', async () => {
+            const h = await fixture({ messageCount: 3 })
+            const provider = h.stubProvider()
+            const seen: unknown[] = []
+            h.options.onPreparation = async progress => {
+                const { revision, value } = (await h.current.raw.readConversation(characterId, conversationId))!
+                const commit = await h.current.raw.commit({ expectedRevision: revision,
+                    unitMutations: [{ type: 'set', key: variablesKey, value: { ...value.scriptstate, $waiting: 'yes' } }] })
+                progress.onmessage({ stored: commit.revision })
+                await vi.waitFor(() => expect(h.current.selected().chats[0].scriptstate?.$waiting).toBe('yes'))
+                await pressButton(h, append)
+                seen.push((await stored(h)).scriptstate)
+            }
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            try {
+                await h.pending()
+                await h.finish()
+                await expect(sending).resolves.toBe(true)
+                expect(seen).toEqual([{ $waiting: 'yes', $pressed: 'yes' }])
+                expect((await storedData(h)).slice(-2)).toEqual([added, 'Synthetic native reply'])
+                expect(await shownData(h)).toEqual(await storedData(h))
+                expect(h.cancelReasons).toEqual([])
+                expect(provider).not.toHaveBeenCalled()
+            } finally {
+                if (h.status().phase === 'running') await h.finish(false, false)
+                await sending.catch(() => {})
+            }
+        })
 
         it.each(['plugin', 'database of a plugin', 'patch', 'slash command', 'button'] as const)('stores the change of a %s at once, and the reply follows it', async writer => {
             const h = await fixture({ messageCount: 3 })

@@ -10,10 +10,8 @@ import { safeStructuredClone } from './safeStructuredClone'
 import { toAbsoluteIndex } from './process/historyWindowIndex'
 import {
     addResponseCandidate,
-    apartFrom,
     captureResponseVariants,
     holdsRerollStart,
-    isShownReply,
     projectResponseVariant,
     recoverRerollMessages,
     rerollStart,
@@ -196,7 +194,10 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
         }
         if (outcome) {
             if (options.page?.suspended) await options.page.suspended
-            return outcome.kind === 'projected' && success && !options.page?.hidden && native.isCurrent()
+            if (outcome.kind !== 'projected' || !success || options.page?.hidden || !native.isCurrent()) return false
+            // Reopen a window only after adopting the projected revision.
+            if (options.currentChat && !await options.currentChat()) return false
+            return !options.page?.hidden && native.isCurrent()
         }
         chat = (await options.currentChat?.()) ?? chat
         if (!success || options.aborted() || !options.isCurrent()) return false
@@ -208,9 +209,6 @@ async function runResponseCandidate(options: GenerateResponseCandidateOptions): 
         const suffix = chat.message.slice(start)
         const generated = suffix.filter(message => !followingIds.has(message.chatId))
         const following = suffix.filter(message => followingIds.has(message.chatId))
-        // A script can answer the finished reply or put a comment behind it. Such rows follow the candidate.
-        following.unshift(...generated.splice(generated.findLastIndex(isShownReply) + 1)
-            .map(row => apartFrom(original.slice(0, recovery.responseCount), row, options.createId)))
         const projected = addResponseCandidate(variants, generated, options.createId)
         if (!projected) return false
         const trailing = original.slice(recovery.responseCount)
@@ -388,8 +386,6 @@ export async function generateWindowedResponseCandidate(
             },
         })
         if (reopenFailed && generated) return { completed: false, reopenFailed: true }
-        // The native store holds the candidate already, so only its text is read, once the page has its revision.
-        if (completed && !window) window = await options.open(total => Math.max(0, total - 1)).catch(() => null)
         return { completed, lastMessage: window?.chat.message.at(-1)?.data }
     } finally {
         window?.release()

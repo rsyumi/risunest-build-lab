@@ -496,7 +496,8 @@ export async function nativeGenerationPreview(request: NativeGenerationPreviewRe
     return invoke<NativeGenerationPreviewReply>('native_generation_preview', { request })
 }
 
-export type NativeHypaProgress = { summary: number } | { similarity: number } | null
+/** Queued memory work, or the revision a waiting start trigger stored. `null` closes the queue. */
+export type NativeHypaProgress = { summary: number } | { similarity: number } | { stored: number } | null
 
 export async function nativeGenerationExecute(
     ticket: NativeGenerationTicket,

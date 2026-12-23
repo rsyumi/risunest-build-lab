@@ -99,7 +99,8 @@ fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &B
     for event in &runner.report().emotions {
         if let Some(image) = &event.image { emotions.push((event.name.copy(budget)?, image.copy(budget)?)); }
     }
-    let skipped = if runner.report().declined { vec!["regex"] } else { Vec::new() };
+    let mut skipped = if runner.report().declined { vec!["regex"] } else { Vec::new() };
+    if runner.report().cbs_limited { skipped.push("cbs"); }
     let regex_timed_out = runner.report().skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_)));
     Ok(DisplayScriptOutput { effects: output.effects, emotions, skipped, regex_timed_out, ..DisplayScriptOutput::text(output.text) })
 }
