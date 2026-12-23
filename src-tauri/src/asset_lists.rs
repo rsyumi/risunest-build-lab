@@ -14,7 +14,12 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// The longest list a record holds itself.
+#[allow(dead_code)]
 pub(crate) const INLINE_BYTES: usize = 16 * 1024;
+pub(crate) fn inline_bytes() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| std::env::var("PROBE_INLINE").ok().and_then(|value| value.parse().ok()).unwrap_or(INLINE_BYTES))
+}
 /// The longest list that is read, whose entries `u32` offsets reach.
 const MAX_BYTES: usize = 256 << 20;
 const REFERENCE: &str = "assetList";
@@ -494,7 +499,7 @@ pub(crate) fn unsaved_conversation(json: &str, known: &KnownLists, unsaved: &mut
 
 /// The unsaved settings `json` without the long lists of its modules.
 pub(crate) fn unsaved_settings(json: &str, known: &KnownLists, unsaved: &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError> {
-    if json.len() <= INLINE_BYTES { return Ok(None); }
+    if json.len() <= inline_bytes() { return Ok(None); }
     let Some(range) = member(json, "modules") else { return Ok(None) };
     let Ok(modules) = serde_json::from_str::<Vec<&RawValue>>(&json[range.clone()]) else { return Ok(None) };
     let before = unsaved.len();

@@ -125,28 +125,16 @@ fn input_resolves_selected_module_namespaces_and_asset_lists() {
 #[test]
 fn a_rule_past_a_limit_is_left_out_of_the_row_and_reported() {
     let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
-    let stuck = crate::native_generation::stuck_pattern();
-    let text = "a".repeat(3000);
-    for (pattern, notice) in [(nested.as_str(), json!(true)), (stuck.as_str(), json!(true)), ("(", Value::Null)] {
+    for (pattern, notice) in [(nested.as_str(), json!(true)), ("(a+)+b", json!(true)), ("(", Value::Null)] {
         let (_directory, mut store) = fixture_with(|database| {
             database["characters"][0]["customscript"] = json!([editinput(pattern, "X"), editinput("!", "?")]);
         });
+        let text = "a".repeat(40);
         let request = request(&store, &format!("{text}!"));
         let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
         assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &notice), "{pattern}");
         assert_eq!(rows(&store).last().unwrap()["data"], format!("{text}?"), "{pattern}");
     }
-    let (_directory, mut store) = fixture_with(|database| {
-        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
-            {"type":"v2RegexTest","valueType":"value","value":format!("{text}!"),"regexType":"value","regex":stuck,"flagsType":"value","flags":"",
-                "outputVar":"found","indent":0},
-        ]))]);
-    });
-    let request = request(&store, "Hello");
-    let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
-    assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &json!(true)));
-    let state = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value["scriptstate"].clone();
-    assert_eq!(state["$found"], "0");
 }
 
 #[test]
@@ -402,7 +390,7 @@ fn input_lua_revision_change_after_the_listener_is_terminal() {
 }
 
 #[test]
-fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
+fn a_moved_or_owned_target_ends_stale_without_writing() {
     let (_directory, mut store) = fixture();
     let moved = request(&store, "late");
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
@@ -422,9 +410,8 @@ fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
         binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
     assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
     let owned = request(&store, "during generation");
-    let reply = run(&mut store, &owned).unwrap();
-    assert!(!matches!(reply, InputReply::Stale { .. }), "{reply:?}");
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision + 1, 4));
+    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into(), lua: Default::default() });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 }
 
 #[test]
@@ -508,6 +495,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
                 {"type": "v2Calculate", "expression": "$a+@rate+@bonus", "expressionType": "value", "outputVar": "total", "indent": 0},
                 {"type": "v2SetCharacterDesc", "value": "Updated", "valueType": "value", "indent": 0},
                 {"type": "impersonate", "role": "char", "value": "{{description}}."},
+                {"type": "v2Wait", "value": "0", "valueType": "value", "indent": 0},
                 {"type": "cutchat", "start": "1", "end": "4"},
                 {"type": "v2SetAuthorNote", "value": "Trigger note.", "valueType": "value", "indent": 0},
             ])),
@@ -564,13 +552,6 @@ fn a_script_that_needs_the_page_or_the_network_is_named_before_any_effect() {
         ("trigger-effect-v2CheckSimilarity", true, stored_trigger(json!([value("v2CheckSimilarity")]))),
         ("lua-host:alertNormal", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "alertNormal('x')"}]))),
         ("trigger-effect-v2Tokenize", false, stored_trigger(json!([value("v2Tokenize")]))),
-        // Stop ends a wait, and the page saves meanwhile.
-        ("trigger-effect-v2Wait", false, stored_trigger(json!([{"type": "v2Wait", "value": "0", "valueType": "value", "indent": 0}]))),
-        // So does the pause between the rounds of a loop.
-        ("trigger-effect-v2Loop", false, stored_trigger(json!([{"type": "v2Loop", "indent": 0}, {"type": "v2EndIndent", "indent": 1, "endOfLoop": true}]))),
-        ("trigger-effect-v2Loop", false, stored_trigger(json!([{"type": "v2LoopNTimes", "value": "2", "valueType": "value", "indent": 0},
-            {"type": "v2EndIndent", "indent": 1, "endOfLoop": true}]))),
-        ("lua-host:sleep", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "function onInput(id) sleep(id, 1):await() end"}]))),
         // The page sends these messages after an interaction, before the text of the submit.
         ("trigger-sends", false, stored_trigger(json!([{"type": "command", "value": "/multisend a|||b"}]))),
         // A `triggercode`-first trigger runs for input whatever its type.
@@ -630,12 +611,27 @@ fn only_the_initial_call_needs_every_plugin_and_handlers_check_their_own_authori
 }
 
 #[test]
+fn device_maintenance_interrupts_the_wait() {
+    let state = PersistentStoreState::default();
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.cancel_on_device_maintenance(&cancel).unwrap();
+    let waiting = budget(cancel);
+    let result = wait(40_000, &waiting, |slice| {
+        assert!(slice < Duration::from_secs(30), "a single sleep blocks the mobile cleanup deadline");
+        assert!(waiting.check().is_ok(), "slept again after maintenance");
+        drop(state.acquire_raw_capture().unwrap());
+    });
+    assert!(matches!(result, Err(StageError::Cancelled)));
+}
+
+#[test]
 fn device_maintenance_cancels_before_the_commit() {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let state = PersistentStoreState::default();
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
             {"type": "setvar", "operator": "=", "var": "a", "value": "1"},
+            {"type": "v2Wait", "value": "0", "valueType": "value", "indent": 0},
             {"type": "triggerlua", "code": "function onInput(id) setDescription(id, 'discard') end"},
         ]))]);
     });

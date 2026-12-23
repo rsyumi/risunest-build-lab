@@ -8,7 +8,7 @@
 // and projectedChatID, historyOffset, historyAccess, currentTime and triggerId from the CallArgs.
 // `Date.now()` reads the processor's clock.
 use super::parser::{self, ArgState, Options};
-use super::{families, host, units, Budget, Context, Units};
+use super::{families, host, Budget, Context, Units};
 use risunest_ir::clock::{Clock, LocalDate, System};
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Chara, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
@@ -602,19 +602,6 @@ impl<R: Rng + Send> TextProcessor for Processor<R> {
             Effect::PersonaPrompt { value } => {
                 let host = self.context.host.as_deref_mut().ok_or_else(|| StageError::Unsupported("snapshot".into()))?;
                 host::apply_persona_prompt(host, value, budget)
-            }
-            // Global reads take the chat's own value unless it is empty or 'null'.
-            Effect::GlobalVariables { shared, own } => {
-                let mut globals = HashMap::new();
-                for (values, local) in [(shared, false), (own, true)] {
-                    for (key, value) in values.stored_fields() {
-                        budget.work(key.len_units().saturating_add(1))?;
-                        let Some(value) = value.stored_text(budget)?.as_ref().map(text_units) else { continue };
-                        if !local || !value.is_empty() && value != units("null") { globals.insert(text_units(key), value); }
-                    }
-                }
-                self.context.globals = globals;
-                Ok(())
             }
             _ => Err(StageError::Unsupported(Cow::Borrowed("effect"))),
         }

@@ -6,7 +6,7 @@ use super::root_store::{self, RootFieldKind, RootFieldValue};
 use super::stored_json::{self, Depth};
 use super::named_fields::FieldRecord;
 use super::{query, ConversationSelection, PersistentStore, StoreError, StoreResult};
-use crate::asset_lists::{AssetOwner, INLINE_BYTES};
+use crate::asset_lists::{inline_bytes, AssetOwner};
 use rusqlite::Connection;
 use serde_json::{value::RawValue, Map, Value};
 use std::{borrow::Cow, ops::Range};
@@ -28,8 +28,8 @@ pub(crate) fn member(json: &str, field: &str) -> Option<Range<usize>> {
 
 /// Where the value of `field` is when it is a list too long to stay in the record `json`.
 pub(crate) fn long_list(json: &str, field: &str) -> Option<Range<usize>> {
-    if json.len() <= INLINE_BYTES { return None; }
-    member(json, field).filter(|list| list.len() > INLINE_BYTES && json[list.clone()].starts_with('['))
+    if json.len() <= inline_bytes() { return None; }
+    member(json, field).filter(|list| list.len() > inline_bytes() && json[list.clone()].starts_with('['))
 }
 
 /// The stored `module` with a reference in place of each long list.
@@ -86,7 +86,7 @@ impl PersistentStore {
                 let lists = CHARACTER_LISTS.map(|(name, _)| name);
                 // A character the store lacks, or keeps in an archive, is reported by the read of its other fields.
                 let sizes = record_fields::field_sizes(connection, generation, query::character_owner(id), &lists)?.unwrap_or_default();
-                let long: Vec<_> = CHARACTER_LISTS.iter().zip(sizes).filter(|((name, _), size)| *size > INLINE_BYTES as u64 && names.contains(name))
+                let long: Vec<_> = CHARACTER_LISTS.iter().zip(sizes).filter(|((name, _), size)| *size > inline_bytes() as u64 && names.contains(name))
                     .map(|(list, _)| *list).collect();
                 let names: Vec<&str> = names.iter().copied().filter(|name| long.iter().all(|(list, _)| list != name)).collect();
                 let Some(mut fields) = self.read_named_fields(record, &names, lease)? else { return Ok(None) };
@@ -116,7 +116,7 @@ impl PersistentStore {
         query::one_snapshot(connection, || {
             let owner = query::conversation_owner(character_id, conversation_id);
             let size = record_fields::field_sizes(connection, &target.generation, owner, &[LOCAL_LORE])?.map_or(0, |sizes| sizes[0]);
-            let long = size > INLINE_BYTES as u64 && names.contains(&LOCAL_LORE);
+            let long = size > inline_bytes() as u64 && names.contains(&LOCAL_LORE);
             let names: Vec<String> = names.iter().filter(|name| !long || **name != LOCAL_LORE).map(|name| (*name).to_owned()).collect();
             let Some(mut selected) = self.read_conversation_selection(character_id, conversation_id, &names, &[], lease)? else { return Ok(None) };
             if long { selected.fields.insert(LOCAL_LORE.to_owned(), serde_json::from_str(&AssetOwner::LocalLore.reference())?); }

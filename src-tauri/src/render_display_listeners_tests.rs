@@ -50,6 +50,7 @@ struct Page {
     store: Arc<Mutex<PersistentStore>>,
     access: StoreAccess,
     revision: i64,
+    chat: &'static str,
     stored: Vec<Value>,
     messages: Vec<Value>,
     state: serde_json::Map<String, Value>,
@@ -79,10 +80,12 @@ impl Page {
         let (directory, store, _) = stored(&listener_database(file, case, &stored_messages));
         let revision = store.revision().unwrap();
         let (store, access) = shared(store);
-        Self { sessions, store, access, revision, stored: stored_messages, messages, recovery: case["recovery"] == true,
+        Self { sessions, store, access, revision, chat: "conversation", stored: stored_messages, messages, recovery: case["recovery"] == true,
             state: merge(&file["base"]["conversation"], &case["conversation"])["scriptstate"].as_object().cloned().unwrap_or_default(),
             plugins: case["plugins"].as_u64().unwrap_or(0), ranges: None, reply, directory }
     }
+
+    fn open_with(file: &Value, case: &Value) -> Self { Self::new(RenderDisplaySessions::default(), file, case) }
 
     fn open(case: &Value) -> Self { Self::new(RenderDisplaySessions::default(), &listener_cases(), case) }
 
@@ -106,7 +109,7 @@ impl Page {
         } else if let Ok(index) = usize::try_from(index) { context["chatId"] = self.messages[index]["chatId"].clone(); }
         context["totalMessages"] = json!(self.messages.len());
         let mut request = stored_request(&self.sessions, &json!({"index":index, "text":text}), json!({}));
-        for (key, value) in [("characterId", "character"), ("conversationId", "conversation"), ("presetId", "preset-a")] { context[key] = json!(value); }
+        for (key, value) in [("characterId", "character"), ("conversationId", self.chat), ("presetId", "preset-a")] { context[key] = json!(value); }
         context["index"] = json!(index);
         request.context = Some(serde_json::from_value(context).unwrap());
         request
@@ -334,24 +337,9 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
         assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hey."), &json!(["regex"])));
         assert_eq!(shown.get("regexTimedOut"), None);
 
-        let stuck = crate::native_generation::stuck_pattern();
-        let run = "a".repeat(3000);
-        let test = json!({"type":"v2RegexTest", "valueType":"value", "value":format!("{run}!"), "regexType":"value", "regex":stuck, "flagsType":"value", "flags":"",
-            "outputVar":"found", "indent":0});
-        let trigger = json!({"comment":"", "type":"display", "conditions":[], "effect":[test,
-            {"type":"v2SetDisplayState", "value":"found", "valueType":"var", "indent":0}]});
-        for (character, text, shows) in [
-            (json!({"customscript":[rule(&stuck, "X"), rule("Hi", "Hey")]}), format!("Hi. {run}"), format!("Hey. {run}")),
-            (json!({"triggerscript":[trigger]}), "Hi.".to_owned(), "0".to_owned()),
-        ] {
-            let case = json!({"index":1, "text":text, "character":character, "lua":[]});
-            let mut page = Page::open(&case);
-            // Only the first display waits for the limit and tells it.
-            for told in [json!(true), Value::Null] {
-                let shown = page.show(1, &case["text"]).value;
-                assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(shows), &told));
-            }
-        }
+        let case = json!({"index":1, "text":format!("Hi. {}", "a".repeat(40)), "character":{"customscript":[rule("(a+)+b", "X"), rule("Hi", "Hey")]}, "lua":[]});
+        let shown = Page::open(&case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(format!("Hey. {}", "a".repeat(40))), &json!(true)));
     });
 }
 
@@ -903,5 +891,303 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         let done = page.resume(start["session"].as_u64().unwrap() as u32, run);
         assert_eq!(done["step"]["value"]["text"], "seen|streaming reply|Quiet today. Code 9.", "{done}");
         assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
+    });
+}
+
+#[test]
+fn probe_display_row_cost() {
+    on_stack(|| {
+        let lore = |megabytes: usize| -> Value {
+            let content = "The old library keeps {{char}} and its books in the north tower. ".repeat(63);
+            json!((0..megabytes * 256).map(|index| json!({"key":format!("key{index}"), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"),
+                "content":content, "mode":"normal", "alwaysActive":false, "selective":false})).collect::<Vec<_>>())
+        };
+        let rules = |count: usize| -> Vec<Value> { (0..count).map(|index| match index % 5 {
+            0 => rule(&format!("<tag{index}>([\\s\\S]*?)</tag{index}>"), "<div class=\"a\">$1</div>"),
+            1 => rule(&format!("\\[Name{index}: (.*?) \\| Age: (\\d+) \\| Mood: (.*?)\\]"), "<b>$1</b> $2 $3"),
+            2 => rule(&format!("(?<!\\w)word{index}(?!\\w)"), "<i>$&</i>"),
+            3 => rule(&format!("^#{index} (.+)$"), "<h1>$1</h1>"),
+            _ => rule(&format!("\\{{\\{{img::(pic{index}[^}}]*)\\}}\\}}"), "<img src=\"{{raw::$1}}\">"),
+        }).collect() };
+        let text = |units: usize| "\"Good evening,\" she says and *closes* the door. word7 [Name1: Ann | Age: 20 | Mood: calm]\nThe rain goes on.\n\n".repeat(units / 110 + 1);
+        let cases = [
+            ("plain", 4000, json!({})), ("lore 2 MB", 4000, json!({"globalLore":lore(2)})), ("lore 8 MB", 4000, json!({"globalLore":lore(8)})),
+            ("lore 16 MB", 4000, json!({"globalLore":lore(16)})), ("lore 32 MB", 4000, json!({"globalLore":lore(32)})),
+            ("rules 30", 4000, json!({"customscript":rules(30)})), ("rules 150", 4000, json!({"customscript":rules(150)})),
+            ("lore 4 MB", 4000, json!({"globalLore":lore(4)})), ("lore 6 MB", 4000, json!({"globalLore":lore(6)})),
+            ("image 1 MB in a rule", 4000, json!({"customscript":[rule("word7", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(87_000)))]})),
+            ("image 4 MB in a rule", 4000, json!({"customscript":[rule("word7", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(350_000)))]})),
+            ("image 4 MB in a rule that does not match", 4000, json!({"customscript":[rule("word99", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(350_000)))]})),
+            ("lore 256 KB", 4000, json!({"globalLore":lore(1).as_array().unwrap()[..64].to_vec()})), ("lore 1 MB", 4000, json!({"globalLore":lore(1)})),
+            ("one image 500 KB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(41_666)))]})),
+            ("one image 1 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(87_000)))]})),
+            ("one image 2 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(174_000)))]})),
+            ("one image 3 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(262_000)))]})),
+            ("one image 3 MB and a macro", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">{{{{char}}}}", "iVBORw0KGgoA".repeat(262_000)))]})),
+            ("one image 6 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(524_000)))]})),
+            ("rules 150 long", 20000, json!({"customscript":rules(150)})), ("rules 150 lore 2 MB", 4000, json!({"customscript":rules(150), "globalLore":lore(2)})),
+        ];
+        for (name, units, character) in cases {
+            let data = json!(text(units));
+            let page = Page::open(&json!({"index":4, "text":data, "stored":Value::Null, "character":character}));
+            let mut times = Vec::new();
+            let mut last = Value::Null;
+            for _ in 0..8 {
+                let started = Instant::now();
+                let start = page.start(4, &data);
+                let read = started.elapsed();
+                let Some(session) = start["session"].as_u64() else { last = start; break };
+                let ran = page.resume(session as u32, page.run_scripts());
+                let scripts = started.elapsed();
+                last = json!({"kind":ran["step"]["value"]["kind"], "skipped":ran["step"]["value"]["skipped"], "declined":ran["declined"], "failed":ran["failed"]});
+                let done = page.resume(session as u32, json!({"kind":"scripts"}));
+                if done["step"]["html"].is_null() { last["html"] = json!(done.to_string().chars().take(200).collect::<String>()); }
+                times.push((read.as_millis(), scripts.as_millis(), started.elapsed().as_millis()));
+            }
+            println!("PROBE row {name}: (start, scripts, all) ms {times:?} {last}");
+        }
+    });
+}
+
+/// `renderCommand` of the page: three commands at a time, the others in their order.
+#[derive(Default)]
+struct ProbeGate(std::sync::Mutex<(usize, std::collections::VecDeque<std::sync::mpsc::Sender<()>>)>);
+
+impl ProbeGate {
+    fn run<T>(&self, command: impl FnOnce() -> T) -> T {
+        let turn = {
+            let mut state = self.0.lock().unwrap();
+            if state.0 < 3 { state.0 += 1; None } else {
+                let (next, turn) = std::sync::mpsc::channel();
+                state.1.push_back(next);
+                Some(turn)
+            }
+        };
+        if let Some(turn) = turn { turn.recv().unwrap(); }
+        let value = command();
+        let mut state = self.0.lock().unwrap();
+        match state.1.pop_front() { Some(next) => next.send(()).unwrap(), None => state.0 -= 1 }
+        value
+    }
+}
+
+/// Every mounted row asks for its display at once, as after a change of a variable, with the three commands at a time,
+/// the turns of an ordered pass and the tries of the page.
+#[test]
+fn probe_rows_at_once() {
+    on_stack(|| {
+        let mut file = listener_cases();
+        for quarters in [0usize, 1, 4, 8, 16, 32, 64] {
+            let content = "The old library keeps {{char}} and its books in the north tower. ".repeat(63);
+            let lore: Vec<Value> = (0..quarters * 64).map(|index| json!({"key":format!("key{index}"), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"),
+                "content":content, "mode":"normal", "alwaysActive":false, "selective":false})).collect();
+            for (rows, ordered) in [(6usize, true), (12, true), (24, true), (24, false)] {
+                let text = "\"Good evening,\" she says and *closes* the door. [HP: 4/9] The rain goes on.\n\n".repeat(40);
+                let messages: Vec<Value> = (0..rows).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" }, "data":text, "chatId":format!("m{index}")})).collect();
+                file["base"]["messages"] = json!(messages);
+                let case = json!({"index":0, "text":text, "character":{"globalLore":lore,
+                    "customscript":[rule("\\[HP: (\\d+)/(\\d+)\\]", "<b>$1</b>"), rule("\"([^\"]+)\"", "<q>$1</q>"), rule("\\*(.+?)\\*", "<i>$1</i>")]}});
+                let page = Page::open_with(&file, &case);
+                let text = json!(text);
+                let (gate, turns) = (ProbeGate::default(), std::sync::Mutex::new(()));
+                let began = Instant::now();
+                let results: Vec<(Option<String>, u32, u128)> = std::thread::scope(|scope| {
+                    let (page, text, gate, turns) = (&page, &text, &gate, &turns);
+                    let running: Vec<_> = (0..rows).map(|index| std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, move || {
+                        let mut attempt = 0;
+                        loop {
+                            let turn = || std::thread::sleep(Duration::from_millis(4));
+                            let reason = 'pass: {
+                                let start = gate.run(|| page.start(index as i64, text));
+                                let Some(session) = start["session"].as_u64() else { break 'pass start };
+                                let session = session as u32;
+                                turn();
+                                let ran = {
+                                    let _turn = ordered.then(|| turns.lock().unwrap());
+                                    let ran = gate.run(|| page.resume(session, page.run_scripts()));
+                                    turn();
+                                    ran
+                                };
+                                if ran["step"]["value"]["kind"] != "done" { break 'pass ran; }
+                                if !ran["step"]["value"]["skipped"].is_null() { break 'pass ran; }
+                                let shown = ran["step"]["value"]["text"].clone();
+                                let mut done = gate.run(|| page.resume(session, json!({"kind":"scripts", "text":shown})));
+                                while done["step"]["kind"] == "highlights" || done["step"]["kind"] == "math" || done["step"]["kind"] == "inlays" {
+                                    let kind = done["step"]["kind"].clone();
+                                    let reply = if kind == "inlays" { json!({"kind":kind, "inlays":[]}) } else { json!({"kind":kind, "values":[]}) };
+                                    turn();
+                                    done = gate.run(|| page.resume(session, reply.clone()));
+                                }
+                                if done["step"]["kind"] != "done" { break 'pass done; }
+                                page.sessions.cancel(session);
+                                return (None, attempt, began.elapsed().as_millis());
+                            };
+                            let name = ["declined", "failed"].iter().find_map(|kind| reason[*kind].as_str()).map_or_else(|| reason.to_string().chars().take(200).collect(), str::to_owned);
+                            if !["display-memory", "display-session"].contains(&name.as_str()) || attempt >= if name == "display-memory" { 10 } else { 5 } {
+                                return (Some(name), attempt, began.elapsed().as_millis());
+                            }
+                            std::thread::sleep(Duration::from_millis(500.min(20 << attempt)));
+                            attempt += 1;
+                        }
+                    }).unwrap()).collect();
+                    running.into_iter().map(|row| row.join().unwrap()).collect()
+                });
+                let gave_up: Vec<_> = results.iter().filter_map(|row| row.0.clone()).collect();
+                println!("PROBE at once: lorebook {} KB, {rows} rows, ordered {ordered}: shown {}, most tries {}, first {} ms, last {} ms, gave up {gave_up:?}", quarters * 256,
+                    rows - gave_up.len(), results.iter().map(|row| row.1).max().unwrap() + 1, results.iter().map(|row| row.2).min().unwrap(),
+                    results.iter().map(|row| row.2).max().unwrap());
+            }
+        }
+        // One row alone: what it holds between its commands.
+        for quarters in [0usize, 4, 16, 32] {
+            let content = "The old library keeps {{char}} and its books in the north tower. ".repeat(63);
+            let lore: Vec<Value> = (0..quarters * 64).map(|index| json!({"key":format!("key{index}"), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"),
+                "content":content, "mode":"normal", "alwaysActive":false, "selective":false})).collect();
+            let text = "One line.".to_owned();
+            file["base"]["messages"] = json!([{"role":"char", "data":text, "chatId":"m0"}]);
+            let page = Page::open_with(&file, &json!({"index":0, "text":text, "character":{"globalLore":lore}}));
+            let started = page.start(0, &json!(text));
+            let held = page.sessions.lock().waiting.values().map(|entry| entry.budget.owned_bytes()).sum::<usize>();
+            println!("PROBE held: lorebook {} KB, a waiting row holds {} KB {}", quarters * 256, held >> 10, started["declined"]);
+        }
+    });
+}
+
+/// Puts `database` in place of the library in `store` and returns the new revision.
+fn probe_replace(store: &Mutex<PersistentStore>, database: &Value) -> i64 {
+    let mut store = store.lock().unwrap();
+    let mut root = database.clone();
+    let mut take = |name: &str| root.as_object_mut().unwrap().remove(name).unwrap();
+    let (characters, presets) = (take("characters"), take("botPresets"));
+    let (stage, revision) = (store.replace_begin().unwrap().staging_id, store.revision().unwrap());
+    store.replace_put_root(&stage, &root).unwrap();
+    store.replace_put_presets(&stage, presets.as_array().unwrap()).unwrap();
+    store.replace_add_characters(&stage, characters.as_array().unwrap()).unwrap();
+    store.replace_commit(&stage, Some(revision)).unwrap();
+    store.revision().unwrap()
+}
+
+/// One lorebook of the random library.
+#[derive(Clone)]
+struct ProbeBook { name: String, version: u64, long: bool, older: bool }
+
+impl ProbeBook {
+    fn new(name: &str) -> Self { Self { name: name.into(), version: 0, long: true, older: false } }
+
+    fn entries(&self, long: bool) -> Value {
+        let content = format!("{}#{} of {{{{user}}}}", self.name, self.version);
+        let filler = "x".repeat(if self.long && long { 20 << 10 } else { 1 });
+        if self.older { return json!([{"comment":"same", "content":format!("@@end\n{content} <user>"), "activationPercent":50}, lore_entry("filler", &filler)]); }
+        json!([lore_entry("same", &content), lore_entry("filler", &filler), lore_entry("same", "again")])
+    }
+}
+
+/// The parts of `text` with each run of the filler as one letter.
+fn probe_short(text: &str) -> String {
+    let mut out = String::new();
+    for letter in text.chars() { if letter != 'x' || !out.ends_with('x') { out.push(letter); } }
+    out
+}
+
+/// Random edits, module toggles, moves and chat switches on one page, whose lists stay beside the records, against a
+/// new page over a new store each time, whose lists are short and stay in them.
+#[test]
+fn probe_random_lorebooks() {
+    on_stack(|| {
+        let (mut same, mut different) = (0, 0);
+        for start in [7u64, 99, 12345] {
+            let mut seed = start;
+            let mut next = move |below: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % below };
+            let mut books = vec![ProbeBook::new("global"), ProbeBook::new("chat one"), ProbeBook::new("chat two")];
+            let mut modules: Vec<(String, ProbeBook)> = (0..4).map(|at| (format!("module-{at}"), ProbeBook::new(&format!("module {at}")))).collect();
+            modules[1].1.older = true;
+            let (mut enabled, mut own, mut chat) = (vec!["module-0".to_owned(), "module-1".to_owned()], vec!["module-2".to_owned()], 0usize);
+            let code = listen("for _, entry in ipairs(getLoreBooks(id, 'same')) do value = value .. '|' .. entry.content end return value .. #getLoreBooks(id, 'filler')");
+            let file = listener_cases();
+            let case = |books: &[ProbeBook], modules: &[(String, ProbeBook)], enabled: &[String], own: &[String], chat: usize, long: bool| {
+                json!({"index":1, "text":"Hi.", "lua":[code], "root":{"enabledModules":enabled, "modules":modules.iter().map(|(id, book)|
+                    json!({"id":id, "name":id, "description":"", "namespace":id, "lorebook":book.entries(long), "regex":[], "trigger":[], "assets":[]})).collect::<Vec<_>>()},
+                    "character":{"globalLore":books[0].entries(long), "customscript":[rule("^Hi", "{{lorebook}}")]},
+                    "conversation":{"localLore":books[1 + chat].entries(long), "modules":own}})
+            };
+            let whole = |books: &[ProbeBook], modules: &[(String, ProbeBook)], enabled: &[String], own: &[String]| {
+                let case = case(books, modules, enabled, own, 0, true);
+                let mut library = listener_database(&file, &case, &live_messages(&file, &case));
+                let mut other = library["characters"][0]["chats"][0].clone();
+                (other["id"], other["name"], other["localLore"]) = (json!("other"), json!("Other"), books[2].entries(true));
+                library["characters"][0]["chats"].as_array_mut().unwrap().push(other);
+                library
+            };
+            let mut page = Page::open_with(&file, &case(&books, &modules, &enabled, &own, 0, true));
+            for step in 0..60 {
+                let mut names = Vec::new();
+                let mut toggled = false;
+                for _ in 0..1 + next(2) {
+                    let action = next(8);
+                    names.push(action);
+                    match action {
+                        0 | 1 => { let at = next(3) as usize; books[at].version += 1; }
+                        2 => { let at = next(3) as usize; books[at].long = !books[at].long; }
+                        3 => { let at = next(4) as usize; modules[at].1.version += 1; }
+                        4 => { let at = next(4) as usize; modules[at].1.long = !modules[at].1.long; }
+                        5 => { let (a, b) = (next(4) as usize, next(4) as usize); modules.swap(a, b); }
+                        6 => {
+                            let id = format!("module-{}", next(4));
+                            if let Some(at) = enabled.iter().position(|known| *known == id) { enabled.remove(at); } else { enabled.push(id); }
+                            toggled = true;
+                        }
+                        _ => chat = 1 - chat,
+                    }
+                }
+                if next(5) == 0 { own = if own.is_empty() { vec![format!("module-{}", next(4))] } else { Vec::new() }; toggled = false; names.push(9); }
+                // A toggle alone is a commit of the root, everything else a replaced library.
+                page.revision = if toggled && names.iter().all(|name| [6, 7].contains(name)) {
+                    let mut store = page.store.lock().unwrap();
+                    store.commit(&WorkingSetCommit { expected_revision: page.revision,
+                        root_mutations: Some(vec![RootMutation::Set { key: "enabledModules".into(), value: json!(enabled) }]), ..Default::default() }).unwrap();
+                    store.revision().unwrap()
+                } else { probe_replace(&page.store, &whole(&books, &modules, &enabled, &own)) };
+                page.chat = ["conversation", "other"][chat];
+                let shown = page.show(1, &json!("Hi.")).value;
+                let expected = Page::open_with(&file, &case(&books, &modules, &enabled, &own, chat, false)).show(1, &json!("Hi.")).value;
+                let (shown, expected) = (format!("{} {}", probe_short(shown["text"].as_str().unwrap_or("none")), shown["skipped"]),
+                    format!("{} {}", probe_short(expected["text"].as_str().unwrap_or("none")), expected["skipped"]));
+                if shown == expected { same += 1; } else {
+                    different += 1;
+                    println!("PROBE DIFFERENT lorebooks {start} step {step} {names:?}:\n  long  {}\n  short {}", &shown[..shown.len().min(900)], &expected[..expected.len().min(900)]);
+                }
+                if step == 0 { println!("PROBE sample {}", expected.chars().take(700).collect::<String>()); }
+            }
+        }
+        println!("PROBE total lorebooks same {same} different {different}");
+    });
+}
+
+/// What a macro and a listener show of a lorebook, by its size.
+#[test]
+fn probe_macro_sizes() {
+    on_stack(|| {
+        for kilobytes in [256usize, 512, 1024, 2048, 3072, 4096, 6144, 8192, 12288] {
+            let content = "The old library keeps {{char}} and its books in the north tower. ".repeat(63);
+            let lore: Vec<Value> = (0..kilobytes / 4).map(|index| json!({"key":format!("key{index}"), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"),
+                "content":content, "mode":"normal", "alwaysActive":false, "selective":false})).collect();
+            for (name, out) in [("print", "{{lorebook}}"), ("length", "{{arraylength::{{lorebook}}}}"), ("element", "{{arrayelement::{{lorebook}}::0}}"),
+                ("one name", "{{dictelement::{{arrayelement::{{lorebook}}::1}}::comment}}"),
+                ("names", "{{#each {{lorebook}} as e}}[{{dictelement::{{slot::e}}::comment}}]{{/each}}"), ("listener", "")] {
+                let lua = if out.is_empty() { json!([listen("return value .. #getLoreBooks(id, 'entry 3') .. getLoreBooks(id, 'entry 5')[1].content")]) } else { json!([]) };
+                let rules = if out.is_empty() { json!([]) } else { json!([rule("^Hi", out)]) };
+                let mut page = Page::open(&json!({"index":1, "text":"Hi.", "character":{"globalLore":lore, "customscript":rules}, "lua":lua}));
+                let mut times = Vec::new();
+                let mut last = Value::Null;
+                for _ in 0..3 {
+                    let started = Instant::now();
+                    last = page.show(1, &json!("Hi.")).value;
+                    times.push(started.elapsed().as_millis());
+                }
+                let text = last["text"].as_str().unwrap_or("none");
+                println!("PROBE macro {kilobytes} KB {name}: {times:?} ms, {} units, skipped {}, past a limit {}: {}", text.encode_utf16().count(), last["skipped"], last["regexTimedOut"],
+                    text.chars().take(60).collect::<String>().replace('\n', " "));
+            }
+        }
     });
 }

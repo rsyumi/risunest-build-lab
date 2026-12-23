@@ -5,10 +5,7 @@ import { allowNativeGenerationNavigation, reserveGeneration, type GenerationRese
 
 /** The page state of a native send that outlived the page which started it. */
 export interface RestoredGeneration {
-    /**
-     * Shows a running send as this page's own. While the page is reserved, a later status tries again.
-     * A send whose process has ended runs no more, so it holds no other conversation back.
-     */
+    /** Shows a running send as this page's own. While the page is reserved, a later status tries again. */
     follow(status: NativeGenerationRouteStatus): void
     /** Announces the reply of a completed send after its adoption. */
     completed(status: NativeGenerationRouteStatus): void
@@ -61,7 +58,7 @@ export function restoreGeneration(
     return {
         follow(status) {
             if (released) return
-            if (status.phase === 'running' && !status.recovering && !running.has(stopThis)) {
+            if (status.phase === 'running' && !running.has(stopThis)) {
                 reservation ??= reserve()
                 if (reservation) running.add(stopThis)
             }

@@ -98,15 +98,16 @@ pub(super) fn processor_with_runtime(input: &PromptInput, budget: &Budget, rng: 
 
 trait LuaProcessor: Send + Sync {
     fn processor(&self) -> Box<dyn ScopedTextProcessor + Send>;
-    fn with(&self, effects: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError>;
+    fn with_history(&self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError>;
 }
 
 impl<R: Rng + Send + Sync + Clone + 'static> LuaProcessor for Processor<R> {
     fn processor(&self) -> Box<dyn ScopedTextProcessor + Send> { Box::new(self.clone()) }
 
-    fn with(&self, effects: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError> {
+    fn with_history(&self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError> {
         let mut next = self.clone();
-        for effect in effects { next.apply(effect, budget)?; }
+        next.apply(&Effect::Message(risunest_ir::stage::MessageEdit::Replace { messages }), budget)?;
+        for edit in edits { next.apply(edit, budget)?; }
         Ok(Arc::new(next))
     }
 }
@@ -156,13 +157,7 @@ impl LuaSeed {
 
     /// A later listener sees the current rows and earlier character and local lore edits together.
     pub(super) fn set_history(&mut self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<(), StageError> {
-        let messages = Effect::Message(risunest_ir::stage::MessageEdit::Replace { messages });
-        self.apply(&[&[&messages][..], edits].concat(), budget)
-    }
-
-    /// The next jobs read the records as `effects` leave them.
-    pub(super) fn apply(&mut self, effects: &[&Effect], budget: &Budget) -> Result<(), StageError> {
-        self.factory = self.factory.with(effects, budget)?;
+        self.factory = self.factory.with_history(messages, edits, budget)?;
         Ok(())
     }
 }

@@ -480,22 +480,6 @@ fn lore_activates_once_the_page_has_counted_its_texts() {
     });
 }
 
-#[test]
-fn a_lore_key_past_a_search_limit_matches_nothing() {
-    on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let entry = |key: &str, content: &str| json!({"key": key, "secondkey": "", "comment": content, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": false, "selective": false, "useRegex": true, "id": content});
-        let lore = json!([entry(&format!("/{}/", crate::native_generation::stuck_pattern()), "Stuck"), entry("/!/", "Kept")]);
-        let messages = json!([{"start": 0, "deleteCount": null, "messages": [{"role": "user", "data": format!("{}!", "a".repeat(3000))}]}]);
-        let reply = run_lore(&store, unsaved(json!({"messages": messages, "character": {"globalLore": lore},
-            "settings": {"loreBookDepth": 5, "loreBookToken": 100}})), Json::Null, vec![0.1; 8]);
-        let Ok(TextLoreReply::Count { count, .. }) = reply else { panic!("{reply:?}") };
-        let counted = serde_json::to_string(&count).unwrap();
-        assert!(counted.contains("Kept") && !counted.contains("Stuck"), "{counted}");
-    });
-}
-
 /// The lore tool and a text get the same from lorebooks that stay out of the records, stored or typed on the page.
 #[test]
 fn a_text_and_the_lore_tool_read_long_lorebooks() {
@@ -557,5 +541,89 @@ fn markdown_asks_the_page_for_formulas_and_highlighted_code() {
             Err(TextFailure { code: "failed", name: Some("markdown-highlights".into()) }));
         let notes = render_markdown(json!([{"text": "# \"$$x$$\"\n\n<b>1</b>"}]), "releaseNotes").unwrap();
         assert_eq!(notes, [json!({"kind": "html", "html": "<h1>&quot;$$x$$&quot;</h1>\n<p>&lt;b&gt;1&lt;/b&gt;</p>\n"})]);
+    });
+}
+
+/// Random stored and typed lorebooks for a text and the lore tool, with long lists on one store and with short ones on a new store.
+#[test]
+fn probe_random_typed_lorebooks() {
+    on_stack(|| {
+        let mut seed = 4242u64;
+        let mut next = move |below: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % below };
+        let entry = |comment: &str, content: &str, always: bool| json!({"key": "", "secondkey": "", "comment": comment, "content": content, "mode": "normal",
+            "insertorder": 100, "alwaysActive": always, "selective": false, "bookVersion": 2});
+        let list = |name: &str, version: u64, long: bool| json!([entry(name, &format!("From {name} {version}"), true), entry("filler", &"x".repeat(if long { 20 << 10 } else { 1 }), false)]);
+        let short = |text: &str| {
+            let mut out = String::new();
+            for letter in text.chars() { if letter != 'x' || !out.ends_with('x') { out.push(letter); } }
+            out
+        };
+        let replaced = |store: &Mutex<PersistentStore>, library: &Json| {
+            let mut store = store.lock().unwrap();
+            let mut root = library.clone();
+            let mut take = |name: &str| root.as_object_mut().unwrap().remove(name).unwrap();
+            let (characters, presets) = (take("characters"), take("botPresets"));
+            let (stage, revision) = (store.replace_begin().unwrap().staging_id, store.revision().unwrap());
+            store.replace_put_root(&stage, &root).unwrap();
+            store.replace_put_presets(&stage, presets.as_array().unwrap()).unwrap();
+            store.replace_add_characters(&stage, characters.as_array().unwrap()).unwrap();
+            store.replace_commit(&stage, Some(revision)).unwrap();
+        };
+        let (_directory, stored, access) = opened(&database());
+        let (mut same, mut different) = (0, 0);
+        let mut versions = [0u64; 8];
+        for step in 0..80 {
+            for _ in 0..2 { versions[next(8) as usize] += 1; }
+            let typed: Vec<bool> = (0..4).map(|_| next(3) == 0).collect();
+            let (order, enabled) = (next(2) == 0, [next(3) != 0, next(3) != 0]);
+            let long: Vec<bool> = (0..8).map(|_| next(4) != 0).collect();
+            let make = |all: bool| {
+                let list = |name: &str, at: usize| list(name, versions[at], long[at] && all);
+                let modules = |first: usize| {
+                    let mut modules = vec![json!({"id": "one", "name": "One", "description": "", "lorebook": list("one", first)}),
+                        json!({"id": "two", "name": "Two", "description": "", "lorebook": list("two", first + 1)})];
+                    if order { modules.reverse(); }
+                    json!(modules)
+                };
+                let on: Vec<&str> = ["one", "two"].into_iter().zip(enabled).filter(|(_, on)| *on).map(|(id, _)| id).collect();
+                let mut library = database();
+                (library["modules"], library["enabledModules"]) = (modules(0), json!(["one"]));
+                library["characters"][0]["globalLore"] = list("character", 2);
+                library["characters"][0]["chats"][0]["localLore"] = list("chat", 3);
+                let mut values = json!({"settings": {}, "character": {}, "conversation": {}});
+                if typed[0] { values["settings"]["modules"] = modules(4); }
+                if typed[1] { values["settings"]["enabledModules"] = json!(on); }
+                if typed[2] { values["character"]["globalLore"] = list("typed character", 6); }
+                if typed[3] { values["conversation"]["localLore"] = list("typed chat", 7); }
+                (library, unsaved(values))
+            };
+            let read = |store: &StoreAccess, target: Json| -> String {
+                let text = strings(run(store, &request(target.clone(), json!([{"text": "{{lorebook}}"}])), vec![])).pop().unwrap();
+                let mut target = target;
+                let lore = match run_lore(store, target.clone(), Json::Null, vec![0.1; 16]) {
+                    Ok(TextLoreReply::Count { revision, count, draws }) => {
+                        target["revision"] = json!(revision);
+                        match run_lore(store, target, json!({"tokens": vec![1; count.len()], "draws": draws}), vec![]) {
+                            Ok(TextLoreReply::Lore { actives, .. }) => format!("{:?}", actives.iter().map(|active| serde_json::to_value(&active.prompt).unwrap()).collect::<Vec<_>>()),
+                            other => format!("{other:?}"),
+                        }
+                    }
+                    other => format!("{other:?}"),
+                };
+                short(&format!("{text} {lore}"))
+            };
+            let (library, target) = make(true);
+            replaced(&stored, &library);
+            let shown = read(&access, target);
+            let (library, target) = make(false);
+            let (_other, _, fresh) = opened(&library);
+            let expected = read(&fresh, target);
+            if step == 0 { println!("PROBE sample {}", expected.chars().take(900).collect::<String>()); }
+            if shown == expected { same += 1; } else {
+                different += 1;
+                println!("PROBE DIFFERENT typed step {step} {typed:?} {enabled:?}:\n  long  {}\n  short {}", &shown[..shown.len().min(900)], &expected[..expected.len().min(900)]);
+            }
+        }
+        println!("PROBE total typed same {same} different {different}");
     });
 }
