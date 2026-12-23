@@ -56,7 +56,7 @@ type Row = { role: string; data: unknown; chatId: string; [field: string]: unkno
 type ObservationChat = { id: string; message: Pick<Row, 'role' | 'data' | 'chatId'>[]; scriptstate: Record<string, unknown>; localLore: unknown[]; note?: unknown; authorNotePreset?: unknown }
 type EditCase = OracleCase & {
     mode: string; data: Text | object[]; index: number | null; triggers: string[]; modules: string[]
-    rows: Row[]; scriptstate: Record<string, string>; calls: number; textOfNumbers?: boolean; persistence?: 'json-roundtrip' | 'native-json'; globals?: Record<string, unknown>; expectData?: string | string[]
+    rows: Row[]; scriptstate: Record<string, string>; calls: number; decline?: string; persistence?: 'json-roundtrip' | 'native-json'; globals?: Record<string, unknown>; expectData?: string | string[]
     authorNote?: { note?: unknown; link?: unknown; presets?: unknown }
     owner?: 'access' | 'direct-operation'; finish?: 'normal' | 'without-messages'; bodies?: string[]; flushAfter?: number[]
     defaultVariables?: string; templateDefaultVariables?: string; locals?: Record<string, string>; personaPrompt?: string

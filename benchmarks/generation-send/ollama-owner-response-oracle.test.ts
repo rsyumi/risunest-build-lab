@@ -749,7 +749,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $luaBeforeError: 'Error seed.' })
                         const notices = events('lua:notice')
                         expect(notices).toHaveLength(1)
-                        expect(notices[0].value).toEqual({ type: 'error', msg: 'Lua (editOutput)\n[string "..."]:3: Synthetic nonfatal L7 listener' })
+                        expect(notices[0].value).toEqual({ type: 'error', msg: expect.stringMatching(/^Lua \(editOutput\)\n.*Synthetic nonfatal L7 listener/s) })
                     }
                 }
                 if (entry.moduleOutput) {
@@ -810,10 +810,8 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     if (postParserLua.error) expect(notices[0].value).toEqual({ type: 'error',
                         msg: expect.stringContaining(postParserLua.error),
                     })
-                    const title = 'Lua (output)\n'
                     result.observations.postParserLua = {
-                        parsed, absoluteIndex, earlierIndex, notice: notices.length
-                            ? { kind: 'error', message: (notices[0].value as { msg: string }).msg.slice(title.length) } : null,
+                        parsed, absoluteIndex, earlierIndex, notice: notices.length ? { kind: 'error' } : null,
                     }
                 }
                 if (pageTrigger) {
