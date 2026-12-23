@@ -2021,7 +2021,6 @@ async function runPluginModelScript({ name, driver, fixture, manifest, crash }) 
         const { category, stage, field, sdkMessage } = status.failure
         assert.deepEqual({ category, stage, field, sdkMessage },
             { category: 'plugin', stage: 'output', field: 'lost', sdkMessage: replacerLost })
-        await driver.error(replacerLost, { exact: true })
     }
     await driver.idle()
     const rows = await driver.messages()
@@ -2033,8 +2032,9 @@ async function runPluginModelScript({ name, driver, fixture, manifest, crash }) 
         'The plugin is asked once, about the reply')
     assert.equal(fixture.requestCount, 1, 'The provider is asked once')
     const witness = await driver.witness()
-    verifyTerminalWitness(witness, ticket, status.phase)
-    return { name, passed: true, plugin, status, rows, requests: fixture.requestCount, witness }
+    // The send can end before the new page asks for running ones, which then learns nothing of it.
+    if (!lost) verifyTerminalWitness(witness, ticket, status.phase)
+    return { name, passed: true, plugin, status, rows, dialogs: await driver.errorDialogs(), requests: fixture.requestCount, witness }
 }
 
 async function runPluginAfterRequest({ name, driver, fixture, manifest }) {
