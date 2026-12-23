@@ -543,12 +543,17 @@ impl Runtime {
         let budget = self.budget.clone();
         let limits = self.limits.values;
         let slot = self.declined.clone();
+        let wasmoon = self.profile.is_some();
         let null=self.profile.as_ref().map(|profile|profile.null.clone());
         let panicked = self.panicked.clone();
         let gc_running = self.lua.gc_is_running();
         self.lua.gc_stop();
         let result = (|| {
             let function = self.lua.create_function_with_argument_limit(limits.nodes, move |lua, arguments: MultiValue| guarded(lua, &panicked, || {
+                // Wasmoon converts any argument; the Wasmoon profile declines one this host does not model.
+                if wasmoon && !arguments.iter().all(|value|value_input::scalar_like(value,null.as_ref())) {
+                    return Err(wasmoon::decline_error(lua, &slot, format!("lua-host-args:{name_owned}").as_bytes()));
+                }
                 let conversion = value_input::Input::new(lua, &budget, limits, None).with_null(null.clone());
                 let arguments = arguments.into_iter().map(|value| conversion.scalar_argument(value)).collect::<mlua::Result<_>>()?;
                 conversion.check()?;
@@ -600,6 +605,7 @@ impl Runtime {
                     if wasmoon::is_memory_error(&error){return wasmoon::decline_error(lua,&slot,b"lua-memory");}
                     if let Some(label)=value_input::quota_label(&error){return wasmoon::decline_error(lua,&slot,label.as_bytes());}
                     if value_input::is_limit(&error){return wasmoon::decline_error(lua,&slot,b"lua-host-limit");}
+                    if value_input::is_unsupported(&error){return wasmoon::decline_error(lua,&slot,format!("lua-host-args:{name}").as_bytes());}
                     error
                 })?;
                 if guarded(lua,&panicked,&fence).map_err(mlua::Error::runtime)?!=original {return Err(mlua::Error::runtime("Lua invocation ended"));}
@@ -796,7 +802,7 @@ impl Runtime {
                         ResultMode::Json => Conversion::new(&self.lua, &self.budget, self.limits.values).decode(value).map(Step::Complete),
                         ResultMode::Listener => match value {
                             Value::Nil => Ok(Step::ListenerComplete(None)),
-                            Value::String(text) => Ok(Step::ListenerComplete(Some(value_input::wasmoon_text(&text.as_bytes())))),
+                            Value::String(text) => value_input::wasmoon_text(&text.as_bytes()).map(|text| Step::ListenerComplete(Some(text))),
                             _ => Err(mlua::Error::runtime("unsupported listener result")),
                         },
                         ResultMode::Ignore => Ok(Step::IgnoredComplete),
@@ -876,7 +882,6 @@ impl Runtime {
             })?;
             wasmoon::interaction_reply(lua, &slot, limits, reply)
         }))?;
-        let engine_ms = self.lua.create_function(move |_, ()| Ok(origin.elapsed().as_secs_f64() * 1000.0))?;
         let (dates, panicked) = (self.dates.clone(), self.panicked.clone());
         let read_date = self.lua.create_function(move |lua, (read, value): (mlua::LuaString, Option<f64>)| guarded(lua, &panicked, || {
             let value = value.unwrap_or(f64::NAN);
@@ -884,7 +889,7 @@ impl Runtime {
             let dates = dates.borrow().clone();
             Ok(dates.and_then(|dates| dates(read)))
         }))?;
-        self.profile = Some(wasmoon::install(&self.lua, &self.declined, &self.entry, &self.panicked, modules, wait_until, engine_ms, read_date)?);
+        self.profile = Some(wasmoon::install(&self.lua, &self.declined, &self.entry, &self.panicked, modules, wait_until, read_date)?);
         Ok(())
     }
 

@@ -955,7 +955,7 @@ async fn a_limit_after_a_call_preserves_completed_records_without_replaying_the_
     limits.transport.max_output_bytes = 8;
     let execution = finish(harness.execute_with(ready, limits)).await;
     assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-    assert_eq!(harness.evidence(&ticket).failure, super::failure("limit", Some("formatted-output-bytes"), Some("body")));
+    assert_eq!(harness.evidence(&ticket).failure, super::failure("limit", Some("formatted-output-bytes"), None));
     assert!(execution.output.is_none());
     assert_eq!(harness.messages(), original);
     assert_eq!(server.requests().len(), 2);

@@ -84,9 +84,6 @@ pub enum Effect {
     /// `v2SetPersonaDesc`: the prompt TS stores in the selected persona and in the root `personaPrompt`. A producer emits
     /// it only when the selected persona exists.
     PersonaPrompt { value: Value },
-    /// The library's `globalChatVariables` and the chat's own `GLGlobalVariables`, which others stored while a run waited.
-    /// No stage returns it: the owner gives it to the run, which reads both from then on.
-    GlobalVariables { shared: Value, own: Value },
 }
 
 /// One edit of the selected chat's `message` array. Indices count over the whole conversation, loaded or not, as the
@@ -141,7 +138,6 @@ impl Effect {
             Self::CharacterField { field, value } => Self::CharacterField { field: field.copy(budget)?, value: value.copy(budget)? },
             Self::CharacterValue { field, value } => Self::CharacterValue { field: field.copy(budget)?, value: copy_value(value, 0, budget)? },
             Self::PersonaPrompt { value } => Self::PersonaPrompt { value: copy_value(value, 0, budget)? },
-            Self::GlobalVariables { shared, own } => Self::GlobalVariables { shared: copy_value(shared, 0, budget)?, own: copy_value(own, 0, budget)? },
         })
     }
 }
@@ -749,14 +745,6 @@ pub trait TriggerRunner {
     /// declines return none. Done carries only the remaining suffix and leaves this empty; callers never feed a
     /// delivered effect back into this runner. Draining remains available after budget exhaustion/cancellation.
     fn take_effects(&mut self) -> Vec<Effect> { Vec::new() }
-    /// What another writer stored while the run waited for its host: a chat variable, the global variables or the whole
-    /// message list. The run reads it from then on and hands none of it over. The default suits only a runner that
-    /// reads no conversation state.
-    fn observe(&mut self, _effect: &Effect, _budget: &Budget) -> Result<(), StageError> { Ok(()) }
-    /// The run waits only to let others go on, as TypeScript does in a long loop. What it wrote stays its own.
-    fn pauses_loop(&self) -> bool { false }
-    /// The run holds message edits its owner has not taken.
-    fn edits_messages(&self) -> bool { false }
 }
 
 #[cfg(test)]
@@ -803,7 +791,6 @@ mod tests {
             Effect::Message(MessageEdit::Replace { messages }) => format!("replace {}", value(messages)),
             Effect::CharacterValue { field, value: item } => format!("character-value {} {}", units(field), value(item)),
             Effect::PersonaPrompt { value: item } => format!("persona-prompt {}", value(item)),
-            Effect::GlobalVariables { shared, own } => format!("globals {} {}", value(shared), value(own)),
         }
     }
 
@@ -828,7 +815,6 @@ mod tests {
             Effect::Message(MessageEdit::Replace { messages: json(r#"[{"role":"user","data":"y","chatId":"id-3"}]"#) }),
             Effect::CharacterValue { field: text("globalLore"), value: json(r#"[["k","v",true],{"0":"o","comment":"c"}]"#) },
             Effect::PersonaPrompt { value: Value::Number(5.0) },
-            Effect::GlobalVariables { shared: json(r#"{"toggle_a":"1"}"#), own: json(r#"{"toggle_a":"0"}"#) },
         ];
         for original in &effects { assert_eq!(effect(&original.copy(&budget).unwrap()), effect(original)); }
     }

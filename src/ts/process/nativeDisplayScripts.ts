@@ -18,7 +18,7 @@ import { getModuleAssets } from './modules'
 import { findCharacterById } from './scriptCharacterLookup'
 import { captureDisplayOwner } from './scriptConversationOwner'
 import { recordDisplayEmotions } from './scriptEmotion'
-import { noticeDisplayRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
+import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import type { ProcessScriptOptions } from './scripts'
 
 // Native display passes of the open conversation that can change it run one at a time, so that each reads what the last one wrote.
@@ -102,7 +102,6 @@ async function runNativeDisplay(
         if (result.untracked) options.variableReads?.markUntracked()
         if (result.skipped?.length) console.warn('Display steps left out:', result.skipped)
         if (result.timedOut) noticeScriptTimeout(true)
-        if (result.regexTimedOut) noticeDisplayRegexTimeout(run.characterId, run.conversationId)
         commit(result.variables)
         // Each @@inject targets this same row. Its final value is one edit.
         const injected = result.edits.at(-1)

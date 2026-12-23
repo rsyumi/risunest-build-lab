@@ -492,25 +492,6 @@ impl ResponseStage {
         apply_conversation_effect(&mut self.conversation, effect, budget)
     }
 
-    /// What another writer stored while the output trigger waited, which the trigger reads from then on: a chat variable,
-    /// the global variables, or the whole message list with the output in it. It is no effect of the reply.
-    pub fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        if !matches!(self.phase, Phase::Trigger) { return Err(invalid("response-observe")); }
-        self.trigger.as_mut().ok_or_else(|| invalid("response-observe"))?.observe(effect, budget)?;
-        if let Effect::GlobalVariables { own, .. } = effect {
-            let own = copy(own, budget)?;
-            return Ok(self.conversation.define(Text::from_str("GLGlobalVariables", budget)?, own, budget)?);
-        }
-        apply_conversation_effect(&mut self.conversation, effect, budget)?;
-        if moves_messages(effect) { self.retarget(budget) } else { Ok(()) }
-    }
-
-    /// Whether the output trigger waits only to let others go on, and stores nothing.
-    pub fn pauses_loop(&self) -> bool { self.trigger.as_ref().is_some_and(|runner| runner.pauses_loop()) }
-
-    /// Whether the output trigger holds message edits it has not handed over.
-    pub fn edits_messages(&self) -> bool { self.trigger.as_ref().is_some_and(|runner| runner.edits_messages()) }
-
     /// The streamed output replaces edits to its own slot, including the existing tail on Continue.
     pub fn resume_stream_edit(&mut self, reply: HostReply, budget: &Budget)
         -> Result<Step<ResponseOutcome>, StageError> {

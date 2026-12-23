@@ -63,7 +63,7 @@ impl From<String> for Assigned { fn from(value: String) -> Self { Self::Text(val
 impl Assigned {
     pub(super) fn argument(argument: Option<&Scalar>) -> Self {
         match argument {
-            None | Some(Scalar::Other) => Self::Undefined,
+            None => Self::Undefined,
             Some(Scalar::Nil) => Self::Null,
             Some(Scalar::Boolean(value)) => Self::Bool(*value),
             Some(Scalar::Number(value)) => Self::Number(*value),
@@ -271,11 +271,6 @@ pub(super) trait Conversation {
     }
     fn expand_cbs(&self, _input: &Text, _budget: &Budget) -> Result<Text, String> { Err("lua-host-capability:cbs".into()) }
     fn persona_description(&self, _budget: &Budget) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
-    /// Whether the call edited messages, which other writers' changes then no longer reach.
-    fn edits_messages(&self) -> bool { true }
-    /// Reads what another writer stored while the script waited: a chat variable, the global variables, or the whole
-    /// message list.
-    fn observe(&self, _stored: &Effect) -> Result<(), String> { Err("lua-view-observe".into()) }
     /// The clock and zone of `os.time` and `os.date`, which the CBS of the call reads too.
     fn date(&self, _read: DateRead) -> Option<f64> { None }
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String>;
@@ -403,8 +398,6 @@ struct State {
     live: Option<OwnedVec<(Text,Option<Assigned>)>>,
     /// The persona prompt a trigger stored in the root and the selected persona (`v2SetPersonaDesc`).
     persona: Option<Value>,
-    /// The root's `globalChatVariables` once another writer changed them.
-    globals: Option<Value>,
 }
 
 enum StoredVariable<'a> { Missing, Value(&'a Value), Json(&'a Json) }
@@ -1041,13 +1034,8 @@ impl RecordValues for OverlayRecords<'_> {
         let (changes, record) = match record {
             "character" => (&self.state.character_fields, &self.snapshot.character),
             "conversation" => (&self.state.chat_fields, &self.snapshot.conversation),
-            "root" => {
-                if let Some(globals) = self.state.globals.as_ref().filter(|_| field == "globalChatVariables") {
-                    return copy_value(globals, self.budget).map(Some).map_err(ir_error);
-                }
-                return root_field(self.snapshot, self.state.persona.as_ref(), field)?
-                    .map(|value| ir_value(value.as_ref(), self.budget)).transpose();
-            }
+            "root" => return root_field(self.snapshot, self.state.persona.as_ref(), field)?
+                .map(|value| ir_value(value.as_ref(), self.budget)).transpose(),
             _ => return Err("lua-view-record".into()),
         };
         match changes.iter().find(|(name, _)| name == field) {
@@ -1270,35 +1258,6 @@ impl Conversation for Overlay {
 
     fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> {
         process_persona(self, budget)
-    }
-
-    fn edits_messages(&self) -> bool { self.state.borrow().rows.is_some() }
-
-    fn observe(&self, stored: &Effect) -> Result<(), String> {
-        let mut state = self.state.borrow_mut();
-        match stored {
-            Effect::ChatVariable { name, value } => {
-                let value = copy_value(value, &self.budget()).map_err(ir_error)?;
-                state.raw.as_mut().ok_or("variable scope missing")?.forget(name);
-                upsert(&mut state.stored, stored_name(name), value);
-                Ok(())
-            }
-            Effect::Message(edit @ MessageEdit::Replace { .. }) if state.rows.is_none() => {
-                self.apply(&mut state, edit)?;
-                let rows = state.rows.take().ok_or("lua-view-rows")?;
-                state.committed_rows = Some((rows, state.rows_charge.take().ok_or("lua-view-rows")?));
-                Ok(())
-            }
-            Effect::GlobalVariables { shared, own } => {
-                state.globals = Some(copy_value(shared, &self.budget()).map_err(ir_error)?);
-                upsert(&mut state.chat_fields, "GLGlobalVariables".into(), copy_value(own, &self.budget()).map_err(ir_error)?);
-                match &self.processor {
-                    Some(processor) => processor.borrow_mut().apply(stored, &self.budget()).map_err(|error| format!("lua-cbs: {error:?}")),
-                    None => Ok(()),
-                }
-            }
-            _ => Err("lua-view-observe".into()),
-        }
     }
 
     fn date(&self, read: DateRead) -> Option<f64> {

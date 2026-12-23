@@ -17,7 +17,6 @@ use std::sync::{Arc, OnceLock};
 
 mod stream_lua;
 pub(super) use stream_lua::Replay as StreamReplay;
-mod waits;
 
 // Receives the text TS speaks for a reply with Auto Speech on, and whether the reply was streamed.
 pub(super) type SpeechSink = Arc<dyn Fn(String, bool) + Send + Sync>;
@@ -38,13 +37,8 @@ struct FirstChoice<'a> {
     progress: &'a RefCell<Option<ReplyProgress>>,
 }
 
-/// What a script leaves to the reply's owner around a wait: its writes before, and after it the changes of others, with
-/// the messages unless it edited them itself.
-enum LuaWait { Write(Vec<Effect>), Read { messages: bool } }
-
 struct OutputWait<'a> {
-    /// Returns what a read found.
-    run: &'a mut dyn FnMut(LuaWait) -> Result<Vec<Effect>, StageError>,
+    publish: &'a mut dyn FnMut(Vec<Effect>) -> Result<(), StageError>,
     inlays: &'a RefCell<Vec<String>>,
 }
 
@@ -222,8 +216,6 @@ pub(super) struct Response {
     pub(super) redraw: Option<RedrawSink>,
     pub(super) lua_embedding: Option<Arc<HostPort>>,
     pub(super) lua_cache: Option<crate::persistent_store::commands::hypa::native_cache::NativeCache>,
-    /// Reads what others stored while the output trigger waited.
-    pub(super) waits: Option<super::wait_reads::StoreWaits>,
     pub(super) lua_transport: super::ollama_transport::TransportLimits,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
@@ -240,7 +232,7 @@ impl Response {
         // Keep the issued settings and host capture. Output processing reads fresh rows from the store.
         snapshot.history.messages = Vec::new();
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            lua_request: None, lua_host: None, redraw: None, lua_embedding: None, lua_cache: None, waits: None, lua_transport: super::owner::OwnerLimits::production().transport,
+            lua_request: None, lua_host: None, redraw: None, lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
             #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""), output_limits: Arc::default(),
             asset_matches: OnceLock::new() }
     }
@@ -455,10 +447,9 @@ impl Response {
         let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
         let active = super::owner::OutputLua::begin(cancel);
         // A page that is gone before the call answers nothing. One that goes during it ends the scripts.
-        let page_gone = page.is_some_and(|port| !port.page_available());
-        let page = page.filter(|_| !page_gone);
+        let page = page.filter(|port| port.page_available());
         let models = page.map(HostPort::follow_up);
-        let services = super::lua_admission::Services { snapshot, budget, cancel, page, page_gone, request: self.lua_request.as_ref(),
+        let services = super::lua_admission::Services { snapshot, budget, cancel, page, request: self.lua_request.as_ref(),
             embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport, redraw,
             models: self.lua_host.as_ref().map(|host| super::lua_models::ModelHost { host, port: models.as_ref(), lost: None }) };
         let answer = super::lua_admission::answer(request, snapshot, records, modules, budget, notice, &mut |call| {
@@ -468,15 +459,11 @@ impl Response {
                         let Some(wait) = output.as_mut() else {
                             return Served::Failed(StageError::Invalid("lua-output-wait".into()));
                         };
-                        if let Err(error) = (wait.run)(LuaWait::Write(effects)) { return Served::Failed(error); }
+                        if let Err(error) = (wait.publish)(effects) { return Served::Failed(error); }
                     }
                     let Some(call) = call else { return Served::Now(LuaAnswer::Elapsed); };
                     *call
                 }
-                LuaCall::Reread { messages } => return match output.as_mut().map(|wait| (wait.run)(LuaWait::Read { messages })) {
-                    Some(Err(error)) => Served::Failed(error),
-                    read => Served::Now(LuaAnswer::Stored(read.and_then(Result::ok).unwrap_or_default())),
-                },
                 call => call,
             };
             // A user Stop lets an open dialog finish, but cannot authorize another image write.
@@ -731,14 +718,10 @@ impl Response {
             ..Default::default()
         };
         let mut listener_committed = false;
-        let mut reads = waits::OutputReads::new(self.waits.as_ref(), snapshot, (!empty_choices).then_some(expected_id));
-        // The records of the send once another writer changed the global variables.
-        let (issued, mut switched) = (snapshot, None::<PreparationSnapshot>);
         let inlays = first.inlays;
         let utterance = |text: &Text| text.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes)
             .then(|| preparation_effects::saved_text(text));
         while let Ok(Step::NeedsHost(request)) = step {
-            let snapshot = switched.as_ref().unwrap_or(issued);
             let edit_output = matches!(&request,
                 HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. }
                 | HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), .. });
@@ -837,12 +820,6 @@ impl Response {
             }
             // Persist the parsed row before a trigger can block. Later waits only publish newly released effects.
             let trigger = stage.output_trigger_started();
-            // The pause of a loop stores no more than the reply, which has its place before what others add meanwhile.
-            let pausing = stage.pauses_loop();
-            if pausing && !first.stored && !empty_choices {
-                let (text, variants) = live_row(&stage, stage.output_index().unwrap_or(output_at), None, multiline)?;
-                first.checkpoint(&text, &PreparedVariablePlan::default(), variants)?;
-            }
             let mut checkpoint = |writes: &mut ListenerWrites, effects: &[ResponseEffect], initial: bool| -> Result<(), Refusal> {
                 let moving = writes.saved.moving(stage.pending_effects());
                 let plan = writes.plan(snapshot, effects, moving)?;
@@ -867,7 +844,7 @@ impl Response {
                 }
                 Ok(())
             };
-            if trigger && !pausing {
+            if trigger {
                 let pending = stage.pending_effects();
                 if !trigger_checkpointed || writes.cursor < pending.len() {
                     let released = &pending[writes.cursor..];
@@ -879,10 +856,6 @@ impl Response {
                 }
                 trigger_checkpointed = true;
             }
-            // Other edits of the reply than those of the trigger are stored with the first of its waits.
-            let unedited = trigger_checkpointed || !stage.pending_effects().iter()
-                .any(|effect| matches!(effect, ResponseEffect::Conversation(Effect::Message(_))));
-            let mut globals_changed = false;
             step = match request {
                 HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), payload } if plugins.is_some() => {
                     let Some((port, cancel)) = plugins else { unreachable!() };
@@ -907,18 +880,17 @@ impl Response {
                         listener_history.prepare(&stage, &mut records, snapshot, view, budget).map_err(stage_error)?;
                         let commit = commit_listener.as_deref_mut().ok_or_else(invalid_effects)?;
                         let mut failure = None;
-                        let mut wait = |wait: LuaWait| {
-                            let LuaWait::Write(released) = wait else { return Ok(Vec::new()) };
+                        let mut publish = |released: Vec<Effect>| {
                             // The batch is still running. Its full journal reaches the stage only on return.
                             let effects: Vec<_> = released.into_iter().map(ResponseEffect::Conversation).collect();
                             listener_committed |= writes.publish(snapshot, &effects, false, commit, budget, max_bytes).map_err(|error| {
                                 failure = Some(error);
                                 StageError::Invalid("lua-output-wait".into())
                             })?;
-                            Ok(Vec::new())
+                            Ok(())
                         };
                         let response = self.answer_lua(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                            self.output_listener_notice.clone(), self.redraw.as_ref(), hosts, Some(OutputWait { run: &mut wait, inlays }));
+                            self.output_listener_notice.clone(), self.redraw.as_ref(), hosts, Some(OutputWait { publish: &mut publish, inlays }));
                         if let Some(error) = failure { return Err(error); }
                         response.map_err(stage_error)?.0
                     };
@@ -935,16 +907,11 @@ impl Response {
                     if let Some(slot) = trigger_seed.take() {
                         let seed = slot.get().ok_or_else(|| stage_error(StageError::Invalid("lua-output-records".into())))?;
                         output_records.set_seed(seed.clone());
-                        reads.seeded(&mut output_records, budget).map_err(stage_error)?;
                     }
                     let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                     let mut failure = None;
-                    let mut wait = |wait: LuaWait| {
-                        let released = match wait {
-                            LuaWait::Write(released) => released,
-                            LuaWait::Read { messages } => return reads.read(&stage, snapshot, &mut writes, unedited && messages, budget),
-                        };
-                        if !trigger_checkpointed { return Ok(Vec::new()); }
+                    let mut publish = |released: Vec<Effect>| {
+                        if !trigger_checkpointed { return Ok(()); }
                         writes.lua_wait = true;
                         let effects: Vec<_> = released.into_iter()
                             .filter(|effect| snapshot.history.window.is_none() || !matches!(effect, Effect::ChatField { .. }))
@@ -952,15 +919,13 @@ impl Response {
                         checkpoint(&mut writes, &effects, false).map_err(|error| {
                             failure = Some(error);
                             StageError::Invalid("lua-output-wait".into())
-                        })?;
-                        Ok(Vec::new())
+                        })
                     };
                     let response = output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget).and_then(|_| {
                         self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), self.redraw.as_ref(), hosts,
-                            Some(OutputWait { run: &mut wait, inlays }))
+                            Some(OutputWait { publish: &mut publish, inlays }))
                     });
                     if let Some(error) = failure { return Err(error); }
-                    globals_changed = reads.apply(&mut stage, &mut output_records, true, budget).map_err(stage_error)?;
                     match response {
                         Ok((reply, _)) => stage.resume(reply, budget),
                         Err(error) => Err(error),
@@ -968,13 +933,8 @@ impl Response {
                 }
                 request @ (HostRequest::Page(_) | HostRequest::Wait { .. }) if trigger => {
                     let image = matches!(request, HostRequest::Page(PageCall::Image { .. }));
-                    let notice = matches!(request, HostRequest::Page(PageCall::Normal(_) | PageCall::Error(_)));
                     let next = answer_trigger(request, snapshot, budget, hosts).and_then(|reply| {
                         if image { record_image(inlays, &reply); }
-                        if !notice {
-                            reads.read(&stage, snapshot, &mut writes, unedited, budget)?;
-                            globals_changed = reads.apply(&mut stage, &mut output_records, trigger_seed.is_none(), budget)?;
-                        }
                         stage.resume(reply, budget)
                     });
                     image_failed = image && matches!(next, Err(StageError::Host(_)));
@@ -985,11 +945,7 @@ impl Response {
                     hosts.ok_or(StageError::Cancelled).and_then(|(page, cancel)| {
                         let services = super::output_hosts::Services { host: self.lua_host.as_ref(), page, embedding: self.lua_embedding.as_deref(),
                             transport: self.lua_transport, cancel };
-                        calls.answer(request, snapshot, &mut stage, &services, |stage, reply| {
-                            reads.read(stage, snapshot, &mut writes, unedited, budget)?;
-                            globals_changed = reads.apply(stage, &mut output_records, trigger_seed.is_none(), budget)?;
-                            stage.resume(reply, budget)
-                        })
+                        calls.answer(request, snapshot, &mut stage, &services, |stage, reply| stage.resume(reply, budget))
                     })
                 }
                 HostRequest::Http(request) if trigger => {
@@ -999,14 +955,7 @@ impl Response {
                 // RepeatBackSource is handled by the stage itself.
                 request => stage.resume(HostReply::Unsupported(prepare::unanswered_name(&request)), budget),
             };
-            if globals_changed {
-                let [shared, own] = reads.globals.clone();
-                let mut next = switched.take().unwrap_or_else(|| issued.clone());
-                (next.root["globalChatVariables"], next.history.conversation["GLGlobalVariables"]) = (shared, own);
-                switched = Some(next);
-            }
         }
-        let snapshot = switched.as_ref().unwrap_or(issued);
         // TS speaks each buffered result before the current-chat pass, or just the final snapshot of a stream.
         let speak = |result: &Text| if let Some(speech) = self.speech.as_ref() {
             if let Some(text) = utterance(result) { speech(text, stream.is_some()); }
@@ -1040,12 +989,10 @@ impl Response {
                     // The pass already includes the tail in any edited suffix. Otherwise only its existing timings
                     // can change, and only if the stage retained ownership of that tail.
                     if applied.target == response::OutputTarget::Tail && effects.messages.is_none() && effects.reply_edits.is_none() {
-                        let (rows, offset) = (writes.saved.messages(snapshot), snapshot.history.offset());
-                        let tail = rows.get(applied.output).ok_or_else(missing_output)?;
+                        let tail = snapshot.history.messages.get(applied.output).ok_or_else(missing_output)?;
                         if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
-                            effects.messages = Some(preparation_effects::PreparedMessages { base_count: offset + rows.len(),
-                                start: offset + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()], origins: vec![Some(0)],
-                                before: applied.output.checked_sub(1).and_then(|index| rows[index]["chatId"].as_str()).map(str::to_owned) });
+                            effects.messages = Some(preparation_effects::PreparedMessages { base_count: snapshot.history.total(),
+                                start: snapshot.history.offset() + applied.output, delete_count: 1, rows: vec![tail.clone()] });
                         }
                     }
                     return Ok(StorageText { text: None, effects, failure: None, igp: false, resend_chat: applied.resend_chat, message: None,
@@ -1420,8 +1367,8 @@ impl StreamPreview {
         -> Result<(String, Vec<String>), Refusal> {
         let budget = &mut self.budget;
         let has_listener = self.listener.is_some();
-        // Each shown text of a long reply runs the scripts again.
-        budget.restart_interval().map_err(|error| compat(error, "output"))?;
+        let interval = if has_listener { budget.restart_interval() } else { budget.restart_work_interval() };
+        interval.map_err(|error| compat(error, "output"))?;
         let Value::Text(cumulative) = value else { return Err(missing_output()); };
         if let Some(graph) = graph {
             for (name, value) in &graph.assignments {

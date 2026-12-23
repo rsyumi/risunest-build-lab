@@ -10,8 +10,7 @@ impl Request {
     pub(super) fn load_history(&self, store: &mut PersistentStore, snapshot: &mut PreparationSnapshot)
         -> StoreResult<Result<(), Response>> {
         let (Some(character), Some(chat)) = (&self.character_id, &self.conversation_id) else { return Ok(Ok(())) };
-        let whole = prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation]);
-        match store.generation_aux_messages(character, chat, self.expected_revision, whole) {
+        match store.generation_aux_messages(character, chat, self.expected_revision) {
             Ok(messages) => {
                 snapshot.history.messages = messages;
                 Ok(Ok(()))

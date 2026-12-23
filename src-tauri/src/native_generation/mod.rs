@@ -1,6 +1,5 @@
 pub(crate) mod operation;
 pub(crate) mod inputs;
-pub(crate) mod root_defaults;
 pub(crate) mod host_port;
 mod inlay_read;
 pub(crate) mod send_mode;
@@ -32,7 +31,6 @@ pub(crate) mod owner;
 mod owner_response;
 mod output_count;
 mod output_hosts;
-mod wait_reads;
 mod live_output;
 #[cfg(test)]
 mod owner_tests;

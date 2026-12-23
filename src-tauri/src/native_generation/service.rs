@@ -411,7 +411,7 @@ pub(crate) fn hypa_v3_boundary_sources(snapshot: &PreparationSnapshot) -> Result
         .map(|name| &db[name]);
     let character = ["systemPrompt", "desc", "personality", "scenario", "replaceGlobalNote", "exampleMessage",
         "postHistoryInstructions", "firstMessage", "alternateGreetings", "depth_prompt", "bias"].map(|name| &snapshot.history.character[name]);
-    let provider = super::cbs::PluginProvider::current_name(&snapshot.preset);
+    let provider = super::cbs::PluginProvider::current_name(&snapshot.preset, &snapshot.root);
     let sources = (settings, provider, character, chat, bound.map(|persona| &persona["personaPrompt"]));
     let bytes = serde_json::to_vec(&sources).map_err(|_| PreparationError::Invalid("history-window-hypa".into()))?;
     Ok(risunest_sync_wire::hash(&bytes))
@@ -426,7 +426,7 @@ pub(crate) fn plan_hypa_v3_boundary(
     let Ok(Some((start, memo))) = memos.summary_boundary(&data, settings.preserve_orphaned_memory, settings.query_chat_count, &budget)
         else { return Ok(None) };
     let boundary_memo = Some(memo.to_owned());
-    Ok(Some((start, PreparedHypaV3Window { boundary_memo, greeting: true, effective_memos: memos.into_effective_memos() })))
+    Ok(Some((start, PreparedHypaV3Window { boundary_memo, effective_memos: memos.into_effective_memos() })))
 }
 
 pub(crate) fn history_window_selector(
@@ -994,32 +994,6 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
     result
 }
 
-/// How long a start trigger tries to store its variables while other commits hold it up, beside the wait for a receive.
-const START_STORE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn start_store(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::ReceiveWait>, session: &PreparingSession) -> super::preparation_owner::StartStore {
-    let (owner, stop) = (session.owner.clone(), session.lifecycle.preparing_cancel());
-    let keep = {
-        let (access, receive, owner) = (access.clone(), receive.clone(), owner.clone());
-        move |variables: &[_]| {
-            let started = std::time::Instant::now();
-            loop {
-                match receive.run(&*access, |store, _| store.generation_keep_waiting_variables(&owner, variables)) {
-                    Ok(Some(kept)) => return Some(kept),
-                    Err(error) if super::interaction::passes(&error) => {}
-                    Ok(None) => {}
-                    Err(_) => return None,
-                }
-                if stop.is_cancelled() || started.elapsed() >= START_STORE_LIMIT { return None; }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
-    };
-    let access = access.clone();
-    let read = move |seen: i64, messages: Option<&_>| owner::run_segment(&*access, |store| store.generation_waited(&owner, seen, messages)).ok().flatten();
-    super::preparation_owner::StartStore { keep: Arc::new(keep), read: Arc::new(read) }
-}
-
 async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
     embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
     // Later segments carry paid summaries and script effects, so each waits for a receive to end.
@@ -1078,8 +1052,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     };
     // A document change loses the page's dialog; the send then ends as when the page gives up its authority.
     let page_lost = Arc::new(session.lifecycle.hard_stopper(CancelReason::Authority));
-    let resources = resources.with_embedding_port(embedding.clone()).with_plugin_port(plugins).with_page_loss(page_lost)
-        .with_start_store(start_store(&access, &receive, &session));
+    let resources = resources.with_embedding_port(embedding.clone()).with_plugin_port(plugins).with_page_loss(page_lost);
     let (value, retention) = super::preparation_owner::prepare(snapshot, resources).await.into_parts();
     let payload = PreparationPayload { value, retention };
     let diagnostic = completion_diagnostic(&payload.value);

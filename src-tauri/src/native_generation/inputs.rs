@@ -40,16 +40,14 @@ pub(crate) struct OllamaIntent {
     pub host: Option<super::cbs::HostCapture>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct PreparedHypaV3Window {
     pub effective_memos: Vec<String>,
-    /// Whether the whole conversation's prompt starts with the greeting.
-    pub greeting: bool,
     /// Present when the stored suffix starts strictly after a saved summary.
     pub boundary_memo: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct PreparationSnapshot {
     pub history: StoredHistory,
     /// Whole-chat memo membership from the metadata view used to select a HypaV3 suffix.
