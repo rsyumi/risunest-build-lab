@@ -1821,7 +1821,7 @@ it.each(['none', 'editor', 'popupEditor', 'thoughts', 'translated', 'bookmarks',
             translateHTML: async (html: string) => `${html}`,
         }))
         if (prelude !== 'thoughts') drawRowsNatively()
-        if (prelude === 'popupEditor') vi.doMock('src/lib/UI/GUI/TextEditorMonaco.svelte', async () => ({ default: (await import('../UI/GUI/TextInput.svelte')).default }))
+        if (prelude === 'popupEditor') vi.doMock('src/lib/Others/TextEditorMonaco.svelte', async () => ({ default: (await import('../Others/TextEditorMonacoStub.test.svelte')).default }))
         const moving = await mountMovingChat(undefined, prelude)
         const { runtime, rowAt, messages } = moving
         const { DBState, ReloadGUIPointer } = await import('src/ts/stores.svelte')
