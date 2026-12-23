@@ -18,6 +18,7 @@ use crate::server_sync::{
     SyncError,
 };
 use risunest_sync_wire::stamp::DecimalU64;
+use std::collections::BTreeSet;
 
 const CHARACTER: &str = "char-receive";
 const ASSET_KEY: &str = "assets/receive-extra.png";
@@ -255,6 +256,113 @@ impl Server {
     }
 }
 
+/// Wherever a receive stops, B holds a new character or chat either whole or not at all, also when its fields
+/// came with an earlier page than the row that creates it.
+#[test]
+fn a_stopped_receive_leaves_no_character_or_chat_without_its_content() {
+    use crate::persistent_store::{receive_batches::{kernel_test::Limits, *}, ConversationMutation};
+    let chat = |id: &str| json!({"id": id, "name": id, "note": format!("note of {id}"), "localLore": [{"key": "k", "content": id}],
+        "message": [{"role": "user", "data": format!("text of {id}"), "chatId": format!("{id}-message")}]});
+    let listed = |store: &PersistentStore| -> std::collections::BTreeMap<String, Value> {
+        store.materialize(None).unwrap()["characters"].as_array().unwrap().iter()
+            .map(|character| (character["chaId"].as_str().unwrap().to_owned(), synced(character.clone()))).collect()
+    };
+    let mut f = Server::new();
+    let known = json!({"chaId": "known", "type": "character", "name": "Known", "chats": [chat("old")]});
+    f.a.commit(&WorkingSetCommit { add_character: Some(known), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+    f.publish_a();
+    f.receive_b().unwrap();
+
+    crate::server_sync::lww_tests::put_asset(&mut f.a, ASSET_KEY, b"synthetic shared asset");
+    let mut shared = detail();
+    shared["desc"] = json!("Synthetic description");
+    shared["chats"] = json!([chat("one"), chat("two")]);
+    // The fields of these chats fill the first page, so the rows that create the characters come with the second.
+    let many = json!({"chaId": "many", "type": "character", "name": "Many", "chats": (0..85).map(|index| chat(&format!("chat-{index}"))).collect::<Vec<_>>()});
+    for character in [shared, many] {
+        f.a.commit(&WorkingSetCommit { add_character: Some(character), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+    }
+    let mut conversation = chat("added");
+    let messages = conversation.as_object_mut().unwrap().remove("message").unwrap().as_array().unwrap().clone();
+    let added = ConversationMutation::ReplaceRange { character_id: "known".into(), conversation_id: "added".into(), start: 0, delete_count: 0,
+        messages, conversation: Some(conversation), patch: None, configured_index: Some(1) };
+    f.a.commit(&WorkingSetCommit { conversations: Some(vec![added]), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+    f.publish_a();
+
+    let sent = listed(&f.a);
+    let _limits = Limits::set(1, 100_000);
+    let (mut pages, mut stops) = (0, std::collections::BTreeSet::new());
+    loop {
+        let page = header(&f.b);
+        let descriptor = f.cb.receive_descriptor(&mut f.b, &page).unwrap();
+        f.cb.stage_stored_receive(&mut f.b, &descriptor.header).unwrap();
+        let source = Source::Stored { header: descriptor.header.clone() };
+        let request = BeginRequest { candidate: f.b.prepare_native_receive(&source).unwrap(), source, native_baseline: None };
+        let BeginResult::Admitted { mut state } = f.b.begin_stored_native_receive(&f.cb.log.0, &request).unwrap() else { panic!("a fresh receive") };
+        let mut revision = -1;
+        while matches!(state.phase, Phase::Admitting | Phase::Producing) {
+            if f.b.revision().unwrap() != revision {
+                revision = f.b.revision().unwrap();
+                let stop = listed(&f.b);
+                stops.insert(stop.iter().map(|(id, held)| (id.clone(), held["chats"].as_array().unwrap().len())).collect::<Vec<_>>());
+                for (id, held) in stop {
+                    let whole = &sent[&id];
+                    for (field, value) in whole.as_object().unwrap() {
+                        if field != "chats" { assert_eq!(&held[field], value, "{id} without its {field}"); }
+                    }
+                    for chat in held["chats"].as_array().unwrap() {
+                        assert!(whole["chats"].as_array().unwrap().contains(chat), "{id} has an incomplete chat {chat}");
+                    }
+                }
+            }
+            let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
+            let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
+            state = next;
+        }
+        pages += 1;
+        if f.cb.receive_native_complete(&mut f.b, &descriptor.header, &[]).unwrap().received_units == 0 || pages == 20 { break; }
+    }
+    // More than the library before the first page and the one after the last.
+    assert!(pages > 2 && stops.len() > 2, "{pages} pages, {stops:?}");
+    assert_eq!(listed(&f.b), sent);
+}
+
+/// The page that brought a new character is lost with the transport log, and one of its chats is deleted before the
+/// server sends the character again. Nothing covers the old rows of that chat then, and they hold nothing back.
+#[test]
+fn a_lost_page_leaves_with_the_next_one() {
+    use crate::persistent_store::ConversationMutation;
+    let stamp = risunest_sync_wire::stamp::Stamp { physical_ms: (device_store::now_ms().unwrap() as u64 - 60_000).into(), logical: 0,
+        writer_id: "00000000-0000-4000-8000-000000000002".into() };
+    let mut f = Server::new();
+    let mut sent = detail();
+    sent["chats"] = json!([{"id": "kept", "name": "Kept", "message": []}, {"id": "deleted", "name": "Deleted", "message": []}]);
+    sent.as_object_mut().unwrap().remove("additionalAssets");
+    f.a.commit(&WorkingSetCommit { add_character: Some(sent), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+    f.publish_a();
+    let gone = ConversationMutation::Delete { character_id: CHARACTER.into(), conversation_id: "deleted".into() };
+    f.a.commit(&WorkingSetCommit { conversations: Some(vec![gone]), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+    f.publish_a();
+
+    let picture = json!({"kind": "asset", "key": ASSET_KEY, "objectHash": risunest_sync_wire::hash(b"never here"),
+        "size": 10, "mime": "image/png", "name": "extra", "ext": "png", "inlayType": null});
+    let changes = [(vec!["asset", ASSET_KEY], picture), (vec!["exists", "character", CHARACTER], json!({"type": "character"})),
+        (vec!["character", CHARACTER, "name"], json!("Lost name")), (vec!["exists", "conversation", CHARACTER, "deleted"], json!(true)),
+        (vec!["conversation", CHARACTER, "deleted", "name"], json!("Lost chat"))].into_iter()
+        .map(|(key, value)| Change { key: risunest_sync_wire::unit::UnitKey::new(&key).unwrap(), stamp: stamp.clone(), value: lww::inline(&value).unwrap() }).collect();
+    let lost = StageReceive { header: header(&f.b), changes, progress: lww::Progress { kind: "server".into(), cursor: 1.into(), writer_id: None },
+        admitted_time_upper_ms: u64::MAX.into() };
+    f.b.lww_stage_receive(&lost).unwrap();
+
+    f.receive_b().unwrap();
+    assert_eq!(synced(character(&f.b).expect("the character arrives with the next page")), synced(character(&f.a).unwrap()));
+    for db in [&f.b.connection, f.b.device_store().unwrap().connection()] {
+        let left: i64 = db.query_row("SELECT count(*) FROM lww_receive_rows WHERE status<>'done' OR request_id=?1", [&lost.header.request_id], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+    assert!(!f.b.device_store().unwrap().connection().query_row("SELECT EXISTS(SELECT 1 FROM lww_receive WHERE finished=0)", [], |row| row.get::<_, bool>(0)).unwrap());
+}
+
 /// B holds the archive only as custody on the server: the character and its archive reached B
 /// in one receive.
 fn server_held_archive(f: &mut Server) -> ArchivedObject {
@@ -456,28 +564,30 @@ fn apply_stored_page_after_restart(f: &mut Server, first: FirstApply) {
             f.b.lww_drain_deferred(&ApplyReceive { header, generating: Vec::new() }).expect("drain");
         }
         FirstApply::AnotherReceive => {
-            // A page of an external storage, which has its own progress.
-            let writer = "00000000-0000-4000-8000-000000000002";
-            let change = Change {
-                key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(),
-                stamp: risunest_sync_wire::stamp::Stamp {
-                    physical_ms: (device_store::now_ms().unwrap() as u64).into(),
-                    logical: 0,
-                    writer_id: writer.into(),
-                },
-                value: lww::inline(&json!("ja")).unwrap(),
-            };
-            f.b.lww_stage_receive(&StageReceive {
-                header: header.clone(),
-                changes: vec![change],
-                progress: lww::Progress { kind: "external".into(), cursor: 1.into(), writer_id: Some(writer.into()) },
-                admitted_time_upper_ms: u64::MAX.into(),
-            })
-            .expect("store another receive");
+            f.b.lww_stage_receive(&external_language_page(header.clone())).expect("store another receive");
             f.b.lww_apply_receive(&ApplyReceive { header: header.clone(), generating: Vec::new() })
                 .expect("apply another receive");
             f.b.lww_finish_receive(&header).expect("finish another receive");
         }
+    }
+}
+
+fn external_language_page(header: lww::Header) -> StageReceive {
+    let writer = "00000000-0000-4000-8000-000000000002";
+    let change = Change {
+        key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(),
+        stamp: risunest_sync_wire::stamp::Stamp {
+            physical_ms: (device_store::now_ms().unwrap() as u64).into(),
+            logical: 0,
+            writer_id: writer.into(),
+        },
+        value: lww::inline(&json!("ja")).unwrap(),
+    };
+    StageReceive {
+        header,
+        changes: vec![change],
+        progress: lww::Progress { kind: "external".into(), cursor: 1.into(), writer_id: Some(writer.into()) },
+        admitted_time_upper_ms: u64::MAX.into(),
     }
 }
 
@@ -517,6 +627,105 @@ fn an_archive_a_drain_or_another_receive_reaches_first_after_a_restart_keeps_loc
     }
 }
 
+/// A drain and an external page can run while an older server page still awaits its media.
+fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
+    use crate::persistent_store::{commands::*, lww_commands, receive_batches::*};
+    use tauri::Manager;
+    let open = || {
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState::with_test_store(PersistentStore::open(store.repository_root()).unwrap()));
+        app
+    };
+    // At every step another connection's commit holds device admission for a moment.
+    let commit = || {
+        let admission = store.acquire_intent_admission().unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(admission);
+        });
+    };
+    let app = open();
+    let header = header(store);
+    let source = match first {
+        FirstApply::Drain => Source::Drain { binding_authority: header.binding_authority },
+        FirstApply::AnotherReceive => {
+            lww_commands::pds_lww_stage_receive(app.state(), external_language_page(header.clone())).unwrap();
+            Source::Staged { header: header.clone() }
+        }
+    };
+    let candidate = pds_native_receive_prepare(app.state(), source.clone()).unwrap().unwrap();
+    let request = BeginRequest { candidate: candidate.clone(), source: source.clone(), native_baseline: None };
+    commit();
+    run(native_receive_begin(app.handle().clone(), request)).unwrap();
+    drop(app); // Begin committed, but its caller never got the reply.
+
+    let app = open();
+    let recovered = pds_native_receive_recover(app.state()).unwrap();
+    let [slot] = recovered.as_slice() else { panic!("one pending producer") };
+    assert_eq!(slot.state.capability, candidate);
+    assert_eq!(serde_json::to_value(&slot.source).unwrap(), serde_json::to_value(&source).unwrap());
+    let mut state = slot.state.clone();
+    let binding = crate::persistent_store::sync_selection::pds_lww_binding_state(app.state()).unwrap();
+    assert_eq!(binding.target_authority, header.binding_authority);
+    let lease = pds_acquire_revision(app.state(), state.revision, None).expect("lease during receive recovery");
+    pds_release_revision(app.state(), lease.lease).unwrap();
+    // A commit that outlasts the wait refuses the step and leaves it to be asked for again.
+    let mut impatient = PersistentStore::open(store.repository_root()).unwrap();
+    let pause = std::time::Duration::from_millis(5);
+    impatient.set_admission_wait(lww::AdmissionWait { deadline: 4 * pause, first_pause: pause, max_pause: pause });
+    let refused = crate::test_app::mock_app();
+    refused.manage(PersistentStoreState::with_test_store(impatient));
+    let held = store.acquire_intent_admission().unwrap();
+    let advance = AdvanceRequest { capability: candidate.clone(), expected_progress_token: state.progress_token.clone(), generating: vec![] };
+    assert!(matches!(run(native_receive_advance(refused.handle().clone(), advance)), Err(ReceiveError::Store(StoreError::CommitBusy))));
+    drop(held);
+    drop(refused);
+    for _ in 0..100 {
+        if state.phase == Phase::Sealed { break; }
+        let shown = crate::render_display_cbs::history::with_store(&crate::render_display::store_access(app.handle().clone()),
+            |store| Ok(store.revision()?));
+        assert!(shown.is_ok_and(|revision| revision == state.revision), "a message is displayed while the receive runs");
+        let advance = AdvanceRequest { capability: candidate.clone(), expected_progress_token: state.progress_token, generating: vec![] };
+        commit();
+        let AdvanceResult::Advanced { state: next, .. } = run(native_receive_advance(app.handle().clone(), advance)).unwrap()
+            else { panic!("the recovered producer owns the next step") };
+        state = next;
+    }
+    assert_eq!(state.outcome, Some(Outcome::Processed));
+    assert!(archived(store).is_none(), "{first:?} must leave the server archive pending");
+    let roots = state.roots.unwrap();
+    if let FirstApply::AnotherReceive = first {
+        assert_eq!(store.read_root(None).unwrap().value["language"], "ja");
+        let read = ReadPage { capability: candidate.clone(), partition: Partition::Library, kind: PageKind::Effects,
+            ordinal: 0.into(), previous_digest: "0".repeat(64) };
+        let HistoryPage::Effects { page, digest } = pds_native_receive_read_page(app.state(), read).unwrap()
+            else { panic!("external effect page") };
+        assert_eq!(digest, roots.library.root);
+        assert_eq!(page.effects.len(), 1);
+        assert_eq!(page.effects[0].key, r#"["root","language"]"#);
+    }
+    let lease = pds_acquire_revision(app.state(), state.revision, None).unwrap();
+    let projection = pds_read_native_receive_evidence(app.state(), lease.lease.clone()).unwrap();
+    pds_release_revision(app.state(), lease.lease).unwrap();
+    let delivery = DeliveryRequest { capability: candidate.clone(), roots: roots.clone(), projection };
+    commit();
+    pds_native_receive_acknowledge_delivery(app.state(), delivery).unwrap();
+    if let FirstApply::AnotherReceive = first {
+        let mut stale = candidate.clone();
+        stale.nonce = uuid::Uuid::new_v4().to_string();
+        assert!(lww_commands::pds_lww_finish_receive(app.state(), header.clone(), stale).is_err());
+        lww_commands::pds_lww_finish_receive(app.state(), header, candidate.clone()).unwrap();
+    }
+    let retire = RetireRequest { capability: candidate.clone(), roots };
+    commit();
+    assert!(matches!(pds_native_receive_retire(app.state(), retire).unwrap(), RetireResult::Retired));
+    assert!((0..100).any(|_| {
+        commit();
+        pds_native_receive_cleanup(app.state(), candidate.clone()).unwrap()
+    }));
+    assert!(pds_native_receive_recover(app.state()).unwrap().is_empty());
+}
+
 #[test]
 fn a_local_archive_waits_for_custody_of_a_shared_image_only_the_sender_has() {
     let mut f = Server::new();
@@ -540,6 +749,8 @@ fn a_local_archive_waits_for_custody_of_a_shared_image_only_the_sender_has() {
     let request = ApplyReceive { header: header(&f.b), generating: vec![] };
     f.b.lww_drain_deferred(&request).unwrap();
     assert!(archived(&f.b).is_none());
+    finish_competing_batch(&f.b, FirstApply::Drain);
+    finish_competing_batch(&f.b, FirstApply::AnotherReceive);
     f.cb.client.retry_transient = false;
     assert_eq!(f.receive_b().unwrap_err().code, "storage-io");
     assert!(archived(&f.b).is_none());
@@ -758,4 +969,409 @@ fn cancelling_an_external_receive_while_it_fetches_the_archive_changes_nothing()
 
     receive_external(&mut f, &Cancellation::default()).expect("receive once nothing cancels it");
     assert_converged(&mut f.a, &mut f.b);
+}
+
+// ---- A receive that ends in the middle ----
+
+/// Stores the next page up to `steps` single rows and leaves the receive open.
+fn stop_after(f: &mut Server, steps: usize) -> (lww::Header, crate::persistent_store::receive_batches::OperationState) {
+    use crate::persistent_store::receive_batches::*;
+    let page = header(&f.b);
+    let descriptor = f.cb.receive_descriptor(&mut f.b, &page).expect("fetch the page");
+    f.cb.stage_stored_receive(&mut f.b, &descriptor.header).expect("stage the page");
+    let source = Source::Stored { header: descriptor.header.clone() };
+    let request = BeginRequest { candidate: f.b.prepare_native_receive(&source).unwrap(), source, native_baseline: None };
+    let BeginResult::Admitted { mut state } = f.b.begin_stored_native_receive(&f.cb.log.0, &request).unwrap() else { panic!("a fresh receive") };
+    for _ in 0..steps {
+        let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
+        let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
+        state = next;
+        if state.phase != Phase::Producing { break; }
+    }
+    (descriptor.header, state)
+}
+
+/// Shows what a sealed receive stored, as the page does before it retires the history.
+fn deliver(store: &mut PersistentStore, state: crate::persistent_store::receive_batches::OperationState)
+    -> crate::persistent_store::receive_batches::RetireRequest {
+    use crate::persistent_store::receive_batches::*;
+    let (capability, roots) = (state.capability, state.roots.unwrap());
+    let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
+    let projection = store.read_native_receive_evidence(&lease).unwrap();
+    store.release_revision(&lease).unwrap();
+    store.acknowledge_native_receive_delivery(&DeliveryRequest { capability: capability.clone(), roots: roots.clone(), projection }).unwrap();
+    RetireRequest { capability, roots }
+}
+
+/// Stops a receive of the next page after `steps` single rows and ends it there. False once the page was complete.
+fn release_after(f: &mut Server, steps: usize) -> bool {
+    use crate::persistent_store::receive_batches::*;
+    let progress = received(&f.b);
+    let (header, mut state) = stop_after(f, steps);
+    if state.phase != Phase::Producing { return false; }
+    while state.phase != Phase::Sealed {
+        let release = ReleaseRequest { capability: state.capability, expected_progress_token: state.progress_token };
+        let ReleaseResult::Advanced { state: next, .. } = f.b.release_native_receive(Some(&f.cb.log.0), &release).unwrap() else { panic!("nothing else writes") };
+        state = next;
+    }
+    assert_eq!(state.outcome, Some(Outcome::Superseded));
+    let retire = deliver(&mut f.b, state);
+    assert!(matches!(f.b.retire_native_receive(Some(&f.cb.log.0), &retire).unwrap(), RetireResult::Retired));
+    while !f.b.cleanup_native_receive(&retire.capability).unwrap() {}
+    assert!(f.cb.finish_stored_receive(&f.b, &header, None).is_err(), "the server is not told that the page arrived");
+    assert_eq!(received(&f.b), progress, "earlier pages stay received, this one does not count");
+    true
+}
+
+fn received(store: &PersistentStore) -> serde_json::Value {
+    serde_json::to_value(store.lww_receive_progress(store.lww_binding_authority().unwrap()).unwrap()).unwrap()
+}
+
+fn outbox(store: &PersistentStore) -> Vec<String> {
+    let mut keys: Vec<_> = store.lww_read_outbox(0.into(), 256).unwrap().entries.iter().map(|entry| entry.key.as_str().to_owned()).collect();
+    keys.sort();
+    keys
+}
+
+fn chat_ids(store: &PersistentStore) -> BTreeSet<String> {
+    character(store).map_or_else(BTreeSet::new, |character| character["chats"].as_array().unwrap().iter()
+        .map(|chat| chat["id"].as_str().unwrap().to_owned()).collect())
+}
+
+/// Opening a record stores a default for every field that it does not have.
+fn fill_defaults(store: &mut PersistentStore) {
+    use crate::server_sync::lww_tests::save;
+    let library = store.materialize(None).unwrap();
+    let mut fill = |key: &[&str], record: &Value, fields: &[&str]| for field in fields.iter().filter(|field| record.get(**field).is_none()) {
+        save(store, &[key, &[*field]].concat(), json!(""));
+    };
+    for preset in library["botPresets"].as_array().into_iter().flatten() {
+        fill(&["preset", preset["id"].as_str().unwrap()], preset, &["mainPrompt"]);
+    }
+    for character in library["characters"].as_array().unwrap() {
+        let id = character["chaId"].as_str().unwrap();
+        fill(&["character", id], character, &["desc", "firstMessage", "personality"]);
+        for chat in character["chats"].as_array().unwrap() { fill(&["conversation", id, chat["id"].as_str().unwrap()], chat, &["note"]); }
+    }
+}
+
+/// What a half-stored page brought is no change of the receiving device, and what is still missing is not
+/// taken for deleted or empty: after its own edits are sent, both devices hold everything.
+#[test]
+fn a_receive_released_at_any_row_sends_only_local_edits_and_shortens_nothing() {
+    use crate::persistent_store::{asset_alias_orphans::OrphanAliasScope, lww::UnitMutation, receive_batches::kernel_test::Limits, ConversationMutation};
+    use crate::server_sync::lww_tests::{put_asset, save};
+    let mut arrived = BTreeSet::new();
+    for steps in (0..).step_by(3) {
+        let mut f = Server::new();
+        save(&mut f.a, &["root", "language"], json!("ja"));
+        f.publish_a();
+        f.receive_b().expect("receive an earlier page");
+        // Both edits wait to be sent when the page arrives.
+        save(&mut f.b, &["root", "askRemoval"], json!(false));
+        save(&mut f.b, &["root", "additionalPrompt"], json!("Before the receive"));
+
+        put_asset(&mut f.a, ASSET_KEY, b"synthetic shared asset");
+        let chat = |id: &str| json!({"id": id, "name": id, "note": format!("note of {id}"), "message": [{"role": "user", "data": format!("text of {id}"), "chatId": format!("{id}-message")}]});
+        let mut shared = detail();
+        shared["chats"] = json!([chat("one"), chat("two"), chat("three")]);
+        for field in ["desc", "firstMessage", "personality"] { shared[field] = json!(format!("synthetic {field}")); }
+        f.a.commit(&WorkingSetCommit { add_character: Some(shared), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+        let preset = json!({"id": "style", "name": "Style", "mainPrompt": "Synthetic prompt"});
+        f.a.commit(&WorkingSetCommit { replace_presets: Some(vec![preset]), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+        save(&mut f.a, &["root", "language"], json!("en"));
+        f.publish_a();
+
+        let limits = Limits::set(1, 100_000);
+        let released = release_after(&mut f, steps);
+        drop(limits);
+        if !released { break; }
+        let waiting = [r#"["root","additionalPrompt"]"#, r#"["root","askRemoval"]"#];
+        assert_eq!(outbox(&f.b), waiting, "after {steps} rows only the edits of this device wait to be sent");
+        let later = OrphanAliasScope::Cleanup { now_ms: i64::MAX / 2 };
+        assert!(f.b.delete_orphaned_asset_aliases(&later).unwrap().is_empty(), "a file whose owner is still missing is kept");
+
+        // An edit of a unit of the page, and the chat list as this device knows it.
+        save(&mut f.b, &["root", "language"], json!("ko"));
+        fill_defaults(&mut f.b);
+        let known = chat_ids(&f.b);
+        arrived.insert(known.len());
+        if known.contains("one") {
+            let typed = ConversationMutation::ReplaceRange { character_id: CHARACTER.into(), conversation_id: "one".into(), start: 1, delete_count: 0,
+                messages: vec![json!({"role": "user", "data": "typed in one", "chatId": "added-to-one"})], conversation: None, patch: None, configured_index: None };
+            f.b.commit(&WorkingSetCommit { conversations: Some(vec![typed]), ..empty_working_set_commit(f.b.revision().unwrap()) }).unwrap();
+        }
+        if character(&f.b).is_some() {
+            let mut ids = vec!["added".to_owned()];
+            ids.extend(known.iter().cloned());
+            let add = ConversationMutation::ReplaceRange { character_id: CHARACTER.into(), conversation_id: "added".into(), start: 0, delete_count: 0,
+                messages: vec![json!({"role": "user", "data": "typed on B", "chatId": "added-message"})],
+                conversation: Some(json!({"id": "added", "name": "added"})), patch: None, configured_index: Some(0) };
+            f.b.commit(&WorkingSetCommit { conversations: Some(vec![add]), ..empty_working_set_commit(f.b.revision().unwrap()) }).unwrap();
+            let order = ConversationMutation::Reorder { character_id: CHARACTER.into(), conversation_ids: ids };
+            f.b.commit(&WorkingSetCommit { conversations: Some(vec![order]), ..empty_working_set_commit(f.b.revision().unwrap()) }).unwrap();
+        }
+        let sent = outbox(&f.b);
+        assert!(sent.contains(&r#"["root","language"]"#.to_owned()));
+        assert_eq!(sent.contains(&r#"["messages","char-receive","one"]"#.to_owned()), known.contains("one"));
+        assert!(sent.iter().all(|key| waiting.contains(&key.as_str()) || key.contains("language") || key.contains("added") ||
+            key == r#"["messages","char-receive","one"]"# || key.starts_with(r#"["order""#)),
+            "after {steps} rows: {sent:?}");
+        drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B");
+
+        let mut expected: BTreeSet<String> = ["one", "two", "three"].map(str::to_owned).into();
+        if sent.iter().any(|key| key.contains("added")) { expected.insert("added".into()); }
+        for round in 0..2 {
+            receive_available(&f.ca, &mut f.a, &[]).expect("receive on A");
+            assert_eq!(chat_ids(&f.a), expected, "A keeps every chat after {steps} rows, round {round}");
+            f.receive_b().expect("receive the rest of the page on B");
+            assert_eq!(chat_ids(&f.b), expected, "B has every chat after {steps} rows, round {round}");
+            drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B again");
+            f.publish_a();
+        }
+        assert_eq!(synced(character(&f.b).unwrap()), synced(character(&f.a).unwrap()), "after {steps} rows");
+        assert_eq!(character(&f.a).unwrap()["additionalAssets"], json!([["extra", ASSET_KEY, "png"]]));
+        for store in [&f.a, &f.b] {
+            let root = store.read_root(None).unwrap().value;
+            assert_eq!((&root["language"], &root["askRemoval"], &root["additionalPrompt"]), (&json!("ko"), &json!(false), &json!("Before the receive")));
+            assert!(outbox(store).is_empty());
+            let library = store.materialize(None).unwrap();
+            assert_eq!(library["botPresets"][0]["mainPrompt"], "Synthetic prompt", "after {steps} rows");
+            let shared = character(store).unwrap();
+            for field in ["desc", "firstMessage", "personality"] { assert_eq!(shared[field], format!("synthetic {field}"), "after {steps} rows"); }
+            for chat in shared["chats"].as_array().unwrap() {
+                let id = chat["id"].as_str().unwrap();
+                let mut texts = vec![if id == "added" { "typed on B".to_owned() } else { format!("text of {id}") }];
+                if id == "one" && known.contains(id) { texts.push("typed in one".into()); }
+                assert_eq!(chat["message"].as_array().unwrap().iter().map(|message| message["data"].as_str().unwrap()).collect::<Vec<_>>(), texts, "{id} after {steps} rows");
+                if id != "added" { assert_eq!(chat["note"], format!("note of {id}"), "after {steps} rows"); }
+            }
+        }
+        assert_clean(&mut f.a, "A");
+        assert_clean(&mut f.b, "B");
+    }
+    assert_eq!(arrived, BTreeSet::from([0, 3]), "the stops cover a missing and a complete character");
+}
+
+/// A transport log that cannot be read stops the sync, but not the end of an open receive, which holds back every save.
+#[test]
+fn an_open_receive_ends_without_its_transport_log() {
+    use crate::persistent_store::{commands::{release_receive, retire_receive}, receive_batches::{kernel_test::{self, Limits}, *}};
+    use crate::server_sync::{lww_client::OperationLog, lww_tests::save};
+    for stop in ["begun", "partly stored", "stored in the library"] {
+        let mut f = Server::new();
+        f.a.commit(&WorkingSetCommit { add_character: Some(detail()), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+        f.publish_a();
+        let limits = Limits::set(1, 100_000);
+        let (_, mut state) = stop_after(&mut f, if stop == "begun" { 0 } else { 2 });
+        drop(limits);
+        assert_eq!(state.phase, Phase::Producing);
+        if stop == "stored in the library" {
+            let phases = |store: &PersistentStore, cap: &Capability| (
+                read_manifest(&store.connection, Partition::Library, cap).unwrap().unwrap().phase,
+                read_manifest(store.device_store().unwrap().connection(), Partition::Device, cap).unwrap().unwrap().phase);
+            loop {
+                if phases(&f.b, &state.capability) == (Phase::Finalizing, Phase::Finalizing) { kernel_test::hook(7, || {}); }
+                let advance = AdvanceRequest { capability: state.capability.clone(), expected_progress_token: state.progress_token.clone(), generating: vec![] };
+                match f.cb.advance_stored_receive(&mut f.b, &advance) {
+                    Ok(AdvanceResult::Advanced { state: next, .. }) => state = next,
+                    Ok(_) => panic!("nothing else writes"),
+                    Err(_) => break,
+                }
+            }
+            assert_eq!(phases(&f.b, &state.capability), (Phase::Sealed, Phase::Finalizing));
+            state = f.b.read_native_receive_state(&state.capability).unwrap();
+        }
+
+        let Server { b: mut store, cb, _rb, .. } = f;
+        drop(cb);
+        let log = OperationLog::path(store.repository_root());
+        for part in ["-wal", "-shm"] { let _ = fs::remove_file(format!("{}{part}", log.display())); }
+        fs::write(&log, [b'x'; 8192]).unwrap();
+        assert!(OperationLog::open(store.repository_root()).is_err());
+        while state.phase != Phase::Sealed {
+            let release = ReleaseRequest { capability: state.capability, expected_progress_token: state.progress_token };
+            let ReleaseResult::Advanced { state: next, .. } = release_receive(&store, &release).unwrap() else { panic!("nothing else writes") };
+            state = next;
+        }
+        assert_eq!(state.outcome, Some(Outcome::Superseded), "{stop}: the page counts as not received");
+        let retire = deliver(&mut store, state);
+        assert!(matches!(retire_receive(&store, &retire).unwrap(), RetireResult::Retired), "{stop}");
+        while !store.cleanup_native_receive(&retire.capability).unwrap() {}
+        save(&mut store, &["root", "language"], json!("ko"));
+        assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
+    }
+}
+
+/// The records of an open receive are damaged, so it can go neither on nor back. It is given up without them:
+/// every edit of this device goes out with the next send, and the page arrives again.
+#[test]
+fn an_open_receive_with_damaged_records_is_given_up_and_loses_no_edit() {
+    // A record that begins the history, one that is missing and one that only the validation before the seal reads.
+    for damage in [
+        ("device_settings", "%:manifest", "UPDATE device_settings SET value='{}' WHERE key LIKE ?1"),
+        ("app_kv", "%:manifest", "DELETE FROM app_kv WHERE key LIKE ?1"),
+        ("app_kv", "%:effect:%", "UPDATE app_kv SET value=substr(value,1,length(value)-40) WHERE key LIKE ?1"),
+    ] {
+        let given_up = (1..).map_while(|steps| give_up_damaged_after(steps, damage)).filter(|damaged| *damaged).count();
+        assert!(given_up > 1, "{damage:?} {given_up}");
+    }
+}
+
+/// Damages an open receive after `steps` single rows. False while the record is not there yet, none once the page was complete.
+fn give_up_damaged_after(steps: usize, (table, record, change): (&str, &str, &str)) -> Option<bool> {
+    use crate::persistent_store::{receive_batches::{kernel_test::Limits, *}, RootMutation};
+    use crate::server_sync::lww_tests::save;
+    let mut f = Server::new();
+    save(&mut f.a, &["root", "language"], json!("en"));
+    save(&mut f.a, &["root", "additionalPrompt"], json!("From A"));
+    f.a.commit(&WorkingSetCommit { add_character: Some(detail()), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
+    f.publish_a();
+    // The page also holds the first of these two units.
+    save(&mut f.b, &["root", "language"], json!("ko"));
+    save(&mut f.b, &["root", "askRemoval"], json!(false));
+    let waiting = [r#"["root","askRemoval"]"#, r#"["root","language"]"#];
+    assert_eq!(outbox(&f.b), waiting);
+
+    let limits = Limits::set(1, 100_000);
+    let (header, state) = stop_after(&mut f, steps);
+    if state.phase != Phase::Producing { return None; }
+    let connection = if table == "app_kv" { &f.b.connection } else { f.b.device_store().unwrap().connection() };
+    if connection.execute(change, [format!("%{}{record}", state.capability.sequence.0)]).unwrap() == 0 { return Some(false); }
+    if record == "%:effect:%" {
+        // As after a change beside the receive, what it has stored so far is validated again.
+        let tx = connection.unchecked_transaction().unwrap();
+        let mut manifest = read_manifest(&tx, Partition::Library, &state.capability).unwrap().unwrap();
+        manifest.validated = None;
+        write_manifest(&tx, Partition::Library, &manifest).unwrap();
+        tx.commit().unwrap();
+    }
+    let edit = |store: &mut PersistentStore, value: &str| {
+        let mutations = vec![RootMutation::Set { key: "additionalPrompt".into(), value: json!(value) }];
+        store.commit(&WorkingSetCommit { root_mutations: Some(mutations), ..empty_working_set_commit(store.revision().unwrap()) })
+    };
+    assert!(edit(&mut f.b, "refused").is_err());
+    assert!(!f.b.lww_recover_intents_at_open().unwrap(), "the library still opens");
+    let kept = f.b.recover_native_receive().unwrap();
+    assert_eq!(kept.iter().map(|entry| (&entry.state.capability, entry.damaged)).collect::<Vec<_>>(),
+        [(&state.capability, record == "%:manifest")]);
+    let rows = |store: &PersistentStore| -> (i64, i64) { store.device_store().unwrap().connection()
+        .query_row("SELECT count(*),total(length(value)) FROM lww_receive_rows", [], |row| Ok((row.get(0)?, row.get::<_, f64>(1)? as i64))).unwrap() };
+    let (revision, before) = (f.b.revision().unwrap(), rows(&f.b));
+
+    let mut release = ReleaseRequest { capability: state.capability.clone(), expected_progress_token: kept[0].state.progress_token.clone() };
+    while let ReleaseResult::Advanced { state, .. } = f.b.release_native_receive(Some(&f.cb.log.0), &release).unwrap() {
+        assert_ne!(state.phase, Phase::Sealed, "{table} {record} {steps}");
+        assert_ne!(state.progress_token, release.expected_progress_token);
+        release.expected_progress_token = state.progress_token;
+    }
+    assert!(f.b.recover_native_receive().unwrap().is_empty());
+    assert_eq!((f.b.revision().unwrap(), rows(&f.b)), (revision, before), "nothing stored is changed");
+    assert!(f.b.release_native_receive(Some(&f.cb.log.0), &release).is_err(), "a history is given up once");
+    assert!(f.cb.finish_stored_receive(&f.b, &header, None).is_err(), "the server is not told that the page arrived");
+    assert_eq!(outbox(&f.b), waiting, "the edits still wait to be sent");
+    drop(limits);
+
+    edit(&mut f.b, "Typed after the loss").unwrap();
+    drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B");
+    assert!(outbox(&f.b).is_empty());
+    for _ in 0..2 {
+        f.receive_b().expect("receive the page again on B");
+        receive_available(&f.ca, &mut f.a, &[]).expect("receive on A");
+    }
+    for store in [&f.a, &f.b] {
+        let root = store.read_root(None).unwrap().value;
+        assert_eq!((&root["language"], &root["askRemoval"], &root["additionalPrompt"]), (&json!("ko"), &json!(false), &json!("Typed after the loss")));
+    }
+    assert_eq!(synced(character(&f.b).unwrap()), synced(character(&f.a).unwrap()));
+    Some(true)
+}
+
+/// The records of a closed receive are damaged. The page reads the library before it can give the receive up, so the
+/// library opens and can be read although it refuses every commit until then.
+#[test]
+fn a_library_with_a_damaged_closed_receive_opens_and_saves_once_it_is_given_up() {
+    use crate::persistent_store::{commands::*, receive_batches::*, RootMutation};
+    use tauri::Manager;
+    for closed in [Phase::Sealed, Phase::Delivered, Phase::Settled] {
+        let mut f = Server::new();
+        crate::server_sync::lww_tests::save(&mut f.a, &["root", "language"], json!("ko"));
+        f.publish_a();
+        let (header, mut state) = stop_after(&mut f, usize::MAX);
+        while state.phase != Phase::Sealed {
+            let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
+            let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
+            state = next;
+        }
+        let capability = state.capability.clone();
+        if closed != Phase::Sealed {
+            let retire = deliver(&mut f.b, state);
+            if closed == Phase::Settled {
+                f.b.lww_finish_native_receive(&header, &capability).unwrap();
+                f.cb.finish_stored_receive(&f.b, &header, Some(&capability)).unwrap();
+                assert!(matches!(f.b.retire_native_receive(Some(&f.cb.log.0), &retire).unwrap(), RetireResult::Retired));
+            }
+        }
+        assert_eq!(f.b.recover_native_receive().unwrap()[0].state.phase, closed);
+        assert_eq!(f.b.connection.execute("DELETE FROM app_kv WHERE key LIKE ?1", [format!("%{}%:manifest", capability.sequence.0)]).unwrap(), 1);
+        let Server { b, cb, _rb, .. } = f;
+        drop((b, cb));
+
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState::default());
+        open_renderer_persistent_store(&app.state::<PersistentStoreState>(), _rb.path()).unwrap();
+        let language = || {
+            let revision = pds_read_revision(app.state()).unwrap();
+            let lease = pds_acquire_revision(app.state(), revision, None).unwrap_or_else(|error| panic!("{closed:?}: {error:?}")).lease;
+            let root = with_store(app.state(), |store| store.read_root(Some(&lease))).unwrap().value;
+            pds_release_revision(app.state(), lease).unwrap();
+            root["language"].clone()
+        };
+        let edit = |value: &str| pds_commit(app.state(), WorkingSetCommit {
+            root_mutations: Some(vec![RootMutation::Set { key: "language".into(), value: json!(value) }]),
+            ..empty_working_set_commit(pds_read_revision(app.state()).unwrap())
+        }, Vec::new());
+        assert_eq!(language(), "ko");
+        assert!(edit("refused").is_err(), "{closed:?}");
+        let kept = pds_native_receive_recover(app.state()).unwrap();
+        assert_eq!(kept.iter().map(|entry| (&entry.state.capability, entry.damaged)).collect::<Vec<_>>(), [(&capability, true)]);
+        let release = ReleaseRequest { capability, expected_progress_token: kept[0].state.progress_token.clone() };
+        assert!(matches!(pds_native_receive_release(app.state(), release).unwrap(), ReleaseResult::Abandoned), "{closed:?}");
+        assert!(pds_native_receive_recover(app.state()).unwrap().is_empty());
+        edit("en").unwrap();
+        assert_eq!(language(), "en");
+    }
+}
+
+/// The list of what a complete receive changed is damaged. The receive is finished without it and does not stay in the way.
+#[test]
+fn a_complete_receive_with_a_damaged_list_of_changes_is_finished() {
+    use crate::persistent_store::receive_batches::*;
+    use crate::server_sync::lww_tests::save;
+    for damage in ["UPDATE app_kv SET value=substr(value,1,length(value)-40) WHERE key LIKE ?1", "DELETE FROM app_kv WHERE key LIKE ?1"] {
+        let mut f = Server::new();
+        save(&mut f.a, &["root", "language"], json!("ko"));
+        f.publish_a();
+        let (header, mut state) = stop_after(&mut f, usize::MAX);
+        while state.phase != Phase::Sealed {
+            let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
+            let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
+            state = next;
+        }
+        assert!(f.b.connection.execute(damage, [format!("%{}%:effect:%", state.capability.sequence.0)]).unwrap() > 0);
+
+        let retire = deliver(&mut f.b, state);
+        f.b.lww_finish_native_receive(&header, &retire.capability).unwrap();
+        f.cb.finish_stored_receive(&f.b, &header, Some(&retire.capability)).unwrap();
+        assert!(matches!(f.b.retire_native_receive(Some(&f.cb.log.0), &retire).unwrap(), RetireResult::Retired));
+        while !f.b.cleanup_native_receive(&retire.capability).unwrap() {}
+        assert!(f.b.recover_native_receive().unwrap().is_empty());
+
+        save(&mut f.b, &["root", "askRemoval"], json!(false));
+        save(&mut f.a, &["root", "additionalPrompt"], json!("From A"));
+        f.publish_a();
+        f.receive_b().expect("receive the next page");
+        let root = f.b.read_root(None).unwrap().value;
+        assert_eq!((&root["language"], &root["askRemoval"], &root["additionalPrompt"]), (&json!("ko"), &json!(false), &json!("From A")));
+    }
 }

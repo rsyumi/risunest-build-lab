@@ -10,7 +10,6 @@ import type {
     PersistentDestructiveReplacementFence,
 } from './storage/persistentDataRuntime'
 import type { CharacterDetail } from './storage/persistentDataStore'
-import { omitShownConversationDefaults, omitShownDefaults } from './storage/shownDefaults'
 import {
     copyPinnedConversationBranch,
     type PinnedConversationBranchResult,
@@ -98,12 +97,7 @@ export async function createCapturedConversationBranch(
     const sourceMessage = current.message
     if (!sourceMessage) return false
 
-    const { store } = options.runtime
-    const characterId = current.character.chaId
-    const storedCharacter = await store.readCharacter(characterId)
-    const storedSource = await store.readConversationMetadata(characterId, source.id!)
-    if (!storedCharacter || !storedSource) return false
-    const nextCharacter = omitShownDefaults(characterDetail(current.character), storedCharacter.value)
+    const nextCharacter = characterDetail(current.character)
     nextCharacter.chatPage = 0
     let nextSource: Omit<Chat, 'message'> | undefined
     let folderId = source.folderId
@@ -118,7 +112,7 @@ export async function createCapturedConversationBranch(
             ...(nextCharacter.chatFolders ?? []),
         ]
         nextSource = {
-            ...omitShownConversationDefaults(conversationDetail(source), storedSource.value.conversation),
+            ...conversationDetail(source),
             folderId,
         }
     }
