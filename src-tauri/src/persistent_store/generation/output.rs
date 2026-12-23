@@ -240,8 +240,8 @@ impl PersistentStore {
                 }
                 if record.preparation.as_ref().is_some_and(|value| value.reroll_attempt.is_some()) {
                     let index = output_index(record);
-                    if !record.rerolls(&snapshot.conversation["rerollRecovery"], &tail) { return Ok(None); }
-                    units.push(reroll_mutation(&store.connection, record, &mut snapshot.conversation, &keys, next, index, Some(&tail), None)?);
+                    if !send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], &tail) { return Ok(None); }
+                    units.push(reroll_mutation(&store.connection, record, &mut snapshot.conversation, &keys, next, index, Some(&tail))?);
                     written.insert(ListenerUnit::Reroll);
                 }
             }
@@ -391,7 +391,7 @@ impl PersistentStore {
             }
             let rerolling = previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
             if rerolling && (continuing && previous.checkpoint == 0 || replacing_choice || igp_append)
-                && !existing.as_ref().is_some_and(|row| previous.rerolls(&snapshot.conversation["rerollRecovery"], row)) {
+                && !existing.as_ref().is_some_and(|row| send_mode::tracks_reroll_output(&snapshot.conversation["rerollRecovery"], row)) {
                 return self.checkpoint_stale(owner, &previous, closing);
             }
             let written = existing.as_ref().filter(|_| rerolling).cloned();
@@ -448,7 +448,7 @@ impl PersistentStore {
                 }
                 None => None,
             };
-            let mut index = edits.as_ref().and_then(|edits| edits.place.index).unwrap_or(index);
+            let index = edits.as_ref().and_then(|edits| edits.place.index).unwrap_or(index);
             let reply_removed = edits.as_ref().is_some_and(|edits| edits.place.index.is_none());
             let before_count = history_count_before_output(&previous);
             let mut start = index;
@@ -460,8 +460,6 @@ impl PersistentStore {
                 start, delete_count, messages, conversation: None, configured_index: None, patch: None,
             };
             let mut units = None;
-            // Where the messages begin that the commit writes with the reply behind them.
-            let mut edited_from = None;
             // Edits another writer's messages can follow, or that already hold the row of the reply.
             let mut placed: Option<(i64, Vec<Value>)> = None;
             if let Some(effects) = effects {
@@ -495,8 +493,6 @@ impl PersistentStore {
                                 // The final response replaces the old tail, already included in the planned suffix.
                                 rows.pop().ok_or_else(|| invalid("output-edits"))?;
                             }
-                            index = first + rows.len() as i64;
-                            edited_from = Some(first);
                         }
                         units = (!mutations.is_empty()).then_some(mutations);
                     }
@@ -508,7 +504,7 @@ impl PersistentStore {
                 .filter(|key| ![&keys.variables, &keys.note, &keys.note_preset].contains(key)).map(|key| key.as_str().to_owned()).collect();
             if !empty_choices && !reply_removed && rerolling {
                 units.get_or_insert_with(Vec::new).push(reroll_mutation(&self.connection, &previous, &mut snapshot.conversation, &keys,
-                    &mut message, index, written.as_ref(), edited_from.map(|first| (first, rows.as_slice())))?);
+                    &mut message, index, written.as_ref())?);
             }
             let tools = info.filter(|info| previous.needs_tool_calls(&info.tool_calls));
             if let Some(info) = tools {

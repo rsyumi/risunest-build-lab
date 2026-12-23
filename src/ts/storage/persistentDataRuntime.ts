@@ -323,7 +323,7 @@ export interface PersistentDataRuntimeStateAdapter {
     afterRemotePluginChange?(): void
     /** The working set now holds stored values that rendered messages of the selected conversation can show. */
     afterDisplayedDataChange?(): void
-    /** An adopted native commit changed these chat variables of the selected conversation, by name. */
+    /** An adopted native script commit changed these chat variables of the selected conversation, by name. */
     afterChatVariablesChange?(keys: readonly string[]): void
     canonicalCapture?: PersistenceCanonicalCapture
     captureRoot(): RootDatabase
@@ -694,8 +694,6 @@ export interface PersistentDataRuntime {
     setNativeGenerationEffectKeys(ticket: NativeGenerationGuardTicket, effectKeys: readonly string[]): boolean
     /** Starts the display reader after the local route projects the Issued commit. */
     followNativeGenerationStream(status: NativeGenerationRouteStatus, onEmotions?: NativeStreamEmotionHandler): void
-    /** Brings in what native stored up to `revision` for a send that still runs. */
-    followNativeGenerationCommit(ticket: NativeGenerationGuardTicket, revision: DataRevision): void
     /** Records a status; a settled one releases the ticket, after adopting its committed output. Never call it inside the save queue. */
     settleNativeGeneration(status: NativeGenerationRouteStatus): Promise<NativeGenerationSettlement>
     /**
@@ -1387,9 +1385,7 @@ export function createPersistentDataRuntime(
                 commit = { ...placement, revision: result.revision, base: result.revision - 1, affectedUnitKeys: [...proof.affectedUnitKeys, ...result.affectedUnitKeys] }
             }
         }
-        const variables = watchChatVariables(record.target)
         await projectAcrossJournalChanges(assertCurrent, async () => {
-            variables.capture()
             await projectNativeCommit(commit, record.target, (await record.pin) ?? null, assertCurrent, mode.owner, (lease) => {
                 // A ticket that keeps running is rebased from this revision next.
                 if (ended || coordinator.windowedSelectedConversationBaselineRevision(characterId, conversationId) !== lease.revision) return false
@@ -1401,7 +1397,6 @@ export function createPersistentDataRuntime(
             })
         })
         record.adopted = coordinator.revision
-        variables.show()
         if (proof.outputMessageId) record.reply = 'placed'
         if (ended) return
         // Repinning paused while the projection moved the baseline.
@@ -1424,24 +1419,6 @@ export function createPersistentDataRuntime(
         const owner = dependencies.state.captureWorkingSetDatabase?.()?.characters.find((value) => value.chaId === target.characterId)
         const conversation = owner && !isWorkingSetCharacterStub(owner) ? owner.chats.find((value) => value.id === target.conversationId) : undefined
         return conversation ? { ...conversation.scriptstate } : null
-    }
-    /** Rows that read a chat variable a projection changed render again, as after a script's own variable write. */
-    const watchChatVariables = (target: NativeGenerationGuardTarget) => {
-        let before: ReturnType<typeof captureSelectedChatVariables> = null
-        return {
-            capture() { before = captureSelectedChatVariables(target) },
-            /** `placed` names every variable when none changed, because a save may have placed the commit first. */
-            show(placed = false) {
-                const [old, now] = [before, captureSelectedChatVariables(target)]
-                const names = (keys: string[]) => keys.filter((key) => key.startsWith('$')).map((key) => key.slice(1))
-                let changed = old && now ? names([...new Set([...Object.keys(old), ...Object.keys(now)])]
-                    .filter((key) => !canonicalValuesEqual(old[key], now[key]))) : []
-                if (now && changed.length === 0 && placed) changed = names(Object.keys(now))
-                if (changed.length === 0) return
-                try { dependencies.state.afterChatVariablesChange?.(changed) }
-                catch (error) { dependencies.onBackgroundError?.(error) }
-            },
-        }
     }
     /** The last revision sync was told of as this WebView's own. */
     let announcedLocalRevision: DataRevision | null = null
@@ -1479,15 +1456,28 @@ export function createPersistentDataRuntime(
         if (await dependencies.store.readLibraryIdentity?.() !== commit.libraryIdentity) {
             throw new NativeGenerationAdoptionError('library-changed')
         }
-        const variables = watchChatVariables(target)
+        const variables = { before: null as ReturnType<typeof captureSelectedChatVariables> }
         const owed = new Set<string>()
         await projectAcrossJournalChanges(assertCurrent, async () => {
-            variables.capture()
+            variables.before = captureSelectedChatVariables(target)
             await projectNativeCommit({ ...commit, base: commit.expectedRevision, owed }, target, null, assertCurrent)
         })
         // A generation guarding the target follows the baseline this projection moved.
         repinNativeBaselines()
-        variables.show(commit.affectedUnitKeys.includes(JSON.stringify(['conversation', commit.characterId, commit.conversationId, 'scriptstate'])))
+        const { before } = variables
+        const after = captureSelectedChatVariables(target)
+        // Rows reading a changed variable render again, as after a script's own variable write.
+        let changed = before && after ? [...new Set([...Object.keys(before), ...Object.keys(after)])]
+            .filter((key) => key.startsWith('$') && !canonicalValuesEqual(before[key], after[key]))
+            .map((key) => key.slice(1)) : []
+        // A save that placed the commit first already brought its variables in.
+        if (after && changed.length === 0 && commit.affectedUnitKeys.includes(JSON.stringify(['conversation', commit.characterId, commit.conversationId, 'scriptstate']))) {
+            changed = Object.keys(after).filter((key) => key.startsWith('$')).map((key) => key.slice(1))
+        }
+        if (changed.length > 0) {
+            try { dependencies.state.afterChatVariablesChange?.(changed) }
+            catch (error) { dependencies.onBackgroundError?.(error) }
+        }
         announceScriptCommit()
         return coordinator.revision
     }
@@ -4187,7 +4177,6 @@ export function createPersistentDataRuntime(
         },
         setNativeGenerationEffectKeys: (ticket, effectKeys) => nativeGuard.setEffectKeys(ticket, effectKeys),
         followNativeGenerationStream,
-        followNativeGenerationCommit: catchUpNativeGeneration,
         settleNativeGeneration,
         followStalledNativeGeneration,
         finishNativeReroll,
