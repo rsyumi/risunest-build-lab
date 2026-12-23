@@ -17,7 +17,9 @@ import { fileURLToPath } from 'node:url'
 
 const fixtures = new URL('../../tests/fixtures/rust-core/', import.meta.url)
 const displayCbs = JSON.parse(readFileSync(new URL('render/display-cbs.cases.json', fixtures), 'utf8'))
-const { base, defaults } = displayCbs
+const { defaults } = displayCbs
+// The records of a library that the app has loaded before.
+const base = { ...displayCbs.base, root: { ...displayCbs.base.root, formatversion: 5 } }
 const row = (role, data, chatId, extra = {}) => ({ role, data, chatId, time: base.messages[0].time, ...extra })
 
 const cases = []
@@ -167,6 +169,9 @@ lore('lore-scan-depth', [L('Old.', { key: 'hello' }), L('Recent.', { key: 'good'
 lore('lore-recursive', [L('Mentions a griffin.', { key: 'harbor' }), L('Griffin.', { key: 'griffin' })], { character: { loreSettings: { tokenBudget: 800, scanDepth: 5, recursiveScanning: true } } })
 lore('lore-budget', [L('First entry of the harbor lore.', { key: 'harbor', insertorder: 1 }), L('Second entry of the harbor lore, which is longer than the first.', { key: 'harbor', insertorder: 2 }),
     L('Third.', { key: 'harbor', insertorder: 3 })], { root: { loreBookToken: 12 } })
+// The start of the app raises the budget and rewrites the module's lorebook, and stores neither.
+lore('lore-old-format', [L('First entry of the harbor lore.', { key: 'harbor', insertorder: 1 }), L('Second entry of the harbor lore.', { key: 'harbor', insertorder: 2 })], { root: {
+    formatversion: 4, loreBookToken: 12, enabledModules: ['module-a'], modules: [{ ...base.root.modules[0], lorebook: [L('@@@end\nModule of <char>.', { alwaysActive: true })] }] } })
 lore('lore-probability', [L('@@probability 50\nLikely.', { key: 'harbor' }), L('@@probability 50\nUnlikely.', { key: 'harbor' }), L('{{random::x,y}}', { alwaysActive: true })], { random: [0.1, 0.9, 0.6, 0.6, 0.6, 0.6] })
 lore('lore-variables', [L('{{getvar::mood}} {{getglobalvar::shared}}', { alwaysActive: true }), L('{{lastmessage}}', { key: '{{getvar::color}}, harbor' })])
 lore('lore-messages', [L('Matched.', { key: 'griffin' })], { messages: [row('user', 'A griffin!', 'n0')] })

@@ -3766,7 +3766,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         checkpoint: {
             savePath: () => lifecycle.savePath(),
             capturesImmutableCharacters,
-            flush: (untilSettled) => flushPendingDataLocallyForCheckpoint('generation-checkpoint', untilSettled),
+            flush: () => flushPendingDataLocallyForCheckpoint('generation-checkpoint'),
         },
     })
     waitingAnswers.delete(abortSignal)

@@ -125,16 +125,28 @@ fn input_resolves_selected_module_namespaces_and_asset_lists() {
 #[test]
 fn a_rule_past_a_limit_is_left_out_of_the_row_and_reported() {
     let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
-    for (pattern, notice) in [(nested.as_str(), json!(true)), ("(a+)+b", json!(true)), ("(", Value::Null)] {
+    let stuck = crate::native_generation::stuck_pattern();
+    let text = "a".repeat(3000);
+    for (pattern, notice) in [(nested.as_str(), json!(true)), (stuck.as_str(), json!(true)), ("(", Value::Null)] {
         let (_directory, mut store) = fixture_with(|database| {
             database["characters"][0]["customscript"] = json!([editinput(pattern, "X"), editinput("!", "?")]);
         });
-        let text = "a".repeat(40);
         let request = request(&store, &format!("{text}!"));
         let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
         assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &notice), "{pattern}");
         assert_eq!(rows(&store).last().unwrap()["data"], format!("{text}?"), "{pattern}");
     }
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+            {"type":"v2RegexTest","valueType":"value","value":format!("{text}!"),"regexType":"value","regex":stuck,"flagsType":"value","flags":"",
+                "outputVar":"found","indent":0},
+        ]))]);
+    });
+    let request = request(&store, "Hello");
+    let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
+    assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &json!(true)));
+    let state = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value["scriptstate"].clone();
+    assert_eq!(state["$found"], "0");
 }
 
 #[test]
@@ -390,7 +402,7 @@ fn input_lua_revision_change_after_the_listener_is_terminal() {
 }
 
 #[test]
-fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
+fn a_moved_or_owned_target_ends_stale_without_writing() {
     let (_directory, mut store) = fixture();
     let moved = request(&store, "late");
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
@@ -410,9 +422,8 @@ fn a_moved_target_ends_stale_and_a_send_in_it_stops_nothing() {
         binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
     assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
     let owned = request(&store, "during generation");
-    let reply = run(&mut store, &owned).unwrap();
-    assert!(!matches!(reply, InputReply::Stale { .. }), "{reply:?}");
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision + 1, 4));
+    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into(), lua: Default::default() });
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 }
 
 #[test]

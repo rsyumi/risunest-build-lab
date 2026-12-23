@@ -122,11 +122,6 @@ pub(crate) fn move_partial_row(fields: &mut Map<String, Value>, position: impl F
     }
 }
 
-/// Removes a field. The mark of a partial row stands for the fields that nothing read.
-pub(super) fn remove_field(fields: &mut Map<String, Value>, field: &str) {
-    if field == PARTIAL { fields.retain(|field, _| READ_FIELDS.contains(&field.as_str())); } else { fields.shift_remove(field); }
-}
-
 #[cfg(test)]
 pub(crate) mod test_rows {
     use super::*;

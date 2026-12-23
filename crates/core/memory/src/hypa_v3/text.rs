@@ -8,6 +8,8 @@ use risunest_regex::engine::{CompileError, CompiledPattern, DEFAULT_COMPILE_LIMI
 
 pub(super) struct Separator {
     pattern: CompiledPattern,
+    /// A search of it passed a limit, so it splits nothing any more.
+    stopped: bool,
     _charge: Charge,
 }
 
@@ -53,15 +55,27 @@ pub(super) fn separator(value: &Text, budget: &Budget) -> Result<Separator, Stag
         Err(CompileError::Unsupported(name)) => return Err(StageError::Limit(name.into())),
     };
     let charge = budget.reserve_owned(pattern.compiled_bytes())?;
-    Ok(Separator { pattern, _charge: charge })
+    Ok(Separator { pattern, stopped: false, _charge: charge })
 }
 
-pub(super) fn split(text: &Text, separator: &Separator, budget: &Budget) -> Result<OwnedVec<Text>, StageError> {
+pub(super) fn split(text: &Text, separator: &mut Separator, budget: &Budget) -> Result<OwnedVec<Text>, StageError> {
+    if !separator.stopped {
+        match split_all(text, &separator.pattern, budget) {
+            Err(StageError::Limit(name)) if name.starts_with("regex-") => separator.stopped = true,
+            pieces => return pieces,
+        }
+    }
+    let mut whole = OwnedVec::new(budget)?;
+    whole.push(text.copy(budget)?)?;
+    Ok(whole)
+}
+
+fn split_all(text: &Text, pattern: &CompiledPattern, budget: &Budget) -> Result<OwnedVec<Text>, StageError> {
     let all = units(text, budget)?;
     let all = all.as_slice();
     let mut pieces = OwnedVec::new(budget)?;
     let mut start = 0;
-    separator.pattern.each_match(all, DEFAULT_MATCH_LIMITS, budget, |groups| {
+    pattern.each_match(all, DEFAULT_MATCH_LIMITS, budget, |groups| {
         let whole = groups[0].as_ref().expect("whole match");
         // Zero-width matches split only within a piece, never at either edge.
         if whole.end == start || whole.start == all.len() { return Ok(()); }
