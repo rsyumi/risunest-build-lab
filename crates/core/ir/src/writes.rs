@@ -38,7 +38,6 @@ impl Places {
             Effect::ChatField { field, .. } => Name::Chat(field.units().collect()),
             Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } => Name::Character(field.units().collect()),
             Effect::PersonaPrompt { .. } => Name::Persona,
-            Effect::GlobalVariables { .. } => return None,
             Effect::Message(edit) => return self.message(edit, next),
         };
         stands(&mut self.names, name, next)
@@ -47,12 +46,6 @@ impl Places {
     /// [`Places::replaced`] for a chat variable that is not an [`Effect`] yet.
     pub fn variable(&mut self, name: &[u16], next: usize) -> Option<usize> {
         stands(&mut self.names, Name::Variable(name.to_vec()), next)
-    }
-
-    /// The next write of a message or of the message list stands on its own.
-    pub fn forget_messages(&mut self) {
-        self.rows.clear();
-        self.list = None;
     }
 
     /// The next write of the variable stands on its own.
@@ -108,12 +101,6 @@ impl Writes {
         self.extend::<Vec<_>>(kept);
         taken
     }
-
-    /// Puts `edits` in the place of the message edits.
-    pub fn set_messages(&mut self, edits: Vec<Effect>) {
-        self.take_if(|effect| matches!(effect, Effect::Message(_)));
-        self.extend(edits);
-    }
 }
 
 impl Extend<Effect> for Writes {
@@ -150,7 +137,6 @@ mod tests {
             Effect::ChatField { field, value } | Effect::CharacterValue { field, value } => format!("{}:{}", field.as_unicode().unwrap(), text(value)),
             Effect::CharacterField { field, value } => format!("{}:{}", field.as_unicode().unwrap(), value.as_unicode().unwrap()),
             Effect::PersonaPrompt { value } => format!("persona:{}", text(value)),
-            Effect::GlobalVariables { .. } => "globals".into(),
             Effect::Message(MessageEdit::SetData { index, data }) => format!("{index}<{}", text(data)),
             Effect::Message(MessageEdit::SetRole { index, .. }) => format!("{index}<role"),
             Effect::Message(MessageEdit::Append { data, .. }) => format!("+{}", text(data)),

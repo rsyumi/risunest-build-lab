@@ -48,7 +48,6 @@ import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRun
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { isConversationStop } from '../../src/ts/process/conversationStop'
 import { createSelectedConversationOperations } from '../../src/ts/selectedConversationOperations'
-import { setToggleValue } from '../../src/ts/sidebarToggles'
 import { processMultiCommand } from '../../src/ts/process/command'
 import { runTrigger } from '../../src/ts/process/triggers'
 import { runLuaInteractionTrigger } from '../../src/ts/process/scriptings'
@@ -67,11 +66,7 @@ type Action =
     | { kind: 'command'; name: string }
     /** An ordinary text sent from the composer. */
     | { kind: 'input'; text: string }
-/** Fields of the chat, the character and the selected persona, and chat variables. */
-type Fields = { chat?: RecordValue; character?: RecordValue; persona?: string; variables?: Record<string, string> }
-type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'variable-twice' | 'toggle' | 'leave' | 'stop' | Fields
-    /** The user starts another script or trigger of the card, which is the other writer. */
-    | { press: Action }
+type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'variable-twice' | 'leave' | 'stop'
 type Case = {
     id: string
     action: Action
@@ -184,22 +179,10 @@ async function press(runtime: Runtime, action: Action, signal: AbortSignal) {
 }
 
 // Another writer's change while the first waiting dialog is open, or while a script waits.
-function change(runtime: Runtime, during: Exclude<During, { press: Action }>, stop: AbortController) {
+function change(runtime: Runtime, during: During, stop: AbortController) {
     if (during === 'stop') return stop.abort()
     if (during === 'leave') return runtime.invalidateActiveConversationSession()
-    if (during === 'toggle') return void setToggleValue('toggle_go', '1')
     const session = runtime.getActiveConversationSession()!
-    if (typeof during === 'object') {
-        // As the editors of the page assign them.
-        const database = getDatabase()
-        const { authorNotePreset, ...chat } = during.chat ?? {}
-        Object.assign(getCurrentChat(), json(chat))
-        if (authorNotePreset === null) delete getCurrentChat().authorNotePreset
-        Object.assign(database.characters[0], json(during.character ?? {}))
-        if (during.persona !== undefined) database.personaPrompt = database.personas[0].personaPrompt = during.persona
-        if (during.variables) session.updateChatVariables(new Map(Object.entries(during.variables)))
-        return
-    }
     const rows = session.materializeCompatibilityArray()
     const edit = (index: number) => session.edit(session.locate(index), { ...json(rows[index]), data: 'Changed meanwhile.' })
     if (during === 'append') session.append({ role: 'user', data: 'Added meanwhile.', chatId: 'message-other' } as Message)
@@ -270,10 +253,8 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
         const replies = [...entry.replies ?? []]
         let during = entry.during
         const stop = new AbortController()
-        let pressed: Promise<unknown> | undefined
         const disturb = () => {
-            if (typeof during === 'object' && 'press' in during) pressed = press(runtime, during.press, stop.signal)
-            else if (during) change(runtime, during, stop)
+            if (during) change(runtime, during, stop)
             if (during === 'variable-twice') {
                 setTimeout(() => runtime.getActiveConversationSession()!.updateChatVariables(new Map([['shared', 'again']])), 300)
             }
@@ -305,7 +286,6 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
         let outcome: unknown
         try {
             outcome = await press(runtime, entry.action, stop.signal)
-            await pressed
         } catch (error) {
             outcome = isConversationStop(error) ? 'stopped' : { error: error instanceof Error ? error.message : String(error) }
         } finally {

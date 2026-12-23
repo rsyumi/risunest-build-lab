@@ -33,7 +33,7 @@ vi.mock('src/ts/storage/database.svelte', () => ({
 }))
 vi.mock('src/ts/storage/conversationResidency', () => ({ isConversationSummaryStub: () => false }))
 vi.mock('src/ts/process/index.svelte', () => ({
-    getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.windowed ? 'none' : null,
+    opensResponseTail: () => mocks.windowed,
     openSelectedHistoryWindow: mocks.openWindow,
 }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
@@ -99,15 +99,17 @@ afterEach(() => {
     selectedCharID.set(0)
 })
 
-it('recovers an interrupted reroll from the adopted native tail without loading the conversation', async () => {
+it.each([
+    ['its recorded start', 99, [98]],
+    ['an earlier place after messages before it were deleted', 160, [100, 84]],
+])('recovers an interrupted reroll of the adopted native tail at %s without loading the conversation', async (_name, startIndex, expectedStarts) => {
     const { stored, shell } = interruptedConversation()
-    const recovery = structuredClone($state.snapshot(shell().rerollRecovery!))
+    const recovery = { ...structuredClone($state.snapshot(shell().rerollRecovery!)), startIndex }
     shell().rerollRecovery = { ...recovery, startIndex: 100, outputs: {} }
     let settle!: (result: 'released') => void
     mocks.waitForNativeGeneration.mockReturnValueOnce(new Promise(resolve => { settle = resolve }))
     const starts: number[] = []
-    let released!: () => void
-    const done = new Promise<void>((resolve) => { released = resolve })
+    const released = vi.fn()
     mocks.acquireComplete.mockImplementation(async () => ({ session: null, release: released }))
     mocks.openWindow.mockImplementation(async ({ tailStart }: { tailStart: (total: number) => number }) => {
         const start = tailStart(stored.length)
@@ -139,20 +141,20 @@ it('recovers an interrupted reroll from the adopted native tail without loading 
     expect(mocks.openWindow).not.toHaveBeenCalled()
     shell().rerollRecovery = recovery
     settle('released')
-    await done
+    await vi.waitFor(() => expect(mocks.flush).toHaveBeenCalledWith('recover-reroll'))
+    await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(expectedStarts.length))
 
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
-    expect(starts).toEqual([98])
+    expect(starts).toEqual(expectedStarts)
     expect(stored.map((entry) => entry.data)).toEqual([
         ...Array.from({ length: 99 }, (_, index) => `m${index}`),
         'original',
     ])
     expect(shell().rerollRecovery).toBeUndefined()
-    expect(mocks.flush).toHaveBeenCalledWith('recover-reroll')
     expect(mocks.error).not.toHaveBeenCalled()
 })
 
-it('recovers over the complete conversation when the loading limit does not apply', async () => {
+it('recovers over the complete conversation where work on the last response loads it', async () => {
     mocks.windowed = false
     const { stored, shell } = interruptedConversation()
     let released!: () => void

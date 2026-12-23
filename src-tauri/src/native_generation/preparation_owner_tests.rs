@@ -22,7 +22,9 @@ fn snapshot(patch: &Value) -> PreparationSnapshot {
     store.generation_preparation_snapshot(&intent).unwrap()
 }
 
-fn result(attempt: PreparationAttempt) -> (Result<Value, PreparationError>, super::super::preparation_effects::PreparedVariablePlan) {
+fn result(mut attempt: PreparationAttempt) -> (Result<Value, PreparationError>, super::super::preparation_effects::PreparedVariablePlan) {
+    // Two runs write at different times.
+    for at in attempt.variables.written_at.values_mut() { *at = 0; }
     (attempt.result.map(|value| match value {
         PreparedSend::Turn(turn) => serde_json::to_value(turn).unwrap(),
         PreparedSend::Stopped => json!({"stopped":true}),

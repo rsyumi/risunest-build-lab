@@ -1,7 +1,8 @@
 // Writes tests/fixtures/rust-core/reply-edits/send.cases.json, sends whose output trigger changes other messages than
 // the reply (`reply-edits.oracle.test.ts`). Each case overrides the Ollama baseline
 // (`tests/fixtures/native-generation/ollama-text.json`): `root`, `preset`, `character` and `conversation` are merged into
-// it and `messages` replaces its messages. `effects` are the effects of one output trigger, `lua` the code of one more.
+// it and `messages` replaces its messages. `effects` are the effects of one output trigger, `lua` the code of one more,
+// and `pressed` the effects of a button that the person presses while the first answer is awaited.
 // `replies` are the synthetic provider's answers in request order: `{ content }` from Ollama, `{ stream }` as Ollama
 // content chunks with streaming on, or `{ multiline }` as OpenAI choices. Add cases here, run
 // `node benchmarks/rust-core-oracles/reply-edits.cases.mjs`, then regenerate the expected file with RUST_CORE_ORACLE_WRITE=1.
@@ -121,6 +122,10 @@ add('listen-stream-add', { lua: listen(`${full} addChat(id, 'user', 'Added.') en
 add('listen-stream-cut', { lua: listen(`${full} cutChat(id, 1, 9) end`), replies: [{ stream: ['Synthetic ', 'reply.'] }] })
 add('listen-stream-remove-reply', { lua: listen(`${full} removeChat(id, -1) end`), replies: [{ stream: ['Synthetic ', 'reply.'] }] })
 add('listen-stream-continue-insert', { continue: true, messages: continued, lua: listen("if value == 'Unfinished answer.' then insertChat(id, 0, 'user', 'Inserted.') end"), replies: [{ stream: [' answer', '.'] }] })
+
+add('pressed-append', { pressed: [say('user', 'Added by a button.'), set('pressed', 'yes')], effects: [count('rows'), last('seen')], replies: [reply] })
+add('pressed-continue-append', { continue: true, messages: continued, pressed: [say('user', 'Added by a button.')], replies: [{ content: ' answer.' }] })
+add('pressed-edit-cut', { pressed: [modify('0', 'Edited by a button.'), cut('0', '1')], effects: [count('rows')], replies: [{ stream: ['Synthetic ', 'reply.'] }] })
 
 const file = fileURLToPath(new URL('../../tests/fixtures/rust-core/reply-edits/send.cases.json', import.meta.url))
 writeFileSync(file, `{"schema":1,"cases":[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`)
