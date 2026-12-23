@@ -85,7 +85,6 @@ impl Page {
     }
 
     fn open(case: &Value) -> Self { Self::new(RenderDisplaySessions::default(), &listener_cases(), case) }
-    fn open_with(file: &Value, case: &Value) -> Self { Self::new(RenderDisplaySessions::default(), file, case) }
 
     /// The ranges that turn the stored messages into the page's.
     fn edits(&self) -> Value {
@@ -333,6 +332,11 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
         let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule(&long, "X"), rule("Hi", "Hey")]}, "lua":[]});
         let shown = Page::open(&case).show(1, &case["text"]).value;
         assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hey."), &json!(["regex"])));
+        assert_eq!(shown.get("regexTimedOut"), None);
+
+        let case = json!({"index":1, "text":format!("Hi. {}", "a".repeat(40)), "character":{"customscript":[rule("(a+)+b", "X"), rule("Hi", "Hey")]}, "lua":[]});
+        let shown = Page::open(&case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(format!("Hey. {}", "a".repeat(40))), &json!(true)));
     });
 }
 
@@ -665,7 +669,7 @@ fn a_result_past_the_memory_of_the_display_keeps_the_text_and_the_writes() {
         let shown = page.show(1, &json!("Hi."));
         assert_eq!(shown.value["text"], "Hi.");
         assert_eq!(shown.variables, [json!({"name":"mood", "value":"written"})]);
-        assert_eq!(shown.value["skipped"], json!(["regex"]));
+        assert_eq!((&shown.value["skipped"], &shown.value["regexTimedOut"]), (&json!(["regex"]), &json!(true)));
     });
 }
 
@@ -797,203 +801,5 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         let done = page.resume(start["session"].as_u64().unwrap() as u32, run);
         assert_eq!(done["step"]["value"]["text"], "seen|streaming reply|Quiet today. Code 9.", "{done}");
         assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
-    });
-}
-
-#[test]
-fn probe_display_row_cost() {
-    on_stack(|| {
-        let lore = |megabytes: usize| -> Value {
-            let content = "The old library keeps {{char}} and its books in the north tower. ".repeat(63);
-            json!((0..megabytes * 256).map(|index| json!({"key":format!("key{index}"), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"),
-                "content":content, "mode":"normal", "alwaysActive":false, "selective":false})).collect::<Vec<_>>())
-        };
-        let rules = |count: usize| -> Vec<Value> { (0..count).map(|index| match index % 5 {
-            0 => rule(&format!("<tag{index}>([\\s\\S]*?)</tag{index}>"), "<div class=\"a\">$1</div>"),
-            1 => rule(&format!("\\[Name{index}: (.*?) \\| Age: (\\d+) \\| Mood: (.*?)\\]"), "<b>$1</b> $2 $3"),
-            2 => rule(&format!("(?<!\\w)word{index}(?!\\w)"), "<i>$&</i>"),
-            3 => rule(&format!("^#{index} (.+)$"), "<h1>$1</h1>"),
-            _ => rule(&format!("\\{{\\{{img::(pic{index}[^}}]*)\\}}\\}}"), "<img src=\"{{raw::$1}}\">"),
-        }).collect() };
-        let text = |units: usize| "\"Good evening,\" she says and *closes* the door. word7 [Name1: Ann | Age: 20 | Mood: calm]\nThe rain goes on.\n\n".repeat(units / 110 + 1);
-        let cases = [
-            ("plain", 4000, json!({})), ("lore 2 MB", 4000, json!({"globalLore":lore(2)})), ("lore 8 MB", 4000, json!({"globalLore":lore(8)})),
-            ("lore 16 MB", 4000, json!({"globalLore":lore(16)})), ("lore 32 MB", 4000, json!({"globalLore":lore(32)})),
-            ("rules 30", 4000, json!({"customscript":rules(30)})), ("rules 150", 4000, json!({"customscript":rules(150)})),
-            ("lore 4 MB", 4000, json!({"globalLore":lore(4)})), ("lore 6 MB", 4000, json!({"globalLore":lore(6)})),
-            ("image 1 MB in a rule", 4000, json!({"customscript":[rule("word7", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(87_000)))]})),
-            ("image 4 MB in a rule", 4000, json!({"customscript":[rule("word7", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(350_000)))]})),
-            ("image 4 MB in a rule that does not match", 4000, json!({"customscript":[rule("word99", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(350_000)))]})),
-            ("lore 256 KB", 4000, json!({"globalLore":lore(1).as_array().unwrap()[..64].to_vec()})), ("lore 1 MB", 4000, json!({"globalLore":lore(1)})),
-            ("one image 500 KB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(41_666)))]})),
-            ("one image 1 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(87_000)))]})),
-            ("one image 2 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(174_000)))]})),
-            ("one image 3 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(262_000)))]})),
-            ("one image 3 MB and a macro", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">{{{{char}}}}", "iVBORw0KGgoA".repeat(262_000)))]})),
-            ("one image 6 MB", 4000, json!({"customscript":[rule("^\\\"Good", &format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(524_000)))]})),
-            ("rules 150 long", 20000, json!({"customscript":rules(150)})), ("rules 150 lore 2 MB", 4000, json!({"customscript":rules(150), "globalLore":lore(2)})),
-        ];
-        for (name, units, character) in cases {
-            let data = json!(text(units));
-            let page = Page::open(&json!({"index":4, "text":data, "stored":Value::Null, "character":character}));
-            let mut times = Vec::new();
-            let mut last = Value::Null;
-            for _ in 0..8 {
-                let started = Instant::now();
-                let start = page.start(4, &data);
-                let read = started.elapsed();
-                let Some(session) = start["session"].as_u64() else { last = start; break };
-                let ran = page.resume(session as u32, page.run_scripts());
-                let scripts = started.elapsed();
-                last = json!({"kind":ran["step"]["value"]["kind"], "skipped":ran["step"]["value"]["skipped"], "declined":ran["declined"], "failed":ran["failed"]});
-                let done = page.resume(session as u32, json!({"kind":"scripts"}));
-                if done["step"]["html"].is_null() { last["html"] = json!(done.to_string().chars().take(200).collect::<String>()); }
-                times.push((read.as_millis(), scripts.as_millis(), started.elapsed().as_millis()));
-            }
-            println!("PROBE row {name}: (start, scripts, all) ms {times:?} {last}");
-        }
-    });
-}
-
-fn probe_file(name: &str) -> Value {
-    serde_json::from_slice(&std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/rust-core/render").join(name)).unwrap()).unwrap()
-}
-
-fn probe_difference(name: &str, ts: &Value, rust: &Value) -> String {
-    let (ts, rust) = (ts.as_str().map_or_else(|| ts.to_string(), str::to_owned), rust.as_str().map_or_else(|| rust.to_string(), str::to_owned));
-    let at = ts.chars().zip(rust.chars()).take_while(|(left, right)| left == right).count();
-    let near = |text: &str| text.chars().skip(at.saturating_sub(30)).take(120).collect::<String>();
-    format!("{name} at {at} (ts {} rust {}):\n    ts   {:?}\n    rust {:?}", ts.chars().count(), rust.chars().count(), near(&ts), near(&rust))
-}
-
-/// Long texts with the rule sets of `probe-size.mjs`, against the recorded TypeScript display.
-#[test]
-fn probe_display_sizes() {
-    on_stack(|| {
-        let (file, recorded) = (probe_file("display-listeners.cases.json"), probe_file("display-listeners.expected.json"));
-        let (mut same, mut different) = (0, 0);
-        for (case, result) in file["cases"].as_array().unwrap().iter().zip(recorded["cases"].as_array().unwrap()) {
-            let id = case["id"].as_str().unwrap();
-            if !id.starts_with("probe-") { continue; }
-            let expected = &result["result"]["runs"][0];
-            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut page = Page::open_with(&file, case);
-                let started = Instant::now();
-                let shown = page.show(case["index"].as_i64().unwrap(), &case["text"]);
-                (shown, page.state.clone(), started.elapsed().as_millis())
-            }));
-            let Ok((shown, state, took)) = ran else { different += 1; println!("PROBE DIFFERENT {id}: failed"); continue };
-            let mut problems = Vec::new();
-            for (name, ts, rust) in [("text", &expected["data"], &shown.value["text"]), ("state", &expected["state"], &json!(state)), ("emotions", &expected["emotions"], &shown.value["emotions"])] {
-                if ts != rust { problems.push(probe_difference(name, ts, rust)); }
-            }
-            if !shown.value["skipped"].is_null() { problems.push(format!("skipped {}", shown.value["skipped"])); }
-            if problems.is_empty() { same += 1; println!("PROBE same {id} {took} ms"); } else { different += 1; println!("PROBE DIFFERENT {id} {took} ms: {}", problems.join("\n  ")); }
-        }
-        println!("PROBE total display same {same} different {different}");
-    });
-}
-
-/// `renderCommand` of the page: three commands at a time, the others in their order.
-#[derive(Default)]
-struct ProbeGate(std::sync::Mutex<(usize, std::collections::VecDeque<std::sync::mpsc::Sender<()>>)>);
-
-impl ProbeGate {
-    fn run<T>(&self, command: impl FnOnce() -> T) -> T {
-        let turn = {
-            let mut state = self.0.lock().unwrap();
-            if state.0 < 3 { state.0 += 1; None } else {
-                let (next, turn) = std::sync::mpsc::channel();
-                state.1.push_back(next);
-                Some(turn)
-            }
-        };
-        if let Some(turn) = turn { turn.recv().unwrap(); }
-        let value = command();
-        let mut state = self.0.lock().unwrap();
-        match state.1.pop_front() { Some(next) => next.send(()).unwrap(), None => state.0 -= 1 }
-        value
-    }
-}
-
-/// Every mounted row asks for its display at once, as after a change of a variable, with the three commands at a time,
-/// the turns of an ordered pass and the tries of the page.
-#[test]
-fn probe_rows_at_once() {
-    on_stack(|| {
-        let mut file = listener_cases();
-        for quarters in [0usize, 1, 4, 8, 16, 32, 64] {
-            let content = "The old library keeps {{char}} and its books in the north tower. ".repeat(63);
-            let lore: Vec<Value> = (0..quarters * 64).map(|index| json!({"key":format!("key{index}"), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"),
-                "content":content, "mode":"normal", "alwaysActive":false, "selective":false})).collect();
-            for (rows, ordered) in [(6usize, true), (12, true), (24, true), (24, false)] {
-                let text = "\"Good evening,\" she says and *closes* the door. [HP: 4/9] The rain goes on.\n\n".repeat(40);
-                let messages: Vec<Value> = (0..rows).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" }, "data":text, "chatId":format!("m{index}")})).collect();
-                file["base"]["messages"] = json!(messages);
-                let case = json!({"index":0, "text":text, "character":{"globalLore":lore,
-                    "customscript":[rule("\\[HP: (\\d+)/(\\d+)\\]", "<b>$1</b>"), rule("\"([^\"]+)\"", "<q>$1</q>"), rule("\\*(.+?)\\*", "<i>$1</i>")]}});
-                let page = Page::open_with(&file, &case);
-                let text = json!(text);
-                let (gate, turns) = (ProbeGate::default(), std::sync::Mutex::new(()));
-                let began = Instant::now();
-                let results: Vec<(Option<String>, u32, u128)> = std::thread::scope(|scope| {
-                    let (page, text, gate, turns) = (&page, &text, &gate, &turns);
-                    let running: Vec<_> = (0..rows).map(|index| std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, move || {
-                        let mut attempt = 0;
-                        loop {
-                            let turn = || std::thread::sleep(Duration::from_millis(4));
-                            let reason = 'pass: {
-                                let start = gate.run(|| page.start(index as i64, text));
-                                let Some(session) = start["session"].as_u64() else { break 'pass start };
-                                let session = session as u32;
-                                turn();
-                                let ran = {
-                                    let _turn = ordered.then(|| turns.lock().unwrap());
-                                    let ran = gate.run(|| page.resume(session, page.run_scripts()));
-                                    turn();
-                                    ran
-                                };
-                                if ran["step"]["value"]["kind"] != "done" { break 'pass ran; }
-                                if !ran["step"]["value"]["skipped"].is_null() { break 'pass ran; }
-                                let shown = ran["step"]["value"]["text"].clone();
-                                let mut done = gate.run(|| page.resume(session, json!({"kind":"scripts", "text":shown})));
-                                while done["step"]["kind"] == "highlights" || done["step"]["kind"] == "math" || done["step"]["kind"] == "inlays" {
-                                    let kind = done["step"]["kind"].clone();
-                                    let reply = if kind == "inlays" { json!({"kind":kind, "inlays":[]}) } else { json!({"kind":kind, "values":[]}) };
-                                    turn();
-                                    done = gate.run(|| page.resume(session, reply.clone()));
-                                }
-                                if done["step"]["kind"] != "done" { break 'pass done; }
-                                page.sessions.cancel(session);
-                                return (None, attempt, began.elapsed().as_millis());
-                            };
-                            let name = ["declined", "failed"].iter().find_map(|kind| reason[*kind].as_str()).map_or_else(|| reason.to_string().chars().take(200).collect(), str::to_owned);
-                            if !["display-memory", "display-session"].contains(&name.as_str()) || attempt >= if name == "display-memory" { 10 } else { 5 } {
-                                return (Some(name), attempt, began.elapsed().as_millis());
-                            }
-                            std::thread::sleep(Duration::from_millis(500.min(20 << attempt)));
-                            attempt += 1;
-                        }
-                    }).unwrap()).collect();
-                    running.into_iter().map(|row| row.join().unwrap()).collect()
-                });
-                let gave_up: Vec<_> = results.iter().filter_map(|row| row.0.clone()).collect();
-                println!("PROBE at once: lorebook {} KB, {rows} rows, ordered {ordered}: shown {}, most tries {}, first {} ms, last {} ms, gave up {gave_up:?}", quarters * 256,
-                    rows - gave_up.len(), results.iter().map(|row| row.1).max().unwrap() + 1, results.iter().map(|row| row.2).min().unwrap(),
-                    results.iter().map(|row| row.2).max().unwrap());
-            }
-        }
-        // One row alone: what it holds between its commands.
-        for quarters in [0usize, 4, 16, 32] {
-            let content = "The old library keeps {{char}} and its books in the north tower. ".repeat(63);
-            let lore: Vec<Value> = (0..quarters * 64).map(|index| json!({"key":format!("key{index}"), "secondkey":"", "insertorder":100, "comment":format!("entry {index}"),
-                "content":content, "mode":"normal", "alwaysActive":false, "selective":false})).collect();
-            let text = "One line.".to_owned();
-            file["base"]["messages"] = json!([{"role":"char", "data":text, "chatId":"m0"}]);
-            let page = Page::open_with(&file, &json!({"index":0, "text":text, "character":{"globalLore":lore}}));
-            let started = page.start(0, &json!(text));
-            let held = page.sessions.lock().waiting.values().map(|entry| entry.budget.owned_bytes()).sum::<usize>();
-            println!("PROBE held: lorebook {} KB, a waiting row holds {} KB {}", quarters * 256, held >> 10, started["declined"]);
-        }
     });
 }

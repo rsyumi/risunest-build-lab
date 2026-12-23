@@ -1119,6 +1119,356 @@
       "alert": "Synthetic second summary failure."
     },
     {
+      "id": "hypav3-experimental-concurrent-summaries",
+      "mode": "hypav3",
+      "nativeDecline": null,
+      "root": {
+        "hypaV3": true,
+        "hypaV3PresetId": 0,
+        "hypaV3Presets": [
+          {
+            "name": "Synthetic memory",
+            "settings": {
+              "summarizationModel": "subModel",
+              "summarizationPrompt": "Summarize the synthetic history.",
+              "memoryTokensRatio": 0.2,
+              "recentMemoryRatio": 1,
+              "similarMemoryRatio": 0,
+              "enableSimilarityCorrection": false,
+              "useExperimentalImpl": true,
+              "maxChatsPerSummary": 1,
+              "queryChatCount": 4,
+              "extraSummarizationRatio": 0.9,
+              "summarizationRequestsPerMinute": 20,
+              "summarizationMaxConcurrent": 2
+            }
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 280
+      },
+      "steps": [
+        {
+          "phase": "summary",
+          "content": "Synthetic summary A."
+        },
+        {
+          "phase": "summary",
+          "content": "Synthetic summary B."
+        },
+        {
+          "phase": "summary",
+          "content": "Synthetic summary C."
+        },
+        {
+          "phase": "summary",
+          "content": "Synthetic summary D."
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 4,
+      "summaryMemos": [
+        "memory-message-1",
+        "memory-message-2",
+        "memory-message-3",
+        "memory-message-4"
+      ]
+    },
+    {
+      "id": "hypav3-fractional-counts",
+      "mode": "hypav3",
+      "nativeDecline": null,
+      "root": {
+        "hypaV3": true,
+        "hypaV3PresetId": 0,
+        "hypaV3Presets": [
+          {
+            "name": "Synthetic memory",
+            "settings": {
+              "summarizationModel": "subModel",
+              "summarizationPrompt": "Summarize the synthetic history.",
+              "memoryTokensRatio": 0.2,
+              "recentMemoryRatio": 1,
+              "similarMemoryRatio": 0,
+              "enableSimilarityCorrection": false,
+              "useExperimentalImpl": false,
+              "maxChatsPerSummary": 9.5,
+              "queryChatCount": 3.5
+            }
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 280
+      },
+      "steps": [
+        {
+          "phase": "summary",
+          "content": "Synthetic summary A."
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 1,
+      "summaryMemos": [
+        "memory-message-1",
+        "memory-message-2",
+        "memory-message-3",
+        "memory-message-4",
+        "memory-message-5"
+      ]
+    },
+    {
+      "id": "hypav3-empty-batch",
+      "mode": "hypav3",
+      "nativeDecline": null,
+      "root": {
+        "hypaV3": true,
+        "hypaV3PresetId": 0,
+        "hypaV3Presets": [
+          {
+            "name": "Synthetic memory",
+            "settings": {
+              "summarizationModel": "subModel",
+              "summarizationPrompt": "Summarize the synthetic history.",
+              "memoryTokensRatio": 0.2,
+              "recentMemoryRatio": 1,
+              "similarMemoryRatio": 0,
+              "enableSimilarityCorrection": false,
+              "useExperimentalImpl": false,
+              "maxChatsPerSummary": 0,
+              "queryChatCount": -1
+            }
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 280
+      },
+      "steps": [
+        {
+          "phase": "summary",
+          "content": "Synthetic summary A."
+        },
+        {
+          "phase": "summary",
+          "content": "Synthetic summary B."
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 2,
+      "summaryMemos": [
+        "memory-message-1",
+        "memory-message-2"
+      ]
+    },
+    {
+      "id": "hypav3-cleared-counts",
+      "mode": "hypav3",
+      "nativeDecline": null,
+      "root": {
+        "hypaV3": true,
+        "hypaV3PresetId": 0,
+        "hypaV3Presets": [
+          {
+            "name": "Synthetic memory",
+            "settings": {
+              "summarizationModel": "subModel",
+              "summarizationPrompt": "Summarize the synthetic history.",
+              "memoryTokensRatio": 0.2,
+              "recentMemoryRatio": 1,
+              "similarMemoryRatio": 0,
+              "enableSimilarityCorrection": false,
+              "useExperimentalImpl": false,
+              "maxChatsPerSummary": null,
+              "queryChatCount": null
+            }
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 280
+      },
+      "steps": [
+        {
+          "phase": "summary",
+          "content": "Synthetic summary A."
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 1,
+      "summaryMemos": [
+        "memory-message-1",
+        "memory-message-2",
+        "memory-message-3",
+        "memory-message-4"
+      ]
+    },
+    {
+      "id": "hypav3-optional-separator-group",
+      "mode": "hypav3",
+      "nativeDecline": null,
+      "root": {
+        "hypaV3": true,
+        "hypaV3PresetId": 0,
+        "hypaV3Presets": [
+          {
+            "name": "Synthetic ranked memory",
+            "settings": {
+              "summarizationModel": "subModel",
+              "summarizationPrompt": "Summarize the synthetic history.",
+              "memoryTokensRatio": 0.015,
+              "recentMemoryRatio": 0,
+              "similarMemoryRatio": 1,
+              "enableSimilarityCorrection": false,
+              "useExperimentalImpl": false,
+              "maxChatsPerSummary": 4,
+              "queryChatCount": 3,
+              "summaryChunkSeparator": "/\\n(- )?/"
+            }
+          }
+        ],
+        "hypaModel": "custom",
+        "usePlainFetch": true,
+        "hypaCustomSettings": {
+          "url": "http://127.0.0.1/v1",
+          "model": "synthetic-v3-similarity-model"
+        }
+      },
+      "conversation": {
+        "hypaV3Data": {
+          "summaries": [
+            {
+              "text": "Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n- The copper lighthouse signals at dawn.",
+              "chatMemos": [
+                "memory-message-1"
+              ],
+              "isImportant": false,
+              "tags": [
+                "lighthouse"
+              ]
+            },
+            {
+              "text": "Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\nThe basalt observatory records a comet.",
+              "chatMemos": [
+                "memory-message-2"
+              ],
+              "isImportant": false,
+              "tags": [
+                "observatory"
+              ]
+            },
+            {
+              "text": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\nThe glass greenhouse shelters winter roses.",
+              "chatMemos": [
+                "memory-message-3"
+              ],
+              "isImportant": false,
+              "tags": [
+                "greenhouse"
+              ]
+            }
+          ],
+          "metrics": {
+            "lastImportantSummaries": [],
+            "lastRecentSummaries": [
+              2
+            ],
+            "lastSimilarSummaries": [],
+            "lastRandomSummaries": []
+          }
+        }
+      },
+      "steps": [
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              -1,
+              0
+            ],
+            [
+              -1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "embedding",
+          "url": "http://127.0.0.1/v1/embeddings",
+          "vectors": [
+            [
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 0
+    },
+    {
       "id": "decline-memory-card-draws",
       "mode": "supa",
       "nativeDecline": null,

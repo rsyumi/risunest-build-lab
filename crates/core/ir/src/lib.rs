@@ -14,6 +14,7 @@ pub mod stage;
 pub mod text;
 pub mod utf8;
 pub mod value;
+pub mod writes;
 
 #[cfg(test)]
 mod compat_tests;

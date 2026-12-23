@@ -84,6 +84,9 @@ pub enum Effect {
     /// `v2SetPersonaDesc`: the prompt TS stores in the selected persona and in the root `personaPrompt`. A producer emits
     /// it only when the selected persona exists.
     PersonaPrompt { value: Value },
+    /// The library's `globalChatVariables` and the chat's own `GLGlobalVariables`, which others stored while a run waited.
+    /// No stage returns it: the owner gives it to the run, which reads both from then on.
+    GlobalVariables { shared: Value, own: Value },
 }
 
 /// One edit of the selected chat's `message` array. Indices count over the whole conversation, loaded or not, as the
@@ -138,6 +141,7 @@ impl Effect {
             Self::CharacterField { field, value } => Self::CharacterField { field: field.copy(budget)?, value: value.copy(budget)? },
             Self::CharacterValue { field, value } => Self::CharacterValue { field: field.copy(budget)?, value: copy_value(value, 0, budget)? },
             Self::PersonaPrompt { value } => Self::PersonaPrompt { value: copy_value(value, 0, budget)? },
+            Self::GlobalVariables { shared, own } => Self::GlobalVariables { shared: copy_value(shared, 0, budget)?, own: copy_value(own, 0, budget)? },
         })
     }
 }
@@ -277,6 +281,10 @@ pub enum HostRequest {
     /// The plugin provider's `tokenizerFunc`.
     PluginTokenizer { text: Text },
     Llm(SubRequest),
+    /// Requests the host may run at the same time, started in this order within the limits of their setting. The reply is
+    /// the one to the first request, and [`Self::LlmNext`] asks for the reply to each following one.
+    LlmBatch(Vec<SubRequest>),
+    LlmNext,
     /// DistilBART's `runSummarizer(text)`. The host returns the unmodified summary as `HostReply::Value(Value::Text(_))`
     /// or the stringified inference error as `HostReply::Failed`.
     LocalSummary { text: Text },
@@ -357,7 +365,7 @@ impl HostRequest {
             Self::Lua { .. } => HostKind::Lua,
             Self::PluginHook { .. } => HostKind::PluginHook,
             Self::PluginTokenizer { .. } => HostKind::PluginTokenizer,
-            Self::Llm(_) => HostKind::Llm,
+            Self::Llm(_) | Self::LlmBatch(_) | Self::LlmNext => HostKind::Llm,
             Self::LocalSummary { .. } | Self::LocalChat { .. } => HostKind::LocalSummary,
             Self::Embed(_) => HostKind::Embed,
             Self::Conversation(_) => HostKind::Conversation,

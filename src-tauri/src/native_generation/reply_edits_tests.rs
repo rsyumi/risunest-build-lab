@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::native_generation::inputs::SendMode;
+use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
 use risunest_sync_wire::unit::UnitValue;
 
 fn recorded(id: &str) -> (Value, Value) {
@@ -51,8 +52,10 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     for (target, field) in [(&mut root, "root"), (&mut preset, "preset"), (&mut character, "character")] {
         if let Some(patch) = case[field].as_object() { target.as_object_mut().unwrap().extend(patch.clone()); }
     }
+    let mut messages = case["messages"].clone();
+    add_unread(&mut messages);
     let mut harness = output_harness(origin, &json!({"root":root,"preset":preset,"character":character,
-        "conversation":case["conversation"],"messages":case["messages"]}));
+        "conversation":case["conversation"],"messages":messages}));
     if case["continue"] == true { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
     harness
 }
@@ -68,7 +71,8 @@ async fn ready(harness: &mut Harness, server: &loopback::Server) -> ReadyOllama 
 // The stored conversation after a restart, in the form the TypeScript recording keeps.
 fn stored(harness: &Harness, case: &Value) -> Value {
     let reopened = PersistentStore::open(harness.directory.path()).unwrap();
-    let chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    let mut chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    take_unread(&mut chat["message"], &case["messages"]);
     let known: Vec<_> = case["messages"].as_array().unwrap().iter().map(|row| row["chatId"].clone()).collect();
     let messages: Vec<_> = chat["message"].as_array().unwrap().iter().map(|row| {
         if row.get("generationInfo").is_some() {
@@ -215,19 +219,21 @@ async fn an_output_trigger_moves_messages_around_the_stored_reply() {
     }
 }
 
-// TypeScript stores the same messages. Its trigger does not read what the command wrote.
+// The later effects of the trigger read what the command left. In TypeScript they still read the messages from before it.
 #[tokio::test]
 async fn a_command_of_an_output_trigger_moves_messages_around_the_stored_reply() {
-    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for id in ["command-send", "command-send-as", "command-comment", "command-cut-before", "command-cut-reply", "command-del", "command-stream-send"] {
-        let (case, expected) = recorded(id);
-        let server = serve(tape(&case)).await;
-        let mut harness = case_harness(&server.origin, &case);
-        let ready = ready(&mut harness, &server).await;
-        let execution = finish(harness.execute(ready)).await;
-        assert_eq!(stored(&harness, &case)["messages"], expected["messages"], "{id}: {:?}", execution.diagnostic);
-        let kept = expected["messages"].as_array().unwrap().iter().any(|row| row.get("reply").is_some());
-        assert_eq!(phase(&execution), if kept { Phase::Completed } else { Phase::Stale }, "{id}: {:?}", execution.diagnostic);
+    for (id, read) in [
+        ("command-send", json!({"$after":"5","$seen":"Added by a command."})),
+        ("command-send-as", json!({"$seen":"Asked by a command."})),
+        ("command-comment", json!({"$seen":"Synthetic reply.<Comment>\nA remark.\n</Comment>"})),
+        ("command-cut-before", json!({"$rows":"1","$seen":"First question."})),
+        ("command-cut-reply", json!({})),
+        ("command-del", json!({"$rows":"2"})),
+        ("command-stream-send", json!({"$after":"5"})),
+    ] {
+        let (case, mut expected) = recorded(id);
+        expected["scriptstate"].as_object_mut().unwrap().extend(read.as_object().unwrap().clone());
+        replay_case(id, &case, &expected, None).await;
     }
 }
 
@@ -494,58 +500,4 @@ async fn a_rerolled_reply_keeps_its_variants_when_its_output_trigger_moves_messa
     assert_eq!((&finished[0], &finished[2]), (&rows[0], &rows[2]));
     let candidates = finished[1]["responseVariants"]["candidates"].as_array().unwrap();
     assert_eq!(candidates.iter().map(|candidate| &candidate["messages"][0]["data"]).collect::<Vec<_>>(), ["Original.", "Synthetic reply."]);
-}
-
-/// Replies of ordinary large size, from `probe-size.mjs`, against the recorded `sendChat`.
-#[tokio::test(flavor = "multi_thread")]
-async fn probe_replies() {
-    use futures::FutureExt;
-    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let read = |name: &str| -> Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/rust-core/reply-edits").join(name);
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-    };
-    let (cases, recorded) = (read("send.cases.json"), read("send.expected.json"));
-    let difference = |ts: &Value, rust: &Value| {
-        let (ts, rust) = (ts.as_str().map_or_else(|| ts.to_string(), str::to_owned), rust.as_str().map_or_else(|| rust.to_string(), str::to_owned));
-        let at = ts.chars().zip(rust.chars()).take_while(|(left, right)| left == right).count();
-        let near = |text: &str| text.chars().skip(at.saturating_sub(30)).take(120).collect::<String>();
-        format!("at {at} (ts {} rust {})\n    ts   {:?}\n    rust {:?}", ts.chars().count(), rust.chars().count(), near(&ts), near(&rust))
-    };
-    let (mut same, mut different) = (0, 0);
-    for (case, expected) in cases["cases"].as_array().unwrap().iter().zip(recorded["cases"].as_array().unwrap()) {
-        let id = case["id"].as_str().unwrap();
-        if !id.starts_with("probe-") { continue; }
-        let expected = &expected["result"];
-        let ran = std::panic::AssertUnwindSafe(async {
-            let server = serve(tape(case)).await;
-            let mut harness = case_harness(&server.origin, case);
-            let started = std::time::Instant::now();
-            let next = ready(&mut harness, &server).await;
-            let prepared = started.elapsed().as_millis();
-            let execution = finish(harness.execute(next)).await;
-            let took = started.elapsed().as_millis();
-            let mut problems = Vec::new();
-            if let Some(diagnostic) = &execution.diagnostic { problems.push(format!("diagnostic {diagnostic:?}")); }
-            if let Err(error) = &execution.result { problems.push(format!("result {error:?}")); }
-            let stored = stored(&harness, case);
-            let (ts, rust) = (expected["messages"].as_array().unwrap(), stored["messages"].as_array().unwrap());
-            if ts.len() != rust.len() { problems.push(format!("rows ts {} rust {}", ts.len(), rust.len())); }
-            for (index, (ts, rust)) in ts.iter().zip(rust).enumerate() { if ts != rust { problems.push(format!("row {index} {}", difference(&ts["data"], &rust["data"]))); } }
-            if stored["scriptstate"] != expected["scriptstate"] { problems.push(format!("variables {}", difference(&expected["scriptstate"], &stored["scriptstate"]))); }
-            let requests = wire(&server);
-            if requests.len() != expected["requests"] { problems.push(format!("requests ts {} rust {}", expected["requests"], requests.len())); }
-            if let Some(prompt) = requests.last().and_then(|request| request["messages"].as_array()) {
-                let last = json!(prompt[prompt.len().saturating_sub(3)..].iter().map(|message| json!({"role":message["role"],"content":message["content"]})).collect::<Vec<_>>());
-                if last != expected["lastPrompt"] { problems.push(format!("prompt {}", difference(&expected["lastPrompt"], &last))); }
-            }
-            (prepared, took, problems)
-        }).catch_unwind().await;
-        match ran {
-            Ok((prepared, took, problems)) if problems.is_empty() => { same += 1; println!("PROBE same {id} prepared {prepared} ms, all {took} ms"); }
-            Ok((prepared, took, problems)) => { different += 1; println!("PROBE DIFFERENT {id} prepared {prepared} ms, all {took} ms: {}", problems.join("\n  ")); }
-            Err(panic) => { different += 1; println!("PROBE DIFFERENT {id}: failed {}", panic.downcast_ref::<String>().map_or("", String::as_str).chars().take(300).collect::<String>()); }
-        }
-    }
-    println!("PROBE total replies same {same} different {different}");
 }
