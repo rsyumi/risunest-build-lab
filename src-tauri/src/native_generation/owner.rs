@@ -406,10 +406,6 @@ pub(super) fn registered(scope: &str, ticket: &Ticket) -> bool {
     registry().entries.iter().any(|entry| entry.scope == scope && &entry.owner.ticket == ticket)
 }
 
-pub(super) fn is_live(scope: &str, ticket: &Ticket) -> bool {
-    registry().entries.iter().any(|entry| entry.scope == scope && &entry.owner.ticket == ticket && entry.live.strong_count() != 0)
-}
-
 pub(super) fn request_patch_owner(scope: &str, ticket: &Ticket, lifecycle_id: &str) -> StoreResult<Owner> {
     registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket
         && entry.lifecycle_id == lifecycle_id && matches!(entry.phase, LifecyclePhase::Ready)
