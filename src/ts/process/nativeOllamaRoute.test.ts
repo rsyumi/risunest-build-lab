@@ -4154,7 +4154,7 @@ describe('ordinary native Send', () => {
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
         execution?: string; ran?: boolean; interrupted?: boolean
-        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' | 'stalledRecovery' | 'replyLimit' }>([
+        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' | 'replyLimit' | 'stalledRecovery' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },

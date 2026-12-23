@@ -111,16 +111,6 @@ impl ReadView {
         Ok(result.value.messages)
     }
 
-    /// Every message as `generation_read_rows` reads it, or none when they hold more than `max_bytes`.
-    pub(crate) fn read_all(&self, target: &Target, whole: bool, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
-        let count = usize::try_from(self.messages.count).map_err(|_| error("history-gap"))?;
-        match super::generation::read_rows(&self.lease.connection, &self.lease.target.generation, &target.character_id,
-            &target.conversation_id, 0..count, whole, max_bytes) {
-            Err(failure) if failure == super::generation::invalid("history-limit") => Ok(None),
-            rows => rows.map(Some),
-        }
-    }
-
     /// Gives `rows` the stored fields back that were not read.
     fn complete(&self, target: &Target, rows: &[Value]) -> StoreResult<Vec<Value>> {
         let mut rows = rows.to_vec();

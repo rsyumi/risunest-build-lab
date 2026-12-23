@@ -114,9 +114,9 @@ describe('generation conversation operation', () => {
     })
 
     it.each([
-        { reason: 'the history window refuses a replacement', edited: false },
-        { reason: 'the reply goes on from an independent edit', edited: true },
-    ])('recovers the original reroll when $reason', ({ edited }) => {
+        { reason: 'gives way to the original when the history window refuses a replacement', edited: false },
+        { reason: 'stays before the original when it goes on from an independent edit', edited: true },
+    ])('a reply of an unfinished reroll $reason', ({ edited }) => {
         const first = message('first round', 'first-id')
         const predecessor = edited ? message('independent edit', 'first-id') : first
         const independent = message('independent append', 'independent-id')
@@ -140,8 +140,12 @@ describe('generation conversation operation', () => {
         })
         try {
             const committed = operation.commitMessage(message('continued', 'next-id'))
-            expect(recoverRerollMessages(currentChat)).toEqual([original, independent])
+            const [reply, ...following] = recoverRerollMessages(currentChat)!
             expect(committed).toBe(edited)
+            expect(reply.data).toBe(edited ? 'continued' : original.data)
+            expect(reply.responseVariants?.candidates.map(({ messages }) => messages.map(({ data }) => data)))
+                .toEqual(edited ? [[original.data], ['continued']] : undefined)
+            expect(following).toEqual([independent])
         } finally { operation.release() }
     })
 

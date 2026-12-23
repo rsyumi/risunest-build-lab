@@ -41,7 +41,7 @@ viewport=(0, 0) language=<undefined> platform=Platform { tauri: false, app_versi
 modules=[] module_lorebooks=[]
 model_info={"id":"gemini-3-flash-preview","name":"Gemini Flash 3 Preview","shortName":"Gemini Flash 3 Preview","internalID":"gemini-3-flash-preview","provider":2,"format":5,"flags":[0,11,2,12,8,9,15,7],"tokenizer":10}
 character id="char-2" name="Plain" nickname="" personality="" description="" scenario="" example_message=""
-first_message=<undefined> alternate_greetings=[] default_variables=""
+first_message="" alternate_greetings=[] default_variables=""
 global_lore=[] emotion_images=<undefined> additional_assets=<undefined> prebuilt_asset_command=false prebuilt_asset_exclude=<undefined>
 chat id="chat-2" first_message_index=-1 note="raw note"
 variables={} unreadable_variables={} local_variables={}
