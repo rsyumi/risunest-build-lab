@@ -89,7 +89,7 @@ fn flat(text: &str) -> f64 {
             "*" => a * b,
             "/" => a / b,
             "%" => a % b,
-            "^" => libm::pow(a, b),
+            "^" => a.powf(b),
             "<" => bit(a < b),
             ">" => bit(a > b),
             "≤" => bit(a <= b),

@@ -35,8 +35,8 @@ function open(...characters: ReturnType<typeof character>[]) {
     DBState.db = { characters, autoSuggestPrompt: '', subModel: 'synthetic', translator: 'google', autoTranslate: true } as never
     selectedCharID.set(0)
     mounted = mount(Suggestion, { target: document.body, props: {
-        send: () => {}, messageInput: () => {}, getNavigationGeneration: () => 1,
-        readSuggestionRequest: async () => ({ messages: [{ role: 'user', data: 'Tide?' }], writeSuggestions }),
+        send: () => {}, messageInput: () => {}, writeSuggestions, getNavigationGeneration: () => 1,
+        readLatestMessages: async () => [{ role: 'user', data: 'Tide?' }],
     } })
     flushSync()
 }
