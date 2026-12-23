@@ -6,7 +6,7 @@ commit = "aae35dee1596cc9a9caaad2425b088081c09e5d5"
 archive_sha256 = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1"
 license = "MIT OR Apache-2.0"
 patch_id = "risunest-controlled-matching-2"
-local_files = ["src/control.rs", "src/hints.rs"]
+local_files = ["src/control.rs"]
 
 modified_files = [
   "Cargo.toml",

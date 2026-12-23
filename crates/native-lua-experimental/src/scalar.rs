@@ -8,6 +8,8 @@ pub enum Scalar {
     Boolean(bool),
     Number(f64),
     String(String),
+    /// An argument that is no scalar: a table, a function, a promise or a coroutine.
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +99,7 @@ impl<'a> ScalarConversion<'a> {
                 self.text(value.as_bytes())?;
                 Value::String(self.lua.create_string(value.as_bytes())?)
             }
+            Scalar::Other => return Err(mlua::Error::runtime("unsupported scalar value")),
         };
         self.check()?;
         Ok(value)

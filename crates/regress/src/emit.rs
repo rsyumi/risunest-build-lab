@@ -473,16 +473,10 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
             group_names: Box::new([]),
             flags: n.flags,
             start_pred: startpredicate::predicate_for_re(n),
-            #[cfg(all(feature = "std", feature = "utf16"))]
-            hints: Default::default(),
         },
     };
     emitter.emit_node(&n.node);
     let mut result = emitter.result;
-    #[cfg(all(feature = "std", feature = "utf16"))]
-    {
-        result.hints = crate::hints::SearchHints::new(&result.insns);
-    }
     // Populate group names, unless all are empty.
     debug_assert!(
         result.group_names.is_empty(),
