@@ -52,7 +52,6 @@
         LiveChatParserConversationStartRequest,
     } from 'src/ts/selectedConversationLiveParserProjection'
     import type { SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
-    import { supersededReason } from 'src/ts/abortSignals'
     import { yieldToMainThread } from 'src/ts/ui/yieldToUi'
     import { nextDisplayListenerOrder } from 'src/ts/process/luaDisplayTimeouts'
     import LoadingIndicator from 'src/lib/UI/GUI/LoadingIndicator.svelte'
@@ -1047,20 +1046,6 @@
         return result
     }
 
-    function missesSourceRow(
-        result: ChatViewportResult,
-        sourceSnapshot: ConversationViewportSnapshot | null,
-        startOffset: number,
-    ): boolean {
-        return sourceSnapshot !== null && result.messageRows.some(
-            (row) =>
-                row.index >= startOffset &&
-                sourceSnapshot.rowAt(row.index - startOffset) === undefined,
-        )
-    }
-
-    // What a mounted row keeps includes every variable of this function that any function inside it uses,
-    // so none of them may use the snapshot: it holds the rows of the whole viewport.
     function renderViewportRows(
         scope: string,
         result: ChatViewportResult,
@@ -1088,7 +1073,14 @@
             pendingMissingRowsAnchor = null
         } else if (!hasMountedUsableRow && !initialRowsLoadFailed)
             initialRowsLoading = true
-        if (missesSourceRow(result, sourceSnapshot, startOffset) && hasMountedUsableRow) {
+        const hasMissingSourceRows =
+            sourceSnapshot !== null &&
+            result.messageRows.some(
+                (row) =>
+                    row.index >= startOffset &&
+                    sourceSnapshot.rowAt(row.index - startOffset) === undefined,
+            )
+        if (hasMissingSourceRows && hasMountedUsableRow) {
             pendingMissingRowsAnchor = result.anchor
             return
         }
@@ -1303,7 +1295,7 @@
                         ) {
                             return false
                         }
-                        if (!sourceToken) return activeViewportSource === null
+                        if (!sourceSnapshot) return activeViewportSource === null
                         if (activeViewportSource !== source) return false
                         const snapshot = currentSourceSnapshot()
                         if (snapshot?.sourceToken !== sourceToken || snapshot.version !== sourceVersion)
@@ -2492,7 +2484,7 @@
         state: RowParserProjectionState,
     ): void {
         if (rowParserProjections.get(key) !== state || state.controller.signal.aborted) return
-        state.controller.abort(supersededReason)
+        state.controller.abort()
         queueProjectionReconcile()
     }
 
@@ -2522,7 +2514,7 @@
         if (!state) return
         rowParserProjections.delete(key)
         finishRowPreparation(key, state)
-        state.controller.abort(supersededReason)
+        state.controller.abort()
         if (state.retryTimer !== null) clearTimeout(state.retryTimer)
         releaseResolvedRowParserProjection(state)
         parserProjectionLoadFailed = [...rowParserProjections.values()].some(

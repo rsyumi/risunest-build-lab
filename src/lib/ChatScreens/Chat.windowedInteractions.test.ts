@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { queryObjects } from 'node:v8'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import {
@@ -182,36 +181,6 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
         expect(current.fullReads).toEqual([])
         expect(rows().length).toBeLessThanOrEqual(64)
     } finally { unsubscribe() }
-}, 60_000)
-
-it('lets go of every message a complete operation read once the chat is paged out again', async () => {
-    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' } })
-    await waitForLatest()
-    // Collects garbage first, so what it counts is still referenced somewhere. The spies and the row probe keep a log.
-    const heldObjects = () => {
-        vi.clearAllMocks()
-        Object.assign(current.chatMountProbe, { mounts: [], unmounts: [], streamingUpdates: [], displayUpdates: [], viewportBindings: [] })
-        return queryObjects(Object, { format: 'count' })
-    }
-    const paged = heldObjects()
-
-    // The second time must add nothing to the first.
-    for (let repetition = 0; repetition < 2; repetition++) {
-        let lease = await current.runtime.acquireCompleteConversation('synthetic-complete-operation')
-        expect(current.selected().chats[0].message).toHaveLength(5000)
-        // Opening and closing the settings mounts the chat list and the rows again, now over the complete chat.
-        current.stores.settingsOpen.set(true)
-        await vi.waitFor(() => expect(target.querySelector('[data-risu-chat-idx="0"]')).toBeNull())
-        current.stores.settingsOpen.set(false)
-        await vi.waitFor(() => expect(target.querySelector('[data-risu-chat-idx="0"]')).not.toBeNull())
-        await waitForLatest()
-        expect(heldObjects() - paged).toBeGreaterThan(5000)
-
-        lease.release()
-        lease = undefined
-        await vi.waitFor(() => expect(current.runtime.getSelectedConversationMode()).toBe('windowed'))
-        await vi.waitFor(() => expect(heldObjects() - paged).toBeLessThan(2500), { timeout: 10_000, interval: 250 })
-    }
 }, 60_000)
 
 it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat list without a full-history lease', async (surface) => {
@@ -525,9 +494,9 @@ it('applies delayed folder color and deletion by identity after persisted folder
 }, 60_000)
 
 /** The real message rows of a short chat whose store revision the test moves. */
-async function mountMovingChat(withoutId?: number, texts: Record<number, string> = {}) {
+async function mountMovingChat(withoutId?: number) {
     const messages = (prefix: string, length: number): Message[] => Array.from({ length }, (_, index) => ({
-        role: index % 2 ? 'char' : 'user', data: texts[index] ?? `${prefix} ${index}`, ...(index !== withoutId && { chatId: `${prefix}-${index}` }),
+        role: index % 2 ? 'char' : 'user', data: `${prefix} ${index}`, ...(index !== withoutId && { chatId: `${prefix}-${index}` }),
     }))
     const { runtime, raw } = await mountSurface('bookmark', {
         realChat: true, messages: messages('open', 10), sibling: messages('other', 2),
@@ -566,37 +535,6 @@ async function mountMovingChat(withoutId?: number, texts: Record<number, string>
         }, { timeout: 5000 }),
     }
 }
-
-it('keeps the rows of a chat right when it is paged out under them, which waits for an open editor', async () => {
-    const { runtime, rowAt, messages, storesMessages } = await mountMovingChat(undefined, {
-        3: 'last {{lastmessage}}', 4: 'first {{previouschatlog::0}}', 6: 'count {{lastmessageid}}',
-    })
-    const shows = (expected: string[], indexes = [3, 4, 6]) => vi.waitFor(() => expect(
-        indexes.map((index) => rowAt(index)?.querySelector('.chattext')?.textContent?.trim()),
-    ).toEqual(expected), { timeout: 5000 })
-    const editor = () => rowAt(5)?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
-    await shows(['last open 9', 'first open 0', 'count 9'])
-
-    const lease = await runtime.acquireCompleteConversation('synthetic-complete-operation')
-    await shows(['last open 9', 'first open 0', 'count 9'])
-    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
-    await vi.waitFor(() => expect(editor()).not.toBeNull())
-    editor()!.value = 'typed text'
-    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
-    lease.session.append({ role: 'user', data: 'added', chatId: 'added' })
-    await shows(['last added', 'first open 0', 'count 10'])
-
-    lease.release()
-    await storesMessages([...messages.map((message) => message.data), 'added'])
-    expect(runtime.getSelectedConversationMode()).toBe('complete')
-    expect(editor()?.value).toBe('typed text')
-    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
-    await storesMessages([...messages.map((message, index) => index === 5 ? 'typed text' : message.data), 'added'])
-    await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
-    await shows(['last added', 'first open 0', 'count 10'])
-    rowAt(0)!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
-    await shows(['last added', 'first open 1', 'count 9'], [2, 3, 5])
-}, 60_000)
 
 it('deletes the pressed message when a received message is added above it', async () => {
     const { row, receive, messages, storesMessages } = await mountMovingChat()

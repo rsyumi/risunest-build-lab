@@ -113,19 +113,6 @@ interface fetchLog {
 }
 
 let fetchLog: fetchLog[] = []
-const FETCH_LOG_ENTRIES = 20
-const FETCH_LOG_CHARACTERS = 8_000_000
-
-/** Adds the newest entry and drops the oldest ones. Every request holds its whole prompt, so a long session would keep many. */
-function rememberFetch(entry: fetchLog) {
-    fetchLog.unshift(entry)
-    let characters = 0
-    const end = fetchLog.findIndex(({ body, response }, index) => {
-        characters += (body?.length ?? 0) + (response?.length ?? 0)
-        return index > 0 && (index >= FETCH_LOG_ENTRIES || characters > FETCH_LOG_CHARACTERS)
-    })
-    if (end !== -1) fetchLog.length = end
-}
 
 import { normalizeDownloadFileName } from "./downloadFileName"
 
@@ -598,7 +585,7 @@ export function addFetchLog(arg: {
     chatId?: string,
     status?: number
 }): number {
-    rememberFetch({
+    fetchLog.unshift({
         body: typeof (arg.body) === 'string' ? arg.body : JSON.stringify(arg.body, null, 2),
         header: JSON.stringify(arg.headers ?? {}, null, 2),
         response: typeof (arg.response) === 'string' ? arg.response : JSON.stringify(arg.response, null, 2),
@@ -692,7 +679,7 @@ async function performGlobalFetch(url: string, arg: GlobalFetchArgs): Promise<Gl
  */
 function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, arg: GlobalFetchArgs, status?: number) {
     try {
-        rememberFetch({
+        fetchLog.unshift({
             body: JSON.stringify(arg.body, null, 2),
             header: JSON.stringify(arg.headers ?? {}, null, 2),
             response: JSON.stringify(response, null, 2),
@@ -704,7 +691,7 @@ function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, 
         })
     }
     catch {
-        rememberFetch({
+        fetchLog.unshift({
             body: JSON.stringify(arg.body, null, 2),
             header: JSON.stringify(arg.headers ?? {}, null, 2),
             response: `${response}`,
@@ -714,6 +701,10 @@ function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, 
             chatId: arg.chatId,
             status: status
         })
+    }
+
+    if (fetchLog.length > 20) {
+        fetchLog.pop()
     }
 }
 
