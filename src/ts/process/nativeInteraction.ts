@@ -19,7 +19,7 @@ import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScri
 import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
 import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
-import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
+import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import { reserveUserGeneration } from './userGeneration'
 import type { CommandGeneration } from './command'
 
@@ -41,8 +41,6 @@ interface InteractionEnd {
     /** The conversation was left or changed: what the run could not store is dropped. */
     readonly stopped: boolean
     readonly timedOut: boolean
-    /** A regular expression of the trigger took too long and was left out. */
-    readonly regexTimedOut?: boolean
     /** The text the script or trigger threw. */
     readonly error?: string
     /** The native name of a failure after the run already stored, showed or requested something. */
@@ -142,8 +140,8 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const requireCurrent = () => { if (!isCurrent()) throw new ConversationSessionInactiveError() }
     const status = (halt: 'stop' | 'leave' | null, waitMs = 0) => ask(STATUS, { operation, halt, waitMs })
     const store = async (step: () => object): Promise<NativeInteractionReply> => {
-        // Beside a native send the step is stored on what the send stored last.
-        if (await runtime.adoptNativeTargetCommits(selection) === 'fenced') throw new ConversationSessionInactiveError()
+        // A native send holds the conversation until its reply is stored.
+        if (await runtime.waitForNativeGenerationTarget(selection) === 'fenced') throw new ConversationSessionInactiveError()
         requireCurrent()
         let expectedRevision: number | null = null
         let result
@@ -222,7 +220,6 @@ function finish(end: InteractionEnd, isCurrent: () => boolean): Ended {
     if (isCurrent()) {
         applyScriptRedraws(end.redraw ?? [])
         if (end.timedOut) noticeScriptTimeout(false)
-        if (end.regexTimedOut) noticeRegexTimeout()
         if (end.listenerError !== undefined) alertStore.set({ type: 'error', msg: `${language.risuNest.luaInputError}\n${end.listenerError}` })
     }
     const failed = end.error !== undefined ? new Error(end.error) : end.failed !== undefined ? failure(end.failed) : undefined

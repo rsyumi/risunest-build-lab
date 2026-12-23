@@ -49,6 +49,12 @@ impl Places {
         stands(&mut self.names, Name::Variable(name.to_vec()), next)
     }
 
+    /// The next write of a message or of the message list stands on its own.
+    pub fn forget_messages(&mut self) {
+        self.rows.clear();
+        self.list = None;
+    }
+
     /// The next write of the variable stands on its own.
     pub fn forget_variable(&mut self, name: &[u16]) { self.names.remove(&Name::Variable(name.to_vec())); }
 
@@ -101,6 +107,12 @@ impl Writes {
         let (taken, kept) = self.take().into_iter().partition(taken);
         self.extend::<Vec<_>>(kept);
         taken
+    }
+
+    /// Puts `edits` in the place of the message edits.
+    pub fn set_messages(&mut self, edits: Vec<Effect>) {
+        self.take_if(|effect| matches!(effect, Effect::Message(_)));
+        self.extend(edits);
     }
 }
 

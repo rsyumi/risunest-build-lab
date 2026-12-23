@@ -15,11 +15,11 @@ fn is_space(unit: u16) -> bool {
     matches!(unit, 9..=13 | 32 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff)
 }
 
-/// `buffer.split(/\r?\n\r?\n/)`, for a buffer without a separator that starts before `from`.
-fn split_events(buffer: &[u16], from: usize) -> Vec<Range<usize>> {
+/// `buffer.split(/\r?\n\r?\n/)`.
+fn split_events(buffer: &[u16]) -> Vec<Range<usize>> {
     let at = |index: usize| buffer.get(index).copied();
     let mut pieces = Vec::new();
-    let (mut start, mut index) = (0, from);
+    let (mut start, mut index) = (0, 0);
     while index < buffer.len() {
         let mut end = index;
         if at(end) == Some(13) { end += 1; }
@@ -61,16 +61,18 @@ fn ends_with(text: &[u16], suffix: &[u16]) -> bool { text.ends_with(suffix) }
 
 pub struct StreamSession {
     decoder: Utf8Decoder,
-    /// The unfinished event, and where a separator can still start in it.
     buffer: Vec<u16>,
-    scanned: usize,
     text: Vec<u16>,
     reasoning: Vec<u16>,
     error: Vec<u16>,
     has_calls: bool,
     extract_json: Option<Text>,
+    /// `lastValue` of the display wrapper: whether the last snapshot carried tool calls.
+    last_had_calls: bool,
     /// The `calls` record of `getResponsesTranStream`.
     calls: J,
+    /// `Object.values(JSON.parse(lastValue.__tool_calls))`.
+    last_calls: Vec<J>,
 }
 
 /// `String(value)` failing: a thrown conversion is swallowed by `applyEvent`'s caller like any other exception.
@@ -106,22 +108,13 @@ impl StreamSession {
     /// arg.schema)` holds.
     pub fn new(extract_json: Option<Text>) -> Self {
         Self {
-            decoder: Utf8Decoder::new(), buffer: Vec::new(), scanned: 0, text: Vec::new(), reasoning: Vec::new(), error: Vec::new(), has_calls: false,
-            extract_json, calls: js::new_object(),
+            decoder: Utf8Decoder::new(), buffer: Vec::new(), text: Vec::new(), reasoning: Vec::new(), error: Vec::new(), has_calls: false, extract_json,
+            last_had_calls: false, calls: js::new_object(), last_calls: Vec::new(),
         }
     }
 
-    /// `Object.values(JSON.parse(lastValue.__tool_calls))` after the body ended, which `wrapResponsesToolStream` runs. The
-    /// end emits a snapshot, so the last one carries every call.
-    pub(crate) fn last_calls(&self, budget: &Budget) -> Result<Vec<J>, Error> {
-        Ok(match json_copy(&self.calls, budget)? { J::Obj(entries) => entries.into_iter().map(|(_, call)| call).collect(), _ => Vec::new() })
-    }
-
-    /// The text and the reasoning stay within what one text can hold.
-    fn within_limit(&self, budget: &Budget) -> Result<(), BuildError> {
-        if self.text.len() + self.reasoning.len() > budget.limits().max_text_units { return Err(Error::Limit("text-units").into()); }
-        Ok(())
-    }
+    /// The calls the last snapshot carried, which `wrapResponsesToolStream` runs when the body ends.
+    pub(crate) fn last_calls(&self) -> &[J] { &self.last_calls }
 
     /// `calls[key] ??= {...}; calls[key].arguments += event.delta ?? ''` for `response.function_call_arguments.delta`.
     fn track_delta(&mut self, event: &J, budget: &Budget) -> Result<(), BuildError> {
@@ -147,15 +140,8 @@ impl StreamSession {
         let J::Obj(entries) = &mut self.calls else { return Err(BuildError::Unsupported("stream-calls")) };
         let at = js::find(entries, &key).expect("set above");
         let call = &mut entries[at].1;
-        let delta = field("delta").filter(|value| present(Some(value)));
-        if let J::Obj(fields) = &mut *call {
-            if let Some((_, J::Str(arguments))) = fields.iter_mut().find(|(name, _)| name.equals_ascii(b"arguments")) {
-                if let Some(delta) = delta { arguments.append(&to_text(delta, budget).map_err(|error| failed(error, budget))?)?; }
-                return Ok(());
-            }
-        }
         let mut arguments = to_text(js::get(call, "arguments").unwrap_or(&J::Undefined), budget).map_err(|error| failed(error, budget))?;
-        if let Some(delta) = delta { arguments.append(&to_text(delta, budget).map_err(|error| failed(error, budget))?)?; }
+        if let Some(delta) = field("delta").filter(|value| present(Some(value))) { arguments.append(&to_text(delta, budget).map_err(|error| failed(error, budget))?)?; }
         if !matches!(call, J::Obj(_)) { return Err(BuildError::Unsupported("stream-calls")); }
         js::set_str(call, "arguments", J::Str(arguments), budget)?;
         Ok(())
@@ -232,9 +218,8 @@ impl StreamSession {
         Ok(())
     }
 
-    /// `emit`: the snapshot for the current state, which TS enqueues after every data event.
-    pub fn snapshot(&self, budget: &Budget) -> Result<Text, BuildError> {
-        budget.work(self.text.len() + self.reasoning.len())?;
+    /// `emit`: the snapshot for the current state.
+    fn emit(&mut self, budget: &Budget) -> Result<Text, BuildError> {
         let mut result = self.text.clone();
         if !self.reasoning.is_empty() {
             let mut shown = js::utf16("<Thoughts>\n\n");
@@ -246,16 +231,16 @@ impl StreamSession {
         if let Some(format) = &self.extract_json {
             result = js::units(&crate::common::schema::extract_json(&js::from_units(&result, budget)?, format, budget)?);
         }
+        self.last_had_calls = self.has_calls;
+        self.last_calls = match json_copy(&self.calls, budget)? { J::Obj(entries) => entries.into_iter().map(|(_, call)| call).collect(), _ => Vec::new() };
         let shown = if self.error.is_empty() { result } else { self.error.clone() };
         Ok(js::from_units(&shown, budget)?)
     }
 
-    /// Applies the events that the buffer completes, with the snapshot after each one when `every_event` collects them.
-    /// Whether there was a data event.
-    fn process(&mut self, last: bool, mut every_event: Option<&mut Vec<Text>>, budget: &Budget) -> Result<bool, BuildError> {
+    fn process(&mut self, last: bool, every_event: bool, budget: &Budget) -> Result<(Vec<Text>, bool), BuildError> {
         let mut buffer = std::mem::take(&mut self.buffer);
-        budget.work(buffer.len() - self.scanned)?;
-        let mut events = split_events(&buffer, self.scanned);
+        budget.work(buffer.len())?;
+        let mut events = split_events(&buffer);
         let tail = events.pop().expect("event splitter retains the tail");
         let mut retained_start = tail.start;
         let max_units = budget.limits().max_json_bytes;
@@ -264,10 +249,10 @@ impl StreamSession {
             events.push(tail);
             retained_start = buffer.len();
         }
+        let mut snapshots = Vec::new();
         let mut emitted = false;
         for event in events {
             if event.len() > max_units { return Err(Error::Limit("stream-event-units").into()); }
-            budget.work(event.len())?;
             let mut data: Vec<u16> = Vec::new();
             let mut found = false;
             for line in split_lines(&buffer[event]) {
@@ -288,37 +273,34 @@ impl StreamSession {
                             Ok(()) | Err(BuildError::Thrown(_)) => {}
                             Err(other) => return Err(other),
                         }
-                        self.within_limit(budget)?;
                     }
                     Err(Error::Syntax { .. }) => {}
                     Err(other) => return Err(other.into()),
                 }
             }
-            if let Some(snapshots) = every_event.as_deref_mut() { snapshots.push(self.snapshot(budget)?); }
+            if every_event { snapshots.push(self.emit(budget)?); }
             emitted = true;
         }
+        if (emitted && !every_event) || (last && !emitted) { snapshots.push(self.emit(budget)?); }
         buffer.drain(..retained_start);
-        // A separator has at most four units, so one can still start in the last three.
-        self.scanned = buffer.len().saturating_sub(3);
         self.buffer = buffer;
-        Ok(emitted)
+        Ok((snapshots, emitted))
     }
 
     /// One chunk of the body; the snapshots TS enqueues for it.
     pub fn feed(&mut self, chunk: &[u8], budget: &Budget) -> Result<Vec<Text>, BuildError> {
-        let mut snapshots = Vec::new();
-        self.read(chunk, Some(&mut snapshots), budget)?;
-        Ok(snapshots)
+        self.feed_chunk(chunk, true, budget)
     }
 
-    /// Reads one chunk without building the text, for callers pacing live output: whether TS enqueues something for it,
-    /// of which [`Self::snapshot`] is the latest.
-    pub fn push(&mut self, chunk: &[u8], budget: &Budget) -> Result<bool, BuildError> { self.read(chunk, None, budget) }
+    /// The latest cumulative snapshot for this chunk, for callers pacing live output.
+    pub fn feed_latest(&mut self, chunk: &[u8], budget: &Budget) -> Result<Option<Text>, BuildError> {
+        Ok(self.feed_chunk(chunk, false, budget)?.pop())
+    }
 
-    fn read(&mut self, chunk: &[u8], every_event: Option<&mut Vec<Text>>, budget: &Budget) -> Result<bool, BuildError> {
+    fn feed_chunk(&mut self, chunk: &[u8], every_event: bool, budget: &Budget) -> Result<Vec<Text>, BuildError> {
         let decoded = self.decoder.decode(chunk, false, budget)?;
         self.buffer.extend(decoded.units());
-        self.process(false, every_event, budget)
+        self.process(false, every_event, budget).map(|(snapshots, _)| snapshots)
     }
 
     /// At EOF, flush any remaining data event or emit the current state again.
@@ -335,10 +317,8 @@ impl StreamSession {
     fn finish_stream(&mut self, every_event: bool, budget: &Budget) -> Result<StreamEnd, BuildError> {
         let decoded = self.decoder.decode(&[], true, budget)?;
         self.buffer.extend(decoded.units());
-        let mut snapshots = Vec::new();
-        let final_event = self.process(true, every_event.then_some(&mut snapshots), budget)?;
-        if snapshots.is_empty() { snapshots.push(self.snapshot(budget)?); }
-        Ok(StreamEnd { snapshots, final_event, decline: self.has_calls.then_some("tool-round") })
+        let (snapshots, final_event) = self.process(true, every_event, budget)?;
+        Ok(StreamEnd { snapshots, final_event, decline: self.last_had_calls.then_some("tool-round") })
     }
 }
 

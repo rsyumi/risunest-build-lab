@@ -522,14 +522,7 @@ pub struct PatternMatch {
 pub trait Pattern {
     /// `RegExp.prototype.exec` with `lastIndex` set to `last_index`, which the caller keeps. Only a global or sticky
     /// pattern takes one other than 0.
-    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
-        budget.work(input.len_units())?;
-        let _charge = budget.reserve_owned(input.len_units().saturating_mul(2))?;
-        self.exec_units(&input.units().collect::<Vec<_>>(), last_index, budget)
-    }
-    /// [`Self::exec`] over the UTF-16 units of the text, for a caller that steps through one text. The searches from
-    /// index 0 on count as one operation.
-    fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError>;
+    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError>;
     /// Named groups as `(name, group index)` in pattern order.
     fn group_names(&self) -> &[(Text, usize)];
 }

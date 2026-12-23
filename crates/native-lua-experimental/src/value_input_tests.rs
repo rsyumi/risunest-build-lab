@@ -103,16 +103,16 @@ fn values_string_codec_keeps_known_tail_nul_and_transient_utf16_distinct() {
 }
 
 #[test]
-fn a_short_text_cut_inside_a_character_reads_no_byte_it_does_not_own() {
+fn unknown_tail_is_classified_without_reading_or_executing_foreign_heap_bytes() {
     let corpus: Json = serde_json::from_str(include_str!("../../../tests/fixtures/lua/native-values-cases.json")).unwrap();
     for case in corpus["unknownTails"].as_array().unwrap() {
         let bytes = case["bytes"].as_array().unwrap().iter().map(|value| value.as_u64().unwrap() as u8).collect::<Vec<_>>();
-        assert_eq!(super::value_input::wasmoon_text(&bytes), [0xfffd]);
-        assert_eq!(super::value_input::wasmoon_text(&[b"a".as_slice(), &bytes].concat()), [97, 0xfffd]);
+        let expected = format!("unknown UTF-8 tail (lead 0, required {}, owned through {})", case["requiredIndex"], case["rawLength"]);
+        assert!(super::value_input::wasmoon_text(&bytes).unwrap_err().to_string().contains(&expected));
     }
-    assert_eq!(super::value_input::wasmoon_text(&[194]), [128]);
-    assert_eq!(super::value_input::wasmoon_text(&[226,130]), [8320]);
-    assert_eq!(super::value_input::wasmoon_text(&[226,0,130]), [8194]);
+    assert_eq!(super::value_input::wasmoon_text(&[194]).unwrap(), [128]);
+    assert_eq!(super::value_input::wasmoon_text(&[226,130]).unwrap(), [8320]);
+    assert_eq!(super::value_input::wasmoon_text(&[226,0,130]).unwrap(), [8194]);
 }
 
 #[test]

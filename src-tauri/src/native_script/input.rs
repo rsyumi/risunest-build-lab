@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use tauri::{AppHandle, Manager};
 
 /// The replies a replay can still find.
@@ -188,8 +188,6 @@ pub(crate) struct Triggered {
     pub variables: Vec<(String, ScriptVariable)>,
     pub note: Option<Value>,
     pub records: Vec<PreparedRecord>,
-    /// A limit stopped a pattern.
-    pub regex_timeout: bool,
 }
 
 /// The records the stage reads, with the history rows the CBS sees.
@@ -320,9 +318,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     }
     let listeners = listeners.unwrap_or_default();
     let text = Processor::with_clock(cbs, rng.clone(), clock);
-    let patterns = Patterns::new(None);
-    let stopped = patterns.stopped();
-    let mut run = TriggerRun::new(input, text, SkippedCounts, patterns, rng, Ids(new_id)).with_lua().with_records();
+    let mut run = TriggerRun::new(input, text, SkippedCounts, Patterns::new(None), rng, Ids(new_id)).with_lua().with_records();
     let mut step = run.run(input_request(), budget)?;
     let mut effects = Writes::default();
     loop {
@@ -347,7 +343,6 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
                 match reply.value {
                     Ir::Text(text) => lua.text = Some(lossy(&text)),
                     Ir::Undefined | Ir::Null => {}
-                    // TypeScript's send ends with an error too.
                     _ => return Err(StageError::Invalid(Cow::Borrowed("lua-edit-result"))),
                 }
                 effects.extend(reply.effects);
@@ -358,8 +353,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
             _ => return Err(StageError::Invalid(Cow::Borrowed("lua-edit-reply"))),
         }
     }
-    let regex_timeout = stopped.load(Ordering::Relaxed);
-    if effects.is_empty() { return Ok(Triggered { regex_timeout, ..Triggered::default() }); }
+    if effects.is_empty() { return Ok(Triggered::default()); }
     let (plan, converted) = preparation_variables(&records.snapshot, &effects);
     converted.map_err(effect_error)?;
     // A trigger writes no summary field.
@@ -382,15 +376,15 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
             }
         }
     }
-    let mut triggered = Triggered { records: plan.records, regex_timeout, ..Triggered::default() };
+    let mut triggered = Triggered { records: plan.records, ..Triggered::default() };
     if let Some(messages) = plan.messages {
         let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
         let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
-            .filter(|start| start.saturating_add(messages.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
-        drop(records.snapshot.history.messages.splice(start..start + messages.base.len(), messages.rows.iter().cloned()));
+            .filter(|start| start.saturating_add(messages.delete_count) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
+        drop(records.snapshot.history.messages.splice(start..start + messages.delete_count, messages.rows.iter().cloned()));
         set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
         triggered.splice = Some(Splice { start: i64::try_from(messages.start).map_err(|_| invalid())?,
-            delete_count: i64::try_from(messages.base.len()).map_err(|_| invalid())?, messages: messages.rows });
+            delete_count: i64::try_from(messages.delete_count).map_err(|_| invalid())?, messages: messages.rows });
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {
@@ -489,12 +483,12 @@ fn prepare<R: Rng + Send + 'static>(records: &mut Records, request: &InputReques
         run_trigger(records, request, rng.clone(), Arc::clone(&clock), new_id, listeners, lua, budget)?
     } else { Triggered::default() };
     if request.phase == InputPhase::Trigger {
-        return Ok(Prepared { edits, row: None, emotions: Vec::new(), regex_timeout: trigger.regex_timeout, trigger });
+        return Ok(Prepared { edits, row: None, emotions: Vec::new(), regex_timeout: false, trigger });
     }
     let (data, emotions, regex_timeout) = process(&records.input, &request.host, lua.text.as_deref().unwrap_or(&request.text), rng, Arc::clone(&clock), budget)?;
     let time = clock.now_ms();
     let row = json!({ "role": "user", "data": data, "time": time as i64, "name": null, "chatId": new_id() });
-    Ok(Prepared { edits, row: Some(row), emotions, regex_timeout: regex_timeout || trigger.regex_timeout, trigger })
+    Ok(Prepared { edits, row: Some(row), emotions, regex_timeout, trigger })
 }
 
 fn ir(value: &Value, budget: &Budget) -> Result<Ir, StageError> {
