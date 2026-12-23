@@ -59,6 +59,8 @@ export interface NativeGenerationHost {
         language: string
         browserLanguage: string
         triggerId?: string
+        /** `toLocaleTimeString()` and `toLocaleDateString()`; a format these parts cannot express is left out. */
+        localeFormats?: { time?: NativeLocaleFormat; date?: NativeLocaleFormat }
     }
     /** The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next, in milliseconds, up to `end`. */
     timeZone: { transitions: [number, number][]; end: number }
@@ -69,6 +71,8 @@ export interface NativeGenerationHost {
     hanuraiContextLimitError?: string
     httpErrorPrefix?: string
     plugins?: NativePluginParticipation
+    /** Selected models only the running list decides. `live` is the record it holds, absent for an id it does not hold. */
+    models?: { id: string; live?: Pick<LLMModel, 'name' | 'shortName' | 'internalID' | 'provider' | 'format' | 'flags' | 'parameters' | 'tokenizer'> }[]
     /** Whole conversation count only when the selected window can use summary-aware history. */
     summaryAwareTotal?: number
     /** V3 sendChat prevents recursive pluginmodel requests, including fallbacks. */
@@ -82,6 +86,16 @@ export interface NativeGenerationHost {
     /** The page serves media reads, and trigger calls during a Send. */
     pageCalls?: true
     lowSpec?: true
+}
+
+type NativeLocaleNumber<Field extends string> = { [Key in Field]: { twoDigit: boolean } }
+
+export interface NativeLocaleFormat {
+    parts: ('year' | 'hour' | 'dayPeriod' | { literal: string } | NativeLocaleNumber<'month'> | NativeLocaleNumber<'day'>
+        | NativeLocaleNumber<'minute'> | NativeLocaleNumber<'second'>)[]
+    /** The texts of each local hour. */
+    hours?: string[]
+    dayPeriods?: string[]
 }
 
 interface NativeProviderReference {
@@ -104,15 +118,14 @@ export interface NativePluginParticipation {
     bodyIntercepters: number
     /** The `plugin:` MCP identifiers plugins registered, omitted when there are none. */
     mcpIds?: string[]
-    provider?: NativeProviderCapture & {
-        tokenizer?: string
-        tokenizerFunction: boolean
-    }
+    provider?: NativeProviderCapture & { tokenizer?: string }
     requestProvider?: NativeProviderCapture
     fallbackProviders?: NativeProviderReference[]
     auxProviders?: NativeProviderReference[]
     scriptProviders?: NativeProviderReference[]
     viewProviders?: NativeProviderReference[]
+    /** Every registered provider with a tokenizer option, omitted when there are none. */
+    tokenizers?: (NativeProviderReference & { tokenizer?: string })[]
 }
 
 /**
@@ -128,6 +141,7 @@ export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'replacerAfterRequest'; mainRequest?: true; mode: string; text: string }
     | { kind: 'previewBody'; body: string; processEmotions?: string[] }
     | { kind: 'localSummary'; text: string; finishOnStop: true }
+    | { kind: 'localSummary'; model: string; messages: { role: string; content: string }[]; finishOnStop?: undefined }
     | { kind: 'embed'; model: LocalModel; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string; processedChoice?: string; listenerCommitted?: true
         transient?: { index: number; replaceTail?: true; chatId: string; saying: string; time: number; data: string } }
@@ -137,9 +151,10 @@ export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'inlayPublished' }
     | { kind: 'luaAvatar'; avatar: 'character' | 'persona'; characterId: string }
     | { kind: 'assetImage'; path: string }
+    | { kind: 'storeInlay'; key: string; data: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
         character: { chaId: string; image?: string } }
-    | { kind: 'dialog'; type: 'normal' | 'error'; msg: unknown }
+    | { kind: 'dialog'; type: 'normal' | 'error' | 'speak'; msg: unknown }
     | { kind: 'dialog'; type: 'input' | 'confirm'; msg: unknown; deferred?: true }
     | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown; deferred?: true }
 )
@@ -234,11 +249,11 @@ export interface NativeGenerationStatus {
     }
     diagnosticsAvailable: boolean
     /** A transient notice for the Send that issued the ticket. */
-    luaRequestNotice?: { kind: 'error' | 'timeout' }
+    luaRequestNotice?: NativeLuaNotice
     /** A transient editOutput notice for the Send that processed the reply. */
-    luaOutputNotice?: { kind: 'error' | 'timeout' }
+    luaOutputNotice?: NativeLuaNotice
     /** A transient onOutput notice for the Send that processed the reply. */
-    luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
+    luaOutputTriggerNotice?: NativeLuaNotice
     /** A transient timeout for output rules skipped during this Send. */
     regexTimeoutNotice?: boolean
     /** The `@@emo` names the committed reply's output scripts matched, in order (at most the last five). */
@@ -248,17 +263,26 @@ export interface NativeGenerationStatus {
     emotionPending?: true
     imageView?: true
     emotionLocalEmbedding?: true
-    /** The `alertError` texts of the Send's tool rounds, in order. */
+    /** The `alertError` texts of the Send's tool rounds and of its failed start and named triggers, in order. */
     toolAlerts?: string[]
+    /** What scripts asked to draw again: how often, and each message index once, the latest last. `null` is every message. */
+    redraw?: { count: number; rows: (number | string | null)[] }
     /** Buffered results in order, or the final first-choice snapshot of a stream, once the reply is committed. */
     speech?: { text: string; streamed: boolean }[]
 }
 
+/** `message` is the script's error with its line. */
+export type NativeLuaNotice = { readonly kind: 'error'; readonly message: string } | { readonly kind: 'timeout' }
+
+type ObservedLuaNotice = Pick<NativeLuaNotice, 'kind'>
+
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
-    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId'
-    | 'luaRequestNotice' | 'luaOutputNotice' | 'luaOutputTriggerNotice' | 'regexTimeoutNotice'>
-    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & { toolAlerts?: number }
+    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId' | 'regexTimeoutNotice'>
+    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & {
+        toolAlerts?: number; redraw?: number
+        luaRequestNotice?: ObservedLuaNotice; luaOutputNotice?: ObservedLuaNotice; luaOutputTriggerNotice?: ObservedLuaNotice
+    }
 
 export function observeNativeGenerationStatus(status: NativeGenerationStatus): NativeGenerationStatusObservation {
     return {
@@ -267,9 +291,10 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         preparationReady: status.preparationReady, output: status.output,
         cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
         ...(status.toolAlerts?.length && { toolAlerts: status.toolAlerts.length }),
-        ...(status.luaRequestNotice && { luaRequestNotice: status.luaRequestNotice }),
-        ...(status.luaOutputNotice && { luaOutputNotice: status.luaOutputNotice }),
-        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: status.luaOutputTriggerNotice }),
+        ...(status.redraw && { redraw: status.redraw.count }),
+        ...(status.luaRequestNotice && { luaRequestNotice: { kind: status.luaRequestNotice.kind } }),
+        ...(status.luaOutputNotice && { luaOutputNotice: { kind: status.luaOutputNotice.kind } }),
+        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: { kind: status.luaOutputTriggerNotice.kind } }),
         ...(status.regexTimeoutNotice && { regexTimeoutNotice: true }),
         ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
     }
@@ -450,10 +475,14 @@ export type NativeGenerationPreview = (
     | { stopped: true }
     | { failure: NativeGenerationFailure }
     | { unsupported: string }
-) & { processEmotions?: string[] }
+) & { processEmotions?: string[]; scripts?: NativePreviewScripts }
+
+/** The error texts of the scripts that failed in a preview, and whether one reached the time limit. */
+export interface NativePreviewScripts { errors?: string[]; timedOut?: true }
 
 /** A nonblank edited candidate stays on the initiating page until the command confirms it. */
-export type NativeGenerationPreviewReply = NativeGenerationPreview | { bodyHandled: true; processEmotions?: never }
+export type NativeGenerationPreviewReply = NativeGenerationPreview
+    | { bodyHandled: true; processEmotions?: never; scripts?: NativePreviewScripts }
 
 /** Prepares the send a reservation would make, without a ticket or a store write. */
 export async function nativeGenerationPreview(request: NativeGenerationPreviewRequest): Promise<NativeGenerationPreviewReply> {
@@ -576,7 +605,9 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
         return language.errors.unexpectedToolUse
     }
+    if (failure.category === 'decode' && failure.field === 'unknown-model') return language.errors.unknownModel
     if (failure.category === 'invalid' && failure.field === 'igp.chatML') return failure.sdkMessage
+    if (failure.category === 'invalid' && failure.field === 'limit:history') return language.errors.chatTooLong
     if (failure.category === 'memory' || failure.category === 'inlay') return failure.sdkMessage
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''

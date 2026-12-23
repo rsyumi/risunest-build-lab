@@ -1,6 +1,7 @@
 import { afterAll, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
+import { reserveGeneration } from '../../src/ts/process/generationState'
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { getDatabase } from '../../src/ts/storage/database.svelte'
@@ -28,6 +29,10 @@ type FallbackCase = {
     blank: boolean
     markPrompt?: boolean
     inlayErrorResponse?: boolean
+    root?: Record<string, unknown>
+    preset?: Record<string, unknown>
+    /** The request function of the last model throws before it sends anything. */
+    throws?: boolean
     replies: (string | null)[] // null is a retryable HTTP 400
 }
 
@@ -51,13 +56,13 @@ async function capture(entry: FallbackCase) {
     const runtime = await installCase(databaseFor(base, {
         root: {
             openAIKey, cohereAPIKey, usePlainFetch: true, useStreaming: false, requestRetrys: retries,
-            removeIncompleteResponse: false, inlayErrorResponse: entry.inlayErrorResponse ?? false,
+            removeIncompleteResponse: false, inlayErrorResponse: entry.inlayErrorResponse ?? false, ...entry.root,
         },
         preset: {
             aiModel: 'reverse_proxy', customProxyRequestModel: 'synthetic-default',
             forceReplaceUrl: 'https://synthetic-unused.invalid/v1/chat/completions',
             fallbackModels: { model: models, memory: [], translate: [], emotion: [], otherAx: [] },
-            fallbackWhenBlankResponse: blank,
+            fallbackWhenBlankResponse: blank, ...entry.preset,
         },
     }), 'fallback-' + id, () => {
         startup.ready = true
@@ -95,10 +100,20 @@ async function capture(entry: FallbackCase) {
     if (entry.markPrompt) pluginV2.replacerbeforeRequest.add(mark)
     resetScriptCache()
     const started = Date.now()
-    let returned: boolean
+    let returned = false
+    let thrown: string | undefined
     let ended: number
     try {
-        returned = await sendChat({ historyLimit: false })
+        const generation = reserveGeneration()
+        try {
+            returned = await sendChat({ historyLimit: false }, generation!).catch((error: Error) => {
+                if (!entry.throws) throw error
+                thrown = error.message
+                return false
+            })
+        } finally {
+            generation?.release()
+        }
         await runtime.flushPendingDataLocally('fallback-' + id + '-result')
         ended = Date.now()
         await alerts.drain()
@@ -126,6 +141,12 @@ async function capture(entry: FallbackCase) {
     await reopened.open()
     const saved = (await reopened.readConversation('character', 'conversation'))!.value.message
     expect(saved.slice(0, before.length), id).toEqual(before)
+    if (entry.throws) {
+        expect(alerts.shown, id).toEqual([])
+        expect(thrown, id).toBeTruthy()
+        expect(saved, id).toHaveLength(before.length)
+        return { database, requests, hooks, returned, thrown, output: null, alerts: alerts.shown }
+    }
     expect(saved, id).toHaveLength(before.length + 1)
     const output = outputObservation(saved.at(-1), started, ended)
     expect(alerts.shown, id).toEqual([])

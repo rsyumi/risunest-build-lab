@@ -111,6 +111,14 @@ impl ReadView {
         Ok(result.value.messages)
     }
 
+    /// Every message, or none when they hold more than `max_bytes`.
+    pub(crate) fn read_all(&self, target: &Target, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
+        let bytes = query::message_bytes(&self.lease.connection, &self.lease.target.generation, &target.character_id, &target.conversation_id,
+            0..self.messages.count)?;
+        if bytes > max_bytes { return Ok(None); }
+        self.read(target, 0, self.messages.count).map(Some)
+    }
+
     pub(crate) fn record_field(&self, target: &Target, record: &str, field: &str) -> StoreResult<Option<Value>> {
         self.with_record_field(target, record, field, |value| value.cloned())
     }

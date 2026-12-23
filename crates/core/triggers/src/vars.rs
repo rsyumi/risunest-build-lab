@@ -2,7 +2,7 @@
 //! (`src/ts/process/scriptConversationAccess.ts:93-113`, `:418-434`) and each invocation's local scopes
 //! (`src/ts/process/triggers.ts:1262-1338`).
 
-use crate::js::{copy_value, literal, object_prototype_key, strict, unsupported, units};
+use crate::js::{copy_value, literal, strict, units};
 use risunest_ir::budget::{Budget, Error};
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
@@ -130,10 +130,14 @@ impl Variables {
 
     /// `commandOperation` flushes pending writes first. Subsequent trigger reads see stored text
     /// even when a prior effect produced a number or boolean. Its ordered effects are already queued.
-    pub fn flush_variables(&mut self, budget: &Budget) -> Result<(), StageError> {
-        budget.work(self.pending.len())?;
-        for (key, var) in std::mem::take(&mut self.pending) { self.stored.insert(key, var.value); }
-        Ok(())
+    pub fn flush_variables(&mut self) {
+        for (key, var) in self.pending.drain() { self.stored.insert(key, var.value); }
+    }
+
+    /// Another writer stored `value`, which is `undefined` for a removed variable.
+    pub fn observe(&mut self, key: &[u16], value: Value) {
+        self.pending.remove(key);
+        if matches!(value, Value::Undefined) { self.stored.remove(key); } else { self.stored.insert(key.to_vec(), value); }
     }
 
     /// Commands read `scriptstate['$' + key]` including earlier commands, without defaults.
@@ -264,15 +268,9 @@ pub(crate) struct Locals {
 }
 
 impl Locals {
-    // `scope[key] !== undefined` also finds an inherited `Object.prototype` member on every scope object.
-    fn inherited(&self, key: &[u16], indent: u32) -> Result<(), StageError> {
-        if object_prototype_key(key) && self.scopes.range(..=indent).next().is_some() { return Err(unsupported("trigger-local-key")); }
-        Ok(())
-    }
-
-    /// `getLocalVar(key)` from `indent` down to 0.
+    /// `getLocalVar(key)` from `indent` down to 0. An `Object.prototype` member's name, which TS finds on every scope, is
+    /// an ordinary name.
     pub fn get(&self, key: &[u16], indent: u32, budget: &Budget) -> Result<Option<&Var>, StageError> {
-        self.inherited(key, indent)?;
         for (_, scope) in self.scopes.range(..=indent).rev() {
             budget.work(1)?;
             if let Some(value) = scope.get(key) { return Ok(Some(value)); }
@@ -295,7 +293,6 @@ impl Locals {
 
     /// `setLocalVar(key, value, indent)`: the nearest scope at or below `indent` that holds `key`, else `indent`.
     pub fn set(&mut self, key: &[u16], value: Var, indent: u32, budget: &Budget) -> Result<bool, StageError> {
-        if object_prototype_key(key) { return Err(unsupported("trigger-local-key")); }
         let value = match value.value { Value::Undefined | Value::Null => Var::text(literal("null", budget)?), _ => value };
         let mut target = indent;
         for (at, scope) in self.scopes.range(..=indent).rev() {

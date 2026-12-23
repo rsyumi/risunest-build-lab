@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
-  "fixtureSha256": "6867638f23a50307a720b2bd6354c61e14f2c6fda56ac3bc9af2917e9cb7087f",
+  "fixtureSha256": "306dfc264e015c5f306a7c874061e42950afd5b41baa8766f48cf4f35a209337",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
@@ -4787,6 +4787,199 @@
               ]
             ],
             "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":\"9000\",\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "additional-max-tokens-list-beta",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.anthropic.com/v1/messages\",\"body\":{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":[[\"9000\"]],\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}},\"headers\":{\"Content-Type\":\"application/json\",\"x-api-key\":\"sk-ant-synthetic\",\"anthropic-version\":\"2023-06-01\",\"accept\":\"application/json\",\"anthropic-dangerous-direct-browser-access\":\"true\",\"anthropic-beta\":\"output-128k-2025-02-19\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ],
+              [
+                "anthropic-beta",
+                "output-128k-2025-02-19"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":[[\"9000\"]],\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "additional-max-tokens-long-list",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.anthropic.com/v1/messages\",\"body\":{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":[9000,1],\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}},\"headers\":{\"Content-Type\":\"application/json\",\"x-api-key\":\"sk-ant-synthetic\",\"anthropic-version\":\"2023-06-01\",\"accept\":\"application/json\",\"anthropic-dangerous-direct-browser-access\":\"true\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":[9000,1],\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "additional-max-tokens-object",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.anthropic.com/v1/messages\",\"body\":{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":{\"value\":9000},\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}},\"headers\":{\"Content-Type\":\"application/json\",\"x-api-key\":\"sk-ant-synthetic\",\"anthropic-version\":\"2023-06-01\",\"accept\":\"application/json\",\"anthropic-dangerous-direct-browser-access\":\"true\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":{\"value\":9000},\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
           }
         ],
         "outcome": {

@@ -5,7 +5,7 @@ use risunest_sync_wire::stamp::DecimalU64;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::{fmt, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, MutexGuard, PoisonError}, time::Duration};
-use tokio::{sync::{oneshot, Notify}, time::{timeout_at, Instant}};
+use tokio::{sync::{oneshot, Notify, OwnedMutexGuard}, time::{timeout_at, Instant}};
 use uuid::Uuid;
 use super::prepare;
 
@@ -205,6 +205,8 @@ pub(crate) struct HostPort {
     follow_up: bool,
     main_request: bool,
     renderer_reset: Option<Arc<AtomicBool>>,
+    /// The page serves one call at a time, so the calls of requests that are open together take turns.
+    turns: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 pub(super) struct DialogReply<'a> {
@@ -232,15 +234,27 @@ impl Drop for DialogReply<'_> {
 }
 
 impl HostPort {
-    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch.
+    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch. The requests of
+    /// output scripts keep their own mark.
     pub(super) fn preparing(&self) -> Self {
-        Self { preparing: true, mcp: false, ..self.clone() }
+        Self { preparing: !self.follow_up, mcp: false, ..self.clone() }
     }
 
     /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it,
     /// and a silent page ends them.
     pub(super) fn follow_up(&self) -> Self {
         Self { follow_up: true, preparing: false, main_request: false, mcp: false, ..self.clone() }
+    }
+
+    /// For requests that are open at the same time: a call waits until the page has answered the others.
+    pub(super) fn taking_turns(&self) -> Self { Self { turns: Some(Arc::default()), ..self.clone() } }
+
+    async fn turn(&self, cancel: &Cancellation) -> Result<Option<OwnedMutexGuard<()>>, HostAnswer> {
+        let Some(turns) = &self.turns else { return Ok(None) };
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(HostAnswer::Cancelled),
+            turn = turns.clone().lock_owned() => Ok(Some(turn)),
+        }
     }
 
     // Preview and nested requests can use the same replacers and mode as the issued request.
@@ -344,8 +358,10 @@ impl HostPort {
     async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize,
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
+        let _turn = match self.turn(cancel).await { Ok(turn) => turn, Err(error) => return error };
         let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
-            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_));
+            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_) |
+            HostCall::StoreInlay { .. } | HostCall::LocalChat { .. });
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -408,9 +424,18 @@ impl HostPort {
     pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation, budget: &'a Budget)
         -> Result<ProviderReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
-        let call = HostCall::Provider { name, argument, collect_stream: self.preparing && read_stream };
+        let call = HostCall::Provider { name, argument, collect_stream: (self.preparing || self.follow_up) && read_stream };
         let (id, first) = self.offer(call, cancel, budget, MAX_REQUEST_BYTES, None, None)?;
-        Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
+        Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget, _turn: None })
+    }
+
+    /// [`Self::provider`] once the page has answered the calls of the other open requests, which then wait for this reply.
+    pub(super) async fn provider_in_turn<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation,
+        budget: &'a Budget) -> Result<ProviderReply<'a>, HostAnswer> {
+        let turn = self.turn(cancel).await?;
+        let mut reply = self.provider(name, argument, read_stream, cancel, budget)?;
+        reply._turn = turn;
+        Ok(reply)
     }
 
     async fn watch_page(&self, id: DecimalU64) {
@@ -493,6 +518,7 @@ impl HostPort {
                 finish_on_stop = true;
                 ("localSummary", "text", text, "", Value::Undefined)
             }
+            HostCall::LocalChat { model, messages } => ("localSummary", "model", model, "messages", messages),
             HostCall::Provider { name, argument, collect_stream } => {
                 if collect_stream { payload.define(Text::from_str("collectStream", budget)?, Value::Bool(true), budget)?; }
                 ("provider", "name", name, "argument", argument)
@@ -503,6 +529,7 @@ impl HostPort {
             HostCall::InlayImage(key) => ("inlayImage", "key", key, "", Value::Undefined),
             HostCall::InlayCaption(key) => ("inlayCaption", "key", key, "", Value::Undefined),
             HostCall::AssetImage(path) => ("assetImage", "path", path, "", Value::Undefined),
+            HostCall::StoreInlay { key, data } => ("storeInlay", "key", key, "data", Value::Text(data)),
             HostCall::LuaAvatar { persona, character_id } => {
                 let avatar = Text::from_str(if persona { "persona" } else { "character" }, budget)?;
                 ("luaAvatar", "avatar", avatar, "characterId", Value::Text(character_id))
@@ -523,6 +550,7 @@ impl HostPort {
                         display = Some(shown); // An undefined display is left out, as `JSON.stringify` leaves it.
                         Value::Array(items)
                     }
+                    PageCall::Speak(text) => Value::Text(text),
                     _ => return Err(HostAnswer::Invalid),
                 };
                 ("dialog", "type", alert, "msg", message)
@@ -662,6 +690,7 @@ pub(super) struct ProviderReply<'a> {
     first: Option<oneshot::Receiver<Result<AnswerParts, HostAnswer>>>,
     cancel: &'a Cancellation,
     budget: &'a Budget,
+    _turn: Option<OwnedMutexGuard<()>>,
 }
 
 impl ProviderReply<'_> {

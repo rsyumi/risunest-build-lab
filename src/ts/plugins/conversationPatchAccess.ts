@@ -12,7 +12,6 @@ import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import type { PreparedUnitIntent, PreparedUnitPublicationLifecycle, WindowedConversationPersistenceAuthority } from '../storage/saveCoordinator'
 import { captureConversationMetadata } from '../storage/activeConversationSession'
 import { draftVariables, variableMap, writeVariables } from '../storage/selectedConversationLifecycle'
-import { storeFirstChat } from '../storage/shownDefaults'
 import {
     patchSetsMessageData,
     planLiveConversationPatch,
@@ -104,7 +103,6 @@ export function createConversationPatchAccess(dependencies: ConversationPatchAcc
         nativeGenerationPatch?: NativeGenerationPatchScope,
     ): Promise<ConversationPatchResult> {
         const attempt: { outcome?: ConversationPatchResult; adopt?: (revision: DataRevision) => Promise<void> } = {}
-        storeFirstChat(request.characterId)
         const held = new Map<WindowedRowTarget, (current: Message) => Message>()
         const release = () => {
             for (const target of held.keys()) overlay!.release(target)

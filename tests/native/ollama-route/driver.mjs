@@ -32,19 +32,21 @@ const otherText = 'Synthetic other conversation.'
 const characterId = 'character'
 const conversationId = 'conversation'
 const row = id => `[data-chat-id="${id}"]`
-export const unsupportedRefusal = 'regex.inject'
+export const unsupportedRefusal = 'requestBuild'
+// NovelAI cannot build a request with a separator that is not text. The first model answers, so no route asks this one.
+export const unsupportedFallback = { model: ['novelai'], memory: [], emotion: [], translate: [], otherAx: [] }
 // Start trigger rows of the real TS Send oracle. `units` are the conversation units the native variable receipt must name.
 const triggerScenarios = {
-    'TRIGGER-VAR': { caseId: 'trigger-setvar-string', native: true, units: ['scriptstate'] },
-    'TRIGGER-NOTE': { caseId: 'trigger-author-note', native: true, units: ['scriptstate', 'note'] },
-    'LUA-REQUEST': { caseId: 'lua-edit-request-listener', native: true, lua: true, units: ['scriptstate'] },
-    'TRIGGER-MODULE-START': { caseId: 'trigger-decline-module-trigger', native: true, units: ['scriptstate'] },
-    'TRIGGER-MODULE-DESELECTED': { caseId: 'trigger-module-deselected', native: true, unchanged: true },
-    'LUA-MODULE-START': { caseId: 'lua-module-trigger', native: true, lua: true, units: ['scriptstate'] },
-    'LUA-MODULE-REQUEST': { caseId: 'lua-module-edit-request', native: true, lua: true, units: ['scriptstate'] },
-    'LUA-MODULE-DESELECTED': { caseId: 'lua-module-edit-request-deselected', native: true, lua: true, unchanged: true },
-    'TRIGGER-DECLINE': { caseId: 'trigger-decline-command', native: false },
-    'TRIGGER-STOP': { caseId: 'trigger-stop', native: true, units: ['scriptstate'] },
+    'TRIGGER-VAR': { caseId: 'trigger-setvar-string', units: ['scriptstate'] },
+    'TRIGGER-NOTE': { caseId: 'trigger-author-note', units: ['scriptstate', 'note'] },
+    'LUA-REQUEST': { caseId: 'lua-edit-request-listener', lua: true, units: ['scriptstate'] },
+    'TRIGGER-MODULE-START': { caseId: 'trigger-decline-module-trigger', units: ['scriptstate'] },
+    'TRIGGER-MODULE-DESELECTED': { caseId: 'trigger-module-deselected', unchanged: true },
+    'LUA-MODULE-START': { caseId: 'lua-module-trigger', lua: true, units: ['scriptstate'] },
+    'LUA-MODULE-REQUEST': { caseId: 'lua-module-edit-request', lua: true, units: ['scriptstate'] },
+    'LUA-MODULE-DESELECTED': { caseId: 'lua-module-edit-request-deselected', lua: true, unchanged: true },
+    'TRIGGER-COMMAND': { caseId: 'trigger-decline-command', units: ['scriptstate'] },
+    'TRIGGER-STOP': { caseId: 'trigger-stop', units: ['scriptstate'] },
 }
 const responseScenarios = {
     'RESP-BRACES': 'output-braces-code',
@@ -402,9 +404,7 @@ export function qualifyTriggerOracle(oracle, source = fixtureSource, name) {
     const sourceCase = (stops ? fixtures.effects : fixtures.cases).find(entry => entry.id === scenario.caseId)
     const matches = (stops ? oracle.effects : oracle.cases).filter(entry => entry.id === scenario.caseId)
     assert.ok(sourceCase?.observeTriggers === true && matches.length === 1, 'One observed trigger oracle row')
-    // The refusal is the one the fixture row names, which the Rust route tests also require.
-    assert.equal(sourceCase.decline === undefined, scenario.native, 'Trigger oracle row runs natively or names its refusal')
-    if (!scenario.native) assert.match(sourceCase.decline, /^[a-z][a-z.-]*$/, 'Trigger oracle refusal name')
+    assert.equal(sourceCase.decline, undefined, 'Trigger oracle row runs natively')
     const expected = structuredClone(matches[0])
     const observation = expected.triggerObservation
     assert.ok(isRecord(observation) && observation.jsonUnsafe === undefined, 'Trigger oracle JSON-safe observation')
@@ -445,7 +445,7 @@ export function qualifyTriggerOracle(oracle, source = fixtureSource, name) {
             'Selecting the Lua request module appends its text once')
     }
     const identity = { expected, caseId: scenario.caseId, scenario: name, fixtureSha256: oracle.fixtureSha256,
-        decline: sourceCase.decline ?? null, units: scenario.units ?? [], lua: scenario.lua === true, unchanged: scenario.unchanged === true }
+        units: scenario.units ?? [], lua: scenario.lua === true, unchanged: scenario.unchanged === true }
     if (stops) {
         assert.deepEqual([expected.outcome, expected.requests, expected.body, expected.error], ['stop', 0, null, null],
             'Trigger oracle stop row sends no request')
@@ -531,9 +531,10 @@ export function qualifyResponseOracle(oracle, name) {
             const parsed = events.find(event => event.stage === 'current-chat:return')?.value.at(-1)?.data
             assert.equal(parsed, 'Parsed post-output reply.')
             const earlierIndex = messages.length - 2
-            assert.deepEqual(postParserLua, { parsed, absoluteIndex: messages.length, earlierIndex, notice: { kind: 'error' } })
-            assert.equal(messages[earlierIndex].chatId, editedChatId)
             const notices = events.filter(event => event.stage === 'lua:notice')
+            assert.deepEqual(postParserLua, { parsed, absoluteIndex: messages.length, earlierIndex,
+                notice: { kind: 'error', message: notices[0]?.value.msg.slice('Lua (output)\n'.length) } })
+            assert.equal(messages[earlierIndex].chatId, editedChatId)
             assert.ok(notices.length === 1 && notices[0].value.type === 'error' && notices[0].value.msg.startsWith('Lua (output)\n')
                 && notices[0].value.msg.includes(error), 'Actual TypeScript reports the post-parser handler error once')
             const luaText = 'Lua changed ' + parsed
@@ -663,11 +664,6 @@ export function verifyTriggerRows(rows, trigger, label = 'Trigger Send') {
     return output
 }
 
-/** A JS Send that ran the start trigger itself. */
-export function verifyJsStartTrigger(snapshot) {
-    assert.ok(snapshot.counts['triggers.mode']['must-be-native'] > 0, 'The JS route ran the start trigger')
-}
-
 /** A native Send its start trigger stopped ends Cancelled before dispatch, without an output, cancel reason or error, reports
  * the stop, and its terminal proof names the stored trigger writes. */
 export function verifyTriggerStopOutcome(status, proof, units) {
@@ -738,8 +734,11 @@ export class UiDriver {
                 base.root.enabledModules = [lore.module.id]
             }
         }
-        // Output injection requires the JS route even when this reply contains no matching block.
-        if (unsupported) base.character.customscript = [{ comment: '', type: 'editoutput', in: '<note>.*?</note>', out: '@@inject' }]
+        if (unsupported) {
+            base.preset.fallbackModels = structuredClone(unsupportedFallback)
+            base.preset.NAISettings = { seperator: 5, starter: '' }
+            base.root.NAIsettings = { seperator: 5, starter: '' }
+        }
         const root = { ...base.root, ...(lore ? {} : base.preset),
             botPresetsId: base.preset.id, selectedPersona: lore ? base.root.selectedPersona : base.root.personas[0].id,
             characterOrder: [base.character.chaId],
@@ -1904,27 +1903,6 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
             storedMemory: { before: beforeMemory, terminal: terminalMemory, restart: triggerStopMemory(restartedConversation) } }
     }
     fixture.setReply({ content: trigger.responseContent })
-    if (name === 'TRIGGER-DECLINE') {
-        await driver.begin()
-        await driver.send(false, trigger.input)
-        verifyUnsupportedReservation(await reservationOutcome(driver, 'trigger refusal reservation outcome'), trigger.decline, name)
-        await fixture.waitForRequests(1)
-        await driver.idle()
-        const witness = await driver.witness()
-        verifyRefusedWitness(witness, trigger.decline, name)
-        const snapshot = await driver.profile(true)
-        verifyJsControl(snapshot, manifest)
-        verifyJsStartTrigger(snapshot)
-        verifyLoreRequest(fixture.requests, trigger, null, 'Trigger fallback')
-        const stored = await settledRead(() => driver.conversation(), value => value.message.at(-1)?.data === trigger.expected.output.text
-            && isDeepStrictEqual(value.scriptstate, observation.storedScriptstate), 'JS trigger fallback stored state')
-        verifyTriggerState(stored, trigger, 'terminal')
-        const output = verifyTriggerRows(stored.message, trigger, 'Trigger fallback')
-        await driver.shown(output.chatId, output.data)
-        assert.equal(fixture.requestCount, 1, 'The JS route sends once')
-        return { name, passed: true, oracleIdentity, witness, snapshot, requests: fixture.requestCount,
-            storedScriptstate: stored.scriptstate, storedNote: stored.note, rows: stored.message, output, request: fixture.requests[0].json }
-    }
     const beforeReservation = trigger.lua || trigger.unchanged ? await driver.conversation() : null
     fixture.hold()
     await driver.begin()
@@ -4585,7 +4563,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (response?.postParserLua) {
         assert.deepEqual(status.luaOutputTriggerNotice, response.postParserLua.notice)
         assert.equal(status.luaOutputNotice, undefined, 'The post-parser notice uses its own status field')
-        await driver.error(languageEnglish.risuNest.luaOutputTriggerError, { exact: true })
+        await driver.error(`${languageEnglish.risuNest.luaOutputTriggerError}\n${response.postParserLua.notice.message}`, { exact: true })
         assert.equal((await driver.errorDialogs()).length, 1, 'The renderer presents one post-parser notice')
         await driver.evaluate(`(() => {
             const title = [...document.querySelectorAll('.z-modal h2')].find(element =>
@@ -4719,11 +4697,12 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
 // the app's message for it on screen and only the composer row stored.
 export const unsupportedRunScenario = 'UNSUPPORTED-RUN'
 scenarios.push(unsupportedRunScenario)
-const unsupportedRunPrompt = 'Synthetic main {{date::YYYY::1000}}.'
+// ChatML text without a header.
+const unsupportedRunTemplate = [{ type: 'chatML', text: 'No header.' }]
 
 async function startUnsupportedRun(driver, origin) {
     const seed = structuredClone(fixtureData)
-    seed.preset.mainPrompt = unsupportedRunPrompt
+    seed.preset.promptTemplate = unsupportedRunTemplate
     await driver.seed(origin, true, false, false, null, null, 2, null, 0, null, seed)
     await driver.startApp()
 }
@@ -4736,7 +4715,7 @@ async function runUnsupportedRun({ name, driver, fixture, manifest, restart }) {
     const ticket = await driver.ticket()
     const status = await driver.settled(ticket)
     assert.deepEqual([status.phase, status.dispatch, status.output], ['failed', 'none', 'none'], 'The run fails the send before dispatch')
-    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.local-time', 'preparation'])
+    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['invalid', 'promptTemplate.chatML', 'preparation'])
     const message = languageEnglish.risuNest.nativeGeneration.unsupported
     await driver.error(message, { exact: true })
     const dialogs = await driver.errorDialogs()
