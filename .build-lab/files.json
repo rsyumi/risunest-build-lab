@@ -20373,8 +20373,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.test.ts",
       "mode": "100644",
-      "bytes": 210495,
-      "sha256": "aae6301b5a21df62e4ee5dfdf7e5ae1e849480ec61f9dece7b1c67d757b8194a"
+      "bytes": 195180,
+      "sha256": "4f704f3c6b2d2ebad81a41a9466cd0e6074a3ab3c908d164d04e16daf123d740"
     },
     {
       "path": "src/ts/storage/saveCoordinator.testSupport.ts",
@@ -20391,8 +20391,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.ts",
       "mode": "100644",
-      "bytes": 336369,
-      "sha256": "091d1522ca8f845b52846599c9e5e3ecad8700069a3b323967bc3c812eb51556"
+      "bytes": 334758,
+      "sha256": "c88224c42e2bf03ac2539e908fda8066b2e25d13fac76fef02f48354748aa866"
     },
     {
       "path": "src/ts/storage/saveCoordinator.windowed.test.ts",

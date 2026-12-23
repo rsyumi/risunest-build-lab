@@ -108,7 +108,7 @@ export { canonicalJson }
 const SAVE_DEBOUNCE_MS = 500
 /** Official publishes upload the full database snapshot, so they are spaced like upstream's save loop. */
 const OFFICIAL_PUBLISH_MIN_INTERVAL_MS = 3_000
-/** How long changes that a save left can be put off by further ones. Above the checkpoint interval of a reply. */
+/** How long changes that a background save left can be put off by further ones. Above the checkpoint interval of a reply. */
 const UNSAVED_REST_LIMIT_MS = 3_000
 const CHARACTER_MUTATION_PAGE_SIZE = 100
 
@@ -962,8 +962,6 @@ export class SaveCoordinator {
     private persistedDirtyGeneration = 0
     private backgroundRetryDelay = 2_000
     private flushAfterFenceRelease = false
-    /** Whether the working set holds a change that a fence refused to count. */
-    private changedDuringFence = false
     private publishAfterFenceRelease = false
     private pendingByteCount = 0
     private debounceHandle: unknown
@@ -971,7 +969,7 @@ export class SaveCoordinator {
     private flushPromise: Promise<void> | null = null
     private flushExtent: FlushExtent = { untilSettled: true }
     private localFlushExtent: FlushExtent = { untilSettled: true }
-    /** When the last save ended or failed with changes left, until the next save starts. */
+    /** When the last background save ended with changes left, until the next save starts. */
     private restUnsavedAt: number | null = null
     private localFlushPromise: Promise<void> | null = null
     private localFlushDuringPublicationPromise: Promise<void> | null = null
@@ -1155,7 +1153,6 @@ export class SaveCoordinator {
         }
         this.dirtyGeneration = 0
         this.persistedDirtyGeneration = 0
-        this.changedDuringFence = false
         this.setLocalSaveFailure(null)
         this.backgroundRetryDelay = 2_000
         this.pendingByteCount = 0
@@ -1204,7 +1201,7 @@ export class SaveCoordinator {
     // Run after capturing the stored baseline so the next save creates the persona record.
     ensureDefaultPersona(): void {
         if (!this.dependencies.ensureDefaultPersona?.()) return
-        if (this.destructiveReplacementFence) this.changedDuringFence = true
+        if (this.destructiveReplacementFence) this.flushAfterFenceRelease = true
         else this.markPersistentDataDirty(0)
     }
 
@@ -1433,16 +1430,12 @@ export class SaveCoordinator {
         this.assertSelectedConversationTransitionInactive()
         if (this.committedRefreshRevision !== null) throw new PersistentMutationFencedError()
         const fence = this.destructiveReplacementFence
-        if (fence?.state === 'acquiring') {
-            this.changedDuringFence = true
-            throw new PersistentMutationFencedError()
-        }
+        if (fence?.state === 'acquiring') throw new PersistentMutationFencedError()
         if (fence?.state === 'held') {
             const matchesFenceBaseline = fence.refreshBaseline
                 ? this.captureMatchesCapturedState(fence.refreshBaseline)
                 : this.captureMatchesBaseline()
             if (!matchesFenceBaseline) fence.blockedPrePublicationDirty = true
-            if (!matchesFenceBaseline || !this.materializedCaptureMatchesBaseline()) this.changedDuringFence = true
             throw new PersistentMutationFencedError()
         }
         this.dirtyGeneration++
@@ -1455,7 +1448,7 @@ export class SaveCoordinator {
             this.startBackgroundFlush('byte-limit')
             return
         }
-        if (!this.flushPromise || this.flushExtent.ended) this.armDebounce()
+        if (!this.flushPromise) this.armDebounce()
     }
 
     recordSelectedCharacterLastInteraction(
@@ -1681,17 +1674,9 @@ export class SaveCoordinator {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
-        if (this.additionPromise) {
-            // The addition may have ended before the last change, or failed for a reason of its own.
-            const next = () => this.requestFlush(reason, untilSettled)
-            return this.additionPromise.then(() => this.dirtyGeneration === this.persistedDirtyGeneration
-                ? undefined : next(), next)
-        }
+        if (this.additionPromise) return this.additionPromise
         if (this.flushPromise) {
-            if (this.flushExtent.ended) {
-                const next = () => this.requestFlush(reason, untilSettled)
-                return this.flushPromise.then(next, next)
-            }
+            if (this.flushExtent.ended) return this.flushPromise.then(() => this.requestFlush(reason, untilSettled))
             this.flushExtent.untilSettled ||= untilSettled
             return this.flushPromise
         }
@@ -1716,10 +1701,7 @@ export class SaveCoordinator {
         }
         this.cancelDebounce()
         if (this.localFlushPromise) {
-            if (this.localFlushExtent.ended) {
-                const next = () => this.flushPendingDataLocally(reason, untilSettled)
-                return this.localFlushPromise.then(next, next)
-            }
+            if (this.localFlushExtent.ended) return this.localFlushPromise.then(() => this.flushPendingDataLocally(reason, untilSettled))
             this.localFlushExtent.untilSettled ||= untilSettled
             return this.localFlushPromise
         }
@@ -3208,7 +3190,9 @@ export class SaveCoordinator {
                 this.destructiveReplacementFence.state = 'held'
                 return owner
             } catch (error) {
-                if (this.destructiveReplacementFence?.owner === owner) this.endDestructiveReplacementFence()
+                if (this.destructiveReplacementFence?.owner === owner) {
+                    this.destructiveReplacementFence = null
+                }
                 throw error
             }
         }, null)
@@ -3238,7 +3222,9 @@ export class SaveCoordinator {
                 this.destructiveReplacementFence.state = 'held'
                 return owner
             } catch (error) {
-                if (this.destructiveReplacementFence?.owner === owner) this.endDestructiveReplacementFence()
+                if (this.destructiveReplacementFence?.owner === owner) {
+                    this.destructiveReplacementFence = null
+                }
                 throw error
             }
         }, null)
@@ -3269,26 +3255,16 @@ export class SaveCoordinator {
         ) {
             throw new Error('Destructive persistent replacement fence is not held')
         }
-        this.endDestructiveReplacementFence()
-    }
-
-    /** Starts again what waited for the fence, unless the working set has to be refreshed first. */
-    private endDestructiveReplacementFence(): void {
         this.destructiveReplacementFence = null
-        if (this.committedRefreshRevision !== null) return
-        if (this.hasPendingOfficialPublication || this.publishAfterFenceRelease) {
-            this.publishAfterFenceRelease = false
-            this.armOfficialPublishRetry(this.officialPublishDelayMs())
-        }
-        if (this.changedDuringFence) {
-            // Nothing replaced the working set, so the refused change is saved like any other.
-            this.changedDuringFence = false
-            this.dirtyGeneration++
-        }
-        // A refresh fence stops the timer of a pending change without saving it.
-        if (this.flushAfterFenceRelease || this.dirtyGeneration !== this.persistedDirtyGeneration) {
-            this.flushAfterFenceRelease = false
-            this.armDebounce()
+        if (this.committedRefreshRevision === null) {
+            if (this.hasPendingOfficialPublication || this.publishAfterFenceRelease) {
+                this.publishAfterFenceRelease = false
+                this.armOfficialPublishRetry(this.officialPublishDelayMs())
+            }
+            if (this.flushAfterFenceRelease) {
+                this.flushAfterFenceRelease = false
+                this.armDebounce()
+            }
         }
     }
 
@@ -3487,8 +3463,6 @@ export class SaveCoordinator {
             if (!localState.settled && !(error instanceof PersistentMutationFencedError)) {
                 this.setLocalSaveFailure(error)
             }
-            extent.ended = true
-            this.scheduleSaveRetry(error)
             throw error
         } finally {
             releaseConversationMutationCaptures(capturedConversationMutations)
@@ -3886,8 +3860,7 @@ export class SaveCoordinator {
                 this.backgroundRetryDelay = 2_000
                 if (publishOfficial && this.pendingPublicationRevision !== null) {
                     const delay = this.officialPublishDelayMs()
-                    // A fence that was set meanwhile puts the publication off until it is released.
-                    if (delay <= 0 && !this.destructiveReplacementFence) {
+                    if (delay <= 0) {
                         await this.publishPendingRevision()
                         continue
                     }
@@ -6297,19 +6270,16 @@ export class SaveCoordinator {
 
     private startBackgroundFlush(reason: string): void {
         try {
-            void this.requestFlush(reason, false).catch((error) => this.handleBackgroundSaveFailure(error))
+            void this.requestFlush(reason, false).then(() => {
+                // Changes made while the flush was in flight armed nothing.
+                if (this.dirtyGeneration !== this.persistedDirtyGeneration && !this.flushPromise) this.armDebounce()
+            }).catch((error) => this.handleBackgroundSaveFailure(error))
         } catch (error) {
             this.handleBackgroundSaveFailure(error)
         }
     }
 
     private handleBackgroundSaveFailure(error: unknown): void {
-        if (!(error instanceof PersistentMutationFencedError)) this.reportBackgroundError(error)
-        this.scheduleSaveRetry(error)
-    }
-
-    /** Leaves a timer for what a failed save did not store, whoever asked for the save. */
-    private scheduleSaveRetry(error: unknown): void {
         if (error instanceof PersistentMutationFencedError) {
             if (this.destructiveReplacementFence || this.committedRefreshRevision !== null) {
                 this.flushAfterFenceRelease = true
@@ -6318,14 +6288,13 @@ export class SaveCoordinator {
             }
             return
         }
-        if (this.dirtyGeneration !== this.persistedDirtyGeneration || this.pendingCommittedProjections.length > 0) {
-            this.restUnsavedAt = this.currentTime()
-            if (this.debounceHandle === undefined && !(error instanceof WindowedConversationSaveError) &&
-                !(error instanceof TypeError) && !(error instanceof RevisionConflictError) &&
-                !(error instanceof Error && (error.name === 'QuotaExceededError' || error.name === 'UnsaveableValueError' || error.name === 'PayloadTooLargeError' || error.message === 'retired-record-id'))) {
-                this.armDebounce(this.backgroundRetryDelay)
-                this.backgroundRetryDelay = Math.min(60_000, this.backgroundRetryDelay * 2)
-            }
+        this.reportBackgroundError(error)
+        if ((this.dirtyGeneration !== this.persistedDirtyGeneration || this.pendingCommittedProjections.length > 0) &&
+            !(error instanceof WindowedConversationSaveError) &&
+            !(error instanceof TypeError) && !(error instanceof RevisionConflictError) &&
+            !(error instanceof Error && (error.name === 'QuotaExceededError' || error.name === 'UnsaveableValueError' || error.name === 'PayloadTooLargeError' || error.message === 'retired-record-id'))) {
+            this.armDebounce(this.backgroundRetryDelay)
+            this.backgroundRetryDelay = Math.min(60_000, this.backgroundRetryDelay * 2)
         }
         if (this.hasPendingOfficialPublication) {
             this.armOfficialPublishRetry(OFFICIAL_PUBLISH_MIN_INTERVAL_MS)
