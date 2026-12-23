@@ -1991,9 +1991,7 @@ async function runLuaEditTriggerBatch<T extends string | OpenAIChat[]>(
                 access?.commitIfChanged()
             }
         } catch (error) {
-            // An answer keeps the listener's text when the chat changed under the listener's own edits.
-            const answers = finishOutputScript || (mode === 'editOutput' && onConversationCommit)
-            if (!answers || !isConversationStop(error)) throw error
+            if (!finishOutputScript || !isConversationStop(error)) throw error
         } finally {
             outputConversation?.finish()
             finishOutputScript?.()
