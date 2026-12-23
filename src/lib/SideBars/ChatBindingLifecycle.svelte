@@ -6,59 +6,41 @@
     import { doingChat } from 'src/ts/process/generationState'
     import { isConversationSummaryStub } from 'src/ts/storage/conversationResidency'
     import { activeRerollConversations, openRerollTail, recoverInterruptedReroll, type ResponseTailWindow } from 'src/ts/durableReroll'
-    import { openSelectedHistoryWindow, opensResponseTail } from 'src/ts/process/index.svelte'
+    import { getHistoryWindowMemoryMode, openSelectedHistoryWindow } from 'src/ts/process/index.svelte'
     import {
         acquireCompleteConversation,
         captureSelectedConversationTarget,
         flushPendingData,
         persistentWorkingSetInputBlocked,
-        waitForNativeGenerationTarget,
     } from 'src/ts/storage/persistentDataRuntime.svelte'
     import { alertError } from 'src/ts/alert'
-    import { language } from 'src/lang'
     import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator'
     import { refreshAuthorNoteCopy } from 'src/ts/chatBindings.svelte'
-    // During pagehide the old wrapper can end before the next document claims its native reply.
-    let pageActive = $state(true)
     let recovering = new Set<string>()
     $effect(() => {
         const character = DBState.db?.characters?.[$selectedCharID]
         const chat = character?.chats?.[character.chatPage]
         const active = $activeRerollConversations
-        if (!pageActive || $persistentWorkingSetInputBlocked || !chat?.rerollRecovery || active.includes(chat.id) || recovering.has(chat.id)) return
+        if (!chat?.rerollRecovery || active.includes(chat.id) || recovering.has(chat.id)) return
         const target = captureSelectedConversationTarget()
         if (!target) return
-        const { characterId, conversationId } = target
-        const attemptId = chat.rerollRecovery.attemptId
-        recovering.add(conversationId)
+        recovering.add(chat.id)
+        const recovery = chat.rerollRecovery
         const isSelected = () => {
-            if (!pageActive || $persistentWorkingSetInputBlocked || $activeRerollConversations.includes(conversationId)) return null
             const selected = DBState.db.characters[$selectedCharID]
             const current = selected?.chats[selected.chatPage]
-            return selected?.chaId === characterId && current?.id === conversationId
-                && current.rerollRecovery?.attemptId === attemptId ? current : null
+            return selected?.chaId === character.chaId && current?.id === chat.id ? current : null
         }
         void (async () => {
             let lease: Awaited<ReturnType<typeof acquireCompleteConversation>> | undefined
             let window: ResponseTailWindow | null = null
             try {
-                // A restored native ticket may still commit its output and recovery evidence together.
-                if (await waitForNativeGenerationTarget(target) === 'fenced') return
-                let recovery = isSelected()?.rerollRecovery
-                const currentTarget = captureSelectedConversationTarget()
-                if (!recovery || currentTarget?.characterId !== characterId || currentTarget.conversationId !== conversationId) return
-                if (opensResponseTail()) {
-                    // A change of the chat beside the reads refuses the window.
-                    for (let attempt = 0; attempt < 4 && recovery && !window; attempt++) {
-                        window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart }), recovery)
-                        recovery = isSelected()?.rerollRecovery
-                    }
-                    if (!recovery) return
-                    if (!window) throw new Error(language.chatConversationActionFailed)
-                    if (window.chat.id !== conversationId || window.chat.rerollRecovery?.attemptId !== attemptId) return
+                if (getHistoryWindowMemoryMode(true) !== null) {
+                    window = await openRerollTail(tailStart => openSelectedHistoryWindow({ tailStart }), recovery)
+                    if (!window || window.chat.id !== chat.id || !isSelected()) return
                     recoverInterruptedReroll(window.chat, window.controller)
                 } else {
-                    lease = await acquireCompleteConversation('recover-reroll', currentTarget)
+                    lease = await acquireCompleteConversation('recover-reroll', target)
                     const current = isSelected()
                     if (!current) return
                     recoverInterruptedReroll(current, lease.session)
@@ -69,7 +51,7 @@
             } finally {
                 window?.release()
                 lease?.release()
-                recovering.delete(conversationId)
+                recovering.delete(chat.id)
             }
         })()
     })
@@ -110,5 +92,3 @@
         untrack(() => refreshAuthorNoteCopy()).catch(() => {})
     })
 </script>
-
-<svelte:window onpagehide={() => pageActive = false} onpageshow={() => pageActive = true} />
