@@ -387,8 +387,11 @@ export const languageGerman = {
     "errors": {
         urlOpenFailed: "Die URL konnte nicht geöffnet werden.",
         "toomuchtoken": "Fehler: Die Anfrage überschreitet die maximal zulässige Tokenzahl.",
+        chatTooLong: "Die Nachricht konnte nicht gesendet werden, weil dieser Chat zu lang ist. Löschen Sie ältere Nachrichten oder versuchen Sie es in einem neuen Chat erneut.",
+        requestTooLarge: "Die Anfrage konnte nicht gesendet werden, weil sie zu groß ist. Kürzen Sie den Chat oder den Text, oder verringern Sie die angehängten Dateien auf insgesamt höchstens 45 MB, und versuchen Sie es erneut.",
         "unknownModel": "Fehler: Unbekanntes Modell ausgewählt",
         "httpError": "Fehler: Es ist ein Fehler bei der Anfrage aufgetreten:",
+        unexpectedToolUse: "Das Modell hat ein nicht bereitgestelltes Tool angefordert.",
         "noData": "Die Datei scheint nicht gültig zu sein oder die Daten sind beschädigt.",
         "onlyOneChat": "Es muss mindestens ein Chat vorhanden sein",
         "noUserIcon": "Sie müssen zuerst Ihr Icon festlegen",
@@ -398,7 +401,7 @@ export const languageGerman = {
         "networkFetchWeb": "Dies kann ein CORS-Fehler sein. Dies geschieht nur bei Verwendung der Webversion aufgrund von Browserbeschränkungen. Versuchen Sie, die lokale Desktop-Version oder eine andere Version von RisuNest zu verwenden.",
         "networkFetchPlain": "Die direkte Anfrage ist möglicherweise fehlgeschlagen. Versuchen Sie, die Option „Anfragen direkt senden“ in den Einstellungen zu deaktivieren.",
         "requestLogRemoved": "Dieses Anforderungsprotokoll wurde entfernt.",
-        "requestLogRemovedDesc": "Nur die neuesten Anforderungsprotokolle werden aufbewahrt. Beim Neustart oder Neuladen der App werden sie gelöscht.",
+        "requestLogRemovedDesc": "Beim Neustart oder Neuladen der App werden die Anforderungsprotokolle gelöscht.",
         "vertexAuthError": "Vertex AI-Authentifizierungsdetails fehlen.",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `Kaltlagerdaten für ${characterNames || "unbekannte Charaktere"} konnten nicht wiederhergestellt werden.${unresolvedCount > 0 ? ` ${unresolvedCount} Element(e) konnten keinem Charakter zugeordnet werden.` : ""}\n\nWenn Sie fortfahren, bleiben ${unavailableCount} Kaltlagerelement(e) nicht verfügbar. Die betroffenen Charakter- oder Chatdaten können dauerhaft verloren gehen.${includeQuestion ? "\n\nTrotzdem mit der unvollständigen Wiederherstellung fortfahren?" : ""}`
@@ -1887,6 +1890,7 @@ export const languageGerman = {
         downloadThenConnect: "Herunterladen, dann verbinden",
         downloadFailedNotConnected: "Die Dateien konnten nicht heruntergeladen werden, daher wurde keine Verbindung hergestellt. Versuchen Sie es erneut oder verbinden Sie ohne Herunterladen.",
         previousStorageUnavailable: "Dateien, die nur auf dem zuvor verwendeten Server oder externen Speicher liegen, konnten nicht abgerufen werden, daher wurde die Synchronisierung angehalten. Versuchen Sie es erneut, sobald er erreichbar ist.",
+        disconnectServerFirst: "Wählen Sie in den Einstellungen unter „Persönlicher Synchronisierungsserver“ die Option „Verbindung trennen“ und stellen Sie die Verbindung dann erneut her.",
         registrationRevoked: "Die Registrierung dieses Geräts wurde auf dem Server entfernt, daher kann es nicht synchronisieren. Registrieren Sie dieses Gerät erneut auf dem Server und geben Sie dann den neuen Registrierungscode ein.",
         registrationUsed: "Dieser Registrierungscode wurde bereits verwendet. Erstellen Sie auf dem Synchronisierungsserver unter „기기 등록“ einen neuen Registrierungscode und geben Sie ihn ein.",
         registrationUsedOnboarding: "Dieser Registrierungscode wurde bereits verwendet. Erstellen Sie auf dem Synchronisierungsserver unter „기기 등록“ einen neuen Registrierungscode und geben Sie ihn ein.",
