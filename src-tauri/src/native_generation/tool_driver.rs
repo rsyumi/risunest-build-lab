@@ -343,9 +343,7 @@ async fn drive_steps<M: ToolLoop + Send + ?Sized>(machine: &mut M, mut step: Ste
         }
         step = match step {
             Step::Send => {
-                // The request and its reply count against the transport's budget, which goes on over all rounds.
-                let sent = if let Err(failure) = transport::next_read(&context.budget) { Err(failure) }
-                    else if !session.claim_follow_up(context).await? { Err(Failure::Cancelled) }
+                let sent = if !session.claim_follow_up(context).await? { Err(Failure::Cancelled) }
                     else if let Some(sender) = &mut sender { sender.send(machine, context).await }
                     else { return Ok(Step::Send) };
                 match sent {

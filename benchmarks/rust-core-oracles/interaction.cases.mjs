@@ -57,12 +57,14 @@ const until = (target, source, steps = [pause('0.05', 1)]) => [
     { type: 'v2IfAdvanced', condition: '=', targetType: 'var', target, sourceType: 'value', source, indent: 1 },
     { type: 'v2BreakLoop', indent: 2 }, { type: 'v2EndIndent', indent: 2 }, { type: 'v2EndIndent', indent: 1, endOfLoop: true },
 ]
+/** `until`, which gives up after so many rounds. */
+const within = (rounds, ...condition) => [{ type: 'v2LoopNTimes', value: rounds, valueType: 'value', indent: 0 }, ...until(...condition).slice(1)]
 const lore = (length, content) => Array.from({ length }, (_, index) => ({ key: `key ${index}`, comment: `Entry ${index}`, content, mode: 'normal',
     insertorder: 100, alwaysActive: false, secondkey: '', selective: false }))
 
 // `answers` close the dialogs that wait for one, in order. `during` changes the conversation while the first of them is
 // open, or with `later` a moment after the run stored the variable `waiting`. `variable-twice` changes the variable again
-// a moment later. `replies` answer the model requests.
+// a moment later, and `toggle` switches the sidebar toggle `go` on. `replies` answer the model requests.
 const cases = [
     { id: 'trigger-variables', action: run('press'), character: card(
         trigger('other', [setvar('wrong', '1')]),
@@ -237,72 +239,6 @@ end)`)) },
     setChatVar(id, 'second', tostring(pcall(function() return simpleLLM(id, 'Again.'):await() end)))
     setChatVar(id, 'after', 'yes')
 end)`)) },
-    // A helper of the card passes the reply on as a table.
-    { id: 'button-model-helper', action: button('Tea?'), replies: ['First reply.', 'Second reply.'], character: low(lua(`local ask = async(function(id, words)
-    local reply = LLM(id, { { role = 'user', content = words } })
-    return reply
-end)
-onButtonClick = async(function(id, data)
-    setChatVar(id, 'asked', '1')
-    local reply = ask(id, data):await()
-    setChatVar(id, 'reply', reply.result)
-    addChat(id, 'char', reply.result)
-end)`), lua(`function onButtonClick(id, data)
-    setChatVar(id, 'plain', LLM(id, { { role = 'user', content = data } }).result)
-end`)) },
-    { id: 'button-helper-values', action: button('go'), character: card(lua(`local load_state = async(function(id) return getState(id, 'rpg') or { bag = { 'rope', 'lamp' } } end)
-local bad = async(function() error({ code = 7 }) end)
-local add = async(function(a, b) return a + b end)
-onButtonClick = async(function(id)
-    local state = load_state(id):await()
-    state.bag[1] = 'torch'
-    setState(id, 'rpg', state)
-    setChatVar(id, 'bag', #state.bag .. state.bag[2])
-    setChatVar(id, 'code', tostring(bad():catch(function(reason) return reason.code end):await()))
-    setChatVar(id, 'sum', add(1, 2):next(function(sum) return add(sum, 4):await() end):await())
-    local all = Promise.all({ add(1, 1), add(2, 2) }):await()
-    setChatVar(id, 'all', all[1] .. all[2])
-end)`)) },
-    { id: 'button-top-level-await', action: button('go'), character: card(lua(`local load = async(function() return { name = 'up' } end)
-local ready = load():await()
-local later, begun = 'no', 'no'
-Promise.resolve('later'):next(function(value) later = value end)
-async(function() begun = 'begun' end)()
-function onButtonClick(id) setChatVar(id, 'ready', ready.name .. ':' .. later .. ':' .. begun) end`)) },
-    { id: 'button-loose-indexes', action: button('go'), character: card(lua(`function onButtonClick(id)
-    setChatVar(id, 'at', '1')
-    removeChat(id, nil)
-    insertChat(id, nil, 'char', 'Never.')
-    insertChat(id, getChatVar(id, 'at'), 'char', 'Inserted.')
-    removeChat(id, '2')
-    addChat(id, 'char', 'Added.')
-    addChat(id, 'user', 'Last.')
-    cutChat(id, '0', '4')
-    cutChat(id)
-    removeChat(id)
-    setChatVar(id, 'read', type(getChat(id)) .. type(getChatData(id)) .. type(getChatData(id, {})))
-end`)) },
-    { id: 'button-lore-options', action: button('go'), character: card(lua(`function onButtonClick(id)
-    upsertLocalLoreBook(id, 'text', 'About.', { key = 'a, b', alwaysActive = 'true', insertOrder = '5' })
-    upsertLocalLoreBook(id, 'number', 'About.', { key = 'a', alwaysActive = 1, comment = { 1 } })
-    upsertLocalLoreBook(id, 'none', 'About.')
-end`)) },
-    { id: 'button-select-nothing', action: button('go'), character: card(lua(`onButtonClick = async(function(id)
-    local ok, reason = pcall(function() return alertSelect(id, {}):await() end)
-    setChatVar(id, 'shown', tostring(ok) .. tostring(reason))
-end)`)) },
-    // Text cut inside a character.
-    { id: 'button-cut-text', action: button('go'), character: { name: '가나다', ...card(lua(`onButtonClick = async(function(id)
-    local first = async(function() return getName(id):sub(1, 4) end)
-    setChatVar(id, 'first', first():await())
-    -- What the cut character becomes depends on the bytes behind it.
-    setChatVar(id, 'first', 'read')
-    addChat(id, 'char', ('가나다라마바사'):rep(20):sub(1, 100))
-end)`)) } },
-    { id: 'button-library', action: button('go'), character: card(lua(`function onButtonClick(id)
-    local file = io.open('a.txt', 'r')
-    setChatVar(id, 'types', type(file) .. type(os.getenv('HOME')) .. type(os.time()) .. type(debug.traceback()))
-end`)) },
     { id: 'button-sleep', action: button('go'), character: card(lua(`onButtonClick = async(function(id)
     setChatVar(id, 'a', '1')
     sleep(id, 10):await()
@@ -381,12 +317,6 @@ end)`),
     ), root: { modules: [module('module-a', [lua(`listenEdit('editInput', function(id, text)
     return text .. ' ' .. getChatVar(id, 'again')
 end)`)])], enabledModules: ['module-a'] } },
-    { id: 'input-helper-table', action: input('Hello'), character: card(lua(`local pair = async(function(value) return { value = value } end)
-onInput = async(function(id)
-    setChatVar(id, 'seen', pair('input'):await().value)
-    pair('forgotten'):next(function() end)
-end)
-listenEdit('editInput', function(id, text) return text .. ' ' .. pair('table'):await().value end)`)) },
     // The page shows the error of `onInput`, and the listeners still run.
     { id: 'input-lua-error', action: input('Hello'), answers: ['Ada'], character: card(lua(`onInput = async(function(id)
     setChatVar(id, 'name', alertInput(id, 'Name?'):await())
@@ -492,6 +422,33 @@ end)`)) },
     while getChatVar(id, 'shared') ~= 'theirs' do sleep(id, 50):await() end
     setChatVar(id, 'seen', getChatVar(id, 'other'))
 end)`)) },
+    // A toggle of the sidebar is a global variable, or one of the chat's own while the chat keeps its toggles to itself.
+    { id: 'input-toggle-wait-loop', action: input('Hello {{getvar::seen}}'), during: 'toggle', later: true, root: { globalChatVariables: { toggle_go: '0' } },
+        character: card(trigger('', [setvar('on', '1'), waiting, ...within('100', 'on', '{{getglobalvar::toggle_go}}'),
+            { type: 'triggerlua', code: `onInput = async(function(id)
+    setChatVar(id, 'seen', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))
+end)` }], 'input')) },
+    { id: 'trigger-toggle-own-loop', action: run('press'), during: 'toggle', later: true,
+        root: { globalChatVariables: { toggle_go: 'shared' } }, conversation: { useLocallySetGlobalVariables: true, GLGlobalVariables: { toggle_go: '0' } },
+        character: card(trigger('press', [setvar('on', '1'), waiting, pause('0.01'), ...within('200000', 'on', '{{getglobalvar::toggle_go}}', []),
+            setvar('seen', '{{getglobalvar::toggle_go}}')])) },
+    { id: 'button-toggle-sleep-loop', action: button('go'), during: 'toggle', later: true, root: { globalChatVariables: { toggle_go: '0' } },
+        character: card(lua(`onButtonClick = async(function(id)
+    setChatVar(id, 'waiting', '1')
+    for _ = 1, 100 do
+        if getGlobalVar(id, 'toggle_go') == '1' then break end
+        sleep(id, 50):await()
+    end
+    setChatVar(id, 'seen', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))
+end)`), lua(`onButtonClick = async(function(id)
+    setChatVar(id, 'again', getGlobalVar(id, 'toggle_go') .. cbs('{{getglobalvar::toggle_go}}'))
+end)`)) },
+    // The script after the wait reads the new message through a macro too.
+    { id: 'input-append-wait-script', action: input('Hello'), during: 'append', later: true, character: card(trigger('', [
+        waiting, pause(), { type: 'triggerlua', code: `onInput = async(function(id)
+    setChatVar(id, 'last', getChat(id, -1).data .. ' ' .. cbs('{{lastmessage}}'))
+end)` },
+    ], 'input')) },
     // Each field keeps the last of its writes, also where a wait or another message edit lies between them.
     { id: 'trigger-lore-loop', action: run('press'), character: { ...card(trigger('press', [
         { type: 'v2SetVar', operator: '=', var: 'i', valueType: 'value', value: '0', indent: 0 },

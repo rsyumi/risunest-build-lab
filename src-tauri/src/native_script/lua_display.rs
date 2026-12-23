@@ -259,7 +259,7 @@ pub(super) fn listener(host: &mut LuaHost, mut turn: Box<Turn>) -> ControlFlow<L
             // Only a handler that ran out of time is announced.
             if !matches!(status, Ok(Some(Status::Completed))) { display.report.timed_out.store(true, Ordering::Relaxed); }
         }
-        if status.is_err() {
+        if matches!(status, Ok(Some(Status::Declined(_))) | Err(_)) {
             note("lua-listener-skipped", EditMode::Display.listener());
             display.report.skipped.store(true, Ordering::Relaxed);
             status = Ok(None);

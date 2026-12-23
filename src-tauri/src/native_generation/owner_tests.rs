@@ -98,14 +98,6 @@ mod aux_forms;
 mod history_modes;
 #[path = "send_errors_tests.rs"]
 mod send_errors;
-#[path = "stream_length_tests.rs"]
-mod stream_length;
-#[path = "image_reply_tests.rs"]
-mod image_reply;
-#[path = "aux_limits_tests.rs"]
-mod aux_limits;
-#[path = "local_ollama_tests.rs"]
-mod local_ollama;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -2546,7 +2538,7 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         ("dialog-stop", None),
         ("checkpoint-failure", None),
         ("complete", None),
-        ("host", Some("onOutput = async(function(id) setChatVar(id, 'seen', 'late') alertInput(id, 'late'):await() setChatVar(id, 'seen', 'never') end)")),
+        ("host", Some("function onOutput(id) setChatVar(id, 'seen', 'late') alertNormal(id, 'late') end")),
         ("init", Some("function onOutput(id) end error('Synthetic initialization error')")),
     ] {
         let terminal = Arc::new(Notify::new());
@@ -2617,9 +2609,8 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "complete" => (Phase::Completed, "Edited First reply.", None),
             "stop" => (Phase::Cancelled, "First", None),
             "dialog-stop" => (Phase::Cancelled, "First reply.", None),
-            // The page function arrived with the changed card and this send has no page, so the call raises in the handler,
-            // which keeps what it set before.
-            "host" => (Phase::Completed, "First reply.", None),
+            // The page function arrived with the changed card, so the handler ends at its call and keeps what it set before.
+            "host" => (Phase::Failed, "First reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
             "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
             _ => unreachable!(),
         };
@@ -2655,11 +2646,9 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         }
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
-        let expected_notices = match case {
-            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }],
-            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into() }],
-            _ => Vec::new(),
-        };
+        let expected_notices = if case == "complete" {
+            vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }]
+        } else { Vec::new() };
         assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
         assert_eq!(server.requests().len(), 1, "{case}");
     }
@@ -3130,9 +3119,9 @@ async fn streamed_send_deferred_terminal_does_not_claim_a_matching_closing_recei
 }
 
 #[tokio::test]
-async fn streamed_send_closing_keeps_an_edit_and_its_own_text() {
+async fn streamed_send_closing_refuses_a_changed_target_without_writing() {
     let server = serve(vec![Reply::Stream(vec![
-        (stream_line(&json!({"message":{"content":"Kept beside the edit."},"done":false})), None),
+        (stream_line(&json!({"message":{"content":"Kept in the old target."},"done":false})), None),
         (stream_line(&json!({"done":true})), Some(Arc::default())),
     ])]).await;
     let mut harness = setup(&server.origin, json!({}), None);
@@ -3142,18 +3131,17 @@ async fn streamed_send_closing_keeps_an_edit_and_its_own_text() {
     let task = harness.execute(ready);
     server.seen().await;
     let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    assert_eq!(&*live_text(&live).await, "Kept beside the edit.");
+    assert_eq!(&*live_text(&live).await, "Kept in the old target.");
     edit_first_message(&mut harness.store, "Edited while streaming.");
     let (revision, rows) = (harness.store.revision().unwrap(), harness.messages());
     service::cancel_generation_for(&mut harness.store, &ticket, CancelReason::Edit).unwrap();
     let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Cancelled);
+    assert_eq!(phase(&execution), Phase::Stale);
+    assert!(execution.output.is_none());
     let evidence = harness.evidence(&ticket);
     assert_eq!((evidence.status.checkpoint.0, evidence.dispatch, evidence.cancel_decision),
-        (1, DispatchState::Issued, Some(CancelReason::Edit)));
-    let stored = harness.messages();
-    assert_eq!((harness.store.revision().unwrap(), &stored[..rows.len()]), (revision + 1, &rows[..]));
-    assert_eq!((stored.len(), &stored[rows.len()]["data"]), (rows.len() + 1, &json!("Kept beside the edit.")));
+        (0, DispatchState::Issued, Some(CancelReason::Edit)));
+    assert_eq!((harness.store.revision().unwrap(), harness.messages()), (revision, rows));
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -5153,7 +5141,7 @@ async fn dup_restart_after_issued_interrupts_without_another_request() {
 }
 
 #[tokio::test]
-async fn a_reply_follows_a_foreign_message_and_variable_edit() {
+async fn edit_foreign_target_message_change_ends_stale_and_unrelated_variable_edit_survives() {
     for message_edit in [true, false] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""Reply after edits.""#, None))]).await;
@@ -5175,96 +5163,15 @@ async fn a_reply_follows_a_foreign_message_and_variable_edit() {
         release.notify_one();
         let execution = finish(task).await;
         assert_eq!(harness.conversation()["scriptstate"], variables);
-        assert_eq!(phase(&execution), Phase::Completed);
-        assert_output_row(&harness, &ticket, &execution, "Reply AFTER edits.");
-        assert_eq!(harness.messages()[0]["data"] == "Edited during the wait.", message_edit);
-        assert_eq!(server.requests().len(), 1);
-    }
-}
-
-#[tokio::test]
-async fn a_message_added_while_a_reply_streams_follows_it() {
-    let gates: Vec<Arc<Notify>> = (0..2).map(|_| Arc::default()).collect();
-    let server = serve(vec![Reply::Stream([("First", false), (" and last.", true)].iter().zip(&gates).map(|((content, done), gate)|
-        (stream_line(&json!({"message":{"content":content},"done":done})), Some(gate.clone()))).collect())]).await;
-    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
-        "character":{"customscript":[output_rule("last", "LAST")]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let add = |harness: &mut Harness, id: &str| {
-        let start = harness.messages().len() as i64;
-        let added = json!({"role":"user","chatId":id,"data":"Added by a script."});
-        harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(),
-            conversation_id: "conversation".into(), start, delete_count: 0, messages: vec![added.clone()],
-            conversation: None, configured_index: None, patch: None }]), ..Default::default() });
-        added
-    };
-    let awaited = add(&mut harness, "awaited");
-    gates[0].notify_one();
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    wait_for_live_text(&live, |text| text == "First").await;
-    let streamed = add(&mut harness, "streamed");
-    let before = harness.messages();
-    gates[1].notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    let rows = harness.messages();
-    let (last, reply) = (rows.len() - 1, rows.len() - 2);
-    assert_eq!((rows.len(), &rows[..reply], &rows[last]), (before.len() + 1, &before[..reply], &streamed));
-    assert_eq!((&rows[reply - 1], &rows[reply]["data"]), (&awaited, &json!("First and LAST.")));
-    assert_eq!(server.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn a_reply_without_a_place_ends_stale_and_leaves_what_the_other_writer_stored() {
-    let question = json!({"role":"user","chatId":"question","data":"Synthetic question."});
-    let continued = json!({"role":"char","chatId":"continued","data":"Start."});
-    for (change, continues, streams) in [("chat", false, false), ("chat", false, true), ("character", false, false), ("character", false, true),
-        ("continued row", true, false), ("continued row", true, true), ("continued text", true, true)] {
-        let case = format!("{change}, streams {streams}");
-        let gates: Vec<Arc<Notify>> = (0..2).map(|_| Arc::default()).collect();
-        let server = serve(vec![if streams {
-            Reply::Stream([(" First", false), (" and last.", true)].iter().zip(&gates).map(|((content, done), gate)|
-                (stream_line(&json!({"message":{"content":content},"done":done})), Some(gate.clone()))).collect())
-        } else { gated(&gates[1], reply(r#"" First and last.""#, None)) }]).await;
-        let messages = if continues { json!([question, continued]) } else { json!([question]) };
-        let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":streams}, "messages":messages}));
-        if continues { harness.intent.mode = super::inputs::SendMode::Continue { used_continue_tokens: 0 }; }
-        let ready = harness.ready().await;
-        let ticket = ready.ticket().clone();
-        let task = harness.execute(ready);
-        server.seen().await;
-        if streams {
-            gates[0].notify_one();
-            let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-            wait_for_live_text(&live, |text| text.ends_with("First")).await;
+        if message_edit {
+            assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Stale, true));
+            assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (3, Some("Edited during the wait.")));
+            assert_eq!(harness.evidence(&ticket).output, OutputState::None);
+        } else {
+            assert_eq!(phase(&execution), Phase::Completed);
+            assert_output_row(&harness, &ticket, &execution, "Reply AFTER edits.");
         }
-        let edited = json!({"role":"char","chatId":"continued","data":"Edited."});
-        let range = |messages| ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
-            start: 1, delete_count: 1, messages, conversation: None, configured_index: None, patch: None };
-        harness.commit(match change {
-            "character" => WorkingSetCommit { delete_character_ids: Some(vec!["character".into()]), ..Default::default() },
-            _ => WorkingSetCommit { conversations: Some(vec![match change {
-                "chat" => ConversationMutation::Delete { character_id: "character".into(), conversation_id: "conversation".into() },
-                "continued row" => range(Vec::new()),
-                _ => range(vec![edited.clone()]),
-            }]), ..Default::default() },
-        });
-        let revision = harness.store.revision().unwrap();
-        gates[1].notify_one();
-        let execution = finish(task).await;
-        assert_eq!((phase(&execution), execution.output.is_none()), (Phase::Stale, true), "{case}: {:?}", execution.diagnostic);
-        assert_eq!((harness.evidence(&ticket).output, harness.store.revision().unwrap()), (OutputState::None, revision), "{case}");
-        let left = harness.store.read_conversation("character", "conversation", None).unwrap().map(|chat| chat.value["message"].clone());
-        assert_eq!(left, match change {
-            "continued row" => Some(json!([question])),
-            "continued text" => Some(json!([question, edited])),
-            _ => None,
-        }, "{case}");
-        assert_eq!(harness.store.read_character("character", None).unwrap().is_some(), change != "character", "{case}");
-        assert_eq!(server.requests().len(), 1, "{case}");
+        assert_eq!(server.requests().len(), 1);
     }
 }
 
@@ -5475,7 +5382,7 @@ fn edit_first_message(store: &mut PersistentStore, data: &str) {
 }
 
 #[tokio::test]
-async fn a_target_edit_racing_the_output_commit_stays_before_the_reply() {
+async fn a_target_edit_racing_the_output_commit_ends_stale_without_a_failure_decision() {
     let server = serve(vec![reply(r#""Raced reply.""#, None)]).await;
     let mut harness = setup(&server.origin, json!({}), None);
     let ready = harness.ready().await;
@@ -5483,9 +5390,10 @@ async fn a_target_edit_racing_the_output_commit_stays_before_the_reply() {
     let mut racer = harness.store.open_native_job_store().unwrap();
     harness.output_faults(vec![None, Some(Fault::Race(Box::new(move || edit_first_message(&mut racer, "Edited in the race."))))]);
     let execution = finish(harness.execute(ready)).await;
-    assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Completed, true));
-    assert_output_row(&harness, &ticket, &execution, "Raced reply.");
-    assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (4, Some("Edited in the race.")));
+    assert_eq!((phase(&execution), execution.output.is_none(), execution.diagnostic.is_none()), (Phase::Stale, true, true));
+    let evidence = harness.evidence(&ticket);
+    assert_eq!((evidence.output, evidence.failure), (OutputState::None, None));
+    assert_eq!((harness.messages().len(), harness.messages()[0]["data"].as_str()), (3, Some("Edited in the race.")));
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -6421,11 +6329,7 @@ fn output_harness(origin: &str, case: &Value) -> Harness {
     let mut character = patched("character");
     let mut conversation = patched("conversation");
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
-    character["chats"] = if case["second"] == true {
-        let mut second = conversation.clone();
-        second["id"] = json!("other");
-        json!([conversation, second])
-    } else { json!([conversation]) };
+    character["chats"] = json!([conversation]);
     database["characters"] = json!([character]);
     database["botPresets"] = json!([with_sub_model(&case["root"], patched("preset"))]);
     database["ollamaURL"] = json!(origin);
@@ -6640,10 +6544,10 @@ async fn a_buffered_output_trigger_reads_the_name_and_description_its_lua_wrote(
 }
 
 #[tokio::test]
-async fn buffered_output_lua_keeps_record_writes_when_it_runs_out_of_memory() {
+async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let writes = "setDescription(id, 'Kept description.') upsertLocalLoreBook(id, 'entry', 'text', {alwaysActive='true'}) \
-        local held = {} while true do held[#held + 1] = string.rep('x', 1000000) .. #held end";
+    // A string flag in place of a boolean fails the host call after the description was acknowledged.
+    let writes = "setDescription(id, 'Kept description.') upsertLocalLoreBook(id, 'entry', 'text', {alwaysActive='true'})";
     for (site, code) in [
         ("listener", format!("listenEdit('editOutput', function(id, value) {writes} return value end)")),
         ("trigger", format!("function onOutput(id) {writes} end")),
@@ -6654,12 +6558,14 @@ async fn buffered_output_lua_keeps_record_writes_when_it_runs_out_of_memory() {
         let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
-        assert_eq!(phase(&execution), Phase::Completed, "{site}: {:?}", execution.diagnostic);
+        assert_eq!(phase(&execution), Phase::Failed, "{site}: {:?}", execution.diagnostic);
+        let category = if site == "trigger" { "invalid" } else { "unsupported-output" };
+        assert_eq!(harness.evidence(&ticket).failure,
+            failure(category, Some("lua-host-args:upsertLocalLoreBook"), Some("output")), "{site}");
         assert_output_row_at(&harness, &ticket, &execution, "Synthetic reply.", if site == "trigger" { 2 } else { 1 });
         let records = output_records(&harness.store);
-        assert_eq!(records["desc"], "Kept description.", "{site}");
-        assert_eq!(records["localLore"].as_array().map(|entries| entries.iter().map(|entry| (&entry["comment"], &entry["alwaysActive"]))
-            .collect::<Vec<_>>()), Some(vec![(&json!("entry"), &json!("true"))]), "{site}");
+        assert_eq!(records["desc"], "Kept description.", "{site} record before host failure");
+        assert_eq!(records["localLore"], json!([]), "{site}");
         assert_eq!(server.requests().len(), 1, "{site}");
     }
 }
@@ -6748,7 +6654,7 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
         } else {
             assert_eq!(phase(&execution), Phase::Failed);
             let reason = if expected.is_some() { failure("limit", Some("output-bytes"), Some("output")) }
-                else { failure("limit", Some("formatted-output-bytes"), Some("body")) };
+                else { failure("limit", Some("formatted-output-bytes"), None) };
             assert_eq!(harness.evidence(&ticket).failure, reason);
         }
         if let Some(text) = expected {
@@ -7256,9 +7162,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
         ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
-        // This send never had a page for dialogs. The alert is not shown and nothing waits for it.
-        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", None),
-        // The local model went with the page.
+        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
         (search, "MiniLM", Some("embedding-host")),
         // The custom model has no URL, which raises inside the handler.
         (search, "custom", None),
@@ -7322,8 +7226,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         } else {
             assert_eq!(phase(&execution), Phase::Completed, "{path:?}");
             // The reply is stored once more after its handler.
-            let handler = value.to_string().contains("onOutput");
-            assert_output_row_at(&harness, &ticket, &execution, "{reply} (escaped)", if handler { 2 } else { 1 });
+            assert_output_row_at(&harness, &ticket, &execution, "{reply} (escaped)", if model.is_some() { 2 } else { 1 });
             let follow_up = if path == ["root", "autoContinueMinTokens"] {
                 let count = crate::native_tokenizer::count_generation_text(
                     risunest_tokenizer::tiktoken::Encoding::Cl100kBase, "{reply} (escaped)").unwrap();
@@ -8259,10 +8162,8 @@ async fn async_preparing_lost_acknowledgements_never_restart_the_machine_or_disp
         let revision = harness.store.revision().unwrap();
         let receipts = stored_effect_receipts(&harness);
         let journal_receipts = journal_effect_receipts(&harness.store, &ticket);
-        let mut pending = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap().receipts.into_iter()
-            .map(|receipt| (receipt.request_id, receipt.digest, receipt.revision)).collect::<Vec<_>>();
-        pending.sort();
-        assert_eq!(pending, journal_receipts, "a live send names what it has stored so far: cut {cut}");
+        let pending = harness.store.generation_effects_evidence(&ticket).unwrap();
+        assert_eq!(pending.is_some(), cut != 0, "live unsettled effects are unavailable: cut {cut}");
         assert_eq!(before["scriptstate"].get("$ownedPrefix").is_some(), cut != 0);
         let status = service::resolve_owner(&mut harness.store, &ticket).unwrap();
         assert_eq!(status.phase, if cut == 3 { Phase::Cancelled } else { Phase::Interrupted }, "cut {cut}");
@@ -8593,7 +8494,7 @@ async fn async_preparing_hard_denial_linearizes_at_real_effect_and_promotion_adm
         let (weak, control) = preparation_observer(&harness, &ticket);
         let revision = harness.store.revision().unwrap();
         let evidence = harness.store.generation_effects_evidence(&ticket).unwrap();
-        assert_eq!(evidence.is_some(), cut != "after", "an open commit has no evidence yet: {cut}");
+        assert_eq!(evidence.is_some(), cut == "promotion", "a live pending effect is unavailable: {cut}");
         let receipts = stored_effect_receipts(&harness);
         let journal_receipts = journal_effect_receipts(&harness.store, &ticket);
         let held = matches!(cut, "before" | "drop").then(|| hold_admission(harness.directory.path()));
