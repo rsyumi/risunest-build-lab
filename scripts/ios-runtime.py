@@ -225,6 +225,8 @@ try:
              '-skip-testing:RisuNestUITests/NativeUITests/testLegacyRestore300Gzip',
              '-skip-testing:RisuNestUITests/NativeUITests/testLegacyRestore600Raw',
              '-skip-testing:RisuNestUITests/NativeUITests/testLegacyRestore600Gzip',
+             # Needs a staged v1 library, which this check does not provide.
+             '-skip-testing:RisuNestUITests/NativeUITests/testSchemaUpgradeAndRestart',
              '-skip-testing:RisuNestUITests/NativeUITests/testDeviceCore')
     frame_runner=root/'benchmarks/appLock/frames.py'
     if frame_runner.is_file():
