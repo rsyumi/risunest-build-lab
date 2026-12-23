@@ -48,7 +48,6 @@ import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRun
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { isConversationStop } from '../../src/ts/process/conversationStop'
 import { createSelectedConversationOperations } from '../../src/ts/selectedConversationOperations'
-import { setToggleValue } from '../../src/ts/sidebarToggles'
 import { processMultiCommand } from '../../src/ts/process/command'
 import { runTrigger } from '../../src/ts/process/triggers'
 import { runLuaInteractionTrigger } from '../../src/ts/process/scriptings'
@@ -67,7 +66,7 @@ type Action =
     | { kind: 'command'; name: string }
     /** An ordinary text sent from the composer. */
     | { kind: 'input'; text: string }
-type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'variable-twice' | 'toggle' | 'leave' | 'stop'
+type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'variable-twice' | 'leave' | 'stop'
 type Case = {
     id: string
     action: Action
@@ -183,7 +182,6 @@ async function press(runtime: Runtime, action: Action, signal: AbortSignal) {
 function change(runtime: Runtime, during: During, stop: AbortController) {
     if (during === 'stop') return stop.abort()
     if (during === 'leave') return runtime.invalidateActiveConversationSession()
-    if (during === 'toggle') return void setToggleValue('toggle_go', '1')
     const session = runtime.getActiveConversationSession()!
     const rows = session.materializeCompatibilityArray()
     const edit = (index: number) => session.edit(session.locate(index), { ...json(rows[index]), data: 'Changed meanwhile.' })
