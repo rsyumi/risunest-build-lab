@@ -599,6 +599,7 @@ impl Regex {
         let names: usize = cr.group_names.iter().map(|name| name.len() + core::mem::size_of::<Box<str>>()).sum();
         cr.insns.capacity() * core::mem::size_of::<crate::insn::Insn>()
             + cr.brackets.capacity() * core::mem::size_of::<crate::types::BracketContents>() + intervals + names
+            + cr.hints.heap_size()
     }
 
     /// Replaces the first match of the regex in `text` with the replacement string.

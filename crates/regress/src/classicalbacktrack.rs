@@ -129,6 +129,21 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         }
     }
 
+    /// Remembers a capture group before it changes. An entry on top that restores the same group is undone together
+    /// with this one and has the last word, so it is enough on its own.
+    #[inline(always)]
+    fn save_group(
+        policy: &mut Policy,
+        bts: &mut Vec<BacktrackInsn<Input>>,
+        group: CaptureGroupID,
+        data: GroupData<Input::Position>,
+    ) -> Result<(), Policy::Error> {
+        if matches!(bts.last(), Some(BacktrackInsn::SetCaptureGroup { id, .. }) if *id == group) {
+            return Ok(());
+        }
+        Self::push_to(policy, bts, BacktrackInsn::SetCaptureGroup { id: group, data })
+    }
+
     fn prepare_to_enter_loop(
         policy: &mut Policy,
         bts: &mut Vec<BacktrackInsn<Input>>,
@@ -136,10 +151,13 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         loop_fields: &LoopFields,
         loop_data: &mut LoopData<Input::Position>,
     ) -> Result<(), Policy::Error> {
-        Self::push_to(policy, bts, BacktrackInsn::SetLoopData {
-            id: loop_fields.loop_id,
-            data: *loop_data,
-        })?;
+        // As in `save_group`.
+        if !matches!(bts.last(), Some(BacktrackInsn::SetLoopData { id, .. }) if *id == loop_fields.loop_id) {
+            Self::push_to(policy, bts, BacktrackInsn::SetLoopData {
+                id: loop_fields.loop_id,
+                data: *loop_data,
+            })?;
+        }
         loop_data.iters += 1;
         loop_data.entry = pos;
         Ok(())
@@ -507,6 +525,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
         core::mem::swap(&mut self.bts, &mut saved_bts);
         let outcome = self.try_at_pos(*input, ip, pos, Dir::new());
         core::mem::swap(&mut self.bts, &mut saved_bts);
+        self.policy.release(saved_bts);
         // A terminal inner error must propagate before assertion negation.
         let matched = outcome?.is_some();
         if matched && !negate {
@@ -518,11 +537,12 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
                 })?;
             }
         } else {
-            for (slot, saved) in range.zip(saved_groups) {
+            for (slot, saved) in range.zip(&saved_groups) {
                 self.policy.charge(1)?;
-                self.s.groups[slot] = saved;
+                self.s.groups[slot] = *saved;
             }
         }
+        self.policy.release(saved_groups);
         Ok(matched != negate)
     }
 
@@ -850,10 +870,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
 
                     &Insn::BeginCaptureGroup(cg_idx) => {
                         let cg = self.s.groups.mat(cg_idx as usize);
-                        Self::push_to(&mut self.policy, &mut self.bts, BacktrackInsn::SetCaptureGroup {
-                            id: cg_idx,
-                            data: *cg,
-                        })?;
+                        Self::save_group(&mut self.policy, &mut self.bts, cg_idx, *cg)?;
                         if Dir::FORWARD {
                             cg.start = Some(pos);
                             debug_assert!(
@@ -890,10 +907,7 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
 
                     &Insn::ResetCaptureGroup(cg_idx) => {
                         let cg = self.s.groups.mat(cg_idx as usize);
-                        Self::push_to(&mut self.policy, &mut self.bts, BacktrackInsn::SetCaptureGroup {
-                            id: cg_idx,
-                            data: *cg,
-                        })?;
+                        Self::save_group(&mut self.policy, &mut self.bts, cg_idx, *cg)?;
                         cg.reset();
                         next_or_bt!(true)
                     }
@@ -1203,8 +1217,44 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, AsciiInput<'t>> {
 }
 
 #[cfg(all(feature = "std", feature = "utf16"))]
+/// Where each literal of [`SearchHints`](crate::hints::SearchHints) next is, behind the ones before it.
+struct Literals<Position>([Option<(Position, Position)>; crate::hints::MAX_LITERALS]);
+
+#[cfg(all(feature = "std", feature = "utf16"))]
+impl<Position: PositionType> Literals<Position> {
+    /// Moves on to a search from `from`, which is never before an earlier one. Returns whether they are all there, and
+    /// where the first one is. All these calls together read the input once for each literal at most.
+    fn advance<Input: InputIndexer<Position = Position>>(&mut self, literals: &[Vec<crate::hints::Chars>], input: &Input,
+        mut from: Position, budget: &mut crate::MatchBudget<'_>) -> Result<Option<Position>, crate::MatchAbort> {
+        for (literal, found) in literals.iter().zip(&mut self.0) {
+            if found.is_none_or(|(start, _)| start < from) {
+                let mut start = from;
+                *found = loop {
+                    budget.charge(1)?;
+                    let mut end = start;
+                    if literal.iter().all(|chars| scm::CharSet { chars }.matches(input, Forward::new(), &mut end)) {
+                        break Some((start, end));
+                    }
+                    let Some(next) = input.next_right_pos(start) else { return Ok(None) };
+                    start = next;
+                };
+            }
+            from = found.expect("found above").1;
+        }
+        Ok(Some(self.0[0].map_or(from, |(start, _)| start)))
+    }
+}
+
+#[cfg(all(feature = "std", feature = "utf16"))]
 /// With `anchored`, only a match that starts at `start` is tried.
 pub(crate) fn find_first_controlled<'r, Input: crate::indexing::ControlledInput>(
+    re: &'r CompiledRegex, input: Input, start: usize, anchored: bool, budget: &mut crate::MatchBudget<'_>,
+) -> Result<Option<crate::ControlledMatch<'r>>, crate::MatchAbort> {
+    budget.search(|budget| search_controlled(re, input, start, anchored, budget))
+}
+
+#[cfg(all(feature = "std", feature = "utf16"))]
+fn search_controlled<'r, Input: crate::indexing::ControlledInput>(
     re: &'r CompiledRegex, input: Input, start: usize, anchored: bool, budget: &mut crate::MatchBudget<'_>,
 ) -> Result<Option<crate::ControlledMatch<'r>>, crate::MatchAbort> {
     budget.check()?;
@@ -1213,8 +1263,16 @@ pub(crate) fn find_first_controlled<'r, Input: crate::indexing::ControlledInput>
         return Ok(None);
     };
     let mut matcher = MatchAttempter::try_new(re, input.left_end(), crate::control::Checked(budget))?;
+    let mut literals = Literals([None; crate::hints::MAX_LITERALS]);
     loop {
         matcher.policy.0.charge(1)?;
+        if !anchored && !re.hints.literals.is_empty() {
+            let Some(first) = literals.advance(&re.hints.literals, &input, pos, matcher.policy.0)? else {
+                matcher.policy.0.check()?;
+                return Ok(None);
+            };
+            if re.hints.starts_with_literal { pos = first; }
+        }
         if let Some(end) = matcher.try_at_pos(input, 0, pos, Forward::new())? {
             let mut captures = Vec::new();
             matcher.policy.0.reserve(&mut captures, matcher.s.groups.len())?;
@@ -1228,6 +1286,11 @@ pub(crate) fn find_first_controlled<'r, Input: crate::indexing::ControlledInput>
                 range: input.pos_to_offset(pos)..input.pos_to_offset(end), captures,
                 group_names: &re.group_names,
             }));
+        }
+        if let Some(ip) = re.hints.leading_loop.filter(|_| !anchored) {
+            if let Some((_, end)) = MatchAttempter::with_scm_loop_impl(&mut matcher.policy, re, &input, pos, 0, usize::MAX, Forward::new(), ip)? {
+                pos = end;
+            }
         }
         let next = if anchored { None } else { input.next_right_pos(pos) };
         let Some(next) = next else { matcher.policy.0.check()?; return Ok(None); };
