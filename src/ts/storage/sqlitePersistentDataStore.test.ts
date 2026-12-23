@@ -12,7 +12,6 @@ import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { rendererDocument } from './rendererDocument'
 import { nativePersistentRevisionLease } from './nativePersistentExport'
 import { RevisionConflictError, SnapshotReleasedError } from './persistentDataStore'
-import { nativeReceiveEvidence } from './nativeReceive.testSupport'
 import { fixtureDatabase, nativeRootPageFrame } from './tests/persistentDataFixtures'
 import { PayloadTooLargeError } from './nativePersistenceValue'
 import { encodeNativeCommit, NativeCommitTransport, STAGED_REQUEST_BYTES } from './nativeCommitTransport'
@@ -237,7 +236,7 @@ describe('SqlitePersistentDataStore', () => {
         await native.advance(advance)
         await native.readPage(page)
         await native.finish(header, capability)
-        await native.prepare({ mode: 'drain', bindingAuthority: header.bindingAuthority }, nativeReceiveEvidence(4))
+        await native.prepare({ mode: 'drain', bindingAuthority: header.bindingAuthority })
         await store.lwwCommitReplacement(replacement)
         expect(mocks.invoke.mock.calls).toEqual([
             ['pds_lww_read_outbox', { request: outbox }],
@@ -247,7 +246,7 @@ describe('SqlitePersistentDataStore', () => {
             ['pds_native_receive_advance', { request: advance }],
             ['pds_native_receive_read_page', { request: page }],
             ['pds_lww_finish_receive', { request: header, capability }],
-            ['pds_native_receive_prepare', { request: { mode: 'drain', bindingAuthority: header.bindingAuthority }, nativeBaseline: nativeReceiveEvidence(4) }],
+            ['pds_native_receive_prepare', { request: { mode: 'drain', bindingAuthority: header.bindingAuthority } }],
             ['pds_lww_commit_replacement', { request: replacement }],
         ])
         const busy = { code: 'commit-busy' }

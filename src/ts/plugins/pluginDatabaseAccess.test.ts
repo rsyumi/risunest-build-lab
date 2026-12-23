@@ -507,7 +507,40 @@ describe('plugin unit writes with read provenance', () => {
         Object.assign(database.characters[0].chats[0], { lastMemory: 'Remote memory' })
         const fresh = (await harness.access.getChatFromIndex(0, 0, callContext()))!
         await harness.access.setChatToIndex(0, 0, { ...fresh, message: fresh.message.map(message => ({ ...message, data: edit(message.data) })) }, callContext())
-        expect(harness.commitPersistentUnitIntent).toHaveBeenCalledWith('plugin-setChatToIndex', [], [], messages ? [{ characterId: 'active', conversationId: 'active-chat-a', messages }] : [])
+        expect(harness.commitPersistentUnitIntent).toHaveBeenCalledWith('plugin-setChatToIndex', [], [], messages ? [expect.objectContaining({ characterId: 'active', conversationId: 'active-chat-a', messages })] : [])
+    })
+
+    it.each(['setCurrentCharacter', 'setCharacterToIndex', 'setChatToIndex', 'setDatabase', 'setDatabaseLite'] as const)('stores every state of an object that a plugin saves again with %s', async setter => {
+        const harness = createHarness({ unitIntent: true })
+        const database = makeFullObjectDatabase()
+        harness.pinnedDatabases.push(database)
+        const { access } = harness
+        const [field, value, save] = await (async () => {
+            if (setter === 'setCurrentCharacter' || setter === 'setCharacterToIndex') {
+                const character: any = await access.getCharacterFromIndex(0, callContext())
+                return ['name', character, () => setter === 'setCurrentCharacter'
+                    ? access.setCurrentCharacter(character, callContext()) : access.setCharacterToIndex(0, character, callContext())] as const
+            }
+            if (setter === 'setChatToIndex') {
+                const chat: any = await access.getChatFromIndex(0, 0, callContext())
+                return ['name', chat, () => access.setChatToIndex(0, 0, chat, callContext())] as const
+            }
+            const root: any = await access.getDatabaseSnapshot(['username'], ['username'])
+            return ['username', root, async () => access[setter](root, ['username'])] as const
+        })()
+        const original = value[field]
+        const written = () => harness.commitPersistentUnitIntent.mock.calls.map(call => call[1].map(unit => unit.type === 'set' && unit.value))
+        // A save that failed does not count.
+        harness.commitPersistentUnitIntent.mockRejectedValueOnce(new Error('synthetic commit failure'))
+        value[field] = 'Edited'
+        await expect(save()).rejects.toThrow('synthetic commit failure')
+        const saves = [save()]
+        value[field] = original
+        saves.push(save())
+        value[field] = 'Last'
+        saves.push(save())
+        await Promise.all(saves)
+        expect(written()).toEqual([['Edited'], ['Edited'], [original], ['Last']])
     })
 
     it('rejects an expired JSON clone and a delayed exact object after authority replacement', async () => {

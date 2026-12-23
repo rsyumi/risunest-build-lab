@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { vi } from 'vitest'
-import type { Chat, Database, Message, character } from 'src/ts/storage/database.svelte'
+import type { Database, Message, character } from 'src/ts/storage/database.svelte'
 
 export const interactionCharacterId = 'synthetic-interaction-owner'
 export const interactionConversationId = 'synthetic-interaction-chat'
@@ -12,7 +12,6 @@ interface BootOptions {
     messageCount?: number
     messages?: Message[]
     sibling?: Message[]
-    variables?: Chat['scriptstate']
     root?: Partial<Database>
     hypaV3?: boolean
     hypaV3Summary?: boolean
@@ -26,19 +25,12 @@ let lastBoot: Promise<unknown> | undefined
 let releasePage = () => {}
 
 /** Removes the listeners that the running app added to the page. Undefined while no app runs. */
-let pageListeners: { page: EventTarget, args: Parameters<EventTarget['removeEventListener']>, remove: () => void }[] | undefined
-const capturing = (options?: boolean | EventListenerOptions) => typeof options === 'object' ? options.capture === true : options === true
+let pageListeners: (() => void)[] | undefined
 for (const page of [window, document] as EventTarget[]) {
     const { addEventListener, removeEventListener } = page
     page.addEventListener = (...args) => {
-        pageListeners?.push({ page, args, remove: () => removeEventListener.apply(page, args) })
+        pageListeners?.push(() => removeEventListener.apply(page, args))
         addEventListener.apply(page, args)
-    }
-    page.removeEventListener = (...args) => {
-        const at = pageListeners?.findIndex((added) => added.page === page && added.args[0] === args[0] &&
-            added.args[1] === args[1] && capturing(added.args[2]) === capturing(args[2])) ?? -1
-        if (at >= 0) pageListeners!.splice(at, 1)
-        removeEventListener.apply(page, args)
     }
 }
 
@@ -96,14 +88,14 @@ async function bootApp(options: BootOptions) {
     const indexedDB = new IDBFactory()
     const previousGlobals = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange }
     const earlierMocks = new Set(fileMocks)
-    const listeners: NonNullable<typeof pageListeners> = []
+    const listeners: (() => void)[] = []
     pageListeners = listeners
     // Whatever still refers to an ended app keeps all of it in memory, and the hooks of every app run for each text.
     releasePage = () => {
         releasePage = () => {}
         Object.assign(globalThis, previousGlobals)
         pageListeners = undefined
-        for (const { remove } of listeners) remove()
+        for (const remove of listeners) remove()
         DOMPurify.removeAllHooks()
         for (const mock of fileMocks) if (vi.isMockFunction(mock) && !earlierMocks.has(mock)) fileMocks.delete(mock)
     }
@@ -138,8 +130,7 @@ async function bootApp(options: BootOptions) {
             ...(options.hypaV3Summary && { fmIndex: -1, hypaV3Data: { summaries: [{
                 text: 'Synthetic opening exchange', chatMemos: [null, ...messages.slice(0, 2).map(row => row.chatId)], isImportant: false,
             }] } }),
-            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages,
-            ...(options.variables ? { scriptstate: options.variables } : {}) },
+            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages },
             ...(options.sibling ? [{ id: interactionSiblingId, name: 'Synthetic sibling', note: '', localLore: [], message: options.sibling }] : [])],
     } as unknown as character
     const seededCharacters = [owner, ...(options.extraCharacters ?? []).map(({ characterId, conversationId }): character => ({
