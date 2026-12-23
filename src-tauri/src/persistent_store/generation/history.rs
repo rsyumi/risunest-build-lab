@@ -120,6 +120,40 @@ impl PersistentStore {
 
 }
 
+/// [`PersistentStore::generation_read_rows`] over a view of the store.
+pub(in crate::persistent_store) fn read_rows(db: &Connection, generation: &str, character_id: &str, conversation_id: &str,
+    range: std::ops::Range<usize>, whole: bool, max_bytes: usize) -> StoreResult<Vec<Value>> {
+    let count = range.end.checked_sub(range.start).ok_or_else(|| invalid("history-gap"))?;
+    let rows = range.start as i64..range.end as i64;
+    let visit = |visit: &mut dyn FnMut(i64, &str) -> StoreResult<bool>|
+        super::super::query::visit_messages(db, generation, character_id, conversation_id, rows.clone(), false, visit);
+    let stored = super::super::query::message_bytes(db, generation, character_id, conversation_id, rows.clone())?;
+    if stored > max_bytes {
+        let mut bytes = 0usize;
+        visit(&mut |_, text| {
+            bytes = bytes.saturating_add(read_size(text));
+            if bytes > max_bytes { return Err(invalid("history-limit")); }
+            Ok(true)
+        })?;
+    }
+    let load = |whole: bool| -> StoreResult<Vec<Value>> {
+        let mut messages = Vec::new();
+        visit(&mut |index, text| {
+            if index as usize != range.start + messages.len() { return Err(invalid("history-gap")); }
+            messages.push(if whole || index as usize + 1 == range.end { serde_json::from_str(text)? } else { read_row(text, index)? });
+            Ok(true)
+        })?;
+        if messages.len() != count { return Err(invalid("history-gap")); }
+        Ok(messages)
+    };
+    let fits = stored <= max_bytes.max(MAX_HISTORY_BYTES);
+    let messages = load(whole && fits)?;
+    if fits && messages.iter().any(is_partial) && messages.iter().any(|row| row["data"].as_str().is_some_and(cbs_stored_rows)) {
+        return load(true);
+    }
+    Ok(messages)
+}
+
 impl PersistentStore {
     pub(crate) fn generation_aux_messages(&mut self, character_id: &str, conversation_id: &str, revision: i64, whole: bool)
         -> Result<Vec<Value>, GenerationError> {
@@ -144,36 +178,8 @@ impl PersistentStore {
     /// a message names a function that lists every field, all are whole while their stored text allows it.
     pub(crate) fn generation_read_rows(&self, character_id: &str, conversation_id: &str, lease: &str, range: std::ops::Range<usize>,
         whole: bool, max_bytes: usize) -> StoreResult<Vec<Value>> {
-        let count = range.end.checked_sub(range.start).ok_or_else(|| invalid("history-gap"))?;
         let (db, read) = self.read_view(Some(lease))?;
-        let rows = range.start as i64..range.end as i64;
-        let visit = |visit: &mut dyn FnMut(i64, &str) -> StoreResult<bool>|
-            super::super::query::visit_messages(db, &read.generation, character_id, conversation_id, rows.clone(), false, visit);
-        let stored = super::super::query::message_bytes(db, &read.generation, character_id, conversation_id, rows.clone())?;
-        if stored > max_bytes {
-            let mut bytes = 0usize;
-            visit(&mut |_, text| {
-                bytes = bytes.saturating_add(read_size(text));
-                if bytes > max_bytes { return Err(invalid("history-limit")); }
-                Ok(true)
-            })?;
-        }
-        let load = |whole: bool| -> StoreResult<Vec<Value>> {
-            let mut messages = Vec::new();
-            visit(&mut |index, text| {
-                if index as usize != range.start + messages.len() { return Err(invalid("history-gap")); }
-                messages.push(if whole || index as usize + 1 == range.end { serde_json::from_str(text)? } else { read_row(text, index)? });
-                Ok(true)
-            })?;
-            if messages.len() != count { return Err(invalid("history-gap")); }
-            Ok(messages)
-        };
-        let fits = stored <= max_bytes.max(MAX_HISTORY_BYTES);
-        let messages = load(whole && fits)?;
-        if fits && messages.iter().any(is_partial) && messages.iter().any(|row| row["data"].as_str().is_some_and(cbs_stored_rows)) {
-            return load(true);
-        }
-        Ok(messages)
+        read_rows(db, &read.generation, character_id, conversation_id, range, whole, max_bytes)
     }
 
     /// The messages in `range` whole. `max_bytes` counts all their text.

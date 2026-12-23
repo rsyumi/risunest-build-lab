@@ -98,14 +98,6 @@ mod aux_forms;
 mod history_modes;
 #[path = "send_errors_tests.rs"]
 mod send_errors;
-#[path = "stream_length_tests.rs"]
-mod stream_length;
-#[path = "image_reply_tests.rs"]
-mod image_reply;
-#[path = "aux_limits_tests.rs"]
-mod aux_limits;
-#[path = "local_ollama_tests.rs"]
-mod local_ollama;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -2546,7 +2538,7 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         ("dialog-stop", None),
         ("checkpoint-failure", None),
         ("complete", None),
-        ("host", Some("onOutput = async(function(id) setChatVar(id, 'seen', 'late') alertInput(id, 'late'):await() setChatVar(id, 'seen', 'never') end)")),
+        ("host", Some("function onOutput(id) setChatVar(id, 'seen', 'late') alertNormal(id, 'late') end")),
         ("init", Some("function onOutput(id) end error('Synthetic initialization error')")),
     ] {
         let terminal = Arc::new(Notify::new());
@@ -2617,9 +2609,8 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "complete" => (Phase::Completed, "Edited First reply.", None),
             "stop" => (Phase::Cancelled, "First", None),
             "dialog-stop" => (Phase::Cancelled, "First reply.", None),
-            // The page function arrived with the changed card and this send has no page, so the call raises in the handler,
-            // which keeps what it set before.
-            "host" => (Phase::Completed, "First reply.", None),
+            // The page function arrived with the changed card, so the handler ends at its call and keeps what it set before.
+            "host" => (Phase::Failed, "First reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
             "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
             _ => unreachable!(),
         };
@@ -2655,11 +2646,9 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         }
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
-        let expected_notices = match case {
-            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }],
-            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into() }],
-            _ => Vec::new(),
-        };
+        let expected_notices = if case == "complete" {
+            vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }]
+        } else { Vec::new() };
         assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
         assert_eq!(server.requests().len(), 1, "{case}");
     }
@@ -6555,10 +6544,10 @@ async fn a_buffered_output_trigger_reads_the_name_and_description_its_lua_wrote(
 }
 
 #[tokio::test]
-async fn buffered_output_lua_keeps_record_writes_when_it_runs_out_of_memory() {
+async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let writes = "setDescription(id, 'Kept description.') upsertLocalLoreBook(id, 'entry', 'text', {alwaysActive='true'}) \
-        local held = {} while true do held[#held + 1] = string.rep('x', 1000000) .. #held end";
+    // A string flag in place of a boolean fails the host call after the description was acknowledged.
+    let writes = "setDescription(id, 'Kept description.') upsertLocalLoreBook(id, 'entry', 'text', {alwaysActive='true'})";
     for (site, code) in [
         ("listener", format!("listenEdit('editOutput', function(id, value) {writes} return value end)")),
         ("trigger", format!("function onOutput(id) {writes} end")),
@@ -6569,12 +6558,14 @@ async fn buffered_output_lua_keeps_record_writes_when_it_runs_out_of_memory() {
         let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
-        assert_eq!(phase(&execution), Phase::Completed, "{site}: {:?}", execution.diagnostic);
+        assert_eq!(phase(&execution), Phase::Failed, "{site}: {:?}", execution.diagnostic);
+        let category = if site == "trigger" { "invalid" } else { "unsupported-output" };
+        assert_eq!(harness.evidence(&ticket).failure,
+            failure(category, Some("lua-host-args:upsertLocalLoreBook"), Some("output")), "{site}");
         assert_output_row_at(&harness, &ticket, &execution, "Synthetic reply.", if site == "trigger" { 2 } else { 1 });
         let records = output_records(&harness.store);
-        assert_eq!(records["desc"], "Kept description.", "{site}");
-        assert_eq!(records["localLore"].as_array().map(|entries| entries.iter().map(|entry| (&entry["comment"], &entry["alwaysActive"]))
-            .collect::<Vec<_>>()), Some(vec![(&json!("entry"), &json!("true"))]), "{site}");
+        assert_eq!(records["desc"], "Kept description.", "{site} record before host failure");
+        assert_eq!(records["localLore"], json!([]), "{site}");
         assert_eq!(server.requests().len(), 1, "{site}");
     }
 }
@@ -6663,7 +6654,7 @@ async fn editoutput_limits_bound_the_transformed_bytes_and_nontext_keeps_policy_
         } else {
             assert_eq!(phase(&execution), Phase::Failed);
             let reason = if expected.is_some() { failure("limit", Some("output-bytes"), Some("output")) }
-                else { failure("limit", Some("formatted-output-bytes"), Some("body")) };
+                else { failure("limit", Some("formatted-output-bytes"), None) };
             assert_eq!(harness.evidence(&ticket).failure, reason);
         }
         if let Some(text) = expected {
@@ -7171,9 +7162,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
         ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
-        // This send never had a page for dialogs. The alert is not shown and nothing waits for it.
-        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", None),
-        // The local model went with the page.
+        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
         (search, "MiniLM", Some("embedding-host")),
         // The custom model has no URL, which raises inside the handler.
         (search, "custom", None),
@@ -7237,8 +7226,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         } else {
             assert_eq!(phase(&execution), Phase::Completed, "{path:?}");
             // The reply is stored once more after its handler.
-            let handler = value.to_string().contains("onOutput");
-            assert_output_row_at(&harness, &ticket, &execution, "{reply} (escaped)", if handler { 2 } else { 1 });
+            assert_output_row_at(&harness, &ticket, &execution, "{reply} (escaped)", if model.is_some() { 2 } else { 1 });
             let follow_up = if path == ["root", "autoContinueMinTokens"] {
                 let count = crate::native_tokenizer::count_generation_text(
                     risunest_tokenizer::tiktoken::Encoding::Cl100kBase, "{reply} (escaped)").unwrap();

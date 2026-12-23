@@ -447,10 +447,9 @@ impl Response {
         let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
         let active = super::owner::OutputLua::begin(cancel);
         // A page that is gone before the call answers nothing. One that goes during it ends the scripts.
-        let page_gone = page.is_some_and(|port| !port.page_available());
-        let page = page.filter(|_| !page_gone);
+        let page = page.filter(|port| port.page_available());
         let models = page.map(HostPort::follow_up);
-        let services = super::lua_admission::Services { snapshot, budget, cancel, page, page_gone, request: self.lua_request.as_ref(),
+        let services = super::lua_admission::Services { snapshot, budget, cancel, page, request: self.lua_request.as_ref(),
             embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport, redraw,
             models: self.lua_host.as_ref().map(|host| super::lua_models::ModelHost { host, port: models.as_ref(), lost: None }) };
         let answer = super::lua_admission::answer(request, snapshot, records, modules, budget, notice, &mut |call| {
@@ -1368,8 +1367,8 @@ impl StreamPreview {
         -> Result<(String, Vec<String>), Refusal> {
         let budget = &mut self.budget;
         let has_listener = self.listener.is_some();
-        // Each shown text of a long reply runs the scripts again.
-        budget.restart_interval().map_err(|error| compat(error, "output"))?;
+        let interval = if has_listener { budget.restart_interval() } else { budget.restart_work_interval() };
+        interval.map_err(|error| compat(error, "output"))?;
         let Value::Text(cumulative) = value else { return Err(missing_output()); };
         if let Some(graph) = graph {
             for (name, value) in &graph.assignments {
