@@ -8,7 +8,6 @@ import {
 import { documentConsumer, waitWhileLive, type HostSend } from './nativePluginHostWire'
 import type { NativeInferencePreparation, NativePluginHostOptions } from './nativePluginHostCalls'
 import { type NativePluginHost, startPump } from './nativePluginHostPump'
-import { lostExchangeMessage } from './nativeRefusalMessage'
 
 export { runBodyIntercepters } from './nativePluginHostCalls'
 export { captureNativePreviewHooks, serveNativePreview } from './nativePluginHostPreview'
@@ -21,10 +20,6 @@ interface NativeInferenceHost extends NativePluginHost {
 /** Supersedes the previous document before waiting for plugin startup to serve its pending call. */
 export async function handoffNativePluginHost(ticket: NativeGenerationTicket, signal: AbortSignal,
     onProviderStart?: NativePluginHostOptions['onProviderStart']): Promise<void> {
-    let closing = false
-    const close = () => { closing = true }
-    let lost: Error | undefined
-    window.addEventListener('pagehide', close, { once: true })
     try {
         if (signal.aborted) return
         const request = { ticket, consumer: documentConsumer(), serve: false, waitMs: 0 }
@@ -78,19 +73,12 @@ export async function handoffNativePluginHost(ticket: NativeGenerationTicket, si
             }).finished
         }
         catch (error) {
-            if (signal.aborted) return
-            const { phase, cancelDecision } = await nativeGenerationCancel(ticket, 'authority')
-            // The reply was complete, or Stop or an edit had ended it before.
-            if (closing || phase === 'completed' || (cancelDecision && cancelDecision !== 'authority')) return
-            lost = new Error(lostExchangeMessage(error))
+            if (!signal.aborted) await nativeGenerationCancel(ticket, 'authority')
+            throw error
         }
     } catch (error) {
         if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) throw error
-    } finally {
-        window.removeEventListener('pagehide', close)
     }
-    // The cancelled reply can settle first, which aborts the signal.
-    if (lost) throw lost
 }
 
 /** Starts the main-frame exchange for one live generation ticket. */

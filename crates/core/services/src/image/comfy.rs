@@ -9,38 +9,32 @@ use super::{concat, stored_string, Finish, Flow, Generation, Session, Waiting};
 use crate::exchange::{HttpNeed, Need, Reply, ServiceError, Transport};
 use crate::js::{lossy, read, response_json, thrown, to_string, units, utf16, Fault, Held, Js, Units};
 use crate::fetch::{fetch_url, FetchUrl};
-use risunest_ir::budget::{Charge, OwnedVec};
+use risunest_ir::budget::Charge;
 use risunest_ir::num::to_number;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::rng::Rng;
 use risunest_ir::{json, Budget, Error, Text, Value};
 use risunest_url::Url;
 
-/// The string-keyed properties of `Object.prototype`, which every prompt parsed from JSON inherits.
-const OBJECT: &[&str] = &[
+/// The decline for a legacy workflow whose `inputs` is an array, where an assignment can resize it, or whose node ID
+/// names a property the prompt inherits.
+const WORKFLOW_FORM: &str = "image-comfy-workflow-form";
+
+/// The string-keyed properties of `Object.prototype`, `Array.prototype`, `String.prototype`, `Number.prototype` and
+/// `Boolean.prototype`, a superset of what a prompt parsed from JSON inherits.
+const INHERITED: &[&str] = &[
     "constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__",
     "isPrototypeOf", "propertyIsEnumerable", "toString", "valueOf", "__proto__", "toLocaleString",
-];
-
-/// What an array inherits from `Array.prototype` besides [`OBJECT`].
-const ARRAY: &[&str] = &[
     "at", "concat", "copyWithin", "fill", "find", "findIndex", "findLast", "findLastIndex", "lastIndexOf", "pop", "push",
     "reverse", "shift", "unshift", "slice", "sort", "splice", "includes", "indexOf", "join", "keys", "entries", "values",
     "forEach", "filter", "flat", "flatMap", "map", "every", "some", "reduce", "reduceRight", "toReversed", "toSorted",
-    "toSpliced", "with",
+    "toSpliced", "with", "group", "groupToMap",
+    "anchor", "big", "blink", "bold", "charAt", "charCodeAt", "codePointAt", "endsWith", "fontcolor", "fontsize", "fixed",
+    "isWellFormed", "italics", "link", "localeCompare", "match", "matchAll", "normalize", "padEnd", "padStart", "repeat",
+    "replace", "replaceAll", "search", "small", "split", "strike", "sub", "substr", "substring", "sup", "startsWith",
+    "toWellFormed", "trim", "trimStart", "trimLeft", "trimEnd", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase",
+    "toLowerCase", "toUpperCase", "toExponential", "toFixed", "toPrecision",
 ];
-
-/// What a string inherits from `String.prototype` besides [`OBJECT`].
-const STRING: &[&str] = &[
-    "anchor", "at", "big", "blink", "bold", "charAt", "charCodeAt", "codePointAt", "concat", "endsWith", "fontcolor",
-    "fontsize", "fixed", "includes", "indexOf", "isWellFormed", "italics", "lastIndexOf", "link", "localeCompare", "match",
-    "matchAll", "normalize", "padEnd", "padStart", "repeat", "replace", "replaceAll", "search", "slice", "small", "split",
-    "strike", "sub", "substr", "substring", "sup", "startsWith", "toWellFormed", "trim", "trimStart", "trimLeft", "trimEnd",
-    "trimRight", "toLocaleLowerCase", "toLocaleUpperCase", "toLowerCase", "toUpperCase",
-];
-
-/// What a number inherits from `Number.prototype` besides [`OBJECT`].
-const NUMBER: &[&str] = &["toExponential", "toFixed", "toPrecision"];
 
 /// How `createUrl` builds a request URL from the stored `comfyUiUrl`, which `new URL` parsed.
 enum Base {
@@ -163,42 +157,10 @@ fn member_mut<'a>(members: &'a mut [(Text, Value)], key: &[u16], budget: &Budget
     Ok(None)
 }
 
-/// `items[key] = value` as JSON writes the array afterwards: an index past the end leaves holes, which JSON writes as
-/// `null`, `length` resizes the array, and any other name is not written.
-fn assign_item(items: &mut OwnedVec<Value>, key: &[u16], value: &[u16], budget: &Budget) -> Result<(), Fault> {
-    let holes = |items: &mut OwnedVec<Value>, length: usize| -> Result<(), Error> {
-        while items.as_slice().len() < length {
-            budget.work(1)?;
-            items.push(Value::Null)?;
-        }
-        Ok(())
-    };
-    if is_length(key) {
-        let length = to_number(&Text::from_units(value, budget)?, budget)?;
-        if length.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&length) { return Err(thrown("RangeError: Invalid array length")); }
-        items.truncate(length as usize);
-        return Ok(holes(items, length as usize)?);
-    }
-    let Some(index) = array_index(key) else { return Ok(()) };
-    let value = Value::Text(Text::from_units(value, budget)?);
-    holes(items, index)?;
-    match items.as_mut_slice().get_mut(index) {
-        Some(item) => *item = value,
-        None => items.push(value)?,
-    }
-    Ok(())
-}
-
 /// `prompt[node].inputs[input] = value` in strict mode code.
 fn assign(prompt: &mut Value, node: &[u16], input: &[u16], value: &[u16], budget: &Budget) -> Result<(), Fault> {
     let quoted = |text: &str, key: &[u16]| Fault::Thrown(concat(&[&utf16(text), key, &utf16("')")]));
     let unset = || quoted("TypeError: Cannot set properties of undefined (setting '", input);
-    let inherited = match prompt {
-        Value::Array(_) => ARRAY,
-        Value::Text(_) => STRING,
-        Value::Number(_) => NUMBER,
-        _ => &[],
-    };
     // `prompt[node]`, where a string's characters, a string's or an array's `length` and missing keys hold no `inputs`.
     let found: Option<&mut Value> = match prompt {
         Value::Undefined => return Err(quoted("TypeError: Cannot read properties of undefined (reading '", node)),
@@ -218,8 +180,10 @@ fn assign(prompt: &mut Value, node: &[u16], input: &[u16], value: &[u16], budget
         }
         Value::Bool(_) | Value::Number(_) => None,
     };
-    // A missing node named like a property the prompt inherits is read from its prototype, which holds no `inputs`.
-    if found.is_none() && OBJECT.iter().chain(inherited).any(|name| node.iter().copied().eq(name.encode_utf16())) { return Err(unset()); }
+    // A missing node named like a property the prompt inherits is read from its prototype.
+    if found.is_none() && INHERITED.iter().any(|name| node.iter().copied().eq(name.encode_utf16())) {
+        return Err(ServiceError::Unsupported(WORKFLOW_FORM).into());
+    }
     let inputs = match found {
         None | Some(Value::Undefined) => return Err(thrown("TypeError: Cannot read properties of undefined (reading 'inputs')")),
         Some(Value::Null) => return Err(thrown("TypeError: Cannot read properties of null (reading 'inputs')")),
@@ -235,7 +199,7 @@ fn assign(prompt: &mut Value, node: &[u16], input: &[u16], value: &[u16], budget
             if proto && object.get(b"__proto__", budget)?.is_none() { return Ok(()); }
             Ok(object.define(Text::from_units(input, budget)?, Value::Text(Text::from_units(value, budget)?), budget)?)
         }
-        Some(Value::Array(items)) => assign_item(items, input, value, budget),
+        Some(Value::Array(_)) => Err(ServiceError::Unsupported(WORKFLOW_FORM).into()),
         Some(Value::Text(text)) => {
             let shown = units(text);
             let read_only = is_length(input) || array_index(input).is_some_and(|index| index < shown.len());

@@ -31,7 +31,7 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
+        rows.splice(edits.start..edits.start + edits.base.len(), edits.rows.iter().cloned());
     }
     rows
 }
@@ -42,6 +42,7 @@ fn without_appended_ids(plan: &crate::native_generation::preparation_effects::Pr
 {
     let known: std::collections::BTreeSet<_> = original.iter().filter_map(|row| row["chatId"].as_str()).collect();
     let (mut plan, mut drawn) = (plan.clone(), Vec::new());
+    plan.written_at.clear();
     for row in plan.messages.iter_mut().flat_map(|edits| edits.rows.iter_mut()) {
         if let Some(chat) = row["chatId"].as_str().filter(|chat| !known.contains(chat)).map(str::to_owned) {
             drawn.push(chat);
@@ -2020,7 +2021,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
 // in the token total and in the final recheck, which empties removable entries or fails the send.
 #[test]
 fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
-    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage};
+    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
     let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
@@ -2031,7 +2032,7 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
     let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
         .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
     let prepared = |message: &PromptMessage| {
-        let role = message.role.name();
+        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
         let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
             let kind = match entry.kind {
                 MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",

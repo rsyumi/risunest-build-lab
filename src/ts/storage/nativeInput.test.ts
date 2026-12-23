@@ -138,15 +138,14 @@ describe('runNativeInput', () => {
         native.invoke.mockRejectedValue({ code: 'store-error', message: 'native script input worker stopped' })
 
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
-            message: language.risuNest.nativeGeneration.interrupted.replace('{0}', 'native script input worker stopped') })
+            message: 'Native generation input: native script input worker stopped' })
         expect(requests()).toHaveLength(2)
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(before)
     })
 
     it.each([
         ['unchanged', { kind: 'unchanged', revision: 0 }, { kind: 'stored' }],
-        ['failed', { kind: 'failed', name: 'cbs.lorebook' }, { kind: 'ended', stored: false, message: language.risuNest.nativeGeneration.interrupted.replace('{0}', 'cbs.lorebook') }],
-        ['too long chat', { kind: 'failed', name: 'history-limit' }, { kind: 'ended', stored: false, message: language.errors.chatTooLong }],
+        ['failed', { kind: 'failed', name: 'cbs.lorebook' }, { kind: 'ended', stored: false, message: 'Native generation input: cbs.lorebook' }],
         ['stale', { kind: 'stale', reason: 'protected-target' }, { kind: 'ended', stored: false, message: language.chatConversationActionFailed }],
     ] as const)('maps a %s reply without adopting anything', async (_kind, reply, outcome) => {
         const { runtime } = await inputRuntime()
@@ -267,7 +266,7 @@ describe('runNativeInput with scripts that need the page', () => {
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual(declined)
         native.usesTypeScript.mockReturnValue(false)
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
-            message: language.risuNest.nativeGeneration.interaction.replace('{0}', 'Lua') })
+            message: language.risuNest.nativeGeneration.interaction })
     })
 
     it('stores the input only once the messages its scripts sent have their replies', async () => {

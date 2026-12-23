@@ -18,6 +18,7 @@ vi.mock('../../src/ts/platform', async (original) => {
 })
 
 import { normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../../src/ts/storage/database.svelte'
+import { updateNativeOllamaGeneration } from '../../src/ts/storage/deviceSettings'
 import { selectedCharID } from '../../src/ts/stores.svelte'
 import { requestChatDataMain } from '../../src/ts/process/request/request'
 import { captureSelectedModels } from '../../src/ts/process/nativeHostCapture'
@@ -121,6 +122,7 @@ it('records what getModelInfo answers for every kind of id', async () => {
 it('records the request each kind of model sends', async () => {
     const { set, fixture } = load<RequestCase>('requests')
     await register(fixture)
+    updateNativeOllamaGeneration(true)
     const results: unknown[] = []
     for (const entry of set.cases) {
         configure(fixture, entry.mainModel ?? entry.model, entry.db, { subModel: entry.model })
@@ -138,6 +140,7 @@ it('records the request each kind of model sends', async () => {
 
 it('records the request of a custom model in each format its editor offers', async () => {
     const { set, fixture } = load<CustomCase>('customs')
+    updateNativeOllamaGeneration(true)
     // The text formats write the name of the selected character.
     const characters = [{ name: 'Aria', chats: [{ message: [] }], chatPage: 0 }]
     // A Bedrock request is signed with the time.

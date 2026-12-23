@@ -765,7 +765,7 @@ async function applyScriptRegex(
                 : undefined,
         }))
     let conversationOperationCommitted = false
-    const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner?.session
+    const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner
     let pendingEmotions: [string, string, number][] | undefined
     /** The row an `@@inject` rule of this display wrote in the operation's copy, with the text it had. */
     let injected: { row: Message, text: string, owner: () => DisplayOwner } | undefined
@@ -806,7 +806,7 @@ async function applyScriptRegex(
             try {
                 requireScriptConversationOwner(conversationOwner)
             } catch (error) {
-                if (error instanceof ConversationSessionStaleError && options.outputPosition?.index() != null) return null
+                if (isConversationStop(error) && options.outputPosition?.index() != null) return null
                 throw error
             }
         }

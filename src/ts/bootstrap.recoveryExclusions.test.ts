@@ -131,7 +131,7 @@ import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
 import { beginDisplayWork, installDisplayRecovery, isDisplayRecoveryMarked } from './displayRecovery.svelte'
 import { characterURLImport, registerOpenedFileImports } from './characterCards'
-import { allowNativeGenerationNavigation, isGenerationReserved, noteNativeSend, reserveGeneration } from './process/generationState'
+import { allowNativeGenerationNavigation, isGenerationReserved, noteNativeSend, reserveGeneration, setGenerationBackground } from './process/generationState'
 
 beforeEach(() => {
     vi.clearAllMocks()
@@ -634,6 +634,7 @@ describe('native generation normal exit', () => {
                 selection: { kind: 'none', selectionEpoch: '1', connectionId: null, paused: false } }),
         } as never)
         await loadData()
+        setGenerationBackground(undefined)
         const dependencies = vi.mocked(createSyncExitCoordinator).mock.calls.at(-1)![0]
         const real = await vi.importActual<typeof import('./storage/syncExitCoordinator')>('./storage/syncExitCoordinator')
         const exit = real.createSyncExitCoordinator(dependencies)
@@ -686,6 +687,26 @@ describe('native generation normal exit', () => {
             setTimeout(() => reservation.release())
             await vi.waitFor(() => expect(['complete', 'edit-blocked']).toContain(phases.at(-1)))
             expect(phases).not.toContain('edit-blocked')
+            await expect(exiting).resolves.toBe('exit')
+        } finally {
+            reservation.release()
+            h.exit.decide('cancel-exit')
+        }
+    })
+
+    it('asks when a closed send does not end, and exits after the wait is chosen', async () => {
+        const h = await exitHarness()
+        const reservation = reserveGeneration()!
+        noteNativeSend({ characterId: 'synthetic-character', conversationId: 'synthetic-chat' })
+        const exiting = h.exit.requestExit()
+        try {
+            await vi.waitFor(() => expect(h.runtime.closeNativeGenerations).toHaveBeenCalledTimes(2))
+            expect(h.exit.snapshot().phase).toBe('saving')
+            const late = Date.now() + 60_000
+            vi.spyOn(Date, 'now').mockReturnValue(late)
+            await vi.waitFor(() => expect(h.exit.snapshot().phase).toBe('edit-blocked'))
+            reservation.release()
+            expect(h.exit.decide('wait')).toBe(true)
             await expect(exiting).resolves.toBe('exit')
         } finally {
             reservation.release()

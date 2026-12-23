@@ -80,22 +80,7 @@ fn name_of(key: &Text, names: &[&'static str]) -> Option<&'static str> {
 /// `OpenAIChat.role`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Role {
-    System, User, Assistant, Function,
-    /// Any other role a script or plugin gives a request, which the message keeps as its own `role` property.
-    #[serde(skip)]
-    Other,
-}
-impl Role {
-    /// The name TS holds. [`Role::Other`] has none of its own; [`PromptMessage::role_text`] reads it.
-    pub fn name(self) -> &'static str {
-        match self { Self::System => "system", Self::User => "user", Self::Assistant => "assistant", Self::Function => "function", Self::Other => "" }
-    }
-    fn read(value: &Value) -> Option<Self> {
-        let Value::Text(name) = value else { return None };
-        [Self::System, Self::User, Self::Assistant, Self::Function].into_iter().find(|role| name.equals_ascii(role.name().as_bytes()))
-    }
-}
+pub enum Role { System, User, Assistant, Function }
 
 /// The role a stored chat message carries (`Chat.message[].role`), unlike the prompt [`Role`]. A Lua or trigger edit
 /// stores `user` for the name `user` and `char` for any other (`src/ts/process/scriptings.ts:511-518`).
@@ -116,7 +101,7 @@ pub struct PromptMessage {
     pub multimodals: Option<Vec<Multimodal>>,
     pub thoughts: Option<Vec<Text>>,
     pub cache_point: Option<bool>,
-    /// Properties that are not `OpenAIChat` fields, in the order TS held them. One named like a field replaces it.
+    /// Properties that are not `OpenAIChat` fields, in the order TS held them.
     pub extra: Vec<(Text, Value)>,
 }
 impl PromptMessage {
@@ -137,7 +122,8 @@ impl PromptMessage {
     /// oracles record such cases in the tolerance ledger instead of storing an order here.
     pub fn to_value(&self, budget: &Budget) -> Result<Value, Error> {
         let mut properties = OwnedVec::new(budget)?;
-        define(&mut properties, Text::from_str("role", budget)?, Value::Text(Text::from_str(self.role.name(), budget)?), budget)?;
+        let role = match self.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
+        define(&mut properties, Text::from_str("role", budget)?, Value::Text(Text::from_str(role, budget)?), budget)?;
         define_text(&mut properties, "content", &self.content, budget)?;
         if let Some(name) = &self.name { define_text(&mut properties, "name", name, budget)?; }
         if let Some(memo) = &self.memo { define_text(&mut properties, "memo", memo, budget)?; }
@@ -160,21 +146,22 @@ impl PromptMessage {
     }
     /// Reads an `OpenAIChat` object as a Lua edit trigger, the request trigger or a plugin replacer returns it. Every
     /// property that is not an `OpenAIChat` field goes to `extra` in input order.
-    pub fn from_value(value: Value, budget: &Budget) -> Result<Self, Error> { Self::read(value, false, budget) }
-    /// Reads a message a script or plugin hands to a request, which TS passes on as it is. A role outside [`Role`] and
-    /// a content that is not text also stay in `extra` under their own names. `content` then holds `String(content)`,
-    /// which every string operation of TS makes of it. A `null` in an optional field reads as an absent one.
-    pub fn from_request_value(value: Value, budget: &Budget) -> Result<Self, Error> { Self::read(value, true, budget) }
-    fn read(value: Value, open: bool, budget: &Budget) -> Result<Self, Error> {
+    pub fn from_value(value: Value, budget: &Budget) -> Result<Self, Error> {
         const FIELDS: [&str; 9] = ["role", "content", "memo", "name", "removable", "attr", "multimodals", "thoughts", "cachePoint"];
-        let (mut role, mut content) = (Value::Undefined, Value::Undefined);
+        let (mut role, mut content) = (None, None);
         let mut message = Self::new(Role::User, Text::from_str("", budget)?);
         for (key, value) in properties(value, "prompt-message")? {
             budget.work(1)?;
             match name_of(&key, &FIELDS) {
-                Some("role") => role = value,
-                Some("content") => content = value,
-                Some(_) if open && matches!(value, Value::Null) => {}
+                Some("role") => role = match value {
+                    Value::Undefined => None,
+                    Value::Text(text) if text.equals_ascii(b"system") => Some(Role::System),
+                    Value::Text(text) if text.equals_ascii(b"user") => Some(Role::User),
+                    Value::Text(text) if text.equals_ascii(b"assistant") => Some(Role::Assistant),
+                    Value::Text(text) if text.equals_ascii(b"function") => Some(Role::Function),
+                    _ => return Err(Error::Type { operation: "prompt-message-role" }),
+                },
+                Some("content") => content = optional_text(value, "prompt-message-content")?,
                 Some("memo") => message.memo = optional_text(value, "prompt-message-memo")?,
                 Some("name") => message.name = optional_text(value, "prompt-message-name")?,
                 Some("removable") => message.removable = optional_bool(value, "prompt-message-removable")?,
@@ -193,53 +180,9 @@ impl PromptMessage {
                 _ => message.extra.push((key, value)),
             }
         }
-        match Role::read(&role) {
-            Some(known) => message.role = known,
-            None if open => {
-                message.role = Role::Other;
-                message.extra.push((Text::from_str("role", budget)?, role));
-            }
-            None => return Err(Error::Type { operation: "prompt-message-role" }),
-        }
-        match content {
-            Value::Text(content) => message.content = content,
-            content if open => {
-                message.content = content.to_text(budget)?;
-                message.extra.push((Text::from_str("content", budget)?, content));
-            }
-            _ => return Err(Error::Type { operation: "prompt-message-content" }),
-        }
+        message.role = role.ok_or(Error::Type { operation: "prompt-message-role" })?;
+        message.content = content.ok_or(Error::Type { operation: "prompt-message-content" })?;
         Ok(message)
-    }
-    fn own(&self, name: &str) -> Option<&Value> {
-        self.extra.iter().find(|(key, _)| key.equals_ascii(name.as_bytes())).map(|(_, value)| value)
-    }
-    /// The content of a message whose content is not text.
-    pub fn own_content(&self) -> Option<&Value> { self.own("content") }
-    /// `String(message.role)`.
-    pub fn role_text(&self, budget: &Budget) -> Result<Text, Error> {
-        match self.role { Role::Other => self.own("role").unwrap_or(&Value::Undefined).to_text(budget), role => Text::from_str(role.name(), budget) }
-    }
-    /// `this.role === other.role`.
-    pub fn same_role(&self, other: &Self) -> bool {
-        self.role == other.role && (self.role != Role::Other || match (self.own("role"), other.own("role")) {
-            (Some(Value::Text(left)), Some(Value::Text(right))) => left.equals(right),
-            (Some(Value::Number(left)), Some(Value::Number(right))) => left == right,
-            (Some(Value::Bool(left)), Some(Value::Bool(right))) => left == right,
-            (Some(Value::Null), Some(Value::Null)) | (Some(Value::Undefined), Some(Value::Undefined)) => true,
-            _ => false,
-        })
-    }
-    /// `message.content = content`.
-    pub fn set_content(&mut self, content: Text) {
-        self.content = content;
-        self.extra.retain(|(key, _)| !key.equals_ascii(b"content"));
-    }
-    /// `message.content += text`.
-    pub fn append_content(&mut self, text: &Text) -> Result<(), Error> {
-        self.content.append(text)?;
-        self.extra.retain(|(key, _)| !key.equals_ascii(b"content"));
-        Ok(())
     }
 }
 
