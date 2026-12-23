@@ -1179,8 +1179,8 @@ export class ActiveConversationSession {
     readonly conversationId: string
 
     private conversation: Chat
-    private onMutation?: (event: ActiveConversationMutationEvent) => void
-    private onPinReleased?: () => void
+    private readonly onMutation?: (event: ActiveConversationMutationEvent) => void
+    private readonly onPinReleased?: () => void
     private readonly residency: SegmentedConversationResidency
     private readonly pins = new Map<ActiveConversationPinReason, number>()
     private readonly residencyRangePins = new Map<ActiveConversationPinReason, number>()
@@ -2467,10 +2467,7 @@ export class ActiveConversationSession {
         this.pins.clear()
         this.residencyRangePins.clear()
         this.locatorRegistry.clear()
-        // A mounted row can keep this session, and the callbacks of its owner refer to the conversation too.
         this.conversation = null as unknown as Chat
-        this.onMutation = undefined
-        this.onPinReleased = undefined
     }
 
     private assertActive(): void {

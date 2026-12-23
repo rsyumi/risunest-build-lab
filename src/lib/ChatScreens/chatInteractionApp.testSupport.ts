@@ -195,7 +195,7 @@ async function bootApp(options: BootOptions) {
     vi.spyOn(runtime.store, 'acquireRevision').mockImplementation(async (revision) => {
         const lease = await acquireRevision(revision)
         const read = lease.readConversation.bind(lease)
-        return Object.assign(lease, {
+        return Object.assign(Object.create(lease), {
             readConversation: (characterId: string, conversationId: string) => {
                 fullReads.push(`${characterId}/${conversationId}`)
                 return read(characterId, conversationId)

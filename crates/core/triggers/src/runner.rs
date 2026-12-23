@@ -3187,7 +3187,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             let message = copy_value(&self.input.first_message, budget)?;
             return Ok(self.vars.fresh(message));
         }
-        // An array or object `fmIndex` is a key no list holds.
+        // A nullish, array or object `fmIndex` is a key no list holds.
         let Some(index) = index else { return Ok(Var { value: Value::Undefined, id: 0 }) };
         let greetings = match &self.input.alternate_greetings {
             greetings @ Value::Array(_) => greetings,

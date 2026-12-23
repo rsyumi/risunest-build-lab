@@ -221,6 +221,14 @@ describe('durable response candidates', () => {
             ['question', 'new'], ['original', 'new']],
         ['gives way to an edit of the former response', ([question], former) => [question, { ...former, data: 'edited', responseVariants: undefined }],
             ['question', 'edited'], ['original', 'new', 'edited']],
+        ['gives way to an edit of the former response with its candidates', ([question], former) => [question, { ...former, data: 'edited' }],
+            ['question', 'edited'], ['original', 'new', 'edited']],
+        ['stays before another message of the same text', ([question, partial], former) => [question, partial, { ...former, chatId: 'other', responseVariants: undefined }],
+            ['question', 'new', 'new'], ['original', 'new']],
+        ['stays behind a copy of the former response', ([question, partial], former) => [question, former, partial],
+            ['question', 'new'], ['original', 'new']],
+        ['gives way to a switched off copy of the former response', ([question], former) => [question, { ...former, disabled: true }],
+            ['question', 'new', 'new'], ['original', 'new']],
     ])('keeps the former response and its candidates once when the first message of an interrupted reply %s', async (_name, change, rows, candidates) => {
         const f = fixture()
         expect(await generateResponseCandidate(f.options)).toBe(true)
@@ -240,6 +248,76 @@ describe('durable response candidates', () => {
         expect(chat.message.find(row => row.responseVariants)?.responseVariants?.candidates.map(({ messages }) => messages.map(row => row.data)))
             .toEqual(candidates.map(data => [data]))
         expect(new Set(chat.message.map(row => row.chatId)).size).toBe(rows.length)
+        const groups = chat.message.flatMap(row => row.responseVariants?.groupId ?? [])
+        expect(new Set(groups).size).toBe(groups.length)
+    })
+
+    it('keeps an edited copy of a former response of two messages whole', async () => {
+        const variants = captureResponseVariants([message('a'), message('b')], () => 'former')
+        const f = fixture([message('question', 'user'), ...projectResponseVariant(variants, 'former')])
+        f.options.generate = async () => {
+            const former = structuredClone(f.chat.rerollRecovery!.original)
+            trackRerollOutput(f.chat, message('partial'))
+            f.chat.message.push({ ...former[0], data: 'a edited' }, former[1])
+            return false
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(false)
+        const rows = f.persisted().message
+        expect(rows.map(row => row.data)).toEqual(['question', 'a edited', 'b'])
+        expect(rows.at(-1)!.responseVariants!.candidates.map(({ messages }) => messages.map(row => row.data))).toEqual([['a', 'b'], ['a edited', 'b']])
+    })
+
+    it.each([
+        ['after', true], ['after', false], ['before', true], ['before', false],
+    ] as const)('keeps the rest of a reply whose first message is removed %s the next one came, generation succeeds=%s', async (when, success) => {
+        const f = fixture()
+        f.options.generate = async () => {
+            const push = (data: string) => {
+                trackRerollOutput(f.chat, message(data))
+                f.chat.message.push(message(data))
+            }
+            push('first')
+            if (when === 'before') f.chat.message.pop()
+            push('second')
+            if (when === 'after') f.chat.message.splice(1, 1)
+            return success
+        }
+        await generateResponseCandidate(f.options)
+        const rows = f.persisted().message
+        expect(rows.map(row => row.data)).toEqual(['question', 'second'])
+        expect(rows.at(-1)!.responseVariants!.candidates.map(({ messages }) => messages.map(row => row.data))).toEqual([['original'], ['second']])
+    })
+
+    it.each([true, false])('keeps a candidate edited in a copy of the former response put back meanwhile, generation succeeds=%s', async success => {
+        const f = fixture()
+        expect(await generateResponseCandidate(f.options)).toBe(true)
+        const copy = structuredClone(f.chat.message.at(-1)!)
+        copy.responseVariants!.candidates[0].messages[0].data = 'original edited'
+        f.options.generate = async () => {
+            f.chat.message.push(copy)
+            trackRerollOutput(f.chat, message('later'))
+            f.chat.message.push(message('later'))
+            return success
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(success)
+        const texts = f.persisted().message.flatMap(row => row.responseVariants?.candidates ?? [])
+            .map(({ messages }) => messages.map(row => row.data).join())
+        expect(texts).toEqual(expect.arrayContaining(['original', 'new', 'original edited']))
+        expect(new Set(texts).size).toBe(texts.length)
+    })
+
+    it('keeps a finished reply that a script answered', async () => {
+        const f = fixture()
+        const generate = f.options.generate
+        f.options.generate = async () => {
+            await generate()
+            f.chat.message.push(message('answer', 'user'), { ...message('note'), isComment: true })
+            return true
+        }
+        expect(await generateResponseCandidate(f.options)).toBe(true)
+        const rows = f.persisted().message
+        expect(rows.map(row => row.data)).toEqual(['question', 'new', 'answer', 'note'])
+        expect(rows[1].responseVariants!.candidates.map(({ messages }) => messages.map(row => row.data))).toEqual([['original'], ['new']])
     })
 
     it('does not generate if the original checkpoint fails to save', async () => {
