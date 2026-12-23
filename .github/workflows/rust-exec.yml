@@ -24,7 +24,7 @@ on:
         options: [windows-2022, ubuntu-24.04]
         default: windows-2022
       setup:
-        description: Comma-separated list of node, rust, rust-core, rust-check, linux-webkit, references
+        description: Comma-separated list of node, rust, rust-core, rust-check, linux-webkit, references, android, android-emulator
         type: string
         default: ''
       timeout:
@@ -83,6 +83,10 @@ jobs:
         if: steps.plan.outputs.webkit == 'true'
         timeout-minutes: 20
         run: bash scripts/install-apt-packages.sh pkg-config libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev gnome-keyring dbus-x11
+      - name: Prepare Android
+        if: steps.plan.outputs.android != ''
+        timeout-minutes: 20
+        run: bash ../control/scripts/android-setup.sh '${{ steps.plan.outputs.android }}'
       - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
         if: steps.plan.outputs.cache != ''
         with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }

@@ -1,7 +1,7 @@
 import argparse, json, os, shutil, subprocess, sys, threading, time
 from pathlib import Path
 
-SETUP = ('node', 'rust', 'rust-core', 'rust-check', 'linux-webkit', 'references')
+SETUP = ('node', 'rust', 'rust-core', 'rust-check', 'linux-webkit', 'references', 'android', 'android-emulator')
 # The Rust gate saves these caches; the names join its cache key and job ID.
 CACHES = {
     ('win32', 'rust'): 'windows-app-test-app-build',
@@ -40,6 +40,8 @@ def command_plan(args):
     rust = [item for item in setup if item.startswith('rust')]
     assert len(rust) < 2, 'Choose one of rust, rust-core and rust-check'
     assert 'linux-webkit' not in setup or sys.platform == 'linux', 'linux-webkit needs the Ubuntu runner'
+    android = 'emulator' if 'android-emulator' in setup else 'build' if 'android' in setup else ''
+    assert not android or sys.platform == 'linux', 'android needs the Ubuntu runner'
     cache = CACHES[(sys.platform, rust[0])] if rust else ''
     if cache in WITHOUT_DEBUG:
         write_env('GITHUB_ENV', dict(CARGO_PROFILE_DEV_DEBUG='0', CARGO_PROFILE_TEST_DEBUG='0'))
@@ -47,6 +49,7 @@ def command_plan(args):
         node=str('node' in setup or 'references' in setup).lower(),
         references=str('references' in setup).lower(),
         webkit=str('linux-webkit' in setup).lower(),
+        android=android,
         cache=cache,
     ))
 
