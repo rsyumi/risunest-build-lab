@@ -34149,8 +34149,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 13899,
-      "sha256": "ff29583f1611269341ca00138a3514866fe2e91b23a62a1b5b84485870cbeb7c"
+      "bytes": 13952,
+      "sha256": "99bc00f9d805a4ca0a58322b0d4d90646b3cfe9b8fc4ab5919af79d0c213091c"
     },
     {
       "path": "tests/native/appLockFrames.ps1",

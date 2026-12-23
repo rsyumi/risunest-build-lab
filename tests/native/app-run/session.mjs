@@ -76,11 +76,11 @@ export class Session {
             await this.do('click', 'button[aria-label="Menu"]')
         } else assert.ok(width > 1024, `the window is ${width} px wide; the sidebar needs a display wider than 1024 px`)
         await until(() => this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0), 'the character list', 60_000)
-        await this.clear()
+        await this.clear(answers)
     }
 
-    /** Accepts the terms and the plugin of the library. */
-    async clear() {
+    /** Accepts the terms and the plugin of the library, and presses what `answers` names. */
+    async clear(answers = []) {
         await delay(500)
         await this.app.evaluate(() => {
             const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))
