@@ -21523,6 +21523,42 @@
       "sha256": "daa6ecc033d002b8e44aa1f4a14fe2e4a623131969ee504a8b404e3a1fc4a9ca"
     },
     {
+      "path": "src/probeBase/src+lib+ChatScreens+Chat.svelte.txt",
+      "mode": "100644",
+      "bytes": 91274,
+      "sha256": "0642428bffb91a4b6384e4d6bf3115e3cc4097413f66c6b7745ce334a1396638"
+    },
+    {
+      "path": "src/probeBase/src+lib+ChatScreens+ChatBody.svelte.txt",
+      "mode": "100644",
+      "bytes": 44515,
+      "sha256": "7428de60e69fe49d2c42f01d80afac3374d652a5bc809b18ce57ffed22ebe830"
+    },
+    {
+      "path": "src/probeBase/src+lib+ChatScreens+ChatConversationStart.svelte.txt",
+      "mode": "100644",
+      "bytes": 7453,
+      "sha256": "2370a04b01878a54c4b40992ff713ed34fc5b22613a7c511d8b4da5d3fcb57b2"
+    },
+    {
+      "path": "src/probeBase/src+lib+ChatScreens+Chats.svelte.txt",
+      "mode": "100644",
+      "bytes": 181758,
+      "sha256": "cbebd6eaf2a2fa54d46bfb3fd2d662c7a54c4f5d78d443de97a45574fd972944"
+    },
+    {
+      "path": "src/probeBase/src+lib+ChatScreens+LiveDisplayParserBoundary.svelte.txt",
+      "mode": "100644",
+      "bytes": 5776,
+      "sha256": "467ccfbf6a6c0d033f7b2244d0895a4279b0624ed2ab021cf7672bf167c115d9"
+    },
+    {
+      "path": "src/probeBase/src+lib+Others+BookmarkList.svelte.txt",
+      "mode": "100644",
+      "bytes": 11948,
+      "sha256": "c96e3d91d00f799854bd9b701167cf448410c0de76c76555536f8f77d3f971ba"
+    },
+    {
       "path": "src/styles.css",
       "mode": "100644",
       "bytes": 20887,
@@ -35487,48 +35523,6 @@
       "bytes": 64356,
       "sha256": "d8f82ef6fdbd0dedd1d2447880300027467f8a710e61e9110c3d0c9fd429aa70",
       "reason": "explanatory-document"
-    },
-    {
-      "path": "probe-base/src/lib/ChatScreens/Chat.svelte",
-      "mode": "100644",
-      "bytes": 91274,
-      "sha256": "0642428bffb91a4b6384e4d6bf3115e3cc4097413f66c6b7745ce334a1396638",
-      "reason": "outside-build-inputs"
-    },
-    {
-      "path": "probe-base/src/lib/ChatScreens/ChatBody.svelte",
-      "mode": "100644",
-      "bytes": 44515,
-      "sha256": "7428de60e69fe49d2c42f01d80afac3374d652a5bc809b18ce57ffed22ebe830",
-      "reason": "outside-build-inputs"
-    },
-    {
-      "path": "probe-base/src/lib/ChatScreens/ChatConversationStart.svelte",
-      "mode": "100644",
-      "bytes": 7453,
-      "sha256": "2370a04b01878a54c4b40992ff713ed34fc5b22613a7c511d8b4da5d3fcb57b2",
-      "reason": "outside-build-inputs"
-    },
-    {
-      "path": "probe-base/src/lib/ChatScreens/Chats.svelte",
-      "mode": "100644",
-      "bytes": 181758,
-      "sha256": "cbebd6eaf2a2fa54d46bfb3fd2d662c7a54c4f5d78d443de97a45574fd972944",
-      "reason": "outside-build-inputs"
-    },
-    {
-      "path": "probe-base/src/lib/ChatScreens/LiveDisplayParserBoundary.svelte",
-      "mode": "100644",
-      "bytes": 5776,
-      "sha256": "467ccfbf6a6c0d033f7b2244d0895a4279b0624ed2ab021cf7672bf167c115d9",
-      "reason": "outside-build-inputs"
-    },
-    {
-      "path": "probe-base/src/lib/Others/BookmarkList.svelte",
-      "mode": "100644",
-      "bytes": 11948,
-      "sha256": "c96e3d91d00f799854bd9b701167cf448410c0de76c76555536f8f77d3f971ba",
-      "reason": "outside-build-inputs"
     },
     {
       "path": "release-notes/app/1.0.0.md",
