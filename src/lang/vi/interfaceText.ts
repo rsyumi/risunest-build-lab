@@ -97,6 +97,8 @@ export const interfaceText = {
         historyLimitMultiplierHelp: "Lượng tin nhắn được tải bằng kích thước ngữ cảnh tối đa đã đặt nhân với hệ số này. Khi dùng Hypa, các tin nhắn chưa được tóm tắt sẽ không bị bỏ qua. Hãy tăng giá trị này nếu mô-đun hoặc plugin cần thêm tin nhắn cũ.",
         pluginOutputCurrentChatOnly: "Chỉ gửi lịch sử cuộc trò chuyện hiện tại cho plugin",
         pluginOutputCurrentChatOnlyHelp: "Khi tạo phản hồi, ứng dụng chỉ gửi cuộc trò chuyện hiện tại cho plugin và bỏ qua lịch sử các cuộc trò chuyện khác của nhân vật này để giảm mức sử dụng bộ nhớ. Plugin đọc lịch sử các cuộc trò chuyện khác có thể hoạt động không đúng.",
+        nativeOllamaGeneration: "Tạo phản hồi trong ứng dụng",
+        nativeOllamaGenerationHelp: "Áp dụng cho các thiết lập được hỗ trợ của Ollama, Claude kết nối trực tiếp và Custom API theo định dạng tương thích OpenAI hoặc Anthropic Messages.",
     },
     ui: {
         title: "Giao diện",
