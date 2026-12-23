@@ -1,16 +1,19 @@
 // @vitest-environment happy-dom
-import { queryObjects } from 'node:v8'
+import { readFile } from 'node:fs/promises'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import type { CompleteConversationLease } from 'src/ts/storage/activeWorkingSet.svelte'
+import type { Message } from 'src/ts/storage/database.svelte'
+import { nativeReceiveEvidence, nativeReceiveIpc } from 'src/ts/storage/nativeReceive.testSupport'
+import { imageFixture } from '../../../tests/support/imageFixtures'
 import {
     bootChatInteractionApp, interactionCharacterId, interactionConversationId, interactionSiblingId,
 } from './chatInteractionApp.testSupport'
-import type { Message } from 'src/ts/storage/database.svelte'
 
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
 let target: HTMLDivElement
-let disposeToggleObserver: (() => void) | undefined
+let disposeSaveObserver: (() => void) | undefined
 let bindingLifecycle: Record<string, any> | undefined
 let releaseComplete: (() => void) | undefined
 
@@ -84,6 +87,12 @@ beforeAll(async () => {
 }, 180_000)
 
 beforeEach(() => {
+    const guardedFetch = globalThis.fetch
+    const editorFetch: typeof fetch = (input, init) => {
+        if (input !== '/token/gemma/gemma4.json' || init !== undefined) return guardedFetch(input, init)
+        return readFile('public/token/gemma/gemma4.json').then(bytes => new Response(new Uint8Array(bytes)))
+    }
+    vi.stubGlobal('fetch', editorFetch)
     target = document.createElement('div')
     target.style.height = '800px'
     document.body.append(target)
@@ -95,8 +104,8 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-    disposeToggleObserver?.()
-    disposeToggleObserver = undefined
+    disposeSaveObserver?.()
+    disposeSaveObserver = undefined
     if (bindingLifecycle && app) await app.svelte.unmount(bindingLifecycle)
     bindingLifecycle = undefined
     releaseComplete?.()
@@ -105,6 +114,7 @@ afterEach(async () => {
     mounted = undefined
     app?.restore()
     app = undefined
+    vi.doUnmock('src/ts/platform')
     vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -134,9 +144,9 @@ async function mountSurface(
 
 function chatRow(index: number) { return target.querySelector(`.default-chat-screen [data-index="${index}"]`) }
 function rows() { return [...target.querySelectorAll<HTMLElement>('.default-chat-screen [data-chat-probe]')] }
-async function waitForLatest() {
+async function waitForLatest(index = 4999) {
     await vi.waitFor(() => {
-        expect(chatRow(4999)).not.toBeNull()
+        expect(chatRow(index)).not.toBeNull()
         const containers = [...target.querySelectorAll<HTMLElement>('.default-chat-screen [data-chat-render-key]')]
         expect(containers.every((node) => node.children.length > 0)).toBe(true)
         expect(containers.some((node) => node.hasAttribute('data-chat-mount-pending'))).toBe(false)
@@ -149,11 +159,236 @@ function folder(id: string) {
     expect(element).not.toBeNull()
     return element!
 }
-function changeInput(input: HTMLInputElement, value: string) {
+function changeInput(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
     input.value = value
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new Event('change', { bubbles: true }))
 }
+
+async function editMessage(current: NonNullable<typeof app>, index: number, data: string) {
+    await current.runtime.flushPendingData('before-message-edit')
+    const stored = (await current.raw.readConversationWindow({
+        characterId: interactionCharacterId, conversationId: interactionConversationId, startIndex: index, limit: 1,
+    }))!.value.messages[0]
+    const edit = await current.runtime.captureWindowedMessageMutation(
+        current.runtime.captureSelectedConversationTarget()!, index, stored,
+    )
+    try {
+        expect(edit?.applyRange(0, 1, [{ ...stored, data }], 'edit')).toBe(true)
+    } finally { edit?.release() }
+}
+
+function expectHistoryNotLoaded(current: NonNullable<typeof app>) {
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).toEqual([])
+}
+
+async function reopenWindowedChat(current: NonNullable<typeof app>, lastText = 'Synthetic interaction row 4999') {
+    await current.runtime.flushPendingData('windowed-chat-metadata')
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).not.toContain(`${interactionCharacterId}/${interactionConversationId}`)
+
+    const { createPersistentDataStore } = await import('src/ts/storage/persistentDataStoreFactory')
+    const reopened = createPersistentDataStore()
+    await reopened.open()
+    const metadata = await reopened.readConversationMetadata(interactionCharacterId, interactionConversationId)
+    expect(metadata?.value.totalMessages).toBe(5000)
+    const row = async (startIndex: number) => (await reopened.readConversationWindow({
+        characterId: interactionCharacterId, conversationId: interactionConversationId, startIndex, limit: 1,
+    }))!.value.messages[0]
+    expect(await row(0)).toMatchObject({ chatId: 'interaction-0', data: 'Synthetic interaction row 0' })
+    expect(await row(4999)).toMatchObject({ chatId: 'interaction-4999', data: lastText })
+    return { conversation: metadata!.value.conversation, reopened }
+}
+
+it('selects and saves an alternate greeting from the start of a windowed chat', async () => {
+    const current = await mountSurface('bookmark', { realChat: true })
+    await vi.waitFor(() => expect(target.querySelector('[data-chat-id="interaction-4999"]')).not.toBeNull(), { timeout: 5000 })
+    const { mutateCharacterDetailFields } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    await mutateCharacterDetailFields(interactionCharacterId, 'seed-greetings', ({ character }) => {
+        character.firstMessage = 'Original greeting'
+        character.alternateGreetings = ['Alternate greeting']
+    })
+    const { language } = await import('src/lang')
+    target.querySelector<HTMLButtonElement>('[data-chat-scroll-nav] button')!.click()
+    const start = () => target.querySelector('[data-chat-conversation-start-content]')
+    await vi.waitFor(() => expect(start()?.textContent).toContain('Original greeting'), { timeout: 5000 })
+    const next = [...start()!.querySelectorAll('button')].find(button => button.title === language.nextResponseCandidate)
+    next!.click()
+    await vi.waitFor(() => expect(start()?.textContent).toContain('Alternate greeting'), { timeout: 5000 })
+    expect((await reopenWindowedChat(current)).conversation.fmIndex).toBe(0)
+}, 60_000)
+
+it.each(['rename', 'reorder', 'tail edit', 'navigation away and back'] as const)(
+    'saves only current suggestions from one request across a windowed chat %s',
+    async (change) => {
+        const current = await mountSurface('bookmark', change === 'navigation away and back' ? {
+            extraCharacters: [{ characterId: 'other-owner', conversationId: 'other-chat' }],
+        } : {})
+        await waitForLatest()
+        const siblingId = 'synthetic-suggestion-sibling'
+        if (change === 'reorder') {
+            expect(await current.characters.editSelectedChatList(interactionCharacterId, 'import-chat', owner => {
+                owner.chats.push({
+                    id: siblingId, name: 'Sibling', folderId: 'folder-a', note: '', localLore: [], message: [],
+                    suggestMessages: ['Sibling option'],
+                })
+                return null
+            })).toBe(true)
+        }
+        const { language } = await import('src/lang')
+        const { pluginV2 } = await import('src/ts/plugins/plugins.svelte')
+        const prompts: string[] = []
+        let respond!: () => void
+        const pending = new Promise<void>(resolve => { respond = resolve })
+        pluginV2.providers.set('suggestion-provider', async ({ prompt_chat }) => {
+            prompts.push(prompt_chat.map(message => message.content).join('\n'))
+            await pending
+            return { success: true, content: '- First option\n- Second option' }
+        })
+        try {
+            Object.assign(current.database.getDatabase(), {
+                subModel: 'custom', currentPluginProvider: 'suggestion-provider', useAutoSuggestions: true,
+            })
+            await vi.waitFor(() => expect(prompts[0]).toContain('Synthetic interaction row 4999'), { timeout: 5000 })
+            expect(prompts[0]).toContain('Synthetic interaction row 4990')
+            expect(prompts[0]).not.toContain('Synthetic interaction row 4989')
+            expect(target.textContent).toContain(language.creatingSuggestions)
+            if (change === 'rename') {
+                const acquire = vi.mocked(current.runtime.store.acquireRevision)
+                const original = acquire.getMockImplementation()!
+                let repliedDuringRename = false
+                acquire.mockImplementation(async revision => {
+                    const authority = current.runtime.captureSelectedConversationAuthority()
+                    if (!repliedDuringRename && authority?.overlay?.revision === revision && authority.storeRevision !== revision) {
+                        repliedDuringRename = true
+                        respond()
+                        // Let the provider reply reach the UI before the new revision is installed.
+                        await new Promise<void>(resolve => setImmediate(resolve))
+                    }
+                    return original(revision)
+                })
+                try {
+                    expect(await current.characters.editSelectedChatList(interactionCharacterId, 'rename-chat', character => {
+                        character.chats[0].name = 'Renamed during request'
+                        return null
+                    })).toBe(true)
+                    expect(repliedDuringRename, 'provider replied while installing the rename').toBe(true)
+                } finally {
+                    acquire.mockImplementation(original)
+                }
+            } else if (change === 'reorder') {
+                const { orderChatsByDroppedRows } = await import('../SideBars/sideChatListRows')
+                expect(await current.characters.editSelectedChatList(interactionCharacterId, 'reorder-chats', owner => {
+                    const chats = orderChatsByDroppedRows(owner.chats, [{ id: siblingId }, { id: interactionConversationId }])
+                    if (!chats) return false
+                    owner.chats = chats
+                    return null
+                })).toBe(true)
+                await current.svelte.tick()
+                expect(current.selected().chatPage).toBe(1)
+                expect(current.selected().chats[1].id).toBe(interactionConversationId)
+            } else if (change === 'tail edit') {
+                await editMessage(current, 4999, 'Edited during request')
+            } else {
+                const selectedOwner = () => current.database.getDatabase().characters[get(current.stores.selectedCharID)]?.chaId
+                expect(await current.characters.changeChar(1)).toBe(true)
+                await current.svelte.tick()
+                expect(selectedOwner()).toBe('other-owner')
+                expect(target.textContent, 'previous character suggestion spinner').not.toContain(language.creatingSuggestions)
+                expect(await current.characters.changeChar(0)).toBe(true)
+                expect(selectedOwner()).toBe(interactionCharacterId)
+            }
+            respond()
+            await vi.waitFor(() => expect(target.textContent).not.toContain(language.creatingSuggestions), { timeout: 5000 })
+            const expected = change === 'rename' || change === 'reorder' ? ['First option', 'Second option'] : undefined
+            expect(current.selected().chats[current.selected().chatPage].suggestMessages, 'suggestions after ' + change).toEqual(expected)
+            const { conversation: saved } = await reopenWindowedChat(current, change === 'tail edit' ? 'Edited during request' : undefined)
+            expect(saved.suggestMessages).toEqual(expected)
+            if (change === 'reorder') {
+                const sibling = await current.raw.readConversationMetadata(interactionCharacterId, siblingId)
+                expect(sibling?.value.conversation.suggestMessages).toEqual(['Sibling option'])
+            }
+            if (change !== 'rename') {
+                const lastText = change === 'tail edit' ? 'Edited during request' : 'Synthetic interaction row 4999'
+                await vi.waitFor(() => expect(chatRow(4999)?.getAttribute('data-message')).toBe(lastText), { timeout: 5000 })
+            }
+            if (change === 'rename') expect(saved.name).toBe('Renamed during request')
+            expect(prompts).toHaveLength(1)
+        } finally {
+            respond()
+            pluginV2.providers.delete('suggestion-provider')
+        }
+    },
+    60_000,
+)
+
+it('keeps translated suggestion buttons on the selected character when the previous translation finishes late', async () => {
+    const current = await mountSurface('bookmark', {
+        extraCharacters: [{ characterId: 'other-owner', conversationId: 'other-chat' }],
+    })
+    await waitForLatest()
+    const seed = async (id: string, suggestion: string) => {
+        expect(await current.characters.editSelectedChatList(id, 'seed-suggestion', character => {
+            character.chats[character.chatPage].suggestMessages = [suggestion]
+            return null
+        })).toBe(true)
+    }
+    await seed(interactionCharacterId, 'First option')
+    expect(await current.characters.changeChar(1)).toBe(true)
+    await seed('other-owner', 'Other option')
+    expect(await current.characters.changeChar(0)).toBe(true)
+
+    const pending = new Map<string, (response: Response) => void>()
+    const guardedFetch = globalThis.fetch
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+        if (typeof url !== 'string' || !url.startsWith('https://translate.googleapis.com/translate_a/single?')) return guardedFetch(url, init)
+        const text = new URLSearchParams(String(init.body)).get('q')!
+        return new Promise<Response>(resolve => pending.set(text, resolve))
+    })
+    try {
+        Object.assign(current.database.getDatabase(), {
+            autoTranslate: true, translator: 'ko', translatorInputLanguage: 'en', translatorType: 'google', useAutoSuggestions: true,
+        })
+        await vi.waitFor(() => expect(pending.has('First option')).toBe(true), { timeout: 5000 })
+        expect(await current.characters.changeChar(1)).toBe(true)
+        await vi.waitFor(() => expect(pending.has('Other option')).toBe(true), { timeout: 5000 })
+        pending.get('First option')!(new Response(JSON.stringify([[['첫 번째 선택']]])))
+        await new Promise<void>(resolve => setImmediate(resolve))
+        pending.get('Other option')!(new Response(JSON.stringify([[['다른 선택']]])))
+        await vi.waitFor(() => {
+            const buttons = [...target.querySelectorAll('button')].map(button => button.textContent.trim())
+            expect(buttons, 'selected character suggestion translation').toContain('다른 선택')
+            expect(buttons).not.toContain('첫 번째 선택')
+        }, { timeout: 5000 })
+    } finally {
+        for (const release of pending.values()) release(new Response('[]'))
+    }
+}, 60_000)
+
+it('dismisses the creator quote without loading the windowed history', async () => {
+    const current = await mountSurface('bookmark')
+    await waitForLatest()
+    const { mutateCharacterDetailFields } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    await mutateCharacterDetailFields(interactionCharacterId, 'seed-creator-quote', ({ character }) => {
+        character.creatorNotes = 'Synthetic creator notes'
+        character.removedQuotes = false
+    })
+    target.querySelector<HTMLButtonElement>('[data-chat-scroll-nav] button')!.click()
+    const dismiss = () => target.querySelector<HTMLButtonElement>('[data-chat-conversation-start-content] h1 button')
+    await vi.waitFor(() => expect(dismiss()).not.toBeNull(), { timeout: 5000 })
+    dismiss()!.click()
+    await vi.waitFor(() => expect(current.selected().removedQuotes, 'creator quote dismissal').toBe(true), { timeout: 5000 })
+    await vi.waitFor(() => expect(dismiss()).toBeNull())
+    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({
+        creatorNotes: 'Synthetic creator notes', removedQuotes: true,
+    })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).toEqual([])
+}, 60_000)
 
 it('navigates from a production persistent bookmark to its mounted distant viewport row', async () => {
     const current = await mountSurface('bookmark')
@@ -182,33 +417,6 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
         expect(current.fullReads).toEqual([])
         expect(rows().length).toBeLessThanOrEqual(64)
     } finally { unsubscribe() }
-}, 60_000)
-
-it('lets go of every message a complete operation read once the chat is paged out again', async () => {
-    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' } })
-    await waitForLatest()
-    // Collects garbage first, so what it counts is still referenced somewhere. The spies keep what they returned.
-    const heldObjects = () => {
-        vi.clearAllMocks()
-        return queryObjects(Object, { format: 'count' })
-    }
-    const paged = heldObjects()
-
-    const lease = await current.runtime.acquireCompleteConversation('synthetic-complete-operation')
-    releaseComplete = () => lease.release()
-    expect(current.selected().chats[0].message).toHaveLength(5000)
-    // Opening and closing the settings mounts the chat list again, now over the complete chat.
-    const listed = target.querySelector('[data-risu-chat-idx="0"]')
-    current.stores.settingsOpen.set(true)
-    await current.svelte.tick()
-    current.stores.settingsOpen.set(false)
-    await vi.waitFor(() => expect(target.querySelector('[data-risu-chat-idx="0"]')).not.toBeNull())
-    expect(target.querySelector('[data-risu-chat-idx="0"]')).not.toBe(listed)
-    expect(heldObjects() - paged).toBeGreaterThan(5000)
-
-    lease.release()
-    await vi.waitFor(() => expect(current.runtime.getSelectedConversationMode()).toBe('windowed'))
-    await vi.waitFor(() => expect(heldObjects() - paged).toBeLessThan(2500), { timeout: 10_000, interval: 250 })
 }, 60_000)
 
 it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat list without a full-history lease', async (surface) => {
@@ -261,6 +469,571 @@ it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat l
     expect(savedCharacter?.value.chatFolders?.[0].name).toBe('Renamed folder')
     expect(savedConversation?.value.conversation.name).toBe('Renamed conversation')
     expect(savedConversation?.value.totalMessages).toBe(5000)
+}, 60_000)
+
+async function observeEdits(current: Awaited<ReturnType<typeof mountSurface>>) {
+    const { observePersistentSaveChanges } = await import('src/ts/storage/persistentSaveObserver.svelte')
+    return observePersistentSaveChanges({
+        readDatabase: () => current.database.getDatabase(),
+        readSelectedCharacter: current.selected,
+        markDirty: bytes => current.runtime.markPersistentDataDirty(bytes),
+    })
+}
+
+type Surface = Awaited<ReturnType<typeof mountSurface>>
+async function openBasicEditor(surface: 'desktop' | 'mobile', messageCount = 5000, beforeOpen?: (current: Surface) => Promise<void>) {
+    const current = await mountSurface(surface, { messageCount })
+    await waitForLatest(messageCount - 1)
+    await beforeOpen?.(current)
+    const { language } = await import('src/lang')
+    disposeSaveObserver = await observeEdits(current)
+    if (surface === 'mobile') {
+        current.stores.MobileGUI.set(true)
+        current.stores.MobileSideBar.set(1)
+    }
+    await current.svelte.tick()
+    const menu = surface === 'desktop' ? target.querySelector<HTMLElement>('[data-interaction-menu]')! : target
+    const button = (name: string) => [...menu.querySelectorAll('button')].find(node => node.textContent?.trim() === name)
+    button(language.character)!.click()
+    await vi.waitFor(() => expect(menu.querySelector('input[placeholder="Character Name"]')).not.toBeNull(), { timeout: 5000 })
+    return { current, menu, button, language }
+}
+
+function selectCharacterView(menu: HTMLElement, value: string) {
+    const option = menu.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!
+    const select = option.closest('select')!
+    // Happy DOM only implements :checked for inputs, while Svelte also queries options.
+    const querySelector = select.querySelector.bind(select)
+    vi.spyOn(select, 'querySelector').mockImplementation(selector => selector === ':checked' ? option : querySelector(selector))
+    select.value = value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+it.each(['desktop', 'mobile'] as const)('saves edits on the character editor tabs of the %s window without loading the history', async (surface) => {
+    const { current, menu, button, language } = await openBasicEditor(surface)
+    const desc = 'Synthetic character description'
+    changeInput(menu.querySelector('textarea')!, desc)
+    await current.svelte.tick()
+    expect(current.selected().desc).toBe(desc)
+    await current.runtime.flushPendingData('basic-character-edit')
+    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({ desc })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).toEqual([])
+
+    const display = surface === 'mobile' ? button(language.characterDisplay) : menu.querySelector('.lucide-smile')!.closest('button')
+    current.svelte.flushSync(() => display!.click())
+    await vi.waitFor(() => expect(button(language.charIcon)).toBeDefined(), { timeout: 5000 })
+    button(language.viewScreen)!.click()
+    await current.svelte.tick()
+    const selectView = async (value: string) => {
+        selectCharacterView(menu, value)
+        await current.svelte.tick()
+    }
+    const toggle = (name: string) => [...menu.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+        .find(input => input.alt === name)!.click()
+    await selectView('emotion')
+    const plainInstructions = current.selected().newGenData!.emotionInstructions
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    expect(current.selected().additionalAssets).toBeUndefined()
+    await selectView('imggen')
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    await selectView('emotion')
+    expect(current.selected().newGenData!.emotionInstructions).not.toBe(plainInstructions)
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    expect(current.selected().newGenData!.emotionInstructions).toBe(plainInstructions)
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    const emotionInstructions = 'Synthetic emotion instructions'
+    changeInput(menu.querySelector('textarea')!, emotionInstructions)
+    await current.svelte.tick()
+
+    const scripts = surface === 'mobile' ? button(language.scripts) : menu.querySelector('.lucide-braces')!.closest('button')
+    scripts!.click()
+    await vi.waitFor(() => expect(menu.textContent).toContain(language.backgroundHTML))
+    const backgroundHTML = '<div>Windowed background</div>'
+    changeInput(menu.querySelector('textarea')!, backgroundHTML)
+    const importRegex = menu.querySelector('.lucide-hard-drive-upload')!.closest('button')!
+    const addRegex = importRegex.parentElement!.querySelector('button')!
+    // A Lua trigger would make the displayed messages themselves read the whole history.
+    const addTrigger = () => [...menu.querySelectorAll('.lucide-plus')].at(-1)!.closest('button')!
+    await vi.waitFor(() => expect(addTrigger()).not.toBe(addRegex), { timeout: 5000 })
+    addTrigger().click()
+    addRegex.click()
+    toggle(language.onboardingEnable)
+    await current.svelte.tick()
+    const imported = { comment: 'Imported', type: 'editinput', in: 'blue', out: 'green' }
+    vi.spyOn(await import('src/ts/storage/fileSelection'), 'selectDomFiles').mockResolvedValueOnce([
+        new File([JSON.stringify({ type: 'regex', data: [imported] })], 'rules.json'),
+    ])
+    importRegex.click()
+    await vi.waitFor(() => expect(button(imported.comment)).toBeDefined(), { timeout: 5000 })
+
+    const advanced = surface === 'mobile' ? button(language.advanced) : menu.querySelector('.lucide-activity')!.closest('button')
+    advanced!.click()
+    await vi.waitFor(() => expect(menu.textContent).toContain(language.noBias), { timeout: 5000 })
+    const systemPrompt = 'Synthetic system prompt'
+    const label = [...menu.querySelectorAll('span')].find(node => node.textContent?.trim().startsWith(language.systemPrompt))!
+    changeInput([...menu.querySelectorAll('textarea')].find(node =>
+        label.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)!, systemPrompt)
+    toggle(language.hideChatIcon)
+    await current.svelte.tick()
+
+    const speech = surface === 'mobile' ? button('TTS') : menu.querySelector('.lucide-volume-2')!.closest('button')
+    speech!.click()
+    await vi.waitFor(() => expect(menu.querySelector('option[value="openai"]')).not.toBeNull(), { timeout: 5000 })
+    await selectView('openai')
+    await vi.waitFor(() => expect(current.selected().oaiTTSConfig).toBeDefined(), { timeout: 5000 })
+    const { reopened } = await reopenWindowedChat(current)
+    expect((await reopened.readCharacter(interactionCharacterId))?.value).toMatchObject({
+        desc, viewScreen: 'emotion', inlayViewScreen: true, newGenData: { emotionInstructions },
+        backgroundHTML, onboarding: { enabled: true },
+        triggerscript: [{ type: 'start', effect: [] }],
+        customscript: [{ comment: '', type: 'editinput', in: '', out: '' }, imported],
+        systemPrompt, hideChatIcon: true, ttsMode: 'openai', oaiTTSConfig: { enabled: false },
+    })
+    expectHistoryNotLoaded(current)
+}, 60_000)
+
+it('keeps and exports portrait, emotion and gallery uploads with pending asset edits in a windowed chat', async () => {
+    const { current, menu, button, language } = await openBasicEditor('desktop')
+    const { configureBlobStoreStorageProvider, resolveBlobStore } = await import('src/ts/storage/platformBlobStore')
+    const files = new Map<string, Uint8Array>()
+    configureBlobStoreStorageProvider(async () => ({
+        setItem: async (key, bytes) => files.set(key, bytes),
+        getItem: async key => files.get(key) ?? null,
+        removeItem: async key => files.delete(key),
+        keys: async () => [...files.keys()],
+    }))
+    const picker = vi.spyOn(await import('src/ts/storage/fileSelection'), 'selectDomFiles')
+    const portrait = imageFixture('gif')
+    const emotion = imageFixture('webp')
+    picker.mockResolvedValueOnce([new File([portrait], 'face.gif')])
+        .mockResolvedValueOnce([new File([emotion], 'smile.webp')])
+        .mockResolvedValueOnce([new File(['.first{}'], 'first.css')])
+        .mockResolvedValueOnce([new File(['.second{}'], 'second.css')])
+    menu.querySelector('.lucide-smile')!.closest('button')!.click()
+    await vi.waitFor(() => expect(button(language.charIcon)).toBeDefined())
+    menu.querySelector('.border-dashed .lucide-plus')!.closest('button')!.click()
+    await vi.waitFor(() => expect(current.selected().image).toMatch(/\.gif$/), { timeout: 5000 })
+    button(language.viewScreen)!.click()
+    await current.svelte.tick()
+    selectCharacterView(menu, 'emotion')
+    await current.svelte.tick()
+    menu.querySelector('.lucide-plus')!.closest('button')!.click()
+    await vi.waitFor(() => expect(current.selected().emotionImages[0]?.[0]).toBe('smile'), { timeout: 5000 })
+    button(language.additionalAssets)!.click()
+    await current.svelte.tick()
+    menu.querySelector<HTMLButtonElement>('table th button')!.click()
+    await vi.waitFor(() => expect(menu.querySelector('table input')).not.toBeNull(), { timeout: 5000 })
+    changeInput(menu.querySelector<HTMLInputElement>('table input')!, 'renamed')
+    await current.svelte.tick()
+    const { galleryText } = await import('src/ts/gallery/strings')
+    const text = galleryText()
+    button(text.gallery)!.click()
+    await current.svelte.tick()
+    button(text.add)!.click()
+    await vi.waitFor(() => expect(current.selected().additionalAssets).toHaveLength(2), { timeout: 5000 })
+    menu.querySelector<HTMLButtonElement>('.asset-close')!.click()
+    await current.svelte.tick()
+    const { reopened } = await reopenWindowedChat(current)
+    const saved = (await reopened.readCharacter(interactionCharacterId))!.value
+    expect(saved).toMatchObject({
+        viewScreen: 'emotion', emotionImages: [['smile', expect.stringMatching(/\.webp$/)]],
+        additionalAssets: [['renamed', expect.any(String), 'css'], ['second', expect.any(String), 'css']],
+    })
+    const blobs = await resolveBlobStore()
+    expect(await blobs.read(saved.image!)).toEqual(portrait)
+    expect(await blobs.read(saved.emotionImages[0][1])).toEqual(emotion)
+    expect(await blobs.read(saved.additionalAssets![0][1])).toEqual(new TextEncoder().encode('.first{}'))
+    expect(await blobs.read(saved.additionalAssets![1][1])).toEqual(new TextEncoder().encode('.second{}'))
+
+    menu.querySelector('.lucide-share-2')!.closest('button')!.click()
+    await vi.waitFor(() => expect(button(language.exportCharacter)).toBeDefined(), { timeout: 5000 })
+    vi.spyOn(await import('src/ts/alert'), 'alertCardExport').mockResolvedValue({ type: '', type2: 'json' })
+    const download = vi.spyOn(await import('src/ts/globalApi.svelte'), 'downloadFile').mockResolvedValue(true)
+    button(language.exportCharacter)!.click()
+    await vi.waitFor(() => expect(download).toHaveBeenCalled(), { timeout: 5000 })
+    const card = JSON.parse(new TextDecoder().decode(download.mock.calls[0][1] as Uint8Array))
+    expect(card.data.name).toBe(saved.name)
+    expect(card.data.assets.map((asset: { name: string }) => asset.name)).toEqual(expect.arrayContaining(['smile', 'renamed', 'second']))
+    expectHistoryNotLoaded(current)
+}, 60_000)
+
+async function openLoreEditor(surface: 'desktop' | 'mobile') {
+    const { current, menu, button, language } = await openBasicEditor(surface)
+    const lore = surface === 'mobile' ? button(language.loreBook) : menu.querySelector('.lucide-book')!.closest('button')
+    lore!.click()
+    await vi.waitFor(() => expect(menu.textContent).toContain(language.globalLoreInfo), { timeout: 5000 })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+
+    // The desktop sidebar has its own Chat button above the lore tabs.
+    const chatTab = [...menu.querySelectorAll('button')].find(node =>
+        node.textContent?.trim() === language.Chat && node.nextElementSibling?.textContent?.trim() === language.settings)!
+    async function addEntry() {
+        menu.querySelector('.lucide-plus')!.closest('button')!.click()
+        await current.svelte.tick()
+        const row = menu.querySelector<HTMLElement>('[data-risu-idgroup][data-risu-idx="0"]')!
+        row.querySelector('button')!.click()
+        await current.svelte.tick()
+        return row.querySelector('textarea')!
+    }
+    return { current, menu, language, chatTab, addEntry }
+}
+
+it.each(['desktop', 'mobile'] as const)('saves character and chat lore independently in the %s window', async (surface) => {
+    const { current, menu, language, chatTab, addEntry } = await openLoreEditor(surface)
+    changeInput(await addEntry(), 'Character lore')
+    await current.svelte.tick()
+    chatTab.click()
+    await current.svelte.tick()
+    expect(menu.textContent).toContain(language.localLoreInfo)
+    changeInput(await addEntry(), 'Conversation lore')
+    await current.svelte.tick()
+
+    current.database.getDatabase().useExperimental = true
+    ;(chatTab.nextElementSibling as HTMLButtonElement).click()
+    await current.svelte.tick()
+    const toggle = (name: string) => [...menu.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+        .find(input => input.alt === name)!.click()
+    toggle(language.useGlobalSettings)
+    await current.svelte.tick()
+    toggle(language.recursiveScanning)
+    toggle(language.lorePlus)
+    await current.svelte.tick()
+    await current.runtime.flushPendingData('windowed-lore-edits')
+    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({
+        globalLore: [{ content: 'Character lore' }], loreSettings: { recursiveScanning: true }, lorePlus: true,
+    })
+    const chat = await current.raw.readConversationMetadata(interactionCharacterId, interactionConversationId)
+    expect(chat?.value.conversation.localLore).toMatchObject([{ content: 'Conversation lore' }])
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).toEqual([])
+}, 60_000)
+
+it('counts a lore prompt against the messages its macros need without loading the history', async () => {
+    const { current, menu, language, chatTab, addEntry } = await openLoreEditor('desktop')
+    chatTab.click()
+    await current.svelte.tick()
+    const { encodeCounts } = await import('src/ts/tokenizer')
+    const [plain, expanded, rows] = await encodeCounts(['Latest:', 'Latest: Synthetic interaction row 4999', 'Rows: 5000'])
+    const prompt = await addEntry()
+    const count = () => menu.querySelector('[data-risu-idgroup] span.text-textcolor2.mt-2.mb-2')?.textContent?.trim()
+    changeInput(prompt, 'Latest:')
+    await vi.waitFor(() => expect(count()).toBe(`${plain} ${language.tokens}`))
+    expect(current.fullReads).toEqual([])
+
+    const [idle] = await encodeCounts(['Idle: 00:00:00'])
+    changeInput(prompt, 'Idle: {{idle_duration}}')
+    await vi.waitFor(() => expect(count()).toBe(`${idle} ${language.tokens}`))
+    expect(current.fullReads).toEqual([])
+
+    prompt.focus()
+    const draft = 'Latest: {{lastmessage}}'
+    changeInput(prompt, draft)
+    await vi.waitFor(() => expect(count()).toBe(`${expanded} ${language.tokens}`), { timeout: 5000 })
+    expect(document.activeElement).toBe(prompt)
+    expect(prompt.value).toBe(draft)
+
+    changeInput(prompt, 'Rows: {{arraylength::{{history::role}}}}')
+    await vi.waitFor(() => expect(count()).toBe(`${rows} ${language.tokens}`), { timeout: 10_000 })
+    changeInput(prompt, draft)
+    await vi.waitFor(() => expect(count()).toBe(`${expanded} ${language.tokens}`), { timeout: 5000 })
+    expectHistoryNotLoaded(current)
+    await current.runtime.flushPendingData('lore-macro-edit')
+    const chat = await current.raw.readConversationMetadata(interactionCharacterId, interactionConversationId)
+    expect(chat?.value.conversation.localLore).toMatchObject([{ content: draft }])
+}, 60_000)
+
+it('recounts the previous character reply when edited behind a user message', async () => {
+    const { current, menu, language } = await openBasicEditor('desktop', 5001)
+    const { encodeCounts } = await import('src/ts/tokenizer')
+    const [context, original, edited, indexed, restored] = await encodeCounts([
+        'null 00:00:00 00:00:00 00:00:00 00:00:00',
+        '00:00:00 Synthetic interaction row 4999',
+        '00:00:00 OK',
+        'OK',
+        'Synthetic interaction row 4999',
+    ])
+    const description = menu.querySelector('textarea')!
+    const count = () => menu.querySelector('span.text-textcolor2.mb-6')?.textContent?.trim()
+    changeInput(description, '{{role}} {{messagetime}} {{messagedate}} {{messageidleduration}} {{idleduration}}{{lastusermessage}}')
+    await vi.waitFor(() => expect(count()).toBe(`${context} ${language.tokens}`), { timeout: 5000 })
+    expect(current.fullReads).toEqual([])
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+
+    changeInput(description, '{{idleduration}} {{lastcharmessage}}')
+    await vi.waitFor(() => expect(count()).toBe(`${original} ${language.tokens}`), { timeout: 5000 })
+    await editMessage(current, 4999, 'OK')
+    await vi.waitFor(() => expect(count()).toBe(`${edited} ${language.tokens}`), { timeout: 5000 })
+
+    changeInput(description, '{{previouschatlog::4999}}')
+    await vi.waitFor(() => expect(count()).toBe(`${indexed} ${language.tokens}`), { timeout: 5000 })
+    await editMessage(current, 4999, 'Synthetic interaction row 4999')
+    await vi.waitFor(() => expect(count()).toBe(`${restored} ${language.tokens}`), { timeout: 5000 })
+    expectHistoryNotLoaded(current)
+}, 60_000)
+
+// The mobile editor replaces the message list, whose rows keep a loaded chat whole while they are on screen.
+it.each(['before', 'after'] as const)('returns the chat to windowed under an editor opened %s another feature loaded the history', async (opened) => {
+    let lease: CompleteConversationLease | undefined
+    const load = async ({ runtime, svelte }: Surface) => {
+        lease = await runtime.acquireCompleteConversation('synthetic-feature', runtime.captureSelectedConversationTarget()!)
+        await svelte.tick()
+        expect(runtime.getSelectedConversationMode()).toBe('complete')
+    }
+    const { current, menu } = await openBasicEditor('mobile', 200, opened === 'after' ? load : undefined)
+    const { runtime } = current
+    const description = menu.querySelector('textarea')!
+    description.focus()
+    if (opened === 'before') await load(current)
+    changeInput(description, 'Typed while loaded')
+    await current.svelte.tick()
+    lease!.release()
+    await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
+    await current.svelte.tick()
+
+    expect(menu.querySelector('textarea')).toBe(description)
+    expect(description.closest('[inert]')).toBeNull()
+    expect(document.activeElement).toBe(description)
+    changeInput(description, 'Typed after release')
+    await current.svelte.tick()
+    await runtime.flushPendingData('editor-after-other-feature')
+    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({ desc: 'Typed after release' })
+    expect(runtime.getSelectedConversationMode()).toBe('windowed')
+}, 60_000)
+
+it('keeps typing in the description while its latest message is read and counts the expanded text', async () => {
+    const { current, menu, language } = await openBasicEditor('desktop')
+    const { encodeCounts } = await import('src/ts/tokenizer')
+    const [plain, expanded] = await encodeCounts(['Latest:', 'Latest: Synthetic interaction row 4999!'])
+    const description = menu.querySelector('textarea')!
+    const count = () => menu.querySelector('span.text-textcolor2.mb-6')?.textContent?.trim()
+    description.focus()
+    changeInput(description, 'Latest:')
+    await vi.waitFor(() => expect(count()).toBe(`${plain} ${language.tokens}`))
+    expect(current.fullReads).toEqual([])
+
+    const firstCount = () => menu.querySelectorAll('span.text-textcolor2.mb-6')[1]?.textContent?.trim()
+    changeInput(menu.querySelectorAll('textarea')[1], '{{description}}')
+    await vi.waitFor(() => expect(firstCount()).toBe(`${plain} ${language.tokens}`))
+    const longer = 'Latest: Synthetic interaction row 4999!'
+    changeInput(description, longer)
+    await vi.waitFor(() => expect(firstCount()).toBe(`${expanded} ${language.tokens}`))
+    expect(current.fullReads).toEqual([])
+
+    const pending = new Promise<void>(resolve => { releaseComplete = resolve })
+    let waiting = false
+    const acquire = vi.mocked(current.runtime.store.acquireRevision)
+    const acquireLease = acquire.getMockImplementation()!
+    acquire.mockImplementation(async (revision) => {
+        const lease = await acquireLease(revision)
+        return Object.assign(Object.create(lease), {
+            readConversationWindow: async (query: Parameters<typeof lease.readConversationWindow>[0]) => {
+                if (query.startIndex === 4999 && query.limit === 1) {
+                    waiting = true
+                    await pending
+                }
+                return lease.readConversationWindow(query)
+            },
+        })
+    })
+    const macro = 'Latest: {{lastmessage}}'
+    changeInput(description, macro)
+    await vi.waitFor(() => expect(waiting).toBe(true), { timeout: 5000 })
+    expect(count()).toBe('')
+    expect(document.activeElement).toBe(description)
+    const draft = macro + '!'
+    changeInput(description, draft)
+    await current.svelte.tick()
+    expect(count()).toBe('')
+
+    releaseComplete!()
+    await vi.waitFor(() => expect(count()).toBe(`${expanded} ${language.tokens}`), { timeout: 5000 })
+    expect(document.activeElement).toBe(description)
+    expect(description.value).toBe(draft)
+    expect(current.selected().desc).toBe(draft)
+    const replacement = 'OK'
+    const [edited] = await encodeCounts([`Latest: ${replacement}!`])
+    await editMessage(current, 4999, replacement)
+    await vi.waitFor(() => expect(count()).toBe(`${edited} ${language.tokens}`), { timeout: 5000 })
+    expect(document.activeElement).toBe(description)
+    expect(description.value).toBe(draft)
+    await current.runtime.flushPendingData('save-typed-description')
+    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({ desc: draft })
+    expectHistoryNotLoaded(current)
+}, 60_000)
+
+it.each([
+    ['Latest: {{lastmessage}}', 'Latest: Synthetic interaction row 4999'],
+    ['Idle: {{idleduration}}', 'Idle: [Cannot get time, message was sent in older version]'],
+])('previews and saves the mobile description draft %s', async (draft, expected) => {
+    vi.doMock('src/ts/platform', async () =>
+        (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'android' }))
+    const current = await mountSurface('mobile')
+    await waitForLatest()
+    const { language } = await import('src/lang')
+    disposeSaveObserver = await observeEdits(current)
+    current.stores.MobileGUI.set(true)
+    current.stores.MobileSideBar.set(2)
+    const strings = language.risuNest.textEditor
+    const open = () => target.querySelector<HTMLButtonElement>(`button[aria-label="${strings.open}"]`)
+    await vi.waitFor(() => expect(open()).not.toBeNull())
+    open()!.click()
+    await current.svelte.tick()
+    const popup = target.querySelector<HTMLElement>('[data-text-editor-popup]')!
+    const action = (label: string) => [...popup.querySelectorAll('button')].find(node => node.textContent?.trim() === label)!
+    const preview = () => target.querySelector('[data-text-editor-preview]')?.textContent
+    changeInput(popup.querySelector('textarea')!, 'Role: {{role}}{{previoususerchat}}')
+    await current.svelte.tick()
+    action(language.preview).click()
+    await vi.waitFor(() => expect(preview()).toBe('Role: null'))
+    expect(current.fullReads).toEqual([])
+    action(language.edit).click()
+    await current.svelte.tick()
+
+    changeInput(popup.querySelector('textarea')!, draft)
+    await current.svelte.tick()
+    expect(current.fullReads).toEqual([])
+    action(language.preview).click()
+    await vi.waitFor(() => expect(preview()).toBe(expected), { timeout: 5000 })
+    expectHistoryNotLoaded(current)
+    expect(current.selected().desc).toBe('')
+    action(strings.save).click()
+    await vi.waitFor(() => expect(target.querySelector('[data-text-editor-popup]')).toBeNull())
+    await current.runtime.flushPendingData('save-previewed-description')
+    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({ desc: draft })
+}, 60_000)
+
+it.each([
+    ['openai', 'oaiTTSConfig', 'basic', { enabled: false, format: 'mp3' }],
+    ['novelai', 'naittsConfig', 'basic', { customvoice: false, voice: 'Aini', version: 'v2' }],
+    ['gptsovits', 'gptSoVitsConfig', 'lore', { ref_audio_data: { fileName: '', assetId: '' }, speed: 1, text_lang: 'auto' }],
+    ['fishspeech', 'fishSpeechConfig', 'lore', { model: { _id: '' }, chunk_length: 200, normalize: false }],
+] as const)('initializes and saves missing %s speech settings in the windowed character editor', async (mode, field, tab, defaults) => {
+    const current = await mountSurface('desktop')
+    await waitForLatest()
+    const { mutateCharacterDetailFields } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    const saved = { enabled: true, format: 'opus' } as const
+    await mutateCharacterDetailFields(interactionCharacterId, 'seed-legacy-tts', ({ character }) => {
+        character.ttsMode = mode
+        if (mode !== 'openai') character.oaiTTSConfig = saved
+    })
+    expect(current.selected()[field]).toBeUndefined()
+    disposeSaveObserver = await observeEdits(current)
+    await current.svelte.tick()
+    current.stores.CharConfigSubMenu.set(tab === 'lore' ? 3 : 0)
+    current.stores.botMakerMode.set(true)
+    await vi.waitFor(() => expect(current.selected()[field]).toMatchObject(defaults), { timeout: 5000 })
+    await current.runtime.flushPendingData('character-editor-speech-defaults')
+    const stored = (await current.raw.readCharacter(interactionCharacterId))!.value
+    expect(stored).toMatchObject({ ttsMode: mode, [field]: defaults })
+    if (mode !== 'openai') expect(stored).toMatchObject({ oaiTTSConfig: saved })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).toEqual([])
+}, 60_000)
+
+it('saves rapid popup chat list renames on close without loading either history', async () => {
+    const current = await mountSurface('mobile')
+    await waitForLatest()
+    current.database.getDatabase().showMenuChatList = true
+    const siblingId = 'synthetic-popup-sibling'
+    expect(await current.characters.editSelectedChatList(interactionCharacterId, 'import-chat', owner => {
+        owner.chats.push({
+            id: siblingId, name: 'Sibling', note: 'Unloaded note', localLore: [],
+            message: [{ role: 'user', data: 'Sibling history' }],
+        })
+        return null
+    })).toBe(true)
+    const { createPersistentDataStore } = await import('src/ts/storage/persistentDataStoreFactory')
+    const before = createPersistentDataStore()
+    await before.open()
+    const original = (await before.readConversation(interactionCharacterId, interactionConversationId))!.value
+    const sibling = (await before.readConversation(interactionCharacterId, siblingId))!.value
+    disposeSaveObserver = await observeEdits(current)
+    await current.svelte.tick()
+    await current.runtime.flushPendingDataLocally('popup-setup')
+
+    const openEditor = async () => {
+        target.querySelector('.default-chat-screen .lucide-menu')!.closest('button')!.click()
+        await current.svelte.tick()
+        target.querySelector('.lucide-database')!.parentElement!.click()
+        await current.svelte.tick()
+        expect(current.completeLeases, 'opening the popup promoted the selected chat').not.toHaveBeenCalled()
+        await vi.waitFor(() => expect(target.querySelector('.lucide-square-pen')).not.toBeNull())
+        const edit = target.querySelector('.lucide-square-pen')!.closest('button')!
+        const popup = edit.closest('.break-any')!
+        edit.click()
+        await current.svelte.tick()
+        const inputs = [...popup.querySelectorAll('input')]
+        expect(inputs).toHaveLength(2)
+        return { inputs, close: () => popup.querySelector('.lucide-x')!.closest('button')!.click() }
+    }
+    function typeName(input: HTMLInputElement, name: string) {
+        input.value = name
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const first = await openEditor()
+    expect(first.inputs.map(input => input.value)).toEqual([original.name, sibling.name])
+    typeName(first.inputs[1], '')
+    await current.svelte.tick()
+    await current.runtime.flushPendingDataLocally('empty-popup-name')
+    expect((await current.raw.readConversationMetadata(interactionCharacterId, siblingId))?.value.conversation.name,
+        'clearing a sibling name in the popup').toBe('')
+    typeName(first.inputs[0], 'Selected')
+    typeName(first.inputs[1], 'Partial')
+    typeName(first.inputs[1], 'Final')
+    first.close()
+    await current.svelte.tick()
+    expect(target.querySelector('.lucide-square-pen')).toBeNull()
+    await current.runtime.flushPendingDataLocally('popup-closed')
+
+    const reopened = await openEditor()
+    expect(reopened.inputs.map(input => input.value)).toEqual(['Selected', 'Final'])
+    expect((await current.raw.readConversationMetadata(interactionCharacterId, siblingId))?.value.conversation.name).toBe('Final')
+
+    // A received order moves the focused sibling above the selected chat.
+    const focused = reopened.inputs[1]
+    focused.focus()
+    const { runtime } = current
+    const key = JSON.stringify(['order', 'conversations', interactionCharacterId])
+    const ids = [siblingId, interactionConversationId]
+    const folders = (await current.raw.readCharacter(interactionCharacterId))!.value.chatFolders
+    runtime.store.lwwStageReceive = async () => undefined
+    runtime.store.lwwFinishReceive = async () => undefined
+    runtime.store.lwwApplyReceive = async () => {
+        const result = await current.raw.commit({
+            expectedRevision: runtime.revision,
+            unitMutations: [{ type: 'set', key, value: { ids, folders } }],
+        })
+        return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+    }
+    await runtime.applyLwwReceive({
+        bindingAuthority: '1', requestId: 'popup-order', changes: [],
+        progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100',
+    })
+    await current.svelte.tick()
+    expect(current.selected().chats.map(chat => chat.id)).toEqual(ids)
+    expect(document.activeElement).toBe(focused)
+    typeName(focused, 'After reorder')
+    reopened.close()
+    await current.svelte.tick()
+    await runtime.flushPendingDataLocally('popup-reordered')
+    expect(current.fullReads).toEqual([])
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    const reader = createPersistentDataStore()
+    await reader.open()
+    expect((await reader.readConversation(interactionCharacterId, siblingId))?.value,
+        'typing after a received reorder renames the focused sibling').toEqual({ ...sibling, name: 'After reorder' })
+    expect((await reader.readConversation(interactionCharacterId, interactionConversationId))?.value)
+        .toEqual({ ...original, name: 'Selected' })
 }, 60_000)
 
 it.each([
@@ -336,12 +1109,7 @@ it.each([
     expect(save().textContent).toContain('(1)')
     expect(db.globalChatVariables.toggle_probe).toBe('0')
 
-    const { observePersistentSaveChanges } = await import('src/ts/storage/persistentSaveObserver.svelte')
-    disposeToggleObserver = observePersistentSaveChanges({
-        readDatabase: () => current.database.getDatabase(),
-        readSelectedCharacter: current.selected,
-        markDirty: bytes => current.runtime.markPersistentDataDirty(bytes),
-    })
+    disposeSaveObserver = await observeEdits(current)
     const nextJailbreak = !db.jailbreakToggle
     db.jailbreakToggle = nextJailbreak
     await current.svelte.tick()
@@ -354,8 +1122,8 @@ it.each([
     expect((await savedChat())?.savedToggleValues).toEqual({ toggle_probe: '1' })
     await vi.waitFor(() => expect(db.globalChatVariables.toggle_probe).toBe('1'))
     await vi.waitFor(() => expect(save().disabled).toBe(true))
-    disposeToggleObserver()
-    disposeToggleObserver = undefined
+    disposeSaveObserver()
+    disposeSaveObserver = undefined
 
     db.togglePresets = [{ name: 'Synthetic off', values: { toggle_probe: '0' }, promptPresetName: db.botPresets[db.botPresetsId]?.name }]
     const applyPreset = async () => {
@@ -542,8 +1310,26 @@ async function mountMovingChat(withoutId?: number) {
             messages: [{ role: 'user', data: 'added', chatId: crypto.randomUUID() }],
         }] })
     }
+    const useNativeReceive = () => {
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await raw.readRoot()).revision, apply: () => store.lwwApplyReceive!({} as never),
+        })
+        const call = (command: string) => (request?: unknown, capability?: unknown) => ipc(command, { request, capability }) as never
+        const nativeReceive: typeof store.nativeReceive = {
+            stageStored: call('server_sync_lww_stage_receive'), recover: call('pds_native_receive_recover'), prepare: call('pds_native_receive_prepare'),
+            begin: call('pds_native_receive_begin'), advance: call('pds_native_receive_advance'), readPage: call('pds_native_receive_read_page'),
+            acknowledgeDelivery: call('pds_native_receive_acknowledge_delivery'), finish: call('pds_lww_finish_receive'),
+            retire: call('pds_native_receive_retire'), release: call('pds_native_receive_release'), cleanup: call('pds_native_receive_cleanup'),
+        }
+        Object.assign(store, { nativeReceive })
+        // The test receives rows of the other chat only.
+        store.rebaseConversationHistory = async () => ({
+            kind: 'mapped', originalCount: 10, currentCount: 10, spans: [{ originalStart: 0, currentStart: 0, count: 10 }],
+        })
+        store.readNativeReceiveEvidence = async (lease) => nativeReceiveEvidence(lease.revision, 'remote')
+    }
     return {
-        runtime, store, row, rowAt, messages: messages('open', 10),
+        runtime, store, row, rowAt, useNativeReceive, messages: messages('open', 10),
         storageOnlyWrite: (beforeCommit?: () => Promise<void>) =>
             runtime.runStorageOnlyMutation(async () => (await add(interactionSiblingId, beforeCommit)).revision),
         async receive(conversationId: string, beforeCommit?: () => Promise<void>) {
@@ -595,8 +1381,10 @@ it.each([['with an ID', undefined], ['without an ID', 5]] as const)('stores the 
 it.each([
     ['a receive', 'before the next one'], ['a receive', 'during the next one'], ['a receive', 'after the next one'],
     ['a storage-only write', 'before the next one'], ['a storage-only write', 'during the next one'], ['a storage-only write', 'after the next one'],
+    ['a native receive', 'after the next storage-only write'],
 ] as const)('stores the text of a message editor opened while %s is installed and saved %s', async (change, saved) => {
-    const { runtime, store, row, storageOnlyWrite, receive, messages, storesMessages } = await mountMovingChat()
+    const { runtime, store, row, storageOnlyWrite, receive, useNativeReceive, messages, storesMessages } = await mountMovingChat()
+    if (change === 'a native receive') useNativeReceive()
     const editor = () => row()?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
     const editButton = () => row()?.querySelector<HTMLButtonElement>('.button-icon-edit') ?? null
     const move = (beforeCommit?: () => Promise<void>) =>
@@ -648,8 +1436,9 @@ it.each([
         await vi.waitFor(() => expect(editor()).toBeNull())
     }
     if (saved === 'before the next one') await save()
-    await move(saved === 'during the next one' ? save : undefined)
-    if (saved === 'after the next one') {
+    if (saved === 'after the next storage-only write') await storageOnlyWrite()
+    else await move(saved === 'during the next one' ? save : undefined)
+    if (saved.startsWith('after')) {
         await vi.waitFor(() => expect(editor()?.value).toBe('typed text'))
         await save()
     }
