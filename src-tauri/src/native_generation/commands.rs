@@ -1041,7 +1041,7 @@ async fn execute_with_progress<R: Runtime>(app: AppHandle<R>, ticket: Ticket,
         let run = supervise(app.clone(), ticket.clone(), host, claim, handoff, caller.detached.clone());
         tokio::spawn(async move {
             run.await;
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             crate::heap_trim::soon();
         });
         caller.attend().await?;

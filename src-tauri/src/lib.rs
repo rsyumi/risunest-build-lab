@@ -53,7 +53,7 @@ pub mod native_file_jobs;
 pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod heap_trim;
 mod native_generation;
 mod asset_lists;

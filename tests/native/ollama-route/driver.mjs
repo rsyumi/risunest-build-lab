@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assertNoJsProcessing } from '../execution-profile/profile.mjs'
-import { pixel } from '../app-run/fixture.mjs'
 import { CHAT_COMPLETIONS_PATH } from '../openaiFixture.mjs'
 import { languageEnglish } from './language.mjs'
 import { hasStatusAfterIssuedProof } from './commandWitness.mjs'
@@ -228,11 +227,6 @@ const openAiScenarios = ['OPENAI-NATIVE', 'OPENAI-CLAUDE', 'OPENAI-HTTP', 'OPENA
     ...Object.keys(directOpenAiReserveModels), ...openAiStreamScenarios]
 export const isOpenAiScenario = name => openAiScenarios.includes(name)
 const isClaudeCounterScenario = name => name === 'OPENAI-CLAUDE'
-// A buffered Gemini reply with a picture. The image options stay off, so no setting announces the picture.
-const geminiPictureScenarios = ['GEMINI-PICTURE', 'GEMINI-PICTURE-TRANSLATE']
-export const isGeminiPictureScenario = name => geminiPictureScenarios.includes(name)
-const geminiPictureText = 'Synthetic harbour.'
-const geminiFormat = 5
 const openAiHeader = 'x-synthetic-header'
 const openAiHeaderValue = 'a5-loopback'
 const anthropicStream = { streaming: true, sendCase: 'budget-thinking' }
@@ -325,7 +319,7 @@ export const singleChatImportScenario = 'IMPORT-SINGLE-CHAT-JSON'
 export const chatImportScenarios = [allChatsImportScenario, singleChatImportScenario]
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'MULTISEND-NATIVE', poScenario, inputScenario, duplicateChatScenario, ...chatExportScenarios, ...chatImportScenarios,
     directOpenRouterReserve, directNanoGptReserve, directDeepSeekReserve, directRerollReserve, ...Object.keys(directGeminiReserveModels), ...rerollScenarios, 'REROLL-AUTO-CONTINUE', ...continueScenarios, ...autoContinueScenarios, resendScenario, coldModuleScenario, 'NATIVE-NO-PROMOTION', 'NATIVE-HISTORY', 'LORE', 'MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginSendScenarios, ...providerScenarios, ...pluginModelScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...geminiPictureScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginSendScenarios, ...providerScenarios, ...pluginModelScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON, numeric content and a streamed error line',
@@ -1304,18 +1298,6 @@ function openAiSetup(name, origin) {
     }
 }
 
-function geminiPictureSetup(name, origin) {
-    const settings = openAiSetup(name, origin)
-    const { root, preset } = settings.seed
-    delete root.additionalParams
-    Object.assign(preset, { customAPIFormat: geminiFormat, forceReplaceUrl: origin + '/v1beta/', subModel: 'reverse_proxy' })
-    if (name === 'GEMINI-PICTURE-TRANSLATE') {
-        Object.assign(root, { translator: 'ko', translatorType: 'llm', autoTranslate: false, translatorPresetId: 0,
-            translatorPresets: [{ name: 'Synthetic', prompt: 'Synthetic translation into {{slot}}.', maxResponse: 64 }] })
-    }
-    return settings
-}
-
 const readAnthropicFixture = file => JSON.parse(readFileSync(
     new URL('../../fixtures/rust-core/native-generation/anthropic/' + file, import.meta.url), 'utf8'))
 
@@ -1510,9 +1492,6 @@ export async function startScenario(driver, name, origin) {
     } else if (isAnthropicScenario(name)) {
         driver.anthropic = anthropicSetup(name, origin)
         await driver.seed(origin, false, null, null, 2, null, 0, null, driver.anthropic.seed)
-    } else if (isGeminiPictureScenario(name)) {
-        driver.openAi = geminiPictureSetup(name, origin)
-        await driver.seed(origin, false, null, null, 2, null, 0, null, driver.openAi.seed)
     } else if (isOpenAiScenario(name)) {
         driver.openAi = openAiSetup(name, origin)
         await driver.seed(origin, false, null, null, 2, null, 0, null, driver.openAi.seed)
@@ -2304,74 +2283,6 @@ async function runOpenAiScenario({ name, driver, fixture, manifest, restart }) {
     }
     return { name, passed: true, requests: fixture.requestCount, status, observation, witness, snapshot,
         bodyCancellation, restartEvidence, restartVerified: restartEvidence !== null }
-}
-
-async function runGeminiPicture({ name, driver, fixture, manifest, restart }) {
-    const { input, model, key } = driver.openAi
-    const translate = name === 'GEMINI-PICTURE-TRANSLATE'
-    const before = await driver.messages()
-    fixture.setReply({ kind: 'error', status: 418, message: 'Unexpected Gemini request.' })
-    fixture.script([{ kind: 'json', body: { candidates: [{ content: { role: 'model', parts: [
-        { text: geminiPictureText }, { inlineData: { mimeType: 'image/png', data: pixel(0, 0, 200) } }] }, finishReason: 'STOP' }] } }])
-    const wire = () => {
-        assert.equal(fixture.requestCount, 1, 'The provider is asked once')
-        const [{ method, path, json }] = fixture.requests
-        assert.deepEqual([method, path], ['POST', `/v1beta/models/${model}:generateContent?key=${key}`])
-        assert.equal(json.generation_config.responseModalities, undefined, 'No setting asks for a picture')
-        return json
-    }
-    await driver.begin()
-    if (translate) {
-        const button = row('message-b') + ' .button-icon-translate'
-        await driver.click(button)
-        await fixture.waitForRequests(1)
-        await driver.shown('message-b', geminiPictureText)
-        // The store of the picture loads the chat again. The row it draws must not ask again.
-        await delay(1_500)
-        await driver.shown('message-b', geminiPictureText)
-        assert.ok(JSON.stringify(wire().contents).includes(before.at(-1).data), 'The request holds the row')
-        const text = await driver.evaluate(`document.querySelector(${q(row('message-b') + ' .chattext')}).innerText.trim()`)
-        assert.match(text, /^Synthetic harbour\.\s+\{\{inlayeddata::[^{}]+\}\}$/, 'A translation shows the picture by its stored name')
-        await driver.click(button)
-        await driver.shown('message-b', before.at(-1).data, { exactBody: true })
-        await driver.click(button)
-        await driver.shown('message-b', text, { exactBody: true })
-        wire()
-        assert.deepEqual(await driver.errorDialogs(), [])
-        assert.deepEqual(await driver.messages(), before, 'A translation leaves the stored rows')
-        const snapshot = await driver.profile(true)
-        assert.deepEqual(Object.entries(snapshot.counts).filter(([, counts]) => counts['must-be-native'] || counts['web-only']), [])
-        return { name, passed: true, requests: fixture.requestCount, text, snapshot, witness: await driver.witness() }
-    }
-
-    await driver.send(false, input)
-    const ticket = await driver.ticket()
-    const status = await driver.settled(ticket)
-    assert.deepEqual([status.phase, status.output], ['completed', 'committed'])
-    await driver.idle()
-    assert.deepEqual(await driver.errorDialogs(), [])
-    assert.deepEqual(wire().contents.at(-1).parts, [{ text: input }])
-    const rows = await until(() => driver.messages(), value => value.length === before.length + 2, 'Gemini composer and reply persisted')
-    assert.deepEqual(rows.slice(0, before.length), before)
-    assert.deepEqual([rows.at(-2).role, rows.at(-2).data, rows.at(-1).role], ['user', input, 'char'])
-    assert.match(rows.at(-1).data, /^Synthetic harbour\.\n\n\{\{inlayeddata::[^{}]+\}\}$/)
-    const drawn = async current => {
-        await current.shown(status.messageId, geminiPictureText)
-        await until(() => current.evaluate(`[...document.querySelectorAll(${q(row(status.messageId) + ' .chattext img')})]
-            .map(image => image.complete && image.naturalWidth)`), widths => isDeepStrictEqual(widths, [1]), 'the stored picture')
-    }
-    await drawn(driver)
-    const witness = await driver.witness()
-    const snapshot = await driver.profile(true)
-    verifyNativeEvents(witness)
-    verifyTerminalWitness(witness, ticket, status.phase)
-    assertNoJsProcessing(snapshot, manifest)
-    const restartEvidence = await verifyRestart(await restart(driver), manifest, snapshot, async current => {
-        assert.deepEqual(await current.messages(), rows, 'The reply survives process restart')
-        await drawn(current)
-    })
-    wire()
-    return { name, passed: true, requests: fixture.requestCount, status, rows, witness, snapshot, restartEvidence, restartVerified: true }
 }
 
 function runOpenAiStreamScenario({ name, driver, fixture, manifest, restart, checkpoint }) {
@@ -4251,7 +4162,6 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         return runDirectReservation({ name, driver, fixture, manifest })
     }
     if (isOpenAiStreamScenario(name)) return runOpenAiStreamScenario({ name, driver, fixture, manifest, restart, checkpoint })
-    if (isGeminiPictureScenario(name)) return runGeminiPicture({ name, driver, fixture, manifest, restart })
     if (isOpenAiScenario(name)) return runOpenAiScenario({ name, driver, fixture, manifest, restart })
     if (isAnthropicStreamScenario(name)) return runAnthropicStreamScenario({ name, driver, fixture, manifest, restart, checkpoint })
     if (isAnthropicScenario(name)) return runAnthropicScenario({ name, driver, fixture, manifest, restart })

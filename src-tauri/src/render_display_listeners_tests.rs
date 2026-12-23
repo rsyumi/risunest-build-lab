@@ -172,11 +172,6 @@ impl Page {
     fn lease(&self) -> Option<String> { self.sessions.0.conversations.lease() }
 }
 
-/// A waiting session holds the sessions it waits in, and with them its store and the files the store has open.
-impl Drop for Page {
-    fn drop(&mut self) { self.sessions.reset_renderer_session(); }
-}
-
 /// The display commands beside a running send, showing the text that it delivered.
 #[derive(Clone)]
 pub(crate) struct DeliveredPage { sessions: RenderDisplaySessions, access: StoreAccess, context: Value }

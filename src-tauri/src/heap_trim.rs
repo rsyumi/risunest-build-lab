@@ -40,6 +40,13 @@ fn trim() -> bool {
 #[cfg(target_os = "linux")]
 fn trim() -> bool { unsafe { libc::malloc_trim(0) != 0 } }
 
+/// Asks all zones for as much as they can give. The answer says nothing: it is 0 also when memory was given back.
+#[cfg(target_os = "macos")]
+fn trim() {
+    unsafe extern "C" { fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize; }
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
