@@ -121,13 +121,9 @@ export function createPluginStartupGate(dependencies: {
         get version() { return attempt },
         get refusalCount() { return refusals },
         ensure,
-        /** Whether the plugins have to wait for a sync is being looked up. */
-        get checking() { return checking !== undefined },
         isWaiting: () => checking !== undefined || get(state).phase !== 'released',
-        /** Enabled plugins wait for the first sync, so a request that needs them is refused. */
-        get holding() { return get(state).phase !== 'released' && dependencies.enabled() },
         refuse(): boolean {
-            if (!this.holding) return false
+            if (get(state).phase === 'released' || !dependencies.enabled()) return false
             refusals++
             return true
         },
