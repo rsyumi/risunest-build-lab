@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
+import isEqual from 'lodash/isEqual'
 import { toStore } from 'svelte/store'
 import { language } from 'src/lang'
 import { getCurrentCharacter, getCurrentChat, getDatabase } from '../../storage/database.svelte'
@@ -9,6 +10,7 @@ import { waitForPluginStart } from '../../plugins/pluginStartWait'
 import { nativeGenerationHostInit, retryNativeEnd } from '../../storage/nativeGeneration'
 import { prepareNativePersistenceValue } from '../../storage/nativePersistenceValue'
 import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory'
+import { newInlayMetadata } from '../files/inlays'
 import { captureStartedHost, templateMonthNames } from '../nativeHostCapture'
 import { startNativeAuxHost } from '../nativePluginHost'
 import { lostExchangeMessage, unsupportedReplyMessage } from '../nativeRefusalMessage'
@@ -80,6 +82,11 @@ function finishedStream({ result, ...reply }: Extract<Finished, { type: 'streami
     } }) }
 }
 
+function liveBans(): string[] {
+    const bans = getDatabase().banCharacterset
+    return Array.isArray(bans) ? [...bans] : []
+}
+
 /** Runs one auxiliary request natively. One that the native engine declines fails before any provider is called. */
 export async function requestNativeAux(
     arg: Parameters<typeof requestChatData>[0], mode: ModelModeExtended, signal: AbortSignal | null,
@@ -102,6 +109,7 @@ async function sendNativeAux(
     const selected = direct ? selectRequestModel(mode, arg.staticModel) : undefined
     const aborted = { type: 'fail', result: 'Aborted' } as const
     if (signal?.aborted) return aborted
+    const inlayMetadata = newInlayMetadata()
     let cancelled = false
     let stopped = false
     let hostFailure: { error: unknown } | undefined
@@ -121,6 +129,23 @@ async function sendNativeAux(
         stopped = true
         cancel()
     }
+    let sentBans: string[] = []
+    let publishing = false
+    const publishBans = async () => {
+        if (publishing) return
+        publishing = true
+        try {
+            for (let bans = liveBans(); requestId && !cancelled && !isEqual(bans, sentBans); bans = liveBans()) {
+                // The request itself can still be on its way.
+                if (await invoke<boolean>('native_generation_aux_bans', { requestId, banCharacterset: bans })) sentBans = bans
+                else await new Promise(resolve => setTimeout(resolve, 25))
+            }
+        } catch {
+            if (requestId) stop()
+        } finally {
+            publishing = false
+        }
+    }
     signal?.addEventListener('abort', stop, { once: true })
     window.addEventListener('pagehide', stop, { once: true })
     try {
@@ -132,16 +157,6 @@ async function sendNativeAux(
         const expectedRevision = await store.readRevision()
         if (cancelled) return aborted
         const { maxTokens, temperature, bias, noMultiGen, blockPlugins, useStreaming, forceStreaming } = arg
-        const liveBans = direct ? undefined : getDatabase().banCharacterset
-        const banCharacterset = Array.isArray(liveBans) ? [...liveBans] : []
-        if (!direct) {
-            // A script match can retry indefinitely. Stop if the user changes the rules during the request.
-            unwatch = toStore(() => {
-                const current = getDatabase().banCharacterset ?? []
-                return current.length !== banCharacterset.length || banCharacterset.some((set, i) => set !== current[i])
-            }).subscribe(changed => { if (changed) stop() })
-        }
-        if (cancelled) return aborted
         if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
         const db = getDatabase()
         let nOverrides: string[] | undefined
@@ -169,7 +184,7 @@ async function sendNativeAux(
                 // A nested call is never offered the tools of the conversation's MCP modules.
                 ...(arg.risuAccess && { risuAccess: true }),
                 ...(arg.schema && { schema: arg.schema }),
-                hasCurrentChar: !!arg.currentChar, banCharacterset,
+                hasCurrentChar: !!arg.currentChar, banCharacterset: sentBans,
             }, 'model request'),
             host: { ...captureStartedHost(undefined, direct ? undefined : mode, false, selected),
                 ...(pluginModel && { plugins: { ...capturePluginParticipation(undefined, selected), settled: true } }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
@@ -179,12 +194,15 @@ async function sendNativeAux(
         const needsRequestHooks = !direct && (plugins?.replacerBeforeRequest || plugins?.replacerAfterRequest || plugins?.auxProviders?.length)
         const needsHost = arg.risuAccess || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
         const progress = onText && new Channel<string>(text => { if (!cancelled) onText(text) })
+        // A reply in an excluded script is asked again without a limit, by the rules that hold when it is in.
+        if (!direct) unwatch = toStore(liveBans).subscribe(() => { void publishBans() })
         let reply: Reply
         for (let tries = 0; ; tries++) {
             requestId = request.requestId = crypto.randomUUID()
+            request.options.banCharacterset = sentBans = direct ? [] : liveBans()
             if (needsHost) {
                 pluginHost = startNativeAuxHost(requestId, {
-                    streams: !!onText, beforePlugin: arg.pluginDispatch?.beforePlugin, risuAccess: arg.risuAccess,
+                    streams: !!onText, beforePlugin: arg.pluginDispatch?.beforePlugin, risuAccess: arg.risuAccess, inlayMetadata,
                 })
                 void pluginHost.finished.catch(error => {
                     if (cancelled) return
@@ -212,8 +230,7 @@ async function sendNativeAux(
         }
         if ('thrown' in reply) throw new Error(reply.result)
         const { images = [], ...answer } = reply
-        arg.onNativeReply?.()
-        for (const image of images) await storeReplyImage(image)
+        for (const image of images) await storeReplyImage(image, inlayMetadata)
         return answer
     } catch (error) {
         if (cancelled) return ended()

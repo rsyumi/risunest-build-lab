@@ -939,11 +939,7 @@
     }
 
     function activateViewportSource(source: ConversationViewportSource | null): void {
-        if (source === activeViewportSource) {
-            // A switch that did not leave the conversation keeps its rows and their place.
-            activeViewportNavigationGeneration = viewportNavigationGeneration
-            return
-        }
+        if (source === activeViewportSource) return
         const nextConversationIdentity = currentConversationHandoffIdentity()
         const previousSnapshot = currentSourceSnapshot()
         const nextSnapshot = source?.snapshot() ?? null

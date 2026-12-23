@@ -26,7 +26,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingStatusState, selIdState, ReloadGUIPointer, bodyIntercepterStore } from "./stores.svelte";
 import { loadPlugins } from "./plugins/plugins.svelte";
 import { alertConfirm, alertError, alertMd, alertNormal, alertNormalWait, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
-import { isNavigationClosedByGeneration, isNavigationRefusedByGeneration, navigationReopened } from "./process/generationState";
+import { isNavigationClosedByGeneration, isNavigationRefusedByGeneration, isSwitchWaitingForGeneration, navigationReopened } from "./process/generationState";
 import { hasher } from "./parser/parser.svelte";
 import { characterURLImport, hubURL, realmHubURL } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
@@ -87,7 +87,7 @@ import { selectAssetSourceRoute } from "./storage/assetSourceRoute";
 import { noteMissingAssetBody, trackAssetBodyArrival } from "./storage/assetBodyArrival.svelte";
 import { readActiveAsset, storeActiveAsset } from "./storage/accountAssetAccess";
 import { AppendableBuffer } from "./appendableBuffer"
-import { beginNavigationActivity, takeBackNavigation } from './ui/navigationActivity'
+import { beginNavigationActivity } from './ui/navigationActivity'
 import { yieldToUi } from './ui/yieldToUi'
 
 export { AppendableBuffer } from "./appendableBuffer"
@@ -1841,7 +1841,7 @@ export async function changeChatTo(IdOrIndex: string | number): Promise<boolean>
         selected.conversationId === chatId &&
         chats[character.chatPage]?.id === chatId
     ) {
-        takeBackNavigation('conversation', () => { if (!isNavigationClosedByGeneration()) fencePersistentNavigation() })
+        if (isSwitchWaitingForGeneration()) beginNavigationActivity('conversation').finish()
         return true
     }
     // JS response application still belongs to the selected conversation.

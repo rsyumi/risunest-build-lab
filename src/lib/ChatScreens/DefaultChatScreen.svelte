@@ -19,7 +19,6 @@
     import { forgetDisplayRecovery, isDisplayRecoveryMarked, type DisplayRecoveryTarget } from 'src/ts/displayRecovery.svelte';
     import { requestScriptDisplayRefresh } from 'src/ts/process/scriptDisplayRefresh';
     import { shouldSendMessage } from 'src/ts/ui/messageSendKey';
-    import { navigationActivity } from 'src/ts/ui/navigationActivity';
     import { type Chat as ChatRecord, type Database, type character, type Message } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, getNativeOllamaSendRoute, openSelectedHistoryWindow, opensResponseTail } from "../../ts/process/index.svelte";
@@ -196,7 +195,6 @@
     })
     let conversationViewportNavigationGeneration = $derived.by(() => {
         void viewportBindingRevision
-        void $navigationActivity
         return persistentRuntime.getNavigationGeneration()
     })
     let currentChat = $derived.by(() => {
@@ -1020,7 +1018,9 @@
                         try {
                             await readSelectedConversationLatestTail(persistentRuntime, 10, signal)
                         } catch (error) {
-                            if (!(error instanceof SelectedConversationTailStaleError) || !pendingRevision()) throw error
+                            if (!(error instanceof SelectedConversationTailStaleError)) throw error
+                            // Another save moved the rows during the read.
+                            if (!pendingRevision()) continue
                         }
                         if (!pendingRevision()) break
                     }

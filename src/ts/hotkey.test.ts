@@ -85,8 +85,8 @@ vi.mock('./stores.svelte', async () => ({
 }))
 vi.mock('./gui/colorscheme', () => ({ updateTextThemeAndCSS: vi.fn() }))
 vi.mock('./defaulthotkeys', () => ({ defaultHotkeys: [] }))
-vi.mock('./process/index.svelte', async () => ({
-    doingChat: (await import('./process/generationState')).doingChat,
+vi.mock('./process/index.svelte', () => ({
+    doingChat: mocks.store(false),
     previewBody: '{}',
     sendChat: vi.fn(),
 }))

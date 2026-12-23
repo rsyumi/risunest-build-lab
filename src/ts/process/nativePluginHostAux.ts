@@ -5,7 +5,7 @@ import type { NativePluginHostOptions } from './nativePluginHostCalls'
 import { type NativePluginHost, startPump } from './nativePluginHostPump'
 
 /** A standalone request owns its own pump, even when a running Send is waiting on the same plugin. */
-export function startNativeAuxHost(requestId: string, { streams, ...options }: Pick<NativePluginHostOptions, 'beforePlugin' | 'risuAccess'> & {
+export function startNativeAuxHost(requestId: string, { streams, ...options }: Pick<NativePluginHostOptions, 'beforePlugin' | 'risuAccess' | 'inlayMetadata'> & {
     /** The caller takes a provider's stream. Otherwise only its shape is reported. */
     streams?: boolean
 } = {}): NativePluginHost {
