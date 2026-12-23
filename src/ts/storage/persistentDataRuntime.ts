@@ -213,13 +213,14 @@ export function restoreStableWorkingSetSelection(
     characterId: string | null,
     conversationId: string | null,
     selectCharacterIndex: (index: number) => void,
+    keepArchived = false,
 ): void {
     if (!characterId) {
         selectCharacterIndex(-1)
         return
     }
     const characterIndex = database.characters.findIndex(
-        (candidate) => candidate.chaId === characterId && !isArchivedCharacter(candidate),
+        (candidate) => candidate.chaId === characterId && (keepArchived || !isArchivedCharacter(candidate)),
     )
     if (characterIndex < 0) {
         selectCharacterIndex(-1)
@@ -348,7 +349,8 @@ export interface PersistentDataRuntimeStateAdapter {
     publishCharacterMutation?(state: PersistentCharacterMutationResult): void
     publishConversationReplacement?(result: PersistentConversationReplacementResult): void
     installCompleteDatabase?(database: Database): void
-    restoreSelection?(characterId: string | null, conversationId: string | null): void
+    /** An archived character is selected only with `keepArchived`. */
+    restoreSelection?(characterId: string | null, conversationId: string | null, keepArchived?: boolean): void
     publishCharacter(character: CompleteCharacter): void
     publishConversation(
         characterId: string,
@@ -2423,7 +2425,7 @@ export function createPersistentDataRuntime(
             coordinator.releaseRemovedSelectedConversation(true)
             return null
         }
-        dependencies.state.restoreSelection?.(pinned.characterId, pinned.conversationId)
+        dependencies.state.restoreSelection?.(pinned.characterId, pinned.conversationId, keepArchived)
         if (!pinned.conversationId || character.chats.some((value) => value.id === pinned.conversationId)) return null
         character.chatPage = 0
         workingSet.invalidateNavigation()

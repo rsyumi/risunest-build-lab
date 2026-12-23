@@ -28533,8 +28533,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
       "mode": "100644",
-      "bytes": 46318,
-      "sha256": "2f4f9179a7090e4553991f618ef219a3b60b2ea15d8b3ac6fe8b5ec51679dfd3"
+      "bytes": 46362,
+      "sha256": "ef254b7676789cf8f6b2bdfc984222c99cfd328d0b70a19bb0d8a99fc7d95144"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.test.ts",
@@ -28545,8 +28545,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 253292,
-      "sha256": "fedaaefa780312dde12b2b1f22ad6bd67c19b8c090d75b7f5b84dcbc4ae242e0"
+      "bytes": 253445,
+      "sha256": "228669258cadbedcf88a6572eb087e0f847eb14ce596695baa38388138cfed1a"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
