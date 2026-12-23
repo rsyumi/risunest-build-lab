@@ -539,10 +539,15 @@ fn read_rows(store: &PersistentStore, target: &Target, total: usize, whole: bool
 /// Lets a run read the store while the page writes to it. An error means that the store is closed for now.
 pub(crate) type StoreReads = Arc<dyn Fn(&mut dyn FnMut(&PersistentStore)) -> StoreResult<()> + Send + Sync>;
 
+/// The root's `globalChatVariables` and the conversation's `GLGlobalVariables`.
+type Globals = [Value; 2];
+
 /// The conversation after other writers changed the library.
-struct Fresh { revision: i64, variables: Map<String, Value>, messages: Option<Base> }
+struct Fresh { revision: i64, variables: Map<String, Value>, globals: Globals, messages: Option<Base> }
 
 fn variables(conversation: &Value) -> Map<String, Value> { conversation["scriptstate"].as_object().cloned().unwrap_or_default() }
+
+fn globals(shared: Option<Value>, own: Option<Value>) -> Globals { [shared, own].map(|values| values.unwrap_or_else(|| Map::new().into())) }
 
 /// What the store holds past the revision `seen`, with the messages when they are not those of `known`.
 fn stored_since(store: &PersistentStore, target: &Target, seen: i64, known: Option<&(MessageFence, bool)>) -> StoreResult<Option<Fresh>> {
@@ -553,7 +558,8 @@ fn stored_since(store: &PersistentStore, target: &Target, seen: i64, known: Opti
         Some((known, whole)) if *known != view.messages => view.read_all(&target, *whole, MAX_HISTORY_BYTES)?.map(|rows| Base { fence: view.messages.clone(), rows }),
         _ => None,
     };
-    let fresh = Fresh { revision: view.revision, variables: variables(&view.metadata), messages };
+    let globals = globals(view.record_field(&target, "root", "globalChatVariables")?, view.record_field(&target, "conversation", "GLGlobalVariables")?);
+    let fresh = Fresh { revision: view.revision, variables: variables(&view.metadata), globals, messages };
     view.close()?;
     Ok(Some(fresh))
 }
@@ -774,9 +780,10 @@ struct Ledger {
     stored: HashSet<Key>,
     /// The last value stored of each write a script handed over before a wait. The script's reply repeats those writes.
     published: HashMap<Key, Option<Value>>,
-    /// The store as the run last read it: its revision and the conversation's `scriptstate`.
+    /// The store as the run last read it: its revision, the conversation's `scriptstate` and the global variables.
     revision: i64,
     variables: Map<String, Value>,
+    globals: Globals,
     /// What other writers stored during the last call, for the trigger that made it, and the message list with it.
     changed: Vec<Effect>,
     rows: Option<Vec<Value>>,
@@ -957,15 +964,18 @@ impl Thread {
     /// Reads what others stored while the run waited.
     fn reread(&mut self, unedited: bool, records: &mut LuaRecords) -> Result<(), StageError> {
         self.ledger.reread(&self.env, &self.run, unedited)?;
-        self.adopt_rows(records);
-        Ok(())
+        self.adopt(records)
     }
 
-    /// The scripts and requests that follow read the messages another writer stored.
-    fn adopt_rows(&mut self, records: &mut LuaRecords) {
-        let Some(rows) = self.ledger.rows.take() else { return };
-        self.env.snapshot.history.messages = rows;
-        records.forget();
+    /// The scripts and requests that follow read the messages and global variables another writer stored.
+    fn adopt(&mut self, records: &mut LuaRecords) -> Result<(), StageError> {
+        let stored: Vec<_> = self.ledger.changed.iter().filter(|effect| !matches!(effect, Effect::ChatVariable { .. })).collect();
+        if stored.is_empty() { return Ok(()); }
+        records.observe(&stored, self.env.operation.budget())?;
+        let snapshot = &mut self.env.snapshot;
+        if let Some(rows) = self.ledger.rows.take() { snapshot.history.messages = rows; }
+        [snapshot.root["globalChatVariables"], snapshot.history.conversation["GLGlobalVariables"]] = self.ledger.globals.clone();
+        Ok(())
     }
 
     fn model(&self, request: &SubRequest) -> Result<AuxConfig, StageError> {
@@ -1080,7 +1090,7 @@ impl Thread {
             }
             services.serve(call)
         });
-        self.adopt_rows(records);
+        self.adopt(records)?;
         reply
     }
 
@@ -1143,7 +1153,7 @@ impl Ledger {
     }
 
     /// Takes over what other writers stored while the run waited, as TypeScript reads the page's conversation after each
-    /// wait: the chat variables, and with `messages` the message list. Returns it.
+    /// wait: the chat and global variables, and with `messages` the message list. Returns it.
     fn reread(&mut self, env: &Env, run: &Run, messages: bool) -> Result<Vec<Effect>, StageError> {
         let budget = env.budget();
         let (seen, known) = (self.revision, messages.then(|| { let base = run.base(); (base.fence.clone(), base.whole()) }));
@@ -1151,7 +1161,7 @@ impl Ledger {
         let opened = (env.reads)(&mut |store| read = stored_since(store, &run.target, seen, known.as_ref()));
         // Another wait reads a store that is closed for now, and the next commit finds a conversation that is gone.
         let (Ok(()), Ok(Some(fresh))) = (opened, read) else { return Ok(Vec::new()) };
-        let Fresh { revision, variables, messages } = fresh;
+        let Fresh { revision, variables, globals, messages } = fresh;
         let mut effects = Vec::new();
         let gone = self.variables.keys().filter(|key| !variables.contains_key(*key)).map(|key| (key, None));
         let written = variables.iter().filter(|(key, value)| self.variables.get(*key) != Some(value)).map(|(key, value)| (key, Some(value)));
@@ -1169,6 +1179,10 @@ impl Ledger {
             self.stored.insert(variable_key(name.to_owned()));
         }
         (self.revision, self.variables) = (revision, variables);
+        if self.globals != globals {
+            effects.push(Effect::GlobalVariables { shared: ir(&globals[0], budget)?, own: ir(&globals[1], budget)? });
+            self.globals = globals;
+        }
         if let Some(base) = messages {
             effects.push(Effect::Message(MessageEdit::Replace { messages: ir(&Value::Array(base.rows.clone()), budget)? }));
             self.rows = Some(base.rows.clone());
@@ -1373,7 +1387,9 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
     };
     let Resources { host, cache, draws, reads } = resources;
     let base = Base { fence, rows: snapshot.history.messages.clone() };
-    let ledger = Ledger { revision, variables: variables(&snapshot.history.conversation), ..Ledger::default() };
+    let conversation = &snapshot.history.conversation;
+    let ledger = Ledger { revision, variables: variables(conversation),
+        globals: globals(snapshot.root.get("globalChatVariables").cloned(), conversation.get("GLGlobalVariables").cloned()), ..Ledger::default() };
     let admitted = (|| {
         let db = effective_settings(&snapshot).map_err(admission_error)?;
         let user_name = prepare::names(&snapshot, &db, operation.budget()).map_err(admission_error)?.user_name;

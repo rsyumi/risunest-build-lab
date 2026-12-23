@@ -476,8 +476,11 @@ impl LuaRecords {
 
     pub(super) fn failed_records(self) -> Vec<Effect> { self.failed_records.unwrap_or_default() }
 
-    /// The next job reads a changed snapshot.
-    pub(super) fn forget(&mut self) { self.cached = None; }
+    /// The next job reads the snapshot again, which others changed by `stored`.
+    pub(super) fn observe(&mut self, stored: &[&Effect], budget: &Budget) -> Result<(), StageError> {
+        self.cached = None;
+        match &mut self.seed { Some(seed) => seed.apply(stored, budget), None => Ok(()) }
+    }
 
     pub(crate) fn set_seed(&mut self, seed: super::cbs::LuaSeed) {
         debug_assert!(self.cached.is_none());

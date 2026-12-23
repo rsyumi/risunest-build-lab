@@ -5,6 +5,7 @@ use crate::native_generation::operation::{Owner, Start, Target as GenerationTarg
 use crate::native_script::input::{input_in, InputHost, InputPhase, InputPlugins, InputReply, InputRequest, Zone};
 use crate::native_script::input_host::{exchange, shared, HostEnd};
 use crate::persistent_store::generation::test_rows::{add_unread, as_read, take_unread};
+use crate::persistent_store::{RootMutation, WorkingSetCommit};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
 
@@ -41,6 +42,7 @@ fn seen(store: &PersistentStore) -> Value {
 
 /// Another writer's change of the conversation, such as an edit or a received sync.
 fn change(store: &mut PersistentStore, during: &str) {
+    if during == "toggle" { return toggle(store); }
     let target = target(store);
     let view = store.script_read_view(&target).unwrap();
     let (existence, fence) = (view.existence.clone(), view.messages.clone());
@@ -61,6 +63,19 @@ fn change(store: &mut PersistentStore, during: &str) {
     };
     let attempt = store.script_prepare(&target, &existence, Some(&fence), &BTreeMap::new(), &splices, &variables).unwrap().attempt.unwrap();
     assert!(matches!(store.script_issue(&attempt).unwrap(), Resolution::Committed(_)));
+}
+
+/// The sidebar switches the toggle `go` on, in the chat when that keeps its toggles to itself.
+fn toggle(store: &mut PersistentStore) {
+    let on = json!({ "toggle_go": "1" });
+    let mut commit = WorkingSetCommit { expected_revision: store.revision().unwrap(), ..Default::default() };
+    if conversation(store)["useLocallySetGlobalVariables"] == true {
+        let key = risunest_sync_wire::unit::UnitKey::new(&["conversation", "character", "conversation", "GLGlobalVariables"]).unwrap();
+        commit.unit_mutations = Some(vec![UnitMutation::Set { key, value: on }]);
+    } else {
+        commit.root_mutations = Some(vec![RootMutation::Set { key: "globalChatVariables".into(), value: on }]);
+    }
+    store.commit(&commit).unwrap();
 }
 
 fn target(store: &PersistentStore) -> Target {
@@ -88,18 +103,10 @@ pub(in crate::native_generation) async fn press(store: &mut PersistentStore, nam
     };
     let mut reply = ask(InteractionStep::Start { action: Action::Trigger { name: name.into(), id: None }, effective_preset_id: "preset-a".into(),
         user_agent: AGENT.into(), host: Box::new(host()) });
-    let mut refused = 0;
     loop {
         reply = match reply {
             InteractionReply::Pending | InteractionReply::Committed { end: None, .. } => status(&operation, None, Duration::from_secs(1)).await,
-            InteractionReply::Ready { reason: Some(reason), segment } if refused == 40 => {
-                let _ = status(&operation, Some(Halt::Leave), Duration::ZERO).await;
-                return InteractionReply::Ready { reason: Some(format!("still refused after 40 tries: {reason}")), segment };
-            }
-            InteractionReply::Ready { segment, reason } => {
-                if reason.is_some() { refused += 1; std::thread::sleep(Duration::from_millis(5)); }
-                ask(InteractionStep::Commit { segment })
-            }
+            InteractionReply::Ready { segment, .. } => ask(InteractionStep::Commit { segment }),
             reply => return reply,
         };
     }
@@ -412,7 +419,7 @@ async fn every_press_does_what_the_typescript_press_did() {
         if !prepare::cbs_stored_rows(&root.to_string()) { add_unread(&mut root["characters"][0]["chats"][0]["message"]); }
         let (_directory, store) = stored_database(root);
         let read = |store: &PersistentStore| (store.read_character("character", None).unwrap().unwrap().value, conversation(store));
-        let (character_before, before) = read(&lock(&store));
+        let (character_before, mut before) = read(&lock(&store));
         let (page, action, capture) = page(&store, case);
         let reply = page.press(&action, capture).await;
         let mut store = lock(&store);
@@ -425,6 +432,8 @@ async fn every_press_does_what_the_typescript_press_did() {
         if before["message"][0].get("imported").is_some() { take_unread(&mut saved["message"], &before["message"]); }
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
         let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
+        // The switch of the sidebar stays as it was put.
+        if case["during"] == "toggle" && before.get("GLGlobalVariables").is_some() { before["GLGlobalVariables"] = json!({ "toggle_go": "1" }); }
         assert_eq!(others(&saved, &chat), others(&before, &chat), "{id}");
         let root = store.read_root(None).unwrap().value;
         let records: serde_json::Map<String, Value> = RECORDS.iter()
