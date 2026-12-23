@@ -18489,8 +18489,8 @@
     {
       "path": "src/lib/ChatScreens/Chat.windowedInteractions.test.ts",
       "mode": "100644",
-      "bytes": 94814,
-      "sha256": "71012547eddf35af5749b8106539ef90b112711f84f19be8a1e58033ce5a1928"
+      "bytes": 106406,
+      "sha256": "707a2ac474cbd5236b14ed508ebece0fe33bb02f6b21528bb06ab9b38f931534"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.inlayLifecycle.test.ts",
