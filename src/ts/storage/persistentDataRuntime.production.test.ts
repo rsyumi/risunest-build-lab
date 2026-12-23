@@ -1720,7 +1720,7 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     // A sync delivers the fields of a record in pages, and the app stays usable between two of them.
-    const openHalfReceived = async (windowed: boolean, chats: string[], fields: Record<string, unknown> = {}, note?: string) => {
+    const openHalfReceived = async (windowed: boolean, chats: string[], fields: Record<string, unknown> = {}) => {
         const fixture = await receiveRuntime(windowed, 0)
         const { store, runtime, receive } = fixture
         const field = (...key: string[]) => JSON.stringify(key)
@@ -1728,7 +1728,6 @@ describe('received changes around the selected character or conversation', () =>
             { key: field('exists', 'character', 'new'), type: 'set', value: { type: 'character' } },
             ...Object.entries({ name: 'Received name', ...fields }).map(([name, value]): PersistentUnitMutation => ({ key: field('character', 'new', name), type: 'set', value })),
             ...chats.map((id): PersistentUnitMutation => ({ key: field('exists', 'conversation', 'new', id), type: 'set', value: true })),
-            ...(note === undefined ? [] : chats).map((id): PersistentUnitMutation => ({ key: field('conversation', 'new', id, 'note'), type: 'set', value: note })),
         ])
         const open = () => runtime.activateCharacter('new', { normalize: (value) => characterFormatUpdate(value, { updateInteraction: true }) })
         expect(await open()).toBe(true)
@@ -1886,7 +1885,7 @@ describe('received changes around the selected character or conversation', () =>
 
     it.each([true, false])('stores what the opening converted and not the old default greeting it shows (windowed=%s)', async (windowed) => {
         const { store, live, save, stored, saveFailures } = await openHalfReceived(windowed, ['new-chat'],
-            { firstMsgIndex: 0, alternateGreetings: ['Alternate'], postHistoryInstructions: 'Old instruction' }, '')
+            { firstMsgIndex: 0, alternateGreetings: ['Alternate'], postHistoryInstructions: 'Old instruction' })
         expect(live().chats[0]).toMatchObject({ note: 'Old instruction', fmIndex: 0 })
         await save()
         expect(await stored()).toMatchObject({ postHistoryInstructions: null })
@@ -2154,97 +2153,6 @@ describe('received changes around the selected character or conversation', () =>
             expect(saveFailures).toEqual([])
         },
     )
-
-    it.each([[true, 'chat'], [false, 'chat'], [true, 'patch'], [false, 'page']] as const)('stores a second plugin write to a first chat that is being stored (windowed=%s, first=%s)', async (windowed, first) => {
-        const { runtime, store, receive, field, live, save, storedChats, saveFailures } = await openHalfReceived(windowed, [])
-        await save()
-        const access = pluginAccess({ runtime, store }), context = { pluginName: 'synthetic', signal: new AbortController().signal }
-        const patch = (mutationId: string) => patchAccess(runtime).patchConversation({ characterId: 'new', conversationId: id, mutationId, messages: [], chatVariables: [{ key: 'mood', value: 'calm' }] })
-        const index = getDatabase().characters.findIndex((value) => value.chaId === 'new')
-        const chat = (await access.getCurrentCharacter(context))!.chats[0], id = chat.id!
-        // The second write looks its chat up while the first one is on its way to the store.
-        const signal = () => {
-            let fire = () => {}
-            const fired = new Promise<void>((resolve) => { fire = resolve })
-            return { fire, fired }
-        }
-        const waiting = signal(), storing = signal(), reading = signal()
-        const lateStore: PersistentDataStore = Object.assign(Object.create(store), {
-            acquireRevision: async (revision: number) => {
-                waiting.fire()
-                await storing.fired
-                const lease = await store.acquireRevision(revision)
-                reading.fire()
-                return lease
-            },
-        })
-        const second = pluginAccess({ runtime, store: lateStore }).setChatToIndex(index, 0, { ...chat, message: [{ role: 'user', data: 'Second' }] }, context)
-        await waiting.fired
-        const commit = store.commit.bind(store)
-        store.commit = async (input) => {
-            storing.fire()
-            await reading.fired
-            return commit(input)
-        }
-        if (first === 'chat') await access.setChatToIndex(index, 0, { ...chat, note: 'First' }, context)
-        else if (first === 'page') {
-            live().chats[0].note = 'First'
-            await save()
-        } else await patch('first')
-        await second
-        expect(await storedChats()).toEqual([id])
-        expect((await store.readConversation('new', id))!.value).toMatchObject({
-            message: [{ role: 'user', data: 'Second' }], ...(first === 'patch' ? { scriptstate: { mood: 'calm' } } : { note: 'First' }),
-        })
-        await save()
-        // Once it was stored, only the store tells whether the chat is still there.
-        await receive([field('exists', 'conversation', 'new', id)])
-        expect((await access.queryConversations({ characterId: 'new' })).items).toEqual([])
-        expect(await patch('late')).not.toMatchObject({ status: 'applied' })
-        expect(await storedChats()).toEqual([])
-        expect(saveFailures).toEqual([])
-    })
-
-    it('saves an open character without folders after a received chat', async () => {
-        const { store, runtime, receive, field, live, save, stored, storedChats, saveFailures } = await openHalfReceived(true, ['new-chat'])
-        await save()
-        await receive([
-            { key: field('exists', 'conversation', 'new', 'added'), type: 'set', value: true },
-            { key: field('order', 'conversations', 'new'), type: 'set', value: { ids: ['added', 'new-chat'], folders: [] } },
-        ])
-        expect(await stored()).not.toHaveProperty('chatFolders')
-        // The chat list is edited against the saved one.
-        await save()
-        expect(runtime.editWindowedChatList(runtime.captureSelectedConversationTarget()!, (character) => {
-            character.chats.find(({ id }) => id === 'new-chat')!.name = 'Renamed'
-            return null
-        })).toMatchObject({ kind: 'applied' })
-        await save()
-        expect(saveFailures).toEqual([])
-        expect((await store.readConversationMetadata('new', 'new-chat'))!.value.conversation.name).toBe('Renamed')
-        expect(live().chatFolders).toEqual([])
-        expect(await storedChats()).toEqual(['added', 'new-chat'])
-    })
-
-    it.each([[true, ['new-chat']], [false, ['new-chat']], [false, []]])('moves the old character instructions into a note only once that note arrived (windowed=%s, chats=%j)', async (windowed, chats) => {
-        const { store, runtime, receive, field, open, live, save, stored, saveFailures } = await openHalfReceived(windowed, chats, { postHistoryInstructions: 'Old instructions' })
-        await save()
-        await receive([
-            ...(chats.length ? [] : [{ key: field('exists', 'conversation', 'new', 'new-chat'), type: 'set' as const, value: true }]),
-            { key: field('conversation', 'new', 'new-chat', 'note'), type: 'set', value: 'Received note' },
-        ])
-        await save()
-        const note = async () => (await store.readConversationMetadata('new', 'new-chat'))!.value.conversation.note
-        expect(await note()).toBe('Received note')
-        expect(await stored()).toMatchObject({ postHistoryInstructions: 'Old instructions' })
-        expect(await runtime.activateCharacter('char-a')).toBe(true)
-        expect(await open()).toBe(true)
-        await save()
-        expect(live().chats).toMatchObject([{ id: 'new-chat', note: 'Received note\nOld instructions' }])
-        expect(await note()).toBe('Received note\nOld instructions')
-        expect(await stored()).toMatchObject({ postHistoryInstructions: null })
-        expect(saveFailures).toEqual([])
-    })
 
     it('gives a plugin no chat of a character that was deleted before its first chat was stored', async () => {
         const { runtime, store, save } = await openHalfReceived(false, [])
