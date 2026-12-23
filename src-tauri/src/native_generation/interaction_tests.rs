@@ -538,14 +538,15 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
     let mut database = oracle.database(result);
     let script = |code: &str| json!({ "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": code }] });
     database["characters"][0]["triggerscript"] = json!([
-        script("listenEdit('editInput', function(id, text) alertNormal(id, text) error('edit boom') end)"),
+        script("listenEdit('editInput', function(id, text) alertNormal(id, text)\nerror('edit boom') end)"),
         script("listenEdit('editInput', function(id, text) return text .. ' [next]' end)"),
     ]);
     let (_directory, store) = stored_database(database);
     let (page, _, capture) = page(&store, case);
     let reply = page.press(&Action::Input { text: "Hello".into() }, capture).await;
     let end = ended(&reply);
-    assert_eq!((end.text.as_deref(), end.listener_failed, end.timed_out, end.stopped), (Some("Hello [next]"), true, false, false));
+    assert_eq!((end.text.as_deref(), end.listener_error.as_deref(), end.timed_out, end.stopped),
+        (Some("Hello [next]"), Some("[string \"...\"]:2: edit boom"), false, false));
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
 }
 

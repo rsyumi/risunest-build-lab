@@ -455,12 +455,12 @@ describe('the /multisend of a native run', () => {
 
 describe('runInputInteraction', () => {
     it('stores what the input scripts wrote, reports a failed listener and returns their text', async () => {
-        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerFailed: true } }], [{ end: {} }]])
+        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerError: '[string "..."]:2: edit boom' } }], [{ end: {} }]])
         const reservation = reserveGeneration()!
         const generation = { signal: new AbortController().signal, reservation }
         await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
         expect(live().scriptstate).toEqual({ $a: '1' })
-        expect(get(alertStore)).toMatchObject({ type: 'error', msg: language.risuNest.luaInputError })
+        expect(get(alertStore)).toMatchObject({ type: 'error', msg: `${language.risuNest.luaInputError}\n[string "..."]:2: edit boom` })
         expect(run.requests[0].step.action).toEqual({ kind: 'input', text: 'Hello' })
         await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Hello' })
         reservation.release()
