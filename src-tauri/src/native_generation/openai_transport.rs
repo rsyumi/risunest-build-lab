@@ -190,6 +190,12 @@ impl OpenAiConfig {
     pub(super) fn has_fixed_url(&self) -> bool { self.projected.provider_is_openai || self.projected.custom_url.is_none() }
 
     #[cfg(test)]
+    pub(super) fn set_direct_test_origin(&mut self, origin: &str) {
+        let (_, path) = self.direct_test_destination();
+        self.set_direct_test_url(format!("{origin}{path}"));
+    }
+
+    #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) {
         let (_, path) = self.direct_test_destination();
         let parsed = reqwest::Url::parse(&url).expect("direct test loopback URL");
@@ -574,21 +580,16 @@ impl OpenAiStream<'_> {
             .map_err(|error| transport::at(Stage::StreamJson, error))
     }
 
-    /// Whether these bytes gave something to show, which [`Self::text`] builds.
-    fn push(&mut self, bytes: &[u8], status: u16, budget: &Budget) -> Result<bool, Failure> {
+    fn push(&mut self, bytes: &[u8], status: u16, budget: &Budget) -> Result<Option<Text>, Failure> {
+        let failed = |error| stream_failure(error, Stage::StreamJson, "stream-reply", status);
         match self {
-            Self::Chat(session) => session.push(bytes, budget),
-            Self::Responses(session) => session.push(bytes, budget),
-            Self::Tools(machine, _) => machine.read_chunk(bytes, budget),
-        }.map_err(|error| stream_failure(error, Stage::StreamJson, "stream-reply", status))
-    }
-
-    fn text(&self, status: u16, budget: &Budget) -> Result<Text, Failure> {
-        match self {
-            Self::Chat(session) => session.snapshot(budget),
-            Self::Responses(session) => session.snapshot(budget),
-            Self::Tools(machine, _) => machine.stream_text(budget),
-        }.map_err(|error| stream_failure(error, Stage::StreamJson, "stream-reply", status))
+            Self::Chat(session) => session.push(bytes, budget).map_err(failed),
+            Self::Responses(session) => session.feed_latest(bytes, budget).map_err(failed),
+            Self::Tools(machine, _) => match tool_snapshots(machine.as_mut(), Reply::Chunk(bytes), budget).map_err(failed)? {
+                (Step::Read, latest) => Ok(latest),
+                _ => Err(http::diagnostic("decode", Stage::StreamJson, Some("stream-reply"), Some(status), None)),
+            },
+        }
     }
 
     fn finish(&mut self, secrets: &DiagnosticSecrets, status: u16, budget: &Budget) -> Result<RoundEnd<'_>, Failure> {
@@ -622,7 +623,7 @@ impl OpenAiStream<'_> {
 }
 
 async fn stream_follow_up(round: ToolRound<'_>, config: &OpenAiConfig, limits: TransportLimits, context: &TransportContext,
-    secrets: &DiagnosticSecrets, output_secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>, latest: &mut Option<Text>)
+    secrets: &DiagnosticSecrets, output_secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>, latest: &mut Text)
     -> Result<Option<(http::OpenResponse, Option<Text>)>, Failure> {
     let ToolRound { machine, tools, mut step, mut status } = round;
     let budget = &context.budget;
@@ -633,8 +634,9 @@ async fn stream_follow_up(round: ToolRound<'_>, config: &OpenAiConfig, limits: T
         match tool_driver::advance(machine, step, tools, context, &mut effects, status).await? {
             Step::Show(prefix) => {
                 // Responses publishes the tool marker before the follow-up is claimed, even if all attempts fail.
+                *latest = prefix;
                 delivery.stream_updated();
-                publish_streamed(latest.insert(prefix), output_secrets, delivery, limits, budget, false).await?;
+                publish_streamed(latest, output_secrets, delivery, limits, budget, false).await?;
                 step = machine.resume(Reply::Ack, budget)
                     .map_err(|error| stream_failure(error, Stage::StreamJson, "stream-reply", status))?;
                 continue;
@@ -662,12 +664,6 @@ async fn stream_follow_up(round: ToolRound<'_>, config: &OpenAiConfig, limits: T
             _ => return Err(invalid()),
         }
     }
-}
-
-/// The text to show, built from the reader when it is ahead.
-fn latest_text<'a>(latest: &'a mut Option<Text>, session: &OpenAiStream<'_>, status: u16, budget: &Budget) -> Result<&'a Text, Failure> {
-    let text = match latest.take() { Some(text) => text, None => session.text(status, budget)? };
-    Ok(latest.insert(text))
 }
 
 async fn publish_streamed(text: &Text, secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
@@ -734,19 +730,17 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
         Some((machine, session)) => OpenAiStream::Tools(machine, session),
         None => OpenAiStream::new(config, budget)?,
     };
-    // The text shown last or to show next. `None` until it is built, when the reader is ahead of it.
-    let mut latest = Some(Text::from_str("", budget).map_err(|error| transport::at(Stage::StreamJson, error))?);
+    let mut latest = Text::from_str("", budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
     let mut pending = false;
-    let mut body = opened.into_body(limits.streamed(), context)?;
+    let mut body = opened.into_body(limits, context)?;
     let result = loop {
-        transport::next_read(budget)?;
         let part = {
             let pull = body.pull(&context.cancel);
             tokio::pin!(pull);
             if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
                 tokio::select! { biased;
                     _ = ready => {
-                        publish_streamed(latest_text(&mut latest, &session, status, budget)?, &output_secrets, delivery, limits, budget, false).await?;
+                        publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?;
                         pending = false;
                         pull.await
                     }
@@ -756,36 +750,31 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
         };
         match part {
             Ok(Some(part)) => match session.push(part.bytes(), status, budget) {
-                Ok(true) => latest = None,
-                Ok(false) => continue,
-                Err(error) => {
-                    // The reader kept what came before the part it cannot read.
-                    if pending { latest = None; }
-                    break Err(error);
-                }
+                Ok(Some(text)) => latest = text,
+                Ok(None) => continue,
+                Err(error) => break Err(error),
             },
             Ok(None) => {
                 drop(body);
-                latest_text(&mut latest, &session, status, budget)?;
                 match session.finish(&secrets, status, budget) {
                     Ok(RoundEnd::Complete(terminal)) => break Ok(terminal),
                     Ok(RoundEnd::FollowUp(round, terminal)) => {
                         // Flush even an unterminated final event before a tool can block or Stop can freeze the text.
                         if let Some(text) = terminal {
-                            latest = Some(text);
+                            latest = text;
                             delivery.stream_updated();
                             pending = true;
                         }
-                        if let Some(text) = latest.as_ref().filter(|_| pending) {
-                            publish_streamed(text, &output_secrets, delivery, limits, budget, false).await?;
+                        if pending {
+                            publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?;
                             pending = false;
                         }
                         let Some((next, prefix)) = stream_follow_up(round, config, limits, context, &secrets,
                             &output_secrets, delivery, &mut latest).await? else { break Ok(None) };
                         status = next.status;
-                        body = next.into_body(limits.streamed(), context)?;
+                        body = next.into_body(limits, context)?;
                         let Some(prefix) = prefix else { continue };
-                        latest = Some(prefix);
+                        latest = prefix;
                     }
                     Err(error) => break Err(error),
                 }
@@ -794,7 +783,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
         }
         delivery.stream_updated();
         pending = delivery.stream_ready_at().is_some();
-        if !pending { publish_streamed(latest_text(&mut latest, &session, status, budget)?, &output_secrets, delivery, limits, budget, false).await?; }
+        if !pending { publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?; }
     };
     if let Ok(terminal) = result {
         if terminal.is_some() { delivery.stream_updated(); }
@@ -802,13 +791,10 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
         if !delivery.has_stream_update() && !config.is_responses() {
             return delivery.publish_snapshot(Value::Undefined, limits, false, true).await;
         }
-        if let Some(text) = terminal { latest = Some(text); }
-        return publish_streamed(latest_text(&mut latest, &session, status, budget)?, &output_secrets, delivery, limits, budget, true).await;
+        return publish_streamed(terminal.as_ref().unwrap_or(&latest), &output_secrets, delivery, limits, budget, true).await;
     }
     if pending && !context.cancel.is_cancelled() {
-        // What was received before the failure is kept, whatever that read cost.
-        transport::next_read(budget)?;
-        publish_streamed(latest_text(&mut latest, &session, status, budget)?, &output_secrets, delivery, limits, budget, false).await?;
+        publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?;
     }
     result.map(|_| ())
 }

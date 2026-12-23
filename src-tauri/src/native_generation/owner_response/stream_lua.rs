@@ -107,7 +107,7 @@ impl Preview {
         let value = risunest_ir::chat::copy_value(&reply.value, 0, budget)?;
         // Writes of a preview are stored only by the last pass, whose redraws follow them.
         let redraws = std::mem::take(&mut *redraws.lock().unwrap_or_else(PoisonError::into_inner));
-        let pass = self.last.insert(Pass { index, input, reply, notice: notice.get().cloned(), redraws });
+        let pass = self.last.insert(Pass { index, input, reply, notice: notice.get().copied(), redraws });
         Ok((HostReply::Value(value), &pass.reply.effects))
     }
 

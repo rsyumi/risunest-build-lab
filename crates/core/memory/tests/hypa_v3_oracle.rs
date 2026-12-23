@@ -299,7 +299,6 @@ impl Rng for Random {
 }
 
 fn complete(stage: &mut dyn MemoryStage, mut step: Result<Step<MemoryOutput>, StageError>, tape: &Tape, b: &Budget) -> Result<MemoryOutput, StageError> {
-    let mut open = VecDeque::new();
     loop {
         step = match step? {
             Step::Done(output) => return Ok(output),
@@ -307,15 +306,6 @@ fn complete(stage: &mut dyn MemoryStage, mut step: Result<Step<MemoryOutput>, St
                 HostRequest::PluginTokenizer { .. } => HostReply::Tokens(Vec::new()),
                 HostRequest::Embed(_) => HostReply::Embeddings(Vec::new()),
                 HostRequest::Llm(_) | HostRequest::LocalChat { .. } => summary_reply(&request, tape, b),
-                // TS starts these in order too, and none after a failure or a Stop.
-                HostRequest::LlmBatch(requests) => {
-                    for request in requests {
-                        if !matches!(tape.events.lock().unwrap().front(), Some(event) if event["kind"] == "summary") { break; }
-                        open.push_back(summary_reply(&HostRequest::Llm(request), tape, b));
-                    }
-                    open.pop_front().expect("an issued summary")
-                }
-                HostRequest::LlmNext => open.pop_front().expect("an issued summary"),
                 _ => panic!("unexpected replay host kind"),
             }, b),
         };
@@ -341,7 +331,7 @@ fn config(input: &Ir, b: &Budget) -> HypaV3Config {
         match field(prepared, "historyStartIndex", b) {
             Some(start) => HypaV3PreparedHistory::Boundary { effective_memos, history_start_index: number(start) as usize,
                 boundary_memo: match field(prepared, "boundaryMemo", b) { Some(Ir::Text(text)) => text.copy(b).unwrap(), _ => panic!("boundary") } },
-            None => HypaV3PreparedHistory::Window { effective_memos, greeting: false },
+            None => HypaV3PreparedHistory::Window { effective_memos },
         }
     });
     let page_model = matches!(field(settings, "summarizationModel", b), Some(Ir::Text(model)) if !model.equals_ascii(b"subModel"));

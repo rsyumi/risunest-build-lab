@@ -56,15 +56,10 @@ pub(crate) use execute::*;
 // Production bounds for the local route. There is no timeout, as in the local TS route.
 pub(crate) const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
-// A reply can carry images beside its text. Those that are stored leave the body while it arrives.
-pub(crate) const MAX_BODY_BYTES: usize = MAX_REQUEST_BYTES;
+pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const OLLAMA_MODEL_LABEL_PREFIX: &str = "Ollama Local ";
-pub(crate) const MAX_DECODED_BYTES: u64 = MAX_BODY_BYTES as u64;
-// An image is one line of a stream.
-pub(crate) const MAX_LINE_BYTES: usize = MAX_BODY_BYTES;
-// A stream wraps every few characters in an event of some hundred bytes. The images of a buffered reply count here too:
-// ten of 20 MB take 270 MB in the body, and the owned bytes bound what is held of them.
-pub(crate) const MAX_STREAM_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_VALUE_UNITS: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_URL_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_USER_AGENT_BYTES: usize = 1024;
@@ -73,13 +68,10 @@ const MAX_WINDOW_SUM: u64 = 64 * 1024 * 1024;
 const ZSTD_WINDOW_LOG_MAX: u32 = 23;
 // A request can coexist with the inline messages, an interceptor value and the serialized wire copies.
 const MAX_OWNED_BYTES: usize = 8 * MAX_REQUEST_BYTES;
+const MAX_TEXT_UNITS: usize = 16 * 1024 * 1024;
 const MAX_VALUES: usize = 4 * 1024 * 1024;
-// For one read of a reply or one request, both of which start the count anew.
 const MAX_WORK: usize = 1 << 30;
-// One pass of the output scripts covers every rule and trigger. Each regex search has a limit of its own, and Stop ends a
-// pass, as it ends the preparation of a request.
-const MAX_SCRIPT_WORK: usize = usize::MAX / 4;
-
+const MAX_RESPONSE_OWNED_BYTES: usize = 64 * 1024 * 1024;
 // Per device store: one per active-or-unresolved record (16 per journal) with room for records of a replaced journal.
 const MAX_LIFECYCLES: usize = 64;
 const MAX_RECONCILED: usize = 16;
@@ -117,14 +109,13 @@ impl OwnerLimits {
                     max_layer_decoded_bytes: MAX_DECODED_BYTES, max_total_decoded_bytes: MAX_DECODED_BYTES, max_layers: 4,
                     max_header_bytes: MAX_HEADER_BYTES, max_window_sum: MAX_WINDOW_SUM, zstd_window_log_max: ZSTD_WINDOW_LOG_MAX },
                 max_request_bytes: MAX_REQUEST_BYTES, max_url_bytes: MAX_URL_BYTES, max_user_agent_bytes: MAX_USER_AGENT_BYTES,
-                max_buffered_bytes: MAX_BODY_BYTES, max_line_bytes: MAX_LINE_BYTES, max_stream_bytes: MAX_STREAM_BYTES, max_output_bytes: MAX_OUTPUT_BYTES,
+                max_buffered_bytes: MAX_BODY_BYTES, max_line_bytes: MAX_LINE_BYTES, max_output_bytes: MAX_OUTPUT_BYTES,
                 max_output_value_units: MAX_OUTPUT_VALUE_UNITS,
             },
             compat: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_REQUEST_BYTES, max_text_units: MAX_REQUEST_BYTES,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
-            // A script can read the whole chat, as long as a request may be, and write it back.
-            response: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_REQUEST_BYTES, max_text_units: MAX_REQUEST_BYTES,
-                max_values: MAX_VALUES, max_depth: 128, max_work: MAX_SCRIPT_WORK },
+            response: ir::Limits { max_owned_bytes: MAX_RESPONSE_OWNED_BYTES, max_json_bytes: MAX_BODY_BYTES, max_text_units: MAX_TEXT_UNITS,
+                max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
             stream_checkpoint_interval: STREAM_CHECKPOINT_INTERVAL,
             receive_wait: RECEIVE_WAIT,
         }
@@ -413,10 +404,6 @@ pub(super) fn preparation_control(scope: &str, ticket: &Ticket) -> Option<(Weak<
 
 pub(super) fn registered(scope: &str, ticket: &Ticket) -> bool {
     registry().entries.iter().any(|entry| entry.scope == scope && &entry.owner.ticket == ticket)
-}
-
-pub(super) fn is_live(scope: &str, ticket: &Ticket) -> bool {
-    registry().entries.iter().any(|entry| entry.scope == scope && &entry.owner.ticket == ticket && entry.live.strong_count() != 0)
 }
 
 pub(super) fn request_patch_owner(scope: &str, ticket: &Ticket, lifecycle_id: &str) -> StoreResult<Owner> {
@@ -708,16 +695,6 @@ impl<'a> OutputLua<'a> {
     // An outstanding question may finish on Stop, but its answer must not start another paid request.
     pub(super) fn stop_requested(&self) -> bool {
         registry().entries.iter().any(|entry| entry.reason.is_some() && Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag()))
-    }
-
-    pub(super) fn lost(&self) { output_authority_lost(self.0); }
-}
-
-pub(super) fn output_authority_lost(cancel: &Cancellation) {
-    if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &cancel.flag())) {
-        entry.reason.get_or_insert(CancelReason::Authority);
-        entry.hard_cancel.cancel();
-        entry.cancel.cancel();
     }
 }
 

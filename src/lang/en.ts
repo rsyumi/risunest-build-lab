@@ -239,6 +239,7 @@ export const languageEnglish = {
         urlOpenFailed: 'Could not open the URL.',
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
         chatTooLong: "The message could not be sent because this chat is too long. Delete older messages or try again in a new chat.",
+        requestTooLarge: "The request could not be sent because it is too large. Shorten the chat or the text, or keep the attached files to 45 MB in total, then try again.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
         unexpectedToolUse: "The model requested a tool that was not provided.",
@@ -253,7 +254,7 @@ export const languageEnglish = {
             "This can be a CORS error. this only happens when using web version due to limitations of the browser. try using desktop local version, or other version of RisuNest.",
         networkFetchPlain: "This can be a plain fetch error. try disabling force plain fetch option in settings.",
         requestLogRemoved: "This request log was deleted.",
-        requestLogRemovedDesc: "Only the latest request logs are kept. They are deleted when you restart or refresh the app.",
+        requestLogRemovedDesc: "Request logs are deleted when you restart or refresh the app.",
         coldStorageIncompleteRestoreConfirm: (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `Cold storage data for ${characterNames || "unknown characters"} could not be restored.${unresolvedCount > 0 ? ` ${unresolvedCount} item(s) could not be linked to a character.` : ""}\n\nIf you continue, ${unavailableCount} cold storage item(s) will remain unavailable, and the affected character or chat data may be permanently lost.${includeQuestion ? "\n\nContinue with the incomplete restore anyway?" : ""}`,
     },

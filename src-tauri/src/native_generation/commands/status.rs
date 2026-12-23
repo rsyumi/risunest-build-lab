@@ -7,17 +7,30 @@ pub(crate) async fn cancel<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason
     cancel_with_policy(app, ticket, reason, false).await
 }
 
+/// What leaves a send as it is instead of cancelling it.
+#[derive(Clone, Copy)]
+enum Unless { Replied, Dispatched }
+
 pub(in crate::native_generation) async fn cancel_with_policy<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, before_reply: bool)
     -> StoreResult<RouteStatus> {
+    cancel_unless(app, ticket, reason, before_reply.then_some(Unless::Replied)).await
+}
+
+/// Cancels a send whose request has not left. The status says `issued` for one that has, which goes on.
+pub(in crate::native_generation) async fn cancel_unsent<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason) -> StoreResult<RouteStatus> {
+    cancel_unless(app, ticket, reason, Some(Unless::Dispatched)).await
+}
+
+async fn cancel_unless<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, unless: Option<Unless>) -> StoreResult<RouteStatus> {
     let requested = ticket.clone();
     #[cfg(all(test, target_os = "windows"))]
     let observation = crate::ollama_ui_verification::controller::capture(&app, &ticket);
     let renderer = app.clone();
     let signalled = blocking(&app, move |store| {
-        let mut request = || if before_reply && reason == CancelReason::User {
-            service::cancel_before_reply(store, &requested)
-        } else {
-            service::cancel_generation_for(store, &requested, reason).map(Some)
+        let mut request = || match unless {
+            Some(Unless::Replied) if reason == CancelReason::User => service::cancel_before_reply(store, &requested),
+            Some(Unless::Dispatched) => service::cancel_before_dispatch(store, &requested, reason),
+            _ => service::cancel_generation_for(store, &requested, reason).map(Some),
         };
         #[cfg(all(test, target_os = "windows"))]
         let status = crate::ollama_ui_verification::adapters::cancel_scope(observation, &mut request)?;
@@ -115,7 +128,13 @@ pub(crate) async fn status_after<R: Runtime>(app: AppHandle<R>, ticket: Ticket, 
     let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
     let deadline = tokio::time::Instant::now() + wait;
     let mut updates = changes().subscribe();
-    let first = read_published(&app, &ticket).await?;
+    let first = wait_for_publication(&app, &ticket, |store, ticket| {
+        let scope = owner::scope(store)?;
+        let ports = registry().find(&scope, ticket).map(|operation|
+            [operation.host_port.clone(), operation.preparation_host_port.as_ref().map(|slot| slot.port.clone())]);
+        for port in ports.into_iter().flatten().flatten() { port.page_runs(); }
+        read(store, ticket)
+    }).await?;
     let status_changed = after.is_some_and(|after| {
         let mut observed = StatusObservation::from(&first);
         if after.streaming.is_none() { observed.streaming = None; }
@@ -255,35 +274,22 @@ fn id_delta(row: &NormalizedResidentRow) -> IdDelta {
         original_id_state: (&row.original_id_state).into(), assigned_id: row.assigned_id.clone() }
 }
 
-/// How long a proof waits for an open commit of a running send.
-const OPEN_COMMIT_WAIT: Duration = Duration::from_secs(2);
-
 pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normalization: Option<NormalizationInput>) -> StoreResult<Proof> {
     let mut updates = changes().subscribe();
-    let deadline = tokio::time::Instant::now() + OPEN_COMMIT_WAIT;
     let (status, normalization_evidence, output, effects, revision) = loop {
         let read_ticket = ticket.clone();
-        let ((status, publishing), normalization, output, effects, revision) = blocking(&app, move |store| loop {
-            let revision = store.revision()?;
+        let ((status, publishing), normalization, output, effects, revision) = blocking(&app, move |store| {
             let (mut status, publishing) = read(store, &read_ticket)?;
-            if !status.phase.terminal() {
-                status.output_record_keys = if status.dispatch == RouteDispatch::Issued { store.generation_output_record_units(&read_ticket)? }
-                    else { store.generation_record_units(&read_ticket)? };
+            if !status.phase.terminal() && status.dispatch == RouteDispatch::Issued {
+                status.output_record_keys = store.generation_output_record_units(&read_ticket)?;
             }
             let normalization = service::resolve_normalization(store, &read_ticket)?.evidence;
             let output = service::owner_status(store, &read_ticket)?.output;
             let effects = store.generation_effects_evidence(&read_ticket)?;
-            // A commit in between may be the send's own, whose units the evidence before it does not name.
-            if store.revision()? == revision { return Ok(((status, publishing), normalization, output, effects, revision)); }
+            Ok(((status, publishing), normalization, output, effects, store.revision()?))
         }).await?;
         if !publishing {
-            match effects {
-                Some(effects) => break (status, normalization, output, effects, revision),
-                None if status.phase.terminal() || tokio::time::Instant::now() >= deadline => return Err(invalid("proof-unavailable")),
-                // The send has a commit open, which it records in a moment.
-                None => { let _ = tokio::time::timeout(Duration::from_millis(25), updates.changed()).await; }
-            }
-            continue;
+            break (status, normalization, output, effects.ok_or_else(|| invalid("proof-unavailable"))?, revision);
         }
         #[cfg(test)]
         publication_observed(&ticket);
@@ -291,7 +297,7 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normali
     };
     let at = if status.phase.terminal() { phase_name(&status.phase) }
         else if status.dispatch == RouteDispatch::Issued { "issued" }
-        else { "preparing" };
+        else { return Err(invalid("proof-unavailable")) };
     let mapping = match normalization {
         Some(NormalizationInput { witness, original, current }) => {
             let (ticket, witness) = (ticket.clone(), NormalizationWitness::from(witness));

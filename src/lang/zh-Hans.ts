@@ -388,6 +388,7 @@ export const languageChinese = {
         urlOpenFailed: "无法打开 URL。",
         "toomuchtoken": "错误：所需的 Token 数超过了可用的最大上下文大小",
         chatTooLong: "聊天内容过长，无法发送消息。请删除较早的消息，或在新聊天中重试。",
+        requestTooLarge: "请求过大，无法发送。请缩短聊天或文本，或将附件总大小控制在 45MB 以内，然后重试。",
         "unknownModel": "错误：无法识别所选的模型",
         "httpError": "错误：请求发生错误：",
         unexpectedToolUse: "模型请求了未提供的工具。",
@@ -400,7 +401,7 @@ export const languageChinese = {
         "networkFetchWeb": "可能发生了 CORS 错误。由于浏览器限制，此错误只会在网页版中出现。请尝试使用 RisuNest 桌面版或其他版本。",
         "networkFetchPlain": "可能是请求出错。请尝试在设置中关闭“直接发送请求”。",
         "requestLogRemoved": "该请求记录已被删除。",
-        "requestLogRemovedDesc": "仅保留最近的请求记录，客户端刷新或加载时会被删除。",
+        "requestLogRemovedDesc": "当客户端刷新或加载时，该请求记录会被删除。",
         "vertexAuthError": "Vertex AI 身份验证详情缺失。",
         "coldStorageIncompleteRestoreConfirm": (characterNames: string, unavailableCount: number, unresolvedCount: number, includeQuestion = true) =>
             `无法恢复 ${characterNames || "未知角色"}的冷存储数据。${unresolvedCount > 0 ? `有 ${unresolvedCount} 个项目无法关联到角色。` : ""}\n\n如果继续，${unavailableCount} 个冷存储项目将不可用，受影响的角色或聊天数据可能会永久丢失。${includeQuestion ? "\n\n仍要继续不完整的恢复吗？" : ""}`

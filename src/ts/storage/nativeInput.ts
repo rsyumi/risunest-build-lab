@@ -11,12 +11,13 @@ import { usesTypeScript } from '../process/inputFallback'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
+import { interruptedMessage, unsupportedInteractionMessage } from '../process/nativeRefusalMessage'
 import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
-import { stalledRecoveryMessage, type NativeGenerationHost, type NativeLuaNotice, type NativePluginParticipation } from './nativeGeneration'
+import type { NativeGenerationHost, NativePluginParticipation } from './nativeGeneration'
 import { prepareNativePersistenceValue } from './nativePersistenceValue'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
@@ -32,8 +33,8 @@ export interface NativeInputHost {
 
 /** `native_script_input`'s reply. */
 export type NativeInputReply = {
-    readonly luaInputTriggerNotice?: NativeLuaNotice
-    readonly luaInputNotice?: NativeLuaNotice
+    readonly luaInputTriggerNotice?: { readonly kind: 'error' | 'timeout' }
+    readonly luaInputNotice?: { readonly kind: 'error' | 'timeout' }
     readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
     | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
@@ -84,7 +85,7 @@ const COMMAND = 'native_script_input'
 const ATTEMPTS = 8
 
 function failureMessage(name: string): string {
-    return `Native generation input: ${name}`
+    return name === 'history-limit' ? language.errors.chatTooLong : interruptedMessage(name)
 }
 
 function errorName(error: unknown): string {
@@ -103,7 +104,7 @@ function reportInputNotices(reply: NativeInputReply) {
         if (!notice) continue
         try {
             if (notice.kind === 'timeout') noticeScriptTimeout(false)
-            else alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
+            else alertStore.set({ type: 'error', msg: message })
         } catch (error) { console.error(error) }
     }
     if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
@@ -139,11 +140,8 @@ const ended = (message: string | null): NativeInputOutcome => ({ kind: 'ended', 
 
 /** Waits until the input can be stored, or ends the submit. A native generation holds the conversation until its reply is stored. */
 async function untilWritable(runtime: PersistentDataRuntime, submit: NativeInputSubmit): Promise<NativeInputOutcome | null> {
-    const held = await untilStopped(Promise.race([
-        runtime.waitForNativeGenerationTarget(submit.target), runtime.waitForStalledNativeRecovery(submit.target),
-    ]), submit.generation?.signal)
+    const held = await untilStopped(runtime.waitForNativeGenerationTarget(submit.target), submit.generation?.signal)
     if (stopped(submit)) return ended(null)
-    if (held === 'stalled') return ended(stalledRecoveryMessage())
     if (held === 'fenced') return ended(language.chatConversationActionFailed)
     return await runtime.receiveInterrupted() ? ended(language.risuNest.nativeGeneration.receiveInterrupted) : null
 }
@@ -235,7 +233,7 @@ async function runInteractively(runtime: PersistentDataRuntime, submit: NativeIn
         return ended(isConversationStop(error) ? null : errorName(error))
     }
     if (stopped(submit)) return ended(null)
-    if (scripts.kind === 'declined') return usesTypeScript(true) ? scripts : ended(language.risuNest.nativeGeneration.interaction)
+    if (scripts.kind === 'declined') return usesTypeScript(true) ? scripts : ended(unsupportedInteractionMessage(scripts.name))
     // A `/multisend` of the scripts has sent its own messages.
     const blocked = await untilWritable(runtime, submit)
     if (blocked) return blocked

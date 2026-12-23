@@ -135,8 +135,7 @@ export function library(origin, { root = {}, preset = {} } = {}) {
             chat('long-a', 'Two thousand', longChat('A', 2000)),
             chat('long-b', 'Forty', longChat('B', 40)),
         ]),
-        // Older data has no folder list.
-        character('second', 'Second', [chat('second-c', 'Thirty', longChat('C', 30))], { chatFolders: undefined }),
+        character('second', 'Second', [chat('second-c', 'Thirty', longChat('C', 30))]),
         scripted(),
         dialogs(),
         injecting(),

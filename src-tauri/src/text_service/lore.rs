@@ -5,6 +5,7 @@
 use super::cbs::{writes, CbsOptions, Draws, TextCbs};
 use super::records::{TextRecords, TextTarget};
 use super::TextHost;
+use crate::native_generation::KeyPatterns;
 use crate::native_script::lore_start;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
@@ -12,13 +13,13 @@ use crate::render_display_cbs::DisplayReadError;
 use crate::script_records;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{HostReply, InjectOperation, LoreOutput, LoreSelector, StageError, Step, TokenCounter, TokenInput};
-use risunest_ir::chat::Role;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_records::{preset::Preset, root::{copy, Root}, settings::Settings};
-use risunest_regex::engine::JsPatternEngine;
+use risunest_regex::runner::OutputLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -45,6 +46,8 @@ pub enum TextLoreReply {
         match_log: Vec<LoreMatch>,
         /// The chat variables a selection sets, a preview included; the store has none of them.
         writes: Vec<(WireText, Option<WireText>)>,
+        /// A key past the search limits matched nothing.
+        skipped: bool,
     },
 }
 
@@ -132,8 +135,11 @@ fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: 
     let draws = Draws::new(rng, values);
     let options = CbsOptions { consistent_char: false, tokenize_accurate: false };
     let cbs = TextCbs::new(records, &request.host, options, draws.clone(), budget)?;
-    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, JsPatternEngine::default(), draws.clone(),
-        LorePolicy::Owned);
+    let skipped = Arc::new(AtomicBool::new(false));
+    let seen = skipped.clone();
+    let limits = OutputLimits::new(Some(Arc::new(move || seen.store(true, Ordering::Relaxed))));
+    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, KeyPatterns::new(Arc::new(limits)),
+        draws.clone(), LorePolicy::Owned);
     let step = selection.select(budget);
     let (_, counts, ..) = selection.into_parts();
     let Step::Done(output) = step? else { return Err(invalid("lore-host").into()) };
@@ -143,13 +149,13 @@ fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: 
         None if !counts.texts.is_empty() => return Ok(TextLoreReply::Count { revision, count: counts.texts, draws: draws.values() }),
         _ => {}
     }
-    reply(revision, &output, budget).map_err(Into::into)
+    reply(revision, &output, skipped.load(Ordering::Relaxed), budget).map_err(Into::into)
 }
 
-fn reply(revision: i64, output: &LoreOutput, budget: &Budget) -> Result<TextLoreReply, StageError> {
+fn reply(revision: i64, output: &LoreOutput, skipped: bool, budget: &Budget) -> Result<TextLoreReply, StageError> {
     let actives = output.fragments.iter().map(|active| ActiveLore {
         depth: active.depth, pos: WireText::of(&active.position), prompt: WireText::of(&active.prompt),
-        role: match active.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" },
+        role: active.role.name(),
         order: active.order, tokens: active.tokens, priority: active.priority, source: WireText::of(&active.source),
         inject: active.inject.as_ref().map(|inject| InjectLore {
             operation: match inject.operation {
@@ -162,5 +168,5 @@ fn reply(revision: i64, output: &LoreOutput, budget: &Budget) -> Result<TextLore
         source: WireText::of(&found.source), activated: WireText::of(&found.activated) }).collect();
     let writes = writes(&output.effects, budget)?;
     budget.check()?;
-    Ok(TextLoreReply::Lore { revision, actives, match_log, writes })
+    Ok(TextLoreReply::Lore { revision, actives, match_log, writes, skipped })
 }

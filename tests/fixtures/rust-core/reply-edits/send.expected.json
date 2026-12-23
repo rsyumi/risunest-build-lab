@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/reply-edits.oracle.test.ts",
-  "fixtureSha256": "6b5276f8fee298b43eaa8aaf707747c7e5b11bde4d8abdc93f0115bae930ce11",
+  "fixtureSha256": "e9e7adff5f5ded8f08a8076c1f1caac4913a5327ded21a529aa13c58c2c3652e",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "4a61664011b67138d90d77313837ae448c2a9bf1ca6028113fc7f05de021cd19",
-    "src/ts/process/generationResponseApplication.ts": "fae0b0ef82726df00f02c676eef8fedb6150be802413908affa72256411f959b",
+    "src/ts/process/index.svelte.ts": "457458acf98ea125a3af733a4cbccf01d2f83011fdc1a5c1616dd52c17d3bff6",
+    "src/ts/process/generationResponseApplication.ts": "fe0b877eff523b749d0393fc8ddd2e992d3d91eb9135296dfa4a94b7e2541506",
     "src/ts/process/generationOutputPhase.ts": "29f04d4c86f1543a2b26b62403962f02d16cd1cb5888d69a1d8c9c5050b8b13b",
-    "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a",
+    "src/ts/process/generationConversationOperation.ts": "2aa027e3e7420ee92321e8d7bc8e689dd348946f47c84efdc6f775fae591b762",
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
     "src/ts/process/scriptings.ts": "83357bcb4e1afc4e08da2305a6d59e4413ac15f6d9dec8ce33b7de9c3524bbdf"
   },
@@ -3361,16 +3361,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
-            "content": "Synthetic global note.\n\nSynthetic author note.",
-            "role": "developer"
+            "role": "developer",
+            "content": "Synthetic global note.\n\nSynthetic author note."
           }
         ],
         "messages": [
@@ -3830,184 +3830,6 @@
         "note": "Synthetic author note.",
         "scriptstate": {
           "preserve": "value"
-        }
-      }
-    },
-    {
-      "id": "pressed-append",
-      "result": {
-        "returned": true,
-        "alerts": [],
-        "requests": 1,
-        "unanswered": 0,
-        "lastPrompt": [
-          {
-            "role": "user",
-            "content": "Second question."
-          },
-          {
-            "role": "system",
-            "content": "Synthetic global note."
-          },
-          {
-            "role": "system",
-            "content": "Synthetic author note."
-          }
-        ],
-        "messages": [
-          {
-            "role": "user",
-            "data": "First question.",
-            "chatId": "message-a",
-            "time": 100,
-            "syntheticField": {
-              "kept": [
-                1,
-                "two"
-              ]
-            }
-          },
-          {
-            "role": "char",
-            "data": "First answer.",
-            "chatId": "message-b",
-            "saying": "character",
-            "time": 200
-          },
-          {
-            "role": "user",
-            "data": "Second question.",
-            "chatId": "message-c",
-            "time": 300
-          },
-          {
-            "chatId": "new",
-            "data": "Added by a button.",
-            "role": "user"
-          },
-          {
-            "reply": true,
-            "role": "char",
-            "data": "Synthetic reply."
-          }
-        ],
-        "note": "Synthetic author note.",
-        "scriptstate": {
-          "preserve": "value",
-          "$pressed": "yes",
-          "$rows": "5",
-          "$seen": "Synthetic reply."
-        }
-      }
-    },
-    {
-      "id": "pressed-continue-append",
-      "result": {
-        "returned": true,
-        "alerts": [],
-        "requests": 1,
-        "unanswered": 0,
-        "lastPrompt": [
-          {
-            "role": "assistant",
-            "content": "Unfinished"
-          },
-          {
-            "role": "system",
-            "content": "Synthetic global note."
-          },
-          {
-            "role": "system",
-            "content": "Synthetic author note."
-          }
-        ],
-        "messages": [
-          {
-            "role": "user",
-            "data": "First question.",
-            "chatId": "message-a",
-            "time": 100,
-            "syntheticField": {
-              "kept": [
-                1,
-                "two"
-              ]
-            }
-          },
-          {
-            "role": "char",
-            "data": "First answer.",
-            "chatId": "message-b",
-            "saying": "character",
-            "time": 200
-          },
-          {
-            "role": "user",
-            "data": "Second question.",
-            "chatId": "message-c",
-            "time": 300
-          },
-          {
-            "reply": true,
-            "role": "char",
-            "data": "Unfinished answer."
-          },
-          {
-            "chatId": "new",
-            "data": "Added by a button.",
-            "role": "user"
-          }
-        ],
-        "note": "Synthetic author note.",
-        "scriptstate": {
-          "preserve": "value"
-        }
-      }
-    },
-    {
-      "id": "pressed-edit-cut",
-      "result": {
-        "returned": true,
-        "alerts": [],
-        "requests": 1,
-        "unanswered": 0,
-        "lastPrompt": [
-          {
-            "role": "user",
-            "content": "Second question."
-          },
-          {
-            "role": "system",
-            "content": "Synthetic global note."
-          },
-          {
-            "role": "system",
-            "content": "Synthetic author note."
-          }
-        ],
-        "messages": [
-          {
-            "chatId": "message-a",
-            "data": "Edited by a button.",
-            "role": "user",
-            "syntheticField": {
-              "kept": [
-                1,
-                "two"
-              ]
-            },
-            "time": 100
-          },
-          {
-            "reply": true,
-            "role": "char",
-            "data": "Synthetic reply."
-          }
-        ],
-        "note": "Synthetic author note.",
-        "scriptstate": {
-          "preserve": "value",
-          "$rows": "2"
         }
       }
     }

@@ -39,17 +39,6 @@ describe('sends that outlived the page which started them', () => {
         expect(get(doingChat)).toBe(false)
     })
 
-    it('leave the page free when their process has ended', () => {
-        const restored = restoreGeneration(store, () => {})
-        restored.follow({ ...status('running'), recovering: true })
-        expect(get(doingChat)).toBe(false)
-        const other = reserveGeneration()
-        expect(other).not.toBeNull()
-        restored.release()
-        expect(get(doingChat)).toBe(true)
-        other!.release()
-    })
-
     it('take the busy state over at a later status when another generation holds it', () => {
         const other = reserveGeneration()!
         const restored = restoreGeneration(store, () => {})

@@ -23,10 +23,14 @@ unsafe extern "C-unwind" fn new_userdata(state: *mut ffi::lua_State) -> c_int {
     1
 }
 
-// `new_array(n)`: lua_createtable(n, 0), as Wasmoon pushes a JS array.
+// `new_array(items, n)`: lua_createtable(n, 0) and t[i] = items[i], as Wasmoon pushes a JS array.
 unsafe extern "C-unwind" fn new_array(state: *mut ffi::lua_State) -> c_int {
-    let count = ffi::luaL_checkinteger(state, 1).clamp(0, c_int::MAX as ffi::lua_Integer);
+    let count = ffi::luaL_checkinteger(state, 2).clamp(0, c_int::MAX as ffi::lua_Integer);
     ffi::lua_createtable(state, count as c_int, 0);
+    for index in 1..=count {
+        ffi::lua_geti(state, 1, index);
+        ffi::lua_seti(state, -2, index);
+    }
     1
 }
 
@@ -61,8 +65,8 @@ fn emscripten_utf8(units: &[u16], until_nul: bool) -> Vec<u8> {
     output
 }
 
-/// The JS string Wasmoon reads from a Lua string's bytes.
-pub fn js_string_units(bytes: &[u8]) -> Vec<u16> { super::value_input::wasmoon_text(bytes) }
+/// The JS string Wasmoon reads from a Lua string's bytes, or `None` where Wasmoon would read past them.
+pub fn js_string_units(bytes: &[u8]) -> Option<Vec<u16>> { super::value_input::wasmoon_text(bytes).ok() }
 
 /// A host argument as the gate of an unsupported host function sees it.
 #[derive(Debug, PartialEq)]
@@ -98,15 +102,6 @@ pub(super) fn is_memory_error(error: &mlua::Error) -> bool {
     }
 }
 
-/// The text of the error a host function raised, without the mark that a host puts before a script's own mistake.
-fn host_message(error: &mlua::Error) -> String {
-    match error {
-        mlua::Error::CallbackError { cause, .. } | mlua::Error::WithContext { cause, .. } => host_message(cause),
-        mlua::Error::RuntimeError(text) => text.strip_prefix("lua-script-error:").unwrap_or(text).to_owned(),
-        error => super::diagnostic(error),
-    }
-}
-
 /// `os.clock()`: the seconds since its first call in the process, as every engine of the page shares one Wasm module.
 fn elapsed() -> f64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -114,8 +109,7 @@ fn elapsed() -> f64 {
 }
 
 pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<std::cell::Cell<usize>>,
-    panicked: &Rc<std::cell::Cell<bool>>, modules: &[(&str, &str)], wait_until: Function, engine_ms: Function,
-    read_date: Function) -> mlua::Result<Profile> {
+    panicked: &Rc<std::cell::Cell<bool>>, modules: &[(&str, &str)], wait_until: Function, read_date: Function) -> mlua::Result<Profile> {
     let decline_slot = slot.clone();
     let decline_panicked = panicked.clone();
     let decline = lua.create_function(move |lua, label: mlua::LuaString| -> mlua::Result<()> {
@@ -130,18 +124,20 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
         (lua.create_c_function(make_metatable)?, lua.create_c_function(new_userdata)?, lua.create_c_function(new_array)?)
     };
     // A Lua string after a trip through a JS string.
+    let text_slot = slot.clone();
     let text_panicked = panicked.clone();
     let js_text = lua.create_function(move |lua, text: mlua::LuaString| {
-        super::guarded(lua, &text_panicked, || lua.create_string(js_string_bytes(&super::value_input::wasmoon_text(&text.as_bytes()))))
+        super::guarded(lua, &text_panicked, || match super::value_input::wasmoon_text(&text.as_bytes()) {
+            Ok(units) => lua.create_string(js_string_bytes(&units)),
+            Err(_) => Err(decline_error(lua, &text_slot, b"lua-promise-text")),
+        })
     })?;
-    // Whether an error value is an allocation failure, and the text of one a host function raised. Lua raises an
-    // allocation failure as its preallocated message, a Rust callback as an error value.
-    let error_panicked = panicked.clone();
-    let host_error = lua.create_function(move |lua, value: Value| super::guarded(lua, &error_panicked, || Ok(match &value {
-        Value::String(text) => (&*text.as_bytes() == b"not enough memory".as_slice(), None),
-        Value::Error(error) if is_memory_error(error) => (true, None),
-        Value::Error(error) => (false, Some(lua.create_string(host_message(error))?)),
-        _ => (false, None),
+    // Lua raises an allocation failure as its preallocated message, a Rust callback as an error value.
+    let memory_panicked = panicked.clone();
+    let memory = lua.create_function(move |lua, value: Value| super::guarded(lua, &memory_panicked, || Ok(match &value {
+        Value::String(text) => &*text.as_bytes() == b"not enough memory".as_slice(),
+        Value::Error(error) => is_memory_error(error),
+        _ => false,
     })))?;
     let clock = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(elapsed()))?;
     let traceback = lua.create_function(|lua, level: i64| lua.traceback(None, usize::try_from(level).unwrap_or(0)))?;
@@ -149,8 +145,8 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     let loaders = lua.create_table()?;
     for (name, source) in modules { loaders.raw_set(*name, lua.load(*source).set_name(format!("@{name}.lua")).into_function()?)?; }
     let (listen, handle, host_promise, timer, interaction) = lua.load(PRELUDE).set_name("wasmoon")
-        .call::<(Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, host_error, loaders, wait_until,
-            engine_ms, read_date, clock, traceback, used_memory))?;
+        .call::<(Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, memory, loaders, wait_until,
+            read_date, clock, traceback, used_memory))?;
     let null=lua.globals().raw_get::<mlua::AnyUserData>("null")?;
     Ok(Profile { listen, handle, host_promise, timer, interaction, null })
 }
