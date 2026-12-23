@@ -438,10 +438,7 @@ describe('character update', () => {
         expect(contentUpdateDialog.plan!.items).toMatchObject([{ field: 'desc', status: 'differs' }])
         const webPicks = vi.mocked(selectSingleFile).mock.calls.length
         if (os === 'windows') vi.mocked(open).mockResolvedValueOnce(path)
-        else vi.mocked(withNativeSelectedPath).mockImplementationOnce(async (_options, consume) => consume(
-            { path, name: 'Luna.charx', bytes: 1, mimeType: '' },
-            async () => { throw new Error('The update-base reader must use the native path') },
-        ))
+        else vi.mocked(withNativeSelectedPath).mockImplementationOnce(async (_options, consume) => consume({ path, name: 'Luna.charx', bytes: 1, mimeType: '' }))
         const earlier = new TextEncoder().encode(JSON.stringify({ spec: 'chara_card_v3', data: { name: 'Luna', description: 'mine', extensions: {} } }))
         const reply = new Uint8Array(5 + earlier.length)
         reply[0] = 2
