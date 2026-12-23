@@ -1,0 +1,287 @@
+name: Release tests check
+run-name: Release tests ${{ inputs.expected_source_commit }} ${{ inputs.legs }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full snapshot commit SHA of any lane
+        type: string
+        required: true
+      expected_source_commit:
+        description: Full original RisuNest commit SHA
+        type: string
+        required: true
+      legs:
+        description: all, or a comma-separated list of windows-x64, windows-arm, linux-x64, linux-arm, macos-intel, macos-arm, web, android, ios, ios-source
+        type: string
+        default: all
+permissions:
+  contents: read
+concurrency:
+  group: release-tests-${{ inputs.source_sha }}-${{ inputs.legs }}
+  cancel-in-progress: false
+env:
+  SNAPSHOT_SHA: ${{ inputs.source_sha }}
+  EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
+  LEGS: ${{ inputs.legs }}
+  CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+  VITE_RISU_LEGAL_CONFIGURED: "TRUE"
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.plan.outputs.desktop }}
+    steps:
+      - id: plan
+        shell: python
+        run: |
+          import json, os, re
+          assert os.environ["GITHUB_REF"] == "refs/heads/main"
+          for name in ("SNAPSHOT_SHA", "EXPECTED_SOURCE_COMMIT"):
+              assert re.fullmatch("[0-9a-f]{40}", os.environ[name]), name
+          desktop = {
+              "windows-x64": ("windows-2022", "x86_64-pc-windows-msvc"),
+              "windows-arm": ("windows-11-arm", "aarch64-pc-windows-msvc"),
+              "linux-x64": ("ubuntu-22.04", "x86_64-unknown-linux-gnu"),
+              "linux-arm": ("ubuntu-22.04-arm", "aarch64-unknown-linux-gnu"),
+              "macos-intel": ("macos-15-intel", "x86_64-apple-darwin"),
+              "macos-arm": ("macos-15", "aarch64-apple-darwin"),
+          }
+          legs = os.environ["LEGS"].split(",")
+          unknown = set(legs) - set(desktop) - {"all", "web", "android", "ios", "ios-source"}
+          assert not unknown, unknown
+          rows = [{"leg": leg, "runner": runner, "target": target} for leg, (runner, target) in desktop.items() if leg in legs or "all" in legs]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("desktop=" + json.dumps(rows) + "\n")
+
+  desktop:
+    name: ${{ matrix.leg }}
+    needs: plan
+    if: needs.plan.outputs.desktop != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.desktop) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with: { ref: "${{ inputs.source_sha }}", persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: "${{ github.sha }}", path: .control, persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with: { node-version: "24", package-manager-cache: false }
+      - uses: ./.control/.github/actions/release-source
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5 # 1.97.1
+        with: { targets: "${{ matrix.target }}" }
+      - name: Install Linux package dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 20
+        run: bash scripts/install-apt-packages.sh build-essential pkg-config libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev patchelf desktop-file-utils shared-mime-info xdg-utils libfuse2 gnome-keyring dbus-x11 xvfb
+      - run: pnpm install --frozen-lockfile
+      - name: Use a temporary directory without symlinked ancestors
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tests"
+          echo "TMPDIR=$(cd "$RUNNER_TEMP/tests" && pwd -P)" >> "$GITHUB_ENV"
+      - name: Use runner temporary storage for Windows tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nativeTestTemp = Join-Path $env:RUNNER_TEMP 'native-tests'
+          New-Item -ItemType Directory -Force -Path $nativeTestTemp | Out-Null
+          "TEMP=$nativeTestTemp" >> $env:GITHUB_ENV
+          "TMP=$nativeTestTemp" >> $env:GITHUB_ENV
+      - id: ready
+        run: rustc -Vv && node --version
+      # From here on the commands are those of the release workflow. Every step runs whatever the ones before it
+      # reported, and Cargo goes on after a failed test binary, so that one run shows all failures.
+      - name: App tests (Linux)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' }}
+        run: dbus-run-session -- bash scripts/linux-native-tests.sh --release --no-fail-fast --config profile.release.package.risunest.opt-level=0 --target ${{ matrix.target }}
+      - name: App tests (macOS)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'macOS' }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release --locked --no-fail-fast --config profile.release.package.risunest.opt-level=0 --target ${{ matrix.target }}
+      - name: App tests (Windows)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          isolated=(
+            external_storage::packaging::tests::c_a_spool_with_room_for_two_objects_still_finishes_the_publication
+            external_storage::packaging::tests::c_a_no_op_publication_whose_every_run_exceeds_the_bound_writes_nothing
+            external_storage::packaging::tests::c_required_edits_beyond_the_bound_are_all_published_beside_a_bounded_cycle
+          )
+          skips=()
+          for test in "${isolated[@]}"; do skips+=(--skip "$test"); done
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --no-fail-fast --config profile.release.package.risunest.opt-level=0 --target '${{ matrix.target }}' -- "${skips[@]}"
+      - name: Isolated storage stress cases (Windows)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          isolated=(
+            external_storage::packaging::tests::c_a_spool_with_room_for_two_objects_still_finishes_the_publication
+            external_storage::packaging::tests::c_a_no_op_publication_whose_every_run_exceeds_the_bound_writes_nothing
+            external_storage::packaging::tests::c_required_edits_beyond_the_bound_are_all_published_beside_a_bounded_cycle
+          )
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --config profile.release.package.risunest.opt-level=0 --target '${{ matrix.target }}' --lib -- --exact "${isolated[@]}" --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/native-storage-tests.log"
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/native-storage-tests.log"
+      - name: Updater package tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --package tauri-plugin-updater --release --locked --target ${{ matrix.target }} --lib
+      - name: Window state package tests (Linux)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' }}
+        run: dbus-run-session -- bash scripts/linux-native-tests.sh --package tauri-plugin-window-state --release --target ${{ matrix.target }} --lib
+      - name: Window state package tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os != 'Linux' }}
+        run: cargo test --manifest-path src-tauri/Cargo.toml --package tauri-plugin-window-state --release --locked --target ${{ matrix.target }} --lib
+      - name: wry package tests (Linux)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' }}
+        run: dbus-run-session -- cargo test --manifest-path crates/wry/Cargo.toml --package wry --release --locked --target ${{ matrix.target }} --lib
+      - name: wry package tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os != 'Linux' }}
+        run: cargo test --manifest-path crates/wry/Cargo.toml --package wry --release --locked --target ${{ matrix.target }} --lib
+      - name: Windows and macOS persistence boundary
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (matrix.runner == 'windows-2022' || matrix.runner == 'macos-15') }}
+        run: pnpm desktop:test-boundary:agent
+      - name: Linux persistence boundary
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.runner == 'ubuntu-22.04' }}
+        run: xvfb-run -a dbus-run-session -- bash scripts/linux-native-tests.sh --boundary
+
+  web:
+    needs: plan
+    if: contains(format(',{0},', inputs.legs), ',web,') || inputs.legs == 'all'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: "${{ inputs.source_sha }}", persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: "${{ github.sha }}", path: .control, persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with: { node-version: "24", package-manager-cache: false }
+      - uses: ./.control/.github/actions/release-source
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - id: ready
+        run: pnpm install --frozen-lockfile
+      - run: pnpm lang:check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - run: pnpm check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - run: pnpm check:tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      # A snapshot holds no release notes, so the test that reads them is left out here.
+      - run: pnpm exec vitest run --project=!harness -t '^(?!release notes keeps the title, sections and items of every )'
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - id: browsers
+        run: pnpm exec playwright install --with-deps chromium webkit
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - run: pnpm test:browser:agent
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+      - run: pnpm check:plugin-dts
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - run: pnpm check:production-bundle
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+
+  android:
+    needs: plan
+    if: contains(format(',{0},', inputs.legs), ',android,') || inputs.legs == 'all'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: "${{ inputs.source_sha }}", persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: "${{ github.sha }}", path: .control, persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with: { node-version: "24", package-manager-cache: false }
+      - uses: ./.control/.github/actions/release-source
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with: { distribution: temurin, java-version: "21" }
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+      - name: Install Android SDK packages
+        timeout-minutes: 15
+        run: bash scripts/retry-command.sh sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5 # 1.97.1
+        with: { targets: "aarch64-linux-android,x86_64-linux-android" }
+      - run: pnpm install --frozen-lockfile
+      - name: Verify the committed Android shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=(
+            src-tauri/gen/android/settings.gradle
+            src-tauri/gen/android/app/build.gradle.kts
+            src-tauri/gen/android/buildSrc/src/main/java/io/github/rsyumi/risunest/kotlin/BuildTask.kt
+            src-tauri/gen/android/gradle/wrapper/gradle-wrapper.jar
+            src-tauri/gen/android/app/src/main/java/io/github/rsyumi/risunest/MainActivity.kt
+          )
+          for path in "${required[@]}"; do test -f "$path"; done
+          git diff --exit-code -- src-tauri/gen/android
+      - name: Prepare Gradle distribution
+        timeout-minutes: 10
+        run: bash scripts/retry-command.sh bash src-tauri/gen/android/gradlew --version
+      - name: Generate Android build files through a real agent build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          pnpm exec -- tauri android build --debug --apk --target aarch64 --ci --config src-tauri/tauri.agent.conf.json -- --locked
+          git diff --exit-code -- src-tauri/gen/android
+      - run: chmod +x src-tauri/gen/android/gradlew
+      - working-directory: src-tauri/gen/android
+        run: |
+          ./gradlew :app:testArmDebugUnitTest --no-daemon
+          ./gradlew :app:testLowMemorySafCopy --no-daemon
+          ./gradlew :tauri-plugin-barcode-scanner:testDebugUnitTest --no-daemon
+      - name: Count the JVM tests
+        if: ${{ !cancelled() }}
+        shell: python
+        run: |
+          import glob, xml.etree.ElementTree as ET
+          total = {}
+          for file in glob.glob("src-tauri/gen/android/**/build/test-results/**/*.xml", recursive=True):
+              suite = ET.parse(file).getroot()
+              row = total.setdefault(file.split("/")[-2], [0, 0, 0, 0])
+              for index, key in enumerate(("tests", "failures", "errors", "skipped")):
+                  row[index] += int(suite.get(key, 0))
+          for task, row in sorted(total.items()):
+              print(task, "tests %d, failures %d, errors %d, skipped %d" % tuple(row))
+
+  ios:
+    needs: plan
+    if: contains(format(',{0},', inputs.legs), ',ios,') || contains(format(',{0},', inputs.legs), ',ios-source,') || inputs.legs == 'all'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: "${{ inputs.source_sha }}", persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: "${{ github.sha }}", path: .control, persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with: { node-version: "24", package-manager-cache: false }
+      - uses: ./.control/.github/actions/release-source
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5 # 1.97.1
+        with: { targets: aarch64-apple-ios-sim }
+      - name: Select the verified iOS toolchain
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+        run: |
+          set -euo pipefail
+          test -d "$DEVELOPER_DIR"
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          printf '%s\n' "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+      - id: ready
+        run: pnpm install --frozen-lockfile
+      - run: pnpm ios:test:portable-source
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - name: Run Rust test inventory in an iOS simulator
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.legs != 'ios-source' }}
+        shell: bash
+        run: bash scripts/ios-native-tests.sh

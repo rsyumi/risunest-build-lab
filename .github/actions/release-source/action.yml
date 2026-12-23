@@ -1,0 +1,47 @@
+name: Release source
+description: Verifies the snapshot in the workspace root and brings the job into the state of the release workflow
+runs:
+  using: composite
+  steps:
+    - name: Verify the snapshot
+      shell: bash
+      run: |
+        set -euo pipefail
+        mv .control "$RUNNER_TEMP/control"
+        test "$(git rev-parse HEAD)" = "$SNAPSHOT_SHA"
+        lane="$(node -p "JSON.parse(require('node:fs').readFileSync('.build-lab/source.json', 'utf8')).lane")"
+        test "$(node -p "JSON.parse(require('node:fs').readFileSync('.build-lab/source.json', 'utf8')).source_commit")" = "$EXPECTED_SOURCE_COMMIT"
+        node "$RUNNER_TEMP/control/scripts/verify-snapshot.mjs" . "$lane"
+    # The verification needs the committed bytes. The release checks its source out with CRLF on Windows.
+    - name: Check the source out with the line endings of the release
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        cat > .git/info/attributes <<'ATTRIBUTES'
+        scripts/linux-*.sh text eol=lf
+        scripts/retry-command.sh text eol=lf
+        scripts/install-apt-packages.sh text eol=lf
+        scripts/linux-*.py text eol=lf
+        src-tauri/Cargo.toml text eol=lf
+        crates/tauri-plugin-*/permissions/** text eol=lf
+        *.snap text eol=lf
+        ATTRIBUTES
+        git config --global core.autocrlf true
+        git rm -rq --cached .
+        git reset -q --hard
+        node -e "if (!require('node:fs').readFileSync('package.json').includes('\r\n')) process.exit(1)"
+        test -z "$(git status --porcelain)"
+    # The release compiles its tests with the update key. This one is new and nobody keeps its private half.
+    - name: Make an update key for this job
+      shell: bash
+      run: |
+        set -euo pipefail
+        node <<'SCRIPT'
+        const { generateKeyPairSync, randomBytes } = require('node:crypto')
+        const { appendFileSync } = require('node:fs')
+        const raw = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)
+        const line = Buffer.concat([Buffer.from('Ed'), randomBytes(8), raw]).toString('base64')
+        const key = Buffer.from(`untrusted comment: synthetic\n${line}\n`).toString('base64')
+        appendFileSync(process.env.GITHUB_ENV, `RISUNEST_UPDATE_PUBLIC_KEY=${key}\nTAURI_RISUNEST_UPDATE_PUBLIC_KEY=${key}\n`)
+        SCRIPT
