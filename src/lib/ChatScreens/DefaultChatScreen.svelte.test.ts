@@ -13,17 +13,20 @@ import { chatScreenState } from '../../ts/ui/chatScreenState.svelte'
 import { doingChat } from 'src/ts/process/index.svelte'
 import { updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import { noteGenerationMessage, noteGenerationStarted, subscribeGenerationEnd, type GenerationEndRecord } from 'src/ts/process/generationEnd'
-import { ActiveConversationSession } from 'src/ts/storage/activeConversationSession'
+import { ActiveConversationSession, ConversationSessionInactiveError } from 'src/ts/storage/activeConversationSession'
+import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator'
 import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
 
-const mocks = vi.hoisted(() => ({ trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
-    bounded: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
+const mocks = vi.hoisted(() => ({ command: vi.fn(), trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
+    bounded: false, native: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
     historyLimit: false, targetCaptures: 0, openWindow: vi.fn(), notify: vi.fn(async () => {}), scope: { finish: vi.fn(), release: vi.fn() }, createScope: vi.fn(),
     translate: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
     viewport: { jumpTo: async () => true, jumpToTop: vi.fn(async () => true), jumpToBottom: vi.fn(async () => true), navigateMessage: vi.fn(async () => true) },
     target: { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' },
+    nativeInputAvailable: false, nativeInput: vi.fn(), runtime: 'web' as 'web' | 'tauri',
 }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: mocks.runtime, os: 'windows' })))
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: {} })
     const onboardingModalStore = $state({ open: false })
@@ -33,21 +36,23 @@ vi.mock('src/ts/stores.svelte', () => {
         ScriptDisplayRebuildPointer: writable(0), ScriptDisplayRefreshPointer: writable(0), ReloadChatPointer: writable({}) }
 })
 vi.mock('src/ts/process/index.svelte', async () => ({ doingChat: (await import('src/ts/process/generationState')).doingChat, chatProcessStage: writable(0), sendChat: mocks.generate, getSelectedBoundedGenerationFallbackReason: () => mocks.bounded ? null : 'test-complete-conversation',
-    getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow, notifyGenerationCompletion: mocks.notify }))
+    getNativeOllamaSendRoute: () => mocks.native ? 'native' : 'unavailable', getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow,
+    opensResponseTail: () => mocks.historyLimit || mocks.native, notifyGenerationCompletion: mocks.notify }))
 vi.mock('src/ts/util', () => ({ sleep: async () => {}, getPersonaPrompt: () => '' }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertConfirm: mocks.confirm }))
 vi.mock('src/ts/translator/translator', () => ({ translate: mocks.translate, isExpTranslator: () => false }))
 vi.mock('src/ts/process/scripts', () => ({ processScript: mocks.process, createPromptScriptOperationScope: mocks.createScope }))
 vi.mock('src/ts/process/triggers', () => ({ runTrigger: mocks.trigger }))
 vi.mock('src/ts/process/tts', () => ({}))
-vi.mock('src/ts/process/command', () => ({}))
+vi.mock('src/ts/process/command', () => ({ processMultiCommand: mocks.command }))
 vi.mock('src/ts/process/files/multisend', () => ({ postChatFile: mocks.postFile }))
 vi.mock('src/ts/globalApi.svelte', () => ({ aiLawApplies: false, chatFoldedState: writable(false), chatFoldedStateMessageIndex: writable(0) }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     getActiveConversationSession: () => mocks.session,
     getPersistentDataRuntime: () => ({
-        captureSelectedConversationTarget: () => mocks.bounded || mocks.historyLimit || mocks.targetCaptures-- > 0 ? mocks.target : null, getActiveConversationSession: () => mocks.session,
+        captureSelectedConversationTarget: () => mocks.bounded || mocks.native || mocks.historyLimit || mocks.targetCaptures-- > 0 ? mocks.target : null, getActiveConversationSession: () => mocks.session,
         acknowledgeGenerationCompletion: async () => {},
+        getStorageAuthorityEpoch: () => 1,
         captureSelectedConversationAuthority: () => ({ totalMessages: 1500 }),
         acquireCompleteConversation: mocks.acquireComplete,
         flushPendingData: mocks.flush,
@@ -64,9 +69,10 @@ vi.mock('src/ts/chatScreenshotSourceLease', () => ({}))
 vi.mock('src/ts/chatScreenshotArchive', () => ({}))
 vi.mock('src/ts/nativeScreenshotArchiveWriter', () => ({}))
 vi.mock('src/ts/storage/androidSafBridge', () => ({}))
-vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [] }))
+vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [], getModuleTriggers: () => [] }))
 vi.mock('src/ts/gui/colorscheme', () => ({ ColorSchemeTypeStore: writable('dark') }))
 vi.mock('src/ts/plugins/plugins.svelte', () => ({ pluginV2: { editdisplay: new Set() } }))
+vi.mock('src/ts/storage/nativeInput', () => ({ nativeInputAvailable: () => mocks.nativeInputAvailable, submitNativeInput: mocks.nativeInput }))
 vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
 vi.mock('./Suggestion.svelte', () => ({ default: () => {} }))
 vi.mock('./Chats.svelte', () => ({ default: (_anchor: unknown, props: unknown) => {
@@ -91,6 +97,18 @@ function type(value: string) {
 function send() {
     document.querySelector('textarea.input-text')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
 }
+async function chooseContinue() {
+    DBState.db.characters[0].chats[0].message = [
+        { role: 'user', data: 'Question', chatId: 'question' },
+        { role: 'char', data: 'Previous', chatId: 'previous' },
+    ]
+    await domSettled()
+    const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
+    menu.click()
+    await domSettled()
+    const continueAction = [...document.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)!.parentElement!
+    continueAction.click()
+}
 beforeEach(async () => {
     vi.clearAllMocks()
     onboardingModalStore.open = false
@@ -98,7 +116,10 @@ beforeEach(async () => {
     chatScreenState.clear()
     mocks.translate.mockResolvedValue('')
     mocks.bounded = false
+    mocks.native = false
     mocks.historyLimit = false
+    mocks.nativeInputAvailable = false
+    mocks.runtime = 'web'
     mocks.targetCaptures = 0
     mocks.session = null
     mocks.target = { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' }
@@ -107,6 +128,7 @@ beforeEach(async () => {
     mocks.trigger.mockImplementation(() => new Promise(resolve => { finishTrigger = () => resolve(null) }))
     mocks.process.mockImplementation(async (_character, value) => value)
     mocks.generate.mockResolvedValue(true)
+    mocks.flush.mockReset().mockResolvedValue(undefined)
     DBState.db = {
         characters: [{ type: 'character', chaId: 'character', name: 'Synthetic', chatPage: 0, chats: [{ id: 'chat', message: [] }] }],
         sendWithEnter: true, username: 'User', userIcon: '', personas: [{ name: 'User', icon: '' }], selectedPersona: 0,
@@ -121,6 +143,7 @@ it('sends plain input through the bounded controller without complete-history ac
     send()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
     expect(mocks.appended).toEqual([expect.objectContaining({ role: 'user', data: 'Bounded submitted text' })])
+    expect(mocks.generate.mock.calls[0][0]).toMatchObject({ nativeIntent: 'ordinary', continue: false })
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(mocks.flush).toHaveBeenCalledWith('generation-input')
@@ -386,6 +409,110 @@ const stored = (count: number) => Array.from({ length: count }, (_, index) => ({
     role: index % 2 ? 'char' : 'user', data: `m${index}`, chatId: `id-${index}`,
 }))
 
+it.each([false, true])('clears the submitted slash command only on the same navigation (%s)', async moved => {
+    mocks.bounded = true
+    const character = DBState.db.characters[0]
+    const conversation = character.chats[0]
+    const session = new ActiveConversationSession({
+        characterId: 'character', conversationId: 'chat', conversation, storeRevision: 1,
+    })
+    mocks.session = session
+    const release = vi.fn()
+    mocks.acquireComplete.mockResolvedValueOnce({ session, target: mocks.target, release })
+    mocks.command.mockImplementationOnce(async () => {
+        character.chats[0] = { ...conversation, message: [{ role: 'char', data: 'response' }] }
+        session.invalidate()
+        mocks.session = new ActiveConversationSession({
+            characterId: 'character', conversationId: 'chat', conversation: character.chats[0], storeRevision: 2,
+        })
+        mocks.target = {
+            ...mocks.target, storeRevision: 2,
+            navigationGeneration: mocks.target.navigationGeneration + Number(moved),
+        }
+        return ''
+    })
+
+    const input = '/multisend one'
+    type(input)
+    send()
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+    await domSettled()
+
+    expect(mocks.command).toHaveBeenCalledExactlyOnceWith(
+        input, undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }), undefined, 'composer',
+    )
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe(moved ? input : '')
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('leaves the conversation of a slash command in the app to the command', async () => {
+    mocks.bounded = true
+    mocks.runtime = 'tauri'
+    const value = () => document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value
+    mocks.command.mockResolvedValueOnce('')
+    type('/trigger press')
+    send()
+    await vi.waitFor(() => expect(value()).toBe(''))
+    expect(mocks.acquireComplete).not.toHaveBeenCalled()
+
+    // Leaving the conversation ends the command without an error, and the text stays.
+    mocks.command.mockRejectedValueOnce(new ConversationSessionInactiveError())
+    type('/trigger left')
+    send()
+    await vi.waitFor(() => expect(mocks.command).toHaveBeenCalledTimes(2))
+    await domSettled()
+    expect(value()).toBe('/trigger left')
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('sends composer text of the app that is no command over the complete conversation', async () => {
+    mocks.bounded = true
+    mocks.runtime = 'tauri'
+    const conversation = DBState.db.characters[0].chats[0]
+    const session = mocks.session = new ActiveConversationSession({ characterId: 'character', conversationId: 'chat', conversation, storeRevision: 1 })
+    mocks.acquireComplete.mockResolvedValue({ session, target: mocks.target, release: vi.fn() })
+    mocks.command.mockImplementationOnce(async (_command, _operation, { withCompleteConversation }) => {
+        expect(mocks.acquireComplete).not.toHaveBeenCalled()
+        await withCompleteConversation(async () => expect(mocks.acquireComplete).toHaveBeenCalledOnce())
+        return false
+    })
+    mocks.trigger.mockResolvedValue(null)
+    type('/shrug it off')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(conversation.message).toEqual([expect.objectContaining({ role: 'user', data: '/shrug it off' })])
+    expect(mocks.command).toHaveBeenCalledOnce()
+})
+
+it('gives text that no command took to the native input stage and sends it over the complete conversation', async () => {
+    mocks.bounded = mocks.historyLimit = mocks.nativeInputAvailable = true
+    mocks.runtime = 'tauri'
+    mocks.command.mockResolvedValue(false)
+    mocks.nativeInput.mockImplementation(async () => {
+        expect(mocks.command).toHaveBeenCalledOnce()
+        return { kind: 'stored' }
+    })
+    const input = type('/shrug it off')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ text: '/shrug it off', historyWindow: false }))
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ historyLimit: false }), expect.anything())
+    expect(input.value).toBe('')
+
+    // A chat opened while an earlier command of the text ran does not get the text.
+    mocks.command.mockImplementation(async () => {
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+        return false
+    })
+    type('/trigger press | hello')
+    send()
+    await vi.waitFor(() => expect(mocks.command).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    expect(mocks.nativeInput).toHaveBeenCalledOnce()
+    expect(mocks.generate).toHaveBeenCalledOnce()
+    expect(input.value).toBe('/trigger press | hello')
+})
+
 it('runs the input step over a history window when the loading limit is on', async () => {
     mocks.historyLimit = true
     const store = stored(4)
@@ -420,6 +547,84 @@ it('runs the input step over a history window when the loading limit is on', asy
     expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('')
 })
 
+it('sends a natively stored input under the reserved generation without the TypeScript input stage', async () => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue({ kind: 'stored' })
+    type('{{user}} says hi')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), { target: mocks.target, character: DBState.db.characters[0],
+        text: '{{user}} says hi', historyWindow: false,
+        generation: expect.objectContaining({ signal: expect.any(AbortSignal), reservation: mocks.generate.mock.calls[0][1] }), stopped: expect.any(Function) })
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ nativeIntent: 'ordinary', continue: false }), expect.objectContaining({ isCurrent: expect.any(Function) }))
+    expect(mocks.trigger).not.toHaveBeenCalled()
+    expect(mocks.process).not.toHaveBeenCalled()
+    expect(mocks.appended).toEqual([])
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('')
+})
+
+it.each([
+    ['keeps the composer and reports a failed or stale run', { kind: 'ended', stored: false, message: 'Native generation input: cbs.lorebook' }, 'kept'],
+    ['clears the composer without sending when the stored input waits for a refresh', { kind: 'ended', stored: true, message: null }, 'cleared'],
+] as const)('%s', async (_name, outcome, composer) => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue(outcome)
+    type('{{user}} says hi')
+    send()
+    const input = document.querySelector<HTMLTextAreaElement>('textarea.input-text')!
+    await vi.waitFor(() => expect(mocks.nativeInput).toHaveBeenCalledOnce())
+    await vi.waitFor(() => composer === 'kept' ? expect(mocks.error).toHaveBeenCalled() : expect(input.value).toBe(''))
+    expect(input.value).toBe(composer === 'kept' ? '{{user}} says hi' : '')
+    expect(mocks.error.mock.calls).toEqual(outcome.message ? [[outcome.message]] : [])
+    expect(mocks.generate).not.toHaveBeenCalled()
+    expect(mocks.trigger).not.toHaveBeenCalled()
+    expect(mocks.process).not.toHaveBeenCalled()
+})
+
+it('lets the native input stage see the Stop and a conversation change of its send', async () => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    const seen: [boolean, boolean][] = []
+    mocks.nativeInput.mockImplementation(async (_runtime, submit: { generation: { signal: AbortSignal }; stopped: () => boolean }) => {
+        const observe = () => seen.push([submit.generation.signal.aborted, submit.stopped()])
+        observe()
+        const target = mocks.target
+        mocks.target = { ...target, navigationGeneration: 2 }
+        observe()
+        mocks.target = target
+        await domSettled()
+        document.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')!.click()
+        observe()
+        return { kind: 'ended', stored: false, message: null }
+    })
+    const input = type('{{user}} says hi')
+    send()
+    await vi.waitFor(() => expect(seen).toHaveLength(3))
+    expect(seen).toEqual([[false, false], [false, true], [true, true]])
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    expect(input.value).toBe('{{user}} says hi')
+    expect(mocks.error).not.toHaveBeenCalled()
+    expect(mocks.generate).not.toHaveBeenCalled()
+})
+
+it('runs the TypeScript input stage over the window when native declines the input', async () => {
+    mocks.historyLimit = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue({ kind: 'declined', name: 'trigger' })
+    const store = stored(4)
+    mocks.openWindow.mockResolvedValue(windowOver(store, 2))
+    mocks.trigger.mockResolvedValue(null)
+    mocks.process.mockImplementation(async (_character, value) => `${value} processed`)
+    type('Hello')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text: 'Hello', historyWindow: true }))
+    expect(mocks.process).toHaveBeenCalledWith(DBState.db.characters[0], 'Hello', 'editinput', {}, { promptOperationScope: mocks.scope })
+    expect(store.at(-1)).toEqual(expect.objectContaining({ role: 'user', data: 'Hello processed' }))
+})
+
 it('appends the says-nothing message over the window for an empty send', async () => {
     mocks.historyLimit = true
     DBState.db.useSayNothing = true
@@ -431,8 +636,9 @@ it('appends the says-nothing message over the window for an empty send', async (
     expect(store.at(-1)).toEqual(expect.objectContaining({ role: 'user', data: '*says nothing*' }))
 })
 
-it('rerolls over a tail window when the loading limit is on', async () => {
-    mocks.historyLimit = true
+it.each(['the loading limit is on', 'the app core sends'])('rerolls over a tail window when %s', async (when) => {
+    mocks.historyLimit = when === 'the loading limit is on'
+    mocks.native = !mocks.historyLimit
     const store: any[] = stored(40)
     mocks.openWindow.mockImplementation(async ({ tailStart }) => windowOver(store, tailStart(store.length)))
     mocks.generate.mockImplementation(async () => {
@@ -450,6 +656,30 @@ it('rerolls over a tail window when the loading limit is on', async () => {
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(mocks.error).not.toHaveBeenCalled()
     expect(mocks.notify).toHaveBeenCalledWith('new')
+
+    // The buttons beside the reply change the shown candidate in place.
+    mocks.openWindow.mockClear()
+    await mocks.chatsProps.unReroll()
+    expect(store).toHaveLength(40)
+    expect(store.at(-1).data).toBe('m39')
+    await mocks.chatsProps.onNextReroll()
+    expect(store).toHaveLength(40)
+    expect(store.at(-1).data).toBe('new')
+    expect(store.slice(0, 39)).toEqual(before)
+    for (const [options] of mocks.openWindow.mock.calls) expect(options.tailStart(store.length)).toBeGreaterThan(30)
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    expect(mocks.acquireComplete).not.toHaveBeenCalled()
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('continues where the app core sends without loading the conversation', async () => {
+    mocks.native = mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue({ kind: 'stored' })
+    await chooseContinue()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ continue: true, historyLimit: true }), expect.anything())
+    expect(mocks.acquireComplete).not.toHaveBeenCalled()
+    expect(mocks.error).not.toHaveBeenCalled()
 })
 
 it('tells the user when no history window opens for the input step', async () => {
@@ -484,6 +714,103 @@ it.each([
     expect(mocks.confirm).not.toHaveBeenCalled()
 })
 
+// Opening and saving a window take a while, and a window over a conversation that changed meanwhile does not open.
+function replyChoices(selected: number) {
+    mocks.historyLimit = true
+    const choice = (index: number) => ({ role: 'char', data: `choice ${index}`, chatId: `choice-${index}` })
+    const store: any[] = [...stored(3), { ...choice(selected), responseVariants: {
+        groupId: `choice-${selected}`, selectedId: `${selected}`,
+        candidates: Array.from({ length: 8 }, (_, index) => ({ id: `${index}`, messages: [choice(index)] })),
+    } }]
+    const wait = () => new Promise<void>(resolve => { setTimeout(resolve) })
+    let version = 0
+    mocks.openWindow.mockImplementation(async ({ tailStart }) => {
+        const opened = version
+        await wait()
+        if (version !== opened) return null
+        const window = windowOver(store, tailStart ? tailStart(store.length) : 0)
+        const applyRange = window.controller.applyRange
+        window.controller.applyRange = (...edit) => { version++; return applyRange(...edit) }
+        return window
+    })
+    mocks.flush.mockImplementation(wait)
+    mocks.trigger.mockResolvedValue(null)
+    return store
+}
+
+it.each(['send', 'reroll'])('steps once for every quick press of a reply arrow before a %s', async (action) => {
+    const store = replyChoices(7)
+    mocks.generate.mockImplementation(async () => { store.push({ role: 'char', data: 'new', chatId: 'new' }); return true })
+    type('Hello')
+    const presses = [1, 2, 3].map(() => mocks.chatsProps.unReroll())
+    if (action === 'send') send()
+    else mocks.chatsProps.onReroll()
+    await Promise.all(presses)
+    expect(store.at(-1).data).toBe('choice 4')
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    await vi.waitFor(() => expect(store.at(-1).data).toBe('new'))
+    expect(store.slice(3).map(message => message.data)).toEqual(action === 'send' ? ['choice 4', 'Hello', 'new'] : ['new'])
+    expect(mocks.generate).toHaveBeenCalledOnce()
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('asks for a new response only for a press that did not wait for another one', async () => {
+    const store = replyChoices(6)
+    await Promise.all([1, 2, 3].map(() => mocks.chatsProps.onNextReroll()))
+    expect(store.at(-1).data).toBe('choice 7')
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    await Promise.all([1, 2].map(() => mocks.chatsProps.onNextReroll()))
+    expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(language.confirmNewResponseCandidate)
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
+const saveFailure = new Error('Synthetic save failure')
+it.each([
+    ['a failed save', 'choice 6', [[saveFailure]], 'choice 4'],
+    ['a refused write', 'choice 7', [[language.chatConversationActionFailed]], 'choice 5'],
+    ['another chat', 'choice 6', [], 'choice 4'],
+])('drops the presses and the send that wait after %s', async (reason, reached, messages, later) => {
+    const store = replyChoices(7)
+    const save = mocks.flush.getMockImplementation()!
+    const open = mocks.openWindow.getMockImplementation()!
+    if (reason === 'a refused write') mocks.openWindow.mockImplementationOnce(async (options) => {
+        const window = await open(options)
+        window.controller.applyRange = () => false
+        return window
+    })
+    else mocks.flush.mockImplementationOnce(async () => {
+        await save()
+        if (reason === 'a failed save') throw saveFailure
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+    })
+    const input = type('Hello')
+    const presses = [1, 2, 3].map(() => mocks.chatsProps.unReroll())
+    send()
+    await Promise.all(presses)
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')!.disabled).toBe(false))
+    expect(store.at(-1).data).toBe(reached)
+    expect(mocks.error.mock.calls).toEqual(messages)
+    expect(mocks.generate).not.toHaveBeenCalled()
+    expect(input.value).toBe('Hello')
+    await Promise.all([1, 2].map(() => mocks.chatsProps.unReroll()))
+    expect(store.at(-1).data).toBe(later)
+})
+
+it('steps in the next chat while the presses of the former one still wait', async () => {
+    const store = replyChoices(7)
+    const save = mocks.flush.getMockImplementation()!
+    const later: Promise<void>[] = []
+    mocks.flush.mockImplementationOnce(async () => {
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+        later.push(mocks.chatsProps.unReroll(), mocks.chatsProps.unReroll())
+        await save()
+    })
+    await Promise.all([1, 2, 3].map(() => mocks.chatsProps.unReroll()))
+    await Promise.all(later)
+    expect(store.at(-1).data).toBe('choice 4')
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
 it('creates the next response candidate when a chat variable commits while the user confirms', async () => {
     const conversation = DBState.db.characters[0].chats[0]
     conversation.message = [
@@ -501,6 +828,19 @@ it('creates the next response candidate when a chat variable commits while the u
     await mocks.chatsProps.onNextReroll()
     expect(mocks.confirm).toHaveBeenCalledWith(language.confirmNewResponseCandidate)
     expect(mocks.generate).toHaveBeenCalledOnce()
+})
+
+it('puts the former reply back and tells the user when the send of a reroll is refused', async () => {
+    mocks.native = true
+    const store: any[] = stored(40)
+    mocks.openWindow.mockImplementation(async ({ tailStart }) => windowOver(store, tailStart(store.length)))
+    const refused = new PersistentMutationFencedError()
+    mocks.generate.mockRejectedValue(refused)
+    type('').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalled())
+    expect(mocks.error.mock.calls).toEqual([[refused]])
+    expect(store).toHaveLength(40)
+    expect(store.at(-1).data).toBe('m39')
 })
 
 it('tells the user when the tail cannot be reopened after a reroll generated a reply', async () => {
@@ -605,16 +945,7 @@ it.each(['send', 'continue', 'reroll'] as const)('stops a pending %s after the c
         DBState.db.characters[0].chats[0].message = [{ role: 'char', data: 'Previous', chatId: 'previous' }]
         type('').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
     } else if (action === 'continue') {
-        DBState.db.characters[0].chats[0].message = [
-            { role: 'user', data: 'Question', chatId: 'question' },
-            { role: 'char', data: 'Previous', chatId: 'previous' },
-        ]
-        await domSettled()
-        const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
-        menu.click()
-        await domSettled()
-        const continueAction = [...document.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)!.parentElement!
-        continueAction.click()
+        await chooseContinue()
     } else {
         type('Pending response')
         send()
@@ -647,6 +978,23 @@ it('does not start generation when input processing finishes after Stop', async 
     expect(mocks.generate).not.toHaveBeenCalled()
     expect(DBState.db.characters[0].chats[0].message).toEqual([])
     expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('Cancelled input')
+})
+
+it.each(['Stop', 'selection change'])('keeps the appended input but skips native generation after %s during the flush', async action => {
+    mocks.native = true
+    let finishFlush!: () => void
+    mocks.flush.mockReturnValueOnce(new Promise<void>(resolve => { finishFlush = resolve }))
+    type('Saved input')
+    send()
+    await vi.waitFor(() => expect(mocks.flush).toHaveBeenCalledWith('generation-input'))
+    type('Next draft')
+    if (action === 'Stop') document.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')!.click()
+    else mocks.target = { ...mocks.target, navigationGeneration: 2 }
+    finishFlush()
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
+    expect(mocks.appended).toEqual([expect.objectContaining({ role: 'user', data: 'Saved input' })])
+    expect(mocks.generate).not.toHaveBeenCalled()
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('Next draft')
 })
 
 it.each([false, true])('uses the current raw input on translation failure (reverse: %s) and alerts once per streak', async (reverse) => {

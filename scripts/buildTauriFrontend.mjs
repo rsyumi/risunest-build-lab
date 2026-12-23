@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { appFrontendEnv } from './nativeSiblings.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -51,7 +52,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const require = createRequire(import.meta.url)
   const vite = join(dirname(require.resolve('vite/package.json')), 'bin', 'vite.js')
   const result = spawnSync(process.execPath, [vite, 'build', ...process.argv.slice(2), '--outDir', staging, '--emptyOutDir'], {
-    cwd: root, stdio: 'inherit', windowsHide: true,
+    cwd: root, stdio: 'inherit', windowsHide: true, env: appFrontendEnv(),
   })
   if (result.error) throw result.error
   if (result.status === 0) {
