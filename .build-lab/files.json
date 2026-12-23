@@ -9987,8 +9987,8 @@
     {
       "path": "scripts/ios-native-tests.sh",
       "mode": "100644",
-      "bytes": 3514,
-      "sha256": "1e378a40af1f75f506a4109772999da8089454b2828f6f36a9849bbe6b4cf310"
+      "bytes": 3716,
+      "sha256": "79419cf81d8112ebf2920778a3d4985cb1f64156d582d04b59d89b1c8724b0be"
     },
     {
       "path": "scripts/lang/check.mjs",
@@ -13851,8 +13851,8 @@
     {
       "path": "src-tauri/src/lib.rs",
       "mode": "100644",
-      "bytes": 79548,
-      "sha256": "0ba5d12f2c7d817694643130eb183ca2d5dcf31eaeba0d88a2eef350fb3ddae3"
+      "bytes": 79449,
+      "sha256": "4292fc473908582e7ca4d6bdc820462c547e5a94b53ca4e11f1a4cc94aa72753"
     },
     {
       "path": "src-tauri/src/linux_session.rs",
@@ -30957,8 +30957,8 @@
     {
       "path": "tests/browser/chatList.browser.spec.ts",
       "mode": "100644",
-      "bytes": 18006,
-      "sha256": "485ccaf2dfc9afc916c07c77e1a77c8cc22d07e6b990eeb2ee7eb0e75eb1e55a"
+      "bytes": 18041,
+      "sha256": "19af913ba3fef13a60d290fb54ffecef887ec3670594707f8f040712d501a424"
     },
     {
       "path": "tests/browser/chatList.html",
@@ -31029,8 +31029,8 @@
     {
       "path": "tests/browser/dragDrop.browser.spec.ts",
       "mode": "100644",
-      "bytes": 27711,
-      "sha256": "5e4bf5a9ec2faae0ecf1d9051aa10eb6c2420e322fc851771b5666e622dd562c"
+      "bytes": 27755,
+      "sha256": "4342139f1663f41a88b101e34e623ac7b9a3aa848f0bbc619cf4f297590abb7f"
     },
     {
       "path": "tests/browser/dragDrop.html",
@@ -31071,8 +31071,8 @@
     {
       "path": "tests/browser/fixture.ts",
       "mode": "100644",
-      "bytes": 2036,
-      "sha256": "0f6409c1900f16475e45773df7665a12abec8ee824f0a75b612460d4c4ee6ef5"
+      "bytes": 2389,
+      "sha256": "ac170c8335520679cc8126e7acef4f4a87ab5e1ce6632a5b260c01c951e47af1"
     },
     {
       "path": "tests/browser/hostAdapters.ts",
