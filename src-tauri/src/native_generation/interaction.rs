@@ -17,7 +17,7 @@ use super::{
     ollama_transport::TransportLimits,
     operation::StoredHistory,
     owner::{OwnerHost, OwnerLimits},
-    preparation_effects::{converted, edit_rows, replacement, saved_text, stored, PreparedRecord, RecordUnit},
+    preparation_effects::{changed, converted, edit_rows, saved_text, stored, PreparedRecord, RecordUnit},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
     redraw::trigger_row,
@@ -426,8 +426,8 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
     let base = run.base();
     if let Some(result) = &segment.rows {
         if fence == base.fence {
-            splices.extend(replacement(&base.rows, result, 0).map(|range| Splice { start: range.start as i64,
-                delete_count: range.delete_count as i64, messages: range.rows }));
+            splices.extend(changed(&base.rows, result).map(|(old, new)| Splice { start: old.start as i64,
+                delete_count: old.len() as i64, messages: result[new].to_vec() }));
         } else {
             let lease = store.acquire_revision(revision)?.lease;
             let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), base.whole(), &lease);
@@ -1464,4 +1464,4 @@ async fn status(operation: &str, halt: Option<Halt>, wait: Duration) -> Interact
 
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
-mod tests;
+pub(super) mod tests;
