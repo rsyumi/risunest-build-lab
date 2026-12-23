@@ -142,7 +142,7 @@ async fn request(call: ModelCall, plan: AuxPlan, user_name: &str, host: ModelHos
     }
     let request = SubRequest { mode: Text::from_str(call.mode, budget)?, messages, options: Ir::Undefined,
         collect_plugin_stream: call.form == ModelReplyForm::Json };
-    let page = host.port.filter(|_| plan.needs_plugin_port());
+    let page = host.port.filter(|_| plan.uses_plugin_port());
     let mut config = AuxConfig::new(&Text::from_str(user_name, budget)?, plan, budget)?;
     let answered = preparation_owner::script_request(&request, &mut config, transport, operation, host.port, host.host, host.lost).await
         .map_err(stage_error)?;

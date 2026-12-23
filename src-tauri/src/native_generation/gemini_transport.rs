@@ -5,6 +5,7 @@ use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     operation::Owner,
     owner::{OwnerStore, ReceiveWait},
+    preparation_effects::saved_text,
     provider_http::{self as http, DiagnosticSecrets, OpenResponse},
     tool_driver::{self, FollowUpSend, ToolLoopSettings, ToolSession},
     tool_records::ToolRecords,
@@ -26,19 +27,35 @@ use risunest_providers::{
         BuildError,
     },
 };
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 
 #[path = "gemini_vertex.rs"]
 mod vertex;
 
-/// What stores the images of a reply: the claimed send itself, or the page for any other request.
-enum Images { Send(Arc<Writer>), Page { port: Arc<HostPort>, stored: AtomicBool } }
+/// The images of a reply that the page stores when it has the reply, which names each as `key`.
+pub(super) type ReplyImages = Mutex<Vec<ReplyImage>>;
+
+#[derive(serde::Serialize)]
+pub(crate) struct ReplyImage { key: String, data: String }
+
+impl std::fmt::Debug for ReplyImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("ReplyImage").finish_non_exhaustive() }
+}
+
+/// What stores the images of a reply: the claimed send itself, or the page for any other request. The page gets them
+/// through the port of the request, or with the reply of a request that has none.
+enum Images { Send(Arc<Writer>), Page { port: Arc<HostPort>, stored: AtomicBool }, Reply(Arc<ReplyImages>) }
 
 impl Images {
     async fn publish(&self, id: String, data: ImageData, context: &TransportContext) -> Result<(), Failure> {
         let (port, stored) = match self {
             Self::Send(writer) => return writer.publish(id, data, context).await,
             Self::Page { port, stored } => (port, stored),
+            Self::Reply(images) => {
+                let data = saved_text(&data.into_text(&context.budget)?);
+                images.lock().unwrap_or_else(PoisonError::into_inner).push(ReplyImage { key: id, data });
+                return Ok(());
+            }
         };
         let key = Text::from_str(&id, &context.budget).map_err(|error| transport::at(Stage::BufferedJson, error))?;
         let data = data.into_text(&context.budget)?;
@@ -56,8 +73,9 @@ impl Images {
 
     fn stored(&self) -> bool {
         match self {
-            Self::Send(writer) => !writer.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty(),
+            Self::Send(writer) => !writer.ids.lock().unwrap_or_else(PoisonError::into_inner).is_empty(),
             Self::Page { stored, .. } => stored.load(Ordering::Acquire),
+            Self::Reply(images) => !images.lock().unwrap_or_else(PoisonError::into_inner).is_empty(),
         }
     }
 }
@@ -101,7 +119,8 @@ impl GeminiConfig {
     }
 
     pub(super) fn capture_images(&mut self, snapshot: &PreparationSnapshot, encoder: Option<&Encoder>) {
-        if self.projected.image_output() {
+        // A model can answer with an image that no setting announces. The page shows no image of a stream.
+        if !self.streaming {
             let low_spec = snapshot.host.as_ref().is_some_and(|host| host.low_spec);
             self.encoding = encoder.map(|encoder| (encoder.clone(), InlayEncodeOptions::for_generation(&snapshot.root, low_spec)));
         }
@@ -118,10 +137,17 @@ impl GeminiConfig {
 
     pub(super) fn answers_with_images(&self) -> bool { self.projected.image_output() }
 
-    /// The page behind `port` stores the images of the next reply.
-    pub(super) fn store_images_on_page(&mut self, port: Option<&Arc<HostPort>>) {
-        self.images = port.filter(|_| self.answers_with_images())
-            .map(|port| Images::Page { port: port.clone(), stored: AtomicBool::new(false) });
+    /// The page stores the images of the next reply: through `port`, or from `reply` without one.
+    pub(super) fn store_images(&mut self, port: Option<&Arc<HostPort>>, reply: Option<&Arc<ReplyImages>>) {
+        self.images = match (port, reply) {
+            _ if self.streaming => None,
+            (Some(port), _) => Some(Images::Page { port: port.clone(), stored: AtomicBool::new(false) }),
+            (None, Some(images)) => {
+                images.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                Some(Images::Reply(images.clone()))
+            }
+            (None, None) => None,
+        };
     }
 
     pub(super) fn set_schema(&mut self, schema: Option<Value>, extract: Option<Text>) {
@@ -167,7 +193,7 @@ impl GeminiConfig {
     fn mints_bearer(&self) -> bool { self.projected.vertex.is_some() }
     fn source(&self) -> &'static str {
         if self.mints_bearer() { http::VERTEX_SOURCE }
-        else if self.images.is_some() { http::GEMINI_IMAGE_SOURCE }
+        else if self.answers_with_images() { http::GEMINI_IMAGE_SOURCE }
         else { "native-generation-gemini" }
     }
     pub(super) fn has_retry_request(&self) -> bool { self.retry_request.is_some() }
@@ -623,7 +649,7 @@ async fn buffered_round(request: BuiltRequest, first: Option<(u16, Text, ImageBo
 
 async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
-    if config.projected.image_output() && config.images.is_none() {
+    if config.answers_with_images() && config.images.is_none() {
         return Err(http::diagnostic("consumer", Stage::Request, Some("image-writer"), None, None));
     }
     let budget = &context.budget;

@@ -649,6 +649,7 @@ describe('native generation normal exit', () => {
             },
             settle: () => guard.settle({ ticket, phase: 'cancelled', pendingCommit: false, output: 'none' }),
             expire: () => { expect(expireClose).toBeTypeOf('function'); expireClose!() },
+            elapse: (millis: number) => { if (closeBound !== undefined && millis >= closeBound) expireClose?.() },
         }
     }
 
@@ -714,6 +715,23 @@ describe('native generation normal exit', () => {
         }
     })
 
+    it('waits for a cancelled send that stores its end slowly', async () => {
+        const h = await exitHarness()
+        h.holdEdit()
+        const exiting = h.exit.requestExit()
+        try {
+            await vi.waitFor(() => expect(h.cancellations).toEqual(['1']))
+            h.elapse(5_000)
+            await h.settle()
+            await vi.waitFor(() => expect(['complete', 'edit-blocked']).toContain(h.exit.snapshot().phase))
+            expect(h.exit.snapshot().phase).toBe('complete')
+            await expect(exiting).resolves.toBe('exit')
+            expect(h.storedUsername).toBe('Held input')
+        } finally {
+            h.exit.decide('cancel-exit')
+        }
+    })
+
     it('keeps a timed-out native close fenced through exit retry and cancellation', async () => {
         const h = await exitHarness()
         h.holdEdit()
@@ -721,7 +739,7 @@ describe('native generation normal exit', () => {
         h.exit.subscribe((state) => { if (state.phase === 'edit-blocked') blocked++ })
         const exiting = h.exit.requestExit()
         await vi.waitFor(() => expect(h.closeBound).toBeGreaterThan(0))
-        expect(h.closeBound).toBeLessThanOrEqual(1_500)
+        expect(h.closeBound).toBeLessThanOrEqual(10_000)
         h.expire()
         await vi.waitFor(() => expect(h.exit.snapshot().phase).toBe('edit-blocked'))
         expect(h.storedUsername).toBe('Stored input')
