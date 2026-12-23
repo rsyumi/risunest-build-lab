@@ -215,21 +215,19 @@ async fn an_output_trigger_moves_messages_around_the_stored_reply() {
     }
 }
 
-// The later effects of the trigger read what the command left. In TypeScript they still read the messages from before it.
+// TypeScript stores the same messages. Its trigger does not read what the command wrote.
 #[tokio::test]
 async fn a_command_of_an_output_trigger_moves_messages_around_the_stored_reply() {
-    for (id, read) in [
-        ("command-send", json!({"$after":"5","$seen":"Added by a command."})),
-        ("command-send-as", json!({"$seen":"Asked by a command."})),
-        ("command-comment", json!({"$seen":"Synthetic reply.<Comment>\nA remark.\n</Comment>"})),
-        ("command-cut-before", json!({"$rows":"1","$seen":"First question."})),
-        ("command-cut-reply", json!({})),
-        ("command-del", json!({"$rows":"2"})),
-        ("command-stream-send", json!({"$after":"5"})),
-    ] {
-        let (case, mut expected) = recorded(id);
-        expected["scriptstate"].as_object_mut().unwrap().extend(read.as_object().unwrap().clone());
-        replay_case(id, &case, &expected, None).await;
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    for id in ["command-send", "command-send-as", "command-comment", "command-cut-before", "command-cut-reply", "command-del", "command-stream-send"] {
+        let (case, expected) = recorded(id);
+        let server = serve(tape(&case)).await;
+        let mut harness = case_harness(&server.origin, &case);
+        let ready = ready(&mut harness, &server).await;
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(stored(&harness, &case)["messages"], expected["messages"], "{id}: {:?}", execution.diagnostic);
+        let kept = expected["messages"].as_array().unwrap().iter().any(|row| row.get("reply").is_some());
+        assert_eq!(phase(&execution), if kept { Phase::Completed } else { Phase::Stale }, "{id}: {:?}", execution.diagnostic);
     }
 }
 
