@@ -70,6 +70,12 @@ impl RawOperation {
     pub(crate) fn take_effect(&self) -> Option<Effect> {
         self.acknowledged_effect.lock().unwrap_or_else(|error| error.into_inner()).take()
     }
+
+    /// Whether the write is of the chat variable `name` and still has its effect.
+    pub(super) fn writes(&self, name: &Text) -> bool {
+        !self.local && matches!(&*self.acknowledged_effect.lock().unwrap_or_else(|error| error.into_inner()),
+            Some(Effect::ChatVariable { name: written, .. }) if written == name)
+    }
 }
 
 // Both payloads are prepared before publication. Settlement selects and moves them without a new conversion.
@@ -423,6 +429,9 @@ impl RawVariables {
             Target::Entry(None) => self.entries.push(prepared.entry),
         }
     }
+
+    /// Drops the stored writes of `name`, which another writer has replaced.
+    pub(super) fn forget(&mut self, name: &Text) { self.entries.retain(|entry| entry.name != *name); }
 
     pub(crate) fn seed_local(&mut self, name: Text, value: Assigned) -> Result<(), String> {
         let bytes = match &value { Assigned::Text(text) => text.capacity(), _ => 0 };

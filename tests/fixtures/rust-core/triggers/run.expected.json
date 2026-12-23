@@ -11536,7 +11536,7 @@
         "writes": [
           [
             "out",
-            null
+            "Hello there"
           ]
         ],
         "messages": [
@@ -11589,7 +11589,7 @@
           ],
           [
             "$out",
-            null
+            "Hello there"
           ]
         ],
         "triggerId": null,
