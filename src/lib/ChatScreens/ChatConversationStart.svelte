@@ -69,7 +69,7 @@
         resolvedImage = state.resolvedImage
     }
 
-    async function prepareParser(): Promise<void> {
+    async function prepareParser(retries = 2): Promise<void> {
         preparingController?.abort(supersededReason)
         parserController?.abort(supersededReason)
         parserLease?.release()
@@ -102,10 +102,16 @@
             parserController = controller
             parserReady = true
         } catch {
-            if (isCurrent()) {
-                parserLoadFailed = true
-                onDisplaySettled?.()
+            if (!isCurrent()) return
+            if (retries > 0) {
+                // A press on another chat refuses the preparation, also when this chat stays open.
+                setTimeout(() => {
+                    if (isCurrent()) void prepareParser(retries - 1)
+                }, 250)
+                return
             }
+            parserLoadFailed = true
+            onDisplaySettled?.()
         }
     }
 
@@ -154,7 +160,7 @@
             <span>{language.chatDataLoadFailed}</span>
             <button
                 class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
-                onclick={prepareParser}
+                onclick={() => prepareParser(0)}
             >
                 {language.hypaV3Modal.retry}
             </button>

@@ -65,7 +65,7 @@ import {
 import { registerGeneratingConversation } from './generatingConversationRegistry'
 import { workingSetResidency } from './workingSetResidency'
 import { canonicalJson, PersistentMutationFencedError, SaveCoordinator, WindowedConversationRequiresCompatibilityError, type PersistentCharacterAssetOwnerHead } from './saveCoordinator'
-import { capturePersistentRoot, createPersistentDataRuntime, type PersistentDataRuntime, type PersistentReceiveConflict } from './persistentDataRuntime'
+import { capturePersistentRoot, createPersistentDataRuntime as createRuntime, type PersistentDataRuntime, type PersistentReceiveConflict } from './persistentDataRuntime'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { nativePersistentRevisionLease } from './nativePersistentExport'
@@ -77,7 +77,26 @@ import { observePersistentSaveChanges } from './persistentSaveObserver.svelte'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import { clearStreamingConversation, setStreamingConversation } from './streamingConversationRegistry'
 
+/** The working set is global, so a save a finished test left waiting would store the working set of a later test. */
+const waiting = new Set<ReturnType<typeof setTimeout>>()
+const createPersistentDataRuntime = (dependencies: Parameters<typeof createRuntime>[0]) => createRuntime({
+    clock: {
+        setTimeout: (callback, delay) => {
+            const handle = setTimeout(() => { waiting.delete(handle); callback() }, delay)
+            waiting.add(handle)
+            return handle
+        },
+        clearTimeout: (handle) => {
+            waiting.delete(handle as ReturnType<typeof setTimeout>)
+            clearTimeout(handle as ReturnType<typeof setTimeout>)
+        },
+    },
+    ...dependencies,
+})
+
 afterEach(() => {
+    for (const handle of waiting) clearTimeout(handle)
+    waiting.clear()
     configurePersistentDataRuntime({ projectWorkingSet: undefined })
     workingSetResidency.clear()
     workingSetResidency.setEvictionAllowed(true)

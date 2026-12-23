@@ -82,11 +82,12 @@ export class Session {
     /** Accepts the terms and the plugin of the library, and presses what `answers` names. */
     async clear(answers = []) {
         await delay(500)
-        await this.app.evaluate(() => {
-            const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))
-            for (const button of own[0]?.querySelectorAll('button') ?? []) if (__appRun.text(button) === 'Accept') button.click()
-        })
         await until(async () => {
+            // The terms can come after the question of a plugin.
+            await this.app.evaluate(() => {
+                const own = __appRun.modals().filter(modal => __appRun.text(modal).includes('To use RisuNest, accept'))
+                for (const button of own[0]?.querySelectorAll('button') ?? []) if (__appRun.text(button) === 'Accept') button.click()
+            })
             // The plugin of the library asks for its hooks once.
             if (await this.app.evaluate(value => __appRun.modals().some(modal => __appRun.text(modal).includes(value)), hookConsent)) {
                 this.consents = (this.consents ?? 0) + 1
