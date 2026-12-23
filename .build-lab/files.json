@@ -3957,8 +3957,8 @@
     {
       "path": "scripts/ios-native-tests.sh",
       "mode": "100644",
-      "bytes": 3514,
-      "sha256": "1e378a40af1f75f506a4109772999da8089454b2828f6f36a9849bbe6b4cf310"
+      "bytes": 3716,
+      "sha256": "79419cf81d8112ebf2920778a3d4985cb1f64156d582d04b59d89b1c8724b0be"
     },
     {
       "path": "scripts/lang/check.mjs",
