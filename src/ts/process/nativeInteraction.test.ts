@@ -19,7 +19,6 @@ import { alertStore, CurrentTriggerIdStore, ReloadChatPointer, ScriptDisplayRebu
 import { createSelectedConversationOperations } from '../selectedConversationOperations'
 import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../storage/database.svelte'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
-import { updateNativeOllamaGeneration } from '../storage/deviceSettings'
 import type { NativeGenerationPort, NativeGenerationRouteStatus } from '../storage/nativeGenerationPort'
 import type { WorkingSetCommit } from '../storage/persistentDataStore'
 import { submitNativeInput } from '../storage/nativeInput'
@@ -162,14 +161,12 @@ beforeEach(async () => {
     await runtime.flushPendingDataLocally('native-interaction')
     ReloadChatPointer.set({})
     CurrentTriggerIdStore.set(null)
-    updateNativeOllamaGeneration(true)
     boundary.native = true
 })
 
 afterEach(async () => {
     boundary.native = false
     await runtime.retryCommittedWorkingSetRefresh()
-    updateNativeOllamaGeneration(false)
     boundary.invoke.mockReset()
     boundary.send.mockReset()
     alertStore.set({ type: 'none', msg: '' })
@@ -291,7 +288,8 @@ describe('runChatInteraction', () => {
 
     it.each([
         ['the text a script threw', { error: 'Synthetic boom' }, 'Synthetic boom'],
-        ['a failure of the native engine', { failed: 'lua-host:thread' }, language.risuNest.nativeGeneration.interaction],
+        ['a failure of the native engine', { failed: 'lua-host:thread' }, language.risuNest.nativeGeneration.interaction.replace('{0}', 'Lua')],
+        ['a chat past the limit', { failed: 'history-limit' }, language.risuNest.nativeGeneration.longChat],
     ])('keeps what was stored and reports %s', async (_name, end, message) => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         native([[{ variables: { $a: '1' }, end }]])
@@ -307,6 +305,13 @@ describe('runChatInteraction', () => {
         expect(get(ReloadChatPointer)).toEqual({ 0: 1 })
     })
 
+    it('runs a button whose text is no valid Unicode as the store keeps it', async () => {
+        const run = native([[{ end: {} }], [{ end: {} }]])
+        await runChatInteraction({ ...press, name: 'press \ud800' }, () => 0, operations())
+        await runChatInteraction({ kind: 'button', data: 'go \udc00' }, () => 0, operations())
+        expect(run.requests.map(({ step }) => step.action)).toEqual([{ ...press, name: 'press \ufffd' }, { kind: 'button', data: 'go \ufffd' }])
+    })
+
     it('asks for a refresh and ends the run when it is unknown whether a part was stored', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         const run = native([[{ variables: { $a: '1' }, end: {} }]])
@@ -316,20 +321,17 @@ describe('runChatInteraction', () => {
             return invoke(command, args)
         })
         const { revision } = runtime
-        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.risuNest.nativeGeneration.interaction)
+        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.risuNest.nativeGeneration.interaction.replace('{0}', language.risuNest.nativeGeneration.anyPart))
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(revision)
         expect(run.halts).toEqual(['leave'])
     })
 
     it.each([
         ['the native engine declines it', () => native([{ kind: 'declined', name: 'command' }]), 1],
-        ['the native send is off', () => { updateNativeOllamaGeneration(false); return native([]) }, 0],
         ['a TypeScript send runs', () => { const send = reserveGeneration()!; after = () => send.release(); return native([]) }, 0],
-        ['its name has a lone surrogate', () => native([]), 0],
-    ])('runs in TypeScript when %s', async (name, start, calls) => {
+    ])('runs in TypeScript when %s', async (_name, start, calls) => {
         const run = start()
-        const trigger = name.includes('surrogate') ? { ...press, id: '\ud800' } : press
-        await runChatInteraction(trigger, () => 1, operations())
+        await runChatInteraction(press, () => 1, operations())
         after()
         after = () => {}
         expect(live().scriptstate).toEqual({ $typescript: '1' })

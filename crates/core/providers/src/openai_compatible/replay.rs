@@ -239,7 +239,7 @@ fn assert_declined(id: &str, entry: &Jv, error: BuildError, progress: Progress, 
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 169;
+const REQUEST_CASES: usize = 175;
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 14] = [
     "proxy-url-userinfo-fails", "proxy-url-userinfo-stream-throws", "proxy-url-not-a-url-fails", "proxy-url-not-a-url-stream-throws",
@@ -683,37 +683,17 @@ fn drive_stream(run: &mut StreamRun, built: &mut BuiltRequest, replies: Vec<Jv>,
     }
     let context = StreamContext { flags: prepared.flags.clone(), multi_gen: prepared.multi_gen, extract_json: prepared.extract_json.as_ref().map(|text| text.copy(b)).transpose()? };
     let options = SessionOptions { simplified_tool_use: prepared.simplified_tool_use, deepseek_thinking_enabled: prepared.settings.deepseek_thinking_enabled };
-    // The unread session builds no text while the stream runs, as a paced caller does.
-    let mut unread = StreamSession::new(context.copy(b)?, options, b)?;
     let mut session = StreamSession::new(context, options, b)?;
     let mut snapshots = Vec::new();
-    let mut last = String::new();
     let mut current = first;
     loop {
         for chunk in current.get("chunks").map(|chunks| chunks.list().to_vec()).unwrap_or_default() {
-            let chunk = chunk_bytes(&chunk);
-            let shown = session.feed(&chunk, b)?;
-            assert_eq!(unread.push(&chunk, b)?, shown.is_some());
-            if let Some(shown) = shown {
-                last = s(&shown);
-                snapshots.push(last.clone());
+            if let Some(shown) = session.push(&chunk_bytes(&chunk), b)? {
+                snapshots.push(s(&shown));
                 run.progress.emitted = true;
             }
-            // A chunk that shows nothing leaves the text shown last.
-            assert_eq!(s(&session.snapshot(b)?), last);
         }
-        assert_eq!(s(&unread.snapshot(b)?), last);
-        let round = match (session.finish(b)?, unread.finish(b)?) {
-            (StreamEnd::ToolRound(round), StreamEnd::ToolRound(other)) => {
-                assert_eq!(s(&round.content), s(&other.content));
-                StreamEnd::ToolRound(round)
-            }
-            (end, other) => {
-                assert_eq!(std::mem::discriminant(&end), std::mem::discriminant(&other));
-                end
-            }
-        };
-        let round = match round {
+        let round = match session.finish(b)? {
             StreamEnd::Complete => break,
             StreamEnd::Errored(error) => return Ok((StreamOut::Errored(snapshots, s(&error)), None)),
             StreamEnd::ToolRound(round) => round,
@@ -738,9 +718,7 @@ fn drive_stream(run: &mut StreamRun, built: &mut BuiltRequest, replies: Vec<Jv>,
         run.bodies.push(text_of(&built.spec.body));
         let Some(next) = replies.pop_front() else { break };
         if !accepted(&next, b) { break; }
-        last = s(&session.continue_after_tools(&round, &answered.call_codes, b)?);
-        unread.continue_after_tools(&round, &answered.call_codes, b)?;
-        snapshots.push(last.clone());
+        snapshots.push(s(&session.continue_after_tools(&round, &answered.call_codes, b)?));
         run.progress.emitted = true;
         current = next;
     }

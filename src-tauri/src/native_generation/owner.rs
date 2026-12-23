@@ -59,10 +59,7 @@ pub(crate) const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const OLLAMA_MODEL_LABEL_PREFIX: &str = "Ollama Local ";
 pub(crate) const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
-// An image is one line of a stream, and a buffered reply may hold as much.
-pub(crate) const MAX_LINE_BYTES: usize = MAX_BODY_BYTES;
-// A stream wraps every few characters in an event of some hundred bytes.
-pub(crate) const MAX_STREAM_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_VALUE_UNITS: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_URL_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_USER_AGENT_BYTES: usize = 1024;
@@ -73,11 +70,7 @@ const ZSTD_WINDOW_LOG_MAX: u32 = 23;
 const MAX_OWNED_BYTES: usize = 8 * MAX_REQUEST_BYTES;
 const MAX_TEXT_UNITS: usize = 16 * 1024 * 1024;
 const MAX_VALUES: usize = 4 * 1024 * 1024;
-// For one read of a reply or one request, both of which start the count anew.
 const MAX_WORK: usize = 1 << 30;
-// One pass of the output scripts covers every rule and trigger. Each regex search has a limit of its own, and Stop ends a
-// pass, as it ends the preparation of a request.
-const MAX_SCRIPT_WORK: usize = usize::MAX / 4;
 const MAX_RESPONSE_OWNED_BYTES: usize = 64 * 1024 * 1024;
 // Per device store: one per active-or-unresolved record (16 per journal) with room for records of a replaced journal.
 const MAX_LIFECYCLES: usize = 64;
@@ -116,13 +109,13 @@ impl OwnerLimits {
                     max_layer_decoded_bytes: MAX_DECODED_BYTES, max_total_decoded_bytes: MAX_DECODED_BYTES, max_layers: 4,
                     max_header_bytes: MAX_HEADER_BYTES, max_window_sum: MAX_WINDOW_SUM, zstd_window_log_max: ZSTD_WINDOW_LOG_MAX },
                 max_request_bytes: MAX_REQUEST_BYTES, max_url_bytes: MAX_URL_BYTES, max_user_agent_bytes: MAX_USER_AGENT_BYTES,
-                max_buffered_bytes: MAX_BODY_BYTES, max_line_bytes: MAX_LINE_BYTES, max_stream_bytes: MAX_STREAM_BYTES, max_output_bytes: MAX_OUTPUT_BYTES,
+                max_buffered_bytes: MAX_BODY_BYTES, max_line_bytes: MAX_LINE_BYTES, max_output_bytes: MAX_OUTPUT_BYTES,
                 max_output_value_units: MAX_OUTPUT_VALUE_UNITS,
             },
             compat: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_REQUEST_BYTES, max_text_units: MAX_REQUEST_BYTES,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
             response: ir::Limits { max_owned_bytes: MAX_RESPONSE_OWNED_BYTES, max_json_bytes: MAX_BODY_BYTES, max_text_units: MAX_TEXT_UNITS,
-                max_values: MAX_VALUES, max_depth: 128, max_work: MAX_SCRIPT_WORK },
+                max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
             stream_checkpoint_interval: STREAM_CHECKPOINT_INTERVAL,
             receive_wait: RECEIVE_WAIT,
         }

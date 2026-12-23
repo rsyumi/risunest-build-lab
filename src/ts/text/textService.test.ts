@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import DOMPurify from 'dompurify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { get } from 'svelte/store'
 import { language } from '../../lang'
 
 type Request = Record<string, any>
@@ -35,7 +36,7 @@ import { setDatabaseLite, type Database, type Message } from '../storage/databas
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
 import { loadDeviceSettings } from '../storage/deviceSettings'
 import { WindowedConversationOverlay } from '../storage/windowedConversationOverlay'
-import { DBState, selectedCharID } from '../stores.svelte'
+import { alertStore, DBState, selectedCharID } from '../stores.svelte'
 import type { NativeDisplayContext } from '../parser/nativeDisplayRender'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import {
@@ -107,7 +108,7 @@ describe('the records of a request', () => {
         chat().modules = ['of-chat']
         let request: Request = {}
         const lore = () => {
-            app.answer = (_command, args) => { request = args.request; return { revision: 1, actives: [], matchLog: [], writes: [] } }
+            app.answer = (_command, args) => { request = args.request; return { revision: 1, actives: [], matchLog: [], writes: [], skipped: false } }
             return activateLore()
         }
         await lore()
@@ -296,7 +297,7 @@ it('counts the lore the core asks for and sets the variables of the activated en
         if (!request.counted) return { revision: 6, count: ['four', 'seven77'], draws: [0.5] }
         expect(request.counted).toEqual({ tokens: [4, 7], draws: [0.5] })
         expect(request.target.revision).toBe(6)
-        return { revision: 6, matchLog: [{ prompt: 'p', source: 's', activated: 'a' }], writes: [['__internal_ka_x', 'true']], actives: [{
+        return { revision: 6, skipped: true, matchLog: [{ prompt: 'p', source: 's', activated: 'a' }], writes: [['__internal_ka_x', 'true']], actives: [{
             role: 'system', tokens: 4, depth: null, pos: '', prompt: 'p', order: 100, priority: 1, source: 's', inject: null,
         }] }
     }
@@ -305,6 +306,7 @@ it('counts the lore the core asks for and sets the variables of the activated en
     // `/test_lorebook` prints the entries as JSON.
     expect(Object.keys(actives[0])).toEqual(['depth', 'pos', 'prompt', 'role', 'order', 'tokens', 'priority', 'source', 'inject'])
     expect(matchLog).toEqual([{ prompt: 'p', source: 's', activated: 'a' }])
+    expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
     expect(chat().scriptstate).toEqual({ $mood: 'calm', $__internal_ka_x: 'true' })
 })
 

@@ -419,12 +419,11 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     }
 
     delivery.stream_opened();
-    let mut body = opened.into_body(limits.streamed(), context)?;
+    let mut body = opened.into_body(limits, context)?;
     let mut session = StreamSession::new().retrying_overload(overload.available());
     let at = |error| transport::at(Stage::StreamJson, error);
     let mut pending = false;
     let result = loop {
-        transport::next_read(budget)?;
         let part = {
             let pull = body.pull(&context.cancel);
             tokio::pin!(pull);
@@ -462,7 +461,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
                 let text = http::read_body_text(opened, limits, context).await?;
                 return publish_streamed(text, &reply_keys, delivery, limits, budget, true).await;
             }
-            body = opened.into_body(limits.streamed(), context)?;
+            body = opened.into_body(limits, context)?;
             session = StreamSession::new().retrying_overload(overload.available());
         }
         if delivery.stream_ready_at().is_some() { pending = true; }

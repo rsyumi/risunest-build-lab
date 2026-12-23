@@ -28,7 +28,7 @@ import { activatePresetChain } from './presetChain'
 vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.testSupport')).pluginFsModule({
     readFile: vi.fn<typeof import('@tauri-apps/plugin-fs').readFile>(),
 }))
-const boundary = vi.hoisted(() => ({ native: false, mobile: false, invoke: vi.fn() }))
+const boundary = vi.hoisted(() => ({ native: false, mobile: false, pageDisplay: false, invoke: vi.fn() }))
 const transformer = vi.hoisted(() => ({ pipeline: vi.fn(), env: {} }))
 vi.mock('@huggingface/transformers', () => transformer)
 const webllm = vi.hoisted(() => ({ CreateMLCEngine: vi.fn() }))
@@ -40,10 +40,19 @@ function stubEmbeddingCache() {
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
     runtime: boundary.native ? 'tauri' : 'web', os: boundary.mobile ? 'android' : 'windows',
 })))
+vi.mock('../parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => boundary.native && !boundary.pageDisplay }))
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), invoke: boundary.invoke,
 }))
 vi.mock('@tauri-apps/plugin-http', async () => (await import('../globalApi.testSupport')).tauriHttpModule())
+// The app build answers this module with its sibling. It is part of an import cycle, so it loads on a call.
+vi.mock('./stableDiff', () => {
+    const page = () => vi.importActual<typeof import('./stableDiff')>('./stableDiff')
+    return {
+        generateAIImage: async (...args) => (boundary.native ? await import('./stableDiff.native') : await page()).generateAIImage(...args),
+        stableDiff: async (...args) => (await page()).stableDiff(...args),
+    } satisfies Partial<typeof import('./stableDiff')>
+})
 const diagnostics = vi.hoisted(() => ({ events: [] as Record<string, unknown>[] }))
 vi.mock('../generationDiagnostics', async (importOriginal) =>
     (await import('./tests/sendChatTestHarness')).generationDiagnosticsModule(
@@ -119,6 +128,7 @@ beforeEach(() => {
     mockIPC(() => undefined)
     boundary.native = false
     boundary.mobile = false
+    boundary.pageDisplay = false
     boundary.invoke.mockReset()
     transformer.pipeline.mockReset()
     vi.mocked(tauriFetch).mockReset()
@@ -160,7 +170,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     database.theme = 'cardboard'
     database.risunestChatEditPopup = false
     const device = await import('../storage/deviceSettings')
-    const markers = new Map<string, string>([['risuNestNativeOllamaGeneration', 'true']])
+    const markers = new Map<string, string>()
     device.loadDeviceSettings({ getItem: key => markers.get(key) ?? null,
         setItem: (key, value) => { markers.set(key, value) }, removeItem: key => { markers.delete(key) }, flush: async () => {} })
     await runtime.flushPendingDataLocally('native-route-fixture')
@@ -2045,7 +2055,7 @@ describe('ordinary native Send', () => {
         const rule = (input: string, out: string) => ({ comment: '', in: input, out, type: 'editdisplay', ableFlag: false })
         const h = await fixture({ realChat: true, messageCount: 2, customscript: [rule(' RAW$', ' DONE'), rule(' DONE$', '@@inject')] })
         // No app core displays rows here.
-        ;(await import('../storage/deviceSettings')).updateNativeDisplayRender(false)
+        boundary.pageDisplay = true
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
         const generation = await import('./generationState')
         const target = document.createElement('div')
@@ -3327,7 +3337,7 @@ describe('ordinary native Send', () => {
             expect(calls).toEqual(['Synthetic entry.'])
             expect(provider).not.toHaveBeenCalled()
             expect(outcome).toBeInstanceOf(Error)
-            expect((outcome as Error).message).toBe(language.risuNest.nativeGeneration.unsupported)
+            expect((outcome as Error).message).toBe(language.risuNest.nativeGeneration.unsupported.replace('{0}', 'CBS'))
             expect(await h.storedReply()).toBeUndefined()
         } finally {
             api.removeRisuScriptHandler('editprocess', handler)
@@ -3578,9 +3588,9 @@ describe('ordinary native Send', () => {
             return { state: 'call', id: '1', call: { kind: 'script', mode: 'editoutput', text: 'Synthetic native reply' } }
         }
         // An output trigger the native stage cannot run after the reply was committed.
-        h.options.failure = { category: 'invalid', field: 'triggerEffect-after-host', stage: 'output', httpStatus: null, sdkMessage: null }
+        h.options.failure = { category: 'invalid', field: 'trigger-apply', stage: 'output', httpStatus: null, sdkMessage: null }
         try {
-            const failure = expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message: language.risuNest.nativeGeneration.unsupported })
+            const failure = expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message: language.risuNest.nativeGeneration.unsupported.replace('{0}', language.triggerScript) })
             await h.pending()
             await vi.waitFor(() => expect(answers).toHaveLength(1))
             await h.finish(true)
@@ -3979,13 +3989,12 @@ describe('ordinary native Send', () => {
         expect(h.database.vertexAccessTokenExpires).toBe(expires)
         expect(getRequestLog().includes('synthetic-mint-')).toBe(false)
 
-        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
-        updateNativeOllamaGeneration(false)
+        boundary.native = false
         h.database.vertexRegion = 'global'
         expect(JSON.parse(String((await request(true)).result)).headers.Authorization).toBe('Bearer unused-stored')
     }, 30_000)
 
-    it('uses only the custom endpoint and its key for native opt-in fallback formats', async () => {
+    it('uses only the custom endpoint and its key in the app for fallback formats', async () => {
         const h = await fixture({ messageCount: 2 })
         const { requestChatDataMain } = await import('./request/request')
         const id = 'xcustom:::fallback'
@@ -4024,11 +4033,21 @@ describe('ordinary native Send', () => {
         expect(String(destination)).toBe(url)
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer own-key')
 
-        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
-        updateNativeOllamaGeneration(false)
-        const disabled = await request(LLMFormat.Anthropic, '')
-        expect(JSON.parse(String(disabled.result)).headers['x-api-key']).toBe('unused-claude')
+        boundary.native = false
+        const web = await request(LLMFormat.Anthropic, '')
+        expect(JSON.parse(String(web.result)).headers['x-api-key']).toBe('unused-claude')
     }, 30_000)
+
+    it('sends natively in the app for every caller, whatever it names', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const app = await import('./index.svelte.native')
+        await expect(app.getNativeOllamaSendRoute({}, h.current.selected().chats[0])).resolves.toBe('native')
+        const sending = app.sendChat({})
+        await h.pending()
+        await h.finish()
+        await expect(sending).resolves.toBe(true)
+        expect(await h.visibleReply()).toBe('Synthetic native reply')
+    })
 
     it('sends a model that runs in this page through the app core, which can ask the page for it', async () => {
         const h = await fixture({ messageCount: 2 })
@@ -4084,31 +4103,33 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' | 'replyLimit' }>([
-        { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
-        { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
-        { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
+        part?: 'Lua' | 'triggerScript' | 'tokenizer' | 'modules'
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'newerData' | 'continueReroll' }>([
+        { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' }, part: 'Lua' },
+        { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' }, part: 'triggerScript' },
+        { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' }, part: 'tokenizer' },
         { name: 'a context limit in preparation', failure: { category: 'context-limit', stage: 'preparation', field: null }, message: 'toomuchtoken' },
-        { name: 'an unsupported request', failure: { category: 'unsupported', stage: 'request', field: 'max-tokens-form' }, ran: true },
+        { name: 'data of a newer app version', failure: { category: 'unsupported', stage: 'preparation', field: 'generationJournalVersion' }, message: 'newerData' },
+        { name: 'an unsupported request', failure: { category: 'unsupported', stage: 'request', field: 'multimodals' }, ran: true },
+        { name: 'a trigger past a regex limit', failure: { category: 'limit', stage: 'preparation', field: 'regex-work' }, part: 'triggerScript' },
         { name: 'a request header limit', failure: { category: 'limit', stage: null, field: 'request-header-bytes' }, ran: true },
-        { name: 'a reply over a limit', failure: { category: 'limit', stage: 'body', field: 'work' }, ran: true, message: 'replyLimit' },
-        { name: 'output scripts over a limit', failure: { category: 'limit', stage: 'output', field: 'owned-bytes' }, ran: true, message: 'replyLimit' },
         { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
-        { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
+        { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, part: 'modules', ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
         { name: 'a receive that outlasts the wait', failure: { category: 'interrupted', stage: 'dispatch', field: 'receive-pending' }, ran: true, message: 'receiveInterrupted' },
-        { name: 'an invalid reservation', reservation: 'invalid:effect' },
-        { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
+        { name: 'an invalid reservation', reservation: 'invalid:effect', part: 'triggerScript' },
+        { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer', part: 'tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
         { name: 'a Continue of an unfinished reroll', reservation: 'invalid:continue-reroll', message: 'continueReroll' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
-    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, part, ran, interrupted, message }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
             : message ? language.risuNest.nativeGeneration[message]
-            : language.risuNest.nativeGeneration.unsupported
+            : language.risuNest.nativeGeneration.unsupported.replace('{0}',
+                part === 'Lua' ? part : part ? language[part] : language.risuNest.nativeGeneration.anyPart)
         if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
         if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
         h.options.preparationFailure = !!failure && !ran
@@ -4291,70 +4312,6 @@ describe('ordinary native Send', () => {
         } finally {
             unsubscribe()
             if (h.status().phase === 'running') await h.finish(true, false)
-        }
-    })
-
-    it('releases the previous page child before a tool-free native Send', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { alertStore } = h.current.stores
-        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
-        const { Command } = await import('@tauri-apps/plugin-shell')
-        const { getMCPMeta, MCPs } = await import('./mcp/mcp')
-        const { createLocalDeviceMarkers, installDeviceMarkers } = await import('../storage/deviceMarkers')
-        installDeviceMarkers(createLocalDeviceMarkers(localStorage))
-        const entry = 'stdio:{"command":"node","args":["previous-page.js"]}'
-        const info = { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'Page', version: '1' } }
-        let stdout!: (line: string) => void
-        let live = false
-        let rejectStop = true
-        vi.spyOn(Command, 'create').mockReturnValue({
-            on: vi.fn(),
-            stdout: { on: (_event: string, listener: typeof stdout) => { stdout = listener } },
-            spawn: async () => {
-                live = true
-                return {
-                    kill: async () => {
-                        if (rejectStop) throw new Error('Synthetic process still running')
-                        live = false
-                    },
-                    write: async (line: string) => {
-                        const { id, method } = JSON.parse(line)
-                        if (id) stdout(JSON.stringify({ jsonrpc: '2.0', id, result: method === 'initialize' ? info : {} }))
-                    },
-                }
-            },
-        } as never)
-        expect(updateNativeOllamaGeneration(false)).toBe(true)
-        const opening = getMCPMeta([entry])
-        try {
-            await vi.waitFor(() => expect(get(alertStore).type).toBe('ask'))
-            alertStore.set({ type: 'none', msg: 'yes' })
-            await expect(opening).resolves.toMatchObject({ [entry]: info })
-            expect(live).toBe(true)
-            expect(updateNativeOllamaGeneration(true)).toBe(true)
-            let liveAtExecute: boolean | undefined
-            h.options.onExecute = () => { liveAtExecute = live }
-            h.options.rejectExecute = true
-            await expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toThrow('Failed to stop stdio MCP')
-            expect(h.commands).not.toContain('native_generation_execute')
-            expect(h.status()).toMatchObject({ phase: 'cancelled', dispatch: 'none' })
-            expect(live).toBe(true)
-
-            rejectStop = false
-            h.options.rejectExecute = false
-            const sending = h.sendChat({ nativeIntent: 'ordinary' })
-            await h.pending()
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(liveAtExecute, 'page child still running on Execute').toBe(false)
-            expect(MCPs[entry]).toBeUndefined()
-        } finally {
-            rejectStop = false
-            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
-            if (h.status().phase === 'running') await h.finish()
-            MCPs[entry]?.destroy()
-            await opening.catch(() => {})
-            installDeviceMarkers(null)
         }
     })
 
@@ -4766,6 +4723,57 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it.each<{ name: string, image?: true, leave?: 'Stop' | 'switch' | 'close', shown: boolean }>([
+        { name: 'the expression', shown: true }, { name: 'the image prompt', image: true, shown: true },
+        { name: 'the expression after Stop', leave: 'Stop', shown: false },
+        { name: 'the expression of a chat the user left', leave: 'switch', shown: false },
+        { name: 'the expression on a closing page', leave: 'close', shown: false },
+    ])('keeps the reply when the core refuses the exchange for $name (shown=$shown)', async ({ image, leave, shown }) => {
+        const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
+        if (image) await enableImageView(h)
+        const { changeChatTo } = await import('../globalApi.svelte')
+        await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
+        const other = h.runtime.captureSelectedConversationTarget()!.conversationId
+        await expect(changeChatTo(conversationId)).resolves.toBe(true)
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
+        const seen: string[] = []
+        const unsubscribe = alerts.subscribe(alert => { if (alert.type === 'error') seen.push(alert.msg) })
+        const controller = new AbortController()
+        const left = deferred<void>()
+        let refused = false
+        h.options.emotionLocalEmbedding = true
+        h.options.onEmotion = async () => {
+            if (leave === 'Stop') controller.abort()
+            left.resolve()
+            await vi.waitFor(() => expect(h.cancelReasons.at(-1)).toBe('authority'))
+            if (leave === 'close') window.dispatchEvent(new Event('pagehide'))
+            return { cancelled: true }
+        }
+        h.options.onHostExchange = async ({ emotion, serve }) => {
+            if (!serve) return new Promise<never>(() => {})
+            if (!emotion) return { state: 'closed' }
+            await left.promise
+            refused = true
+            throw { code: 'validation', message: 'native-generation:host-consumer-limit' }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await h.pending()
+            if (leave === 'switch') await expect(changeChatTo(other)).resolves.toBe(true)
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(refused).toBe(true)
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+            const { language } = await import('../../lang')
+            expect(seen).toEqual(shown ? [language.risuNest.nativeGeneration.interrupted.replace('{0}', 'native-generation:host-consumer-limit')] : [])
+        } finally {
+            unsubscribe()
+            left.resolve()
+            await sending.catch(() => {})
+        }
+    })
+
     it('shows the native tool alerts once per round before the final reply', async () => {
         const h = await fixture({ messageCount: 2 })
         const alerts = h.current.stores.alertStore
@@ -4833,7 +4841,7 @@ describe('ordinary native Send', () => {
         { phase: 'stale', result: false, message: 'generationConversationChanged', choices: true },
         // The output trigger of a reply without choices removed the last message.
         { phase: 'stale', result: false, message: null, choices: false },
-        { phase: 'interrupted', result: 'Native generation interrupted', message: null, choices: true },
+        { phase: 'interrupted', result: 'interrupted', message: null, choices: true },
     ] as const)('shows a native run that ended $phase without sending again (choices=$choices)', async ({ phase, result, message, choices }) => {
         const h = await fixture()
         const { language } = await import('../../lang')
@@ -4845,7 +4853,7 @@ describe('ordinary native Send', () => {
         if (choices) await h.finish(phase, false)
         else h.finishEmptyChoices(undefined, 'stale')
         // TS alerts a reply the conversation lost and returns false; an interrupted run has no TS counterpart.
-        expect(await sending).toBe(result)
+        expect(await sending).toBe(result && language.risuNest.nativeGeneration.interrupted.replace('{0}', result))
         expect(get(alerts)).toMatchObject(message ? { type: 'error', msg: language[message] } : { type: 'none' })
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
@@ -4892,8 +4900,9 @@ describe('ordinary native Send', () => {
             h.options.holdCancellation = false
             h.releaseCancellation()
             await expect(sending).resolves.toBe(false)
-            expect(get(alerts)).toMatchObject(shown
-                ? { type: 'error', msg: 'Native generation interrupted: native-generation:host-consumer-limit' } : { type: 'none' })
+            const { language } = await import('../../lang')
+            expect(get(alerts)).toMatchObject(shown ? { type: 'error',
+                msg: language.risuNest.nativeGeneration.interrupted.replace('{0}', 'native-generation:host-consumer-limit') } : { type: 'none' })
             expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         } finally {
             left.resolve()
@@ -5410,25 +5419,19 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { changed: 'id', native: true, resend: true },
-        { changed: 'text', native: true, resend: true },
-        { changed: 'id', native: true, resend: false },
-        { changed: 'id', native: false, resend: false },
-        { changed: 'text', native: false, resend: false },
-        { changed: null, native: false, resend: false },
-    ] as const)('follows the committed tail after callbacks (changed=$changed, native=$native, resend=$resend)', async ({ changed, native, resend }) => {
+        { changed: 'id', resend: true },
+        { changed: 'text', resend: true },
+        { changed: 'id', resend: false },
+    ] as const)('sends nothing more when a callback changes the committed tail (changed=$changed, resend=$resend)', async ({ changed, resend }) => {
         const h = await fixture({ messageCount: 2 })
         h.database.autoContinueChat = true
-        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
-        const provider = h.stubProvider(' ends in TypeScript.')
+        const provider = h.stubProvider()
         const before = h.runtime.getNavigationGeneration()
         let changedAt: number | undefined
         const base = 'Synthetic unfinished reply'
         const replacement = { chatId: changed === 'id' ? 'replacement-tail' : 'native-answer', data: 'Another reply.', role: 'char' } satisfies Message
         await observeChatOutput('current', async event => {
             if (event.chat.message[event.messageIndex].chatId !== 'native-answer') return
-            if (!native) updateNativeOllamaGeneration(false)
-            if (!changed) return
             const lease = await h.runtime.acquireCompleteConversation('test-follow-up-tail')
             try {
                 lease.session.replaceRange(lease.session.positionAt(event.messageIndex), 1, [replacement])
@@ -5443,11 +5446,11 @@ describe('ordinary native Send', () => {
         try {
             await h.pending()
             await h.finish(false, true, base, resend ? undefined : { kind: 'continue', usedContinueTokens: 8, unfinished: true }, undefined, resend)
-            await expect(sending).resolves.toBe(!changed)
-            if (changed) expect(changedAt).toBe(before)
+            await expect(sending).resolves.toBe(false)
+            expect(changedAt).toBe(before)
             expect(h.reserveRequests).toHaveLength(1)
-            expect(provider).toHaveBeenCalledTimes(changed ? 0 : 1)
-            expect(await h.lastStoredMessage()).toMatchObject(changed ? replacement : { data: base + ' ends in TypeScript.' })
+            expect(provider).not.toHaveBeenCalled()
+            expect(await h.lastStoredMessage()).toMatchObject(replacement)
         } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             await sending.catch(() => {})
@@ -6784,10 +6787,8 @@ describe('ordinary native Send', () => {
         } finally { stop() }
     })
 
-    it.each([false, true])('sends with the saved root settings when no preset is selected (native toggle=%s)', async enabled => {
+    it('sends with the saved root settings when no preset is selected', async () => {
         const h = await fixture({ messageCount: 2 })
-        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
-        updateNativeOllamaGeneration(enabled)
         h.database.botPresetsId = -1
         h.database.ollamaModel = 'synthetic-root-model'
         const provider = h.stubProvider()
@@ -6797,7 +6798,7 @@ describe('ordinary native Send', () => {
         expect(await h.lastStoredMessage()).toMatchObject({ data: 'Synthetic TS reply' })
         expect(h.database.botPresetsId).toBe(-1)
         expect(h.commands).toEqual([])
-        expect(diagnostics.events.some(event => event.kind === 'admission' && event.fallback === 'native-preset-unavailable')).toBe(enabled)
+        expect(diagnostics.events.some(event => event.kind === 'admission' && event.fallback === 'native-preset-unavailable')).toBe(true)
     })
 
     it('cancels a reserved ticket after an edit and preserves the edit without executing', async () => {
@@ -8468,10 +8469,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         } finally { await plugin.unload() }
     }, 30_000)
 
-    it.each([false, true])('blocks a plugin provider selected by the bound preset before any send (native toggle=%s)', async enabled => {
+    it('blocks a plugin provider selected by the bound preset before any send', async () => {
         const h = await fixture({ messageCount: 2 })
-        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
-        updateNativeOllamaGeneration(enabled)
         const selected = h.database.botPresets[h.database.botPresetsId]
         const bound = await h.current.database.addPresetFrom(selected.id, preset => {
             preset.aiModel = 'pluginmodel:::synthetic'

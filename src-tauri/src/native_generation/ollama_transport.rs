@@ -5,7 +5,7 @@ use super::{
     prepare::{ir_value, PreparedOllamaTurn, PREPARATION_LIMITS},
     provider_http::{auth_header, custom_headers, header_secrets, DiagnosticSecrets},
 };
-use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
+use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage, Role}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
 use risunest_providers::common::{params::apply_ollama_parameters, reformat::MessageFormat, BuildError};
 use async_trait::async_trait;
 use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
@@ -99,25 +99,16 @@ pub(crate) struct TransportLimits {
     pub max_user_agent_bytes: usize,
     pub max_buffered_bytes: usize,
     pub max_line_bytes: usize,
-    // The whole body of a streamed reply, encoded and decoded. The decode bounds apply to a body that is read at once.
-    pub max_stream_bytes: u64,
     pub max_output_bytes: usize,
     // Per publication, not cumulative stream output. Retained allocations and
     // operation work/JSON/input counters remain shared across every publication.
     pub max_output_value_units: usize,
 }
 impl TransportLimits {
-    /// The limits for reading a streamed body.
-    pub(super) fn streamed(self) -> Self {
-        let total = self.max_stream_bytes;
-        Self { decode: DecodeLimits { max_encoded_bytes: total, max_layer_decoded_bytes: total, max_total_decoded_bytes: total, ..self.decode }, ..self }
-    }
-
     pub(super) fn validate(&self) -> Result<(), Failure> {
         self.decode.validate()?;
         if self.max_request_bytes == 0 || self.max_url_bytes == 0 || self.max_user_agent_bytes == 0
-            || self.max_buffered_bytes == 0 || self.max_line_bytes == 0 || self.max_stream_bytes == 0
-            || self.max_output_bytes == 0 || self.max_output_value_units == 0
+            || self.max_buffered_bytes == 0 || self.max_line_bytes == 0 || self.max_output_bytes == 0 || self.max_output_value_units == 0
             || self.max_output_bytes > 4 * 1024 * 1024 { return Err(Failure::Limit("invalid-transport-limits")); }
         Ok(())
     }
@@ -438,7 +429,7 @@ pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Optio
             messages
         }
     };
-    let messages = match &prepared.ollama_format {
+    let mut messages = match &prepared.ollama_format {
         Some(format) => format.apply(messages, budget).map_err(|error| match error {
             BuildError::Budget(error) => at(Stage::Request, error),
             BuildError::Thrown(message) | BuildError::Fail(message) => Failure::Sdk { stage: Stage::Request, message },
@@ -446,6 +437,15 @@ pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Optio
         })?,
         None => messages,
     };
+    // Ollama reads a missing content as an empty one and answers any other that is not text with an error.
+    for message in messages.iter_mut().filter(|message| !matches!(message.role, Role::Function | Role::Other)) {
+        let text = match message.own_content() {
+            None => continue,
+            Some(Value::Null | Value::Undefined) => "",
+            Some(_) => return Err(Failure::Sdk { stage: Stage::Request, message: Text::from_str("Message content must be text", budget).map_err(|error| at(Stage::Request, error))? }),
+        };
+        message.set_content(Text::from_str(text, budget).map_err(|error| at(Stage::Request, error))?);
+    }
     prepared.messages = super::prepare::lower_messages(&messages, super::preparation_effects::saved_text);
     Ok(())
 }
@@ -677,12 +677,6 @@ fn pipeline(response: Response, limits: TransportLimits, budget: &Budget) -> Res
     let chain = decode::encoding_chain(response.headers(), limits.decode, budget)?;
     Ok(Pipeline::new(http_source(response, limits.decode.max_encoded_bytes, budget)?, chain, limits.decode, budget.clone())?)
 }
-/// Starts the work and value counts anew before the next read of a stream or the next request of a tool loop. A long
-/// reply is many reads, and what one may cost does not depend on how many came before. The memory count goes on.
-pub(super) fn next_read(budget: &Budget) -> Result<(), Failure> {
-    budget.clone().restart_interval().map_err(|error| at(Stage::Body, error))
-}
-
 pub(super) async fn read_text(mut pipeline: Pipeline, maximum: usize, cancel: &Cancellation, budget: &Budget) -> Result<Text, Failure> {
     let mut decoder = Utf8Decoder::new();
     let mut output = text("", budget, Stage::Body)?;
@@ -963,7 +957,7 @@ impl StreamState {
 }
 
 // Isolated UTF-16 units count as replacement characters unless two parts join to form a pair.
-pub(super) fn joined_size(previous: &Text, bytes: usize, next: Option<&Text>, budget: &Budget) -> Result<(usize, usize), Failure> {
+fn joined_size(previous: &Text, bytes: usize, next: Option<&Text>, budget: &Budget) -> Result<(usize, usize), Failure> {
     let Some(next) = next else { return Ok((bytes, previous.len_units())); };
     let next_bytes = next.utf8_accounting_len(budget).map_err(|error| at(Stage::Transform, error))?;
     let paired = previous.as_unicode().is_none() && next.as_unicode().is_none()
@@ -1004,7 +998,6 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
     let mut pending = None;
     let paced = delivery.sink.stream_ready_at().is_some();
     loop {
-        next_read(delivery.budget)?;
         let part = {
             let pull = body.pull(delivery.cancel);
             tokio::pin!(pull);
@@ -1162,7 +1155,7 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
     };
     let client = builder.build().map_err(|_| Failure::Network { stage: Stage::Request })?;
     #[cfg(test)]
-    crate::platform_tls::loopback::assert_local(&url);
+    super::memory_http::assert_local(&url);
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
         .header(USER_AGENT, agent).headers(headers).body(bytes);
     let send = async {
@@ -1236,7 +1229,6 @@ pub(super) async fn buffered(request: BufferedOllamaRequest<'_>, config: &Captur
 
 pub(super) async fn streamed_sub_request(body: &Value, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
     limits: TransportLimits, delivery: &mut Delivery<'_>, context: &TransportContext) -> Result<(), Failure> {
-    let limits = limits.streamed();
     let response = response_body(RequestPayload::Memory(body), config, cloud, limits, delivery.budget, delivery.cancel, Some(context)).await?;
     let diagnostics = delivery.configure_response(cloud, response.secrets);
     stream(response.body, delivery, limits).await
@@ -1245,7 +1237,6 @@ pub(super) async fn streamed_sub_request(body: &Value, config: &CapturedOllamaCo
 
 async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, delivery: &mut Delivery<'_>,
     context: &TransportContext) -> Result<(), Failure> {
-    let limits = if config.streaming { limits.streamed() } else { limits };
     let response = response_body(RequestPayload::Main(prepared), config, cloud, limits, delivery.budget, delivery.cancel, Some(context)).await?;
     let diagnostics = delivery.configure_response(cloud, response.secrets);
     if config.streaming {
@@ -1284,7 +1275,7 @@ mod tests {
 
     fn limits() -> TransportLimits {
         TransportLimits { decode: wire::limits(), max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,
-            max_buffered_bytes: 65536, max_line_bytes: 65536, max_stream_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
+            max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
     }
 
     #[test]
