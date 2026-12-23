@@ -156,7 +156,6 @@ export const system = {
     backgroundDataFailed: "Einige Datenänderungen konnten nicht abgeschlossen werden.",
     savingDelayed: "Das Speichern verzögert sich, weil ein anderer Vorgang die Daten verwendet.",
     scriptTimeout: "Das Lua-Skript wurde wegen Zeitüberschreitung abgebrochen.",
-    displayScriptsLeftOut: "Auf einige Nachrichten konnten keine Skripte angewendet werden.",
     textServiceFailed: "Der Text konnte nicht verarbeitet werden.",
     luaRequestError: "Beim Ausführen des Lua-Listeners editRequest ist ein Fehler aufgetreten.",
     luaInputTriggerError: "Beim Ausführen des Lua-Triggers onInput ist ein Fehler aufgetreten.",
@@ -169,7 +168,6 @@ export const system = {
         interaction: "Der Trigger oder die Schaltfläche konnte nicht ausgeführt werden, da Einstellungen oder Inhalte enthalten sind, die in der App nicht unterstützt werden. Deaktivieren Sie in den RisuNest-Einstellungen unter „Leistung“ die Option „Antworten in der App generieren“ und versuchen Sie es erneut.",
         continueReroll: "Die Antwort konnte nicht fortgesetzt werden, weil ihre Neugenerierung nicht abgeschlossen wurde. Öffnen Sie den Chat erneut und versuchen Sie es noch einmal.",
         receiveInterrupted: "Die Nachricht konnte nicht gesendet werden, da die Synchronisierung nicht abgeschlossen wurde. Verbinden Sie die Synchronisierung erneut oder trennen Sie die Verbindung, und versuchen Sie es dann noch einmal.",
-        replyLimit: "Die Antwort konnte nicht vollständig verarbeitet werden, weil sie das Limit überschritten hat, das die App verarbeiten kann.",
     },
     displayRecovery: {
         notice: "Der Chat wurde geöffnet, ohne „Anzeige bearbeiten“ anzuwenden.",

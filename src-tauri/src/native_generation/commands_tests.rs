@@ -3395,21 +3395,22 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
         }
     }
 
-    // A script can build the name of a dialog, which only its run finds. Without the page the call raises in the script
-    // and the send goes on.
-    let server = serve("200 OK", &reply(json!("Synthetic reply.")), false).await;
+    // A script can build the name of a dialog, which only its run finds. Without the page the send then fails unsent and
+    // names the call. What the effects before it changed stays.
+    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
     let card = start_trigger(json!([
         {"type":"v2SetVar","var":"before","value":"yes","valueType":"value","operator":"=","indent":0},
-        {"type":"triggerlua","code":"onStart = async(function(id) _G['alert' .. 'Input'](id, 'name'):await() setChatVar(id, 'after', 'yes') end)"}
+        {"type":"triggerlua","code":"function onStart(id) _G['alert' .. 'Input'](id, 'name') end"}
     ]));
     let harness = setup_character(&server.origin, json!({}), None, card);
     let reservation = harness.reservation_with_host(page_host(false)).await;
     let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
     bounded(harness.execute(&ticket)).await;
     let status = harness.settled(&ticket).await;
-    assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{:?}", status.failure);
-    let conversation = harness.conversation();
-    assert_eq!((&conversation["scriptstate"]["$before"], conversation["scriptstate"].get("$after")), (&json!("yes"), None));
+    let failure = status.failure.unwrap();
+    assert_eq!((status.phase, failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), server.requests()),
+        (Phase::Failed, "invalid", Some("lua-host:alertInput"), Some("preparation"), 0));
+    assert_eq!(harness.conversation()["scriptstate"]["$before"], "yes");
 }
 
 fn set_before(effect: Value) -> Value {

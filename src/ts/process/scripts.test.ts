@@ -1827,22 +1827,19 @@ describe('live display script ordering', () => {
         }
     })
 
-    it.each([
-        ['a regex script', { regexTimedOut: true }, language.regexScriptTimeout],
-        ['its Lua listeners', { skipped: ['lua'] }, language.risuNest.displayScriptsLeftOut],
-    ])('tells once for a conversation that the display left out %s', async (_, left, notice) => {
+    it('tells once for a conversation that the display left out a regex script', async () => {
         const f = fixture()
         vi.mocked(alertToast).mockClear()
         const pass = { history: { revision: 1, totalMessages: 1, edits: [] }, read() {} }
         const display = (conversationId: string) => processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { nativeDisplay: Object.assign(async () => ({
-            text: 'shown', edits: [], emotions: [], reads: [], untracked: false, ...left,
+            text: 'shown', edits: [], emotions: [], reads: [], untracked: false, regexTimedOut: true,
         }) satisfies Awaited<ReturnType<NativeDisplayRunner>>, {
             characterId: f.char.chaId, conversationId, index: 0, message: { ...f.chat.message[0] },
             history: { pass: 'detached' as const, capture: () => pass, settle: async () => pass },
         }) })
         try {
             for (let row = 0; row < 3; row++) expect((await display(f.chat.id!)).data).toBe('shown')
-            expect(alertToast).toHaveBeenCalledExactlyOnceWith(notice)
+            expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.regexScriptTimeout)
             await display('another')
             expect(alertToast).toHaveBeenCalledTimes(2)
         } finally {

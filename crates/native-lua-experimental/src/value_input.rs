@@ -216,7 +216,7 @@ impl VariableValue {
 
     pub fn scalar(value: Scalar, limits: ValueLimits) -> Self {
         let root = match value { Scalar::Nil => Js::Null, Scalar::Boolean(v) => Js::Boolean(v), Scalar::Number(v) => Js::Number(v),
-            Scalar::String(v) => Js::Text(v.encode_utf16().collect()), Scalar::Other => Js::Function };
+            Scalar::String(v) => Js::Text(v.encode_utf16().collect()) };
         Self { root, graph: Arc::new(Vec::new()), limits, lease:None }
     }
 
@@ -397,10 +397,10 @@ pub(super) struct Input<'a> {
 }
 
 #[derive(Debug)]
-enum AdmissionFailure {Limit(&'static str),Quota(String)}
+enum AdmissionFailure {Limit(&'static str),Quota(String),Unsupported(&'static str)}
 impl std::fmt::Display for AdmissionFailure {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
-        match self{Self::Limit(v)=>f.write_str(v),Self::Quota(v)=>f.write_str(v)}
+        match self{Self::Limit(v)|Self::Unsupported(v)=>f.write_str(v),Self::Quota(v)=>f.write_str(v)}
     }
 }
 impl std::error::Error for AdmissionFailure {}
@@ -414,6 +414,7 @@ fn admission(error:&mlua::Error)->Option<&AdmissionFailure>{
 }
 pub(super) fn quota_label(error:&mlua::Error)->Option<&str>{match admission(error){Some(AdmissionFailure::Quota(v))=>Some(v),_=>None}}
 pub(super) fn is_limit(error:&mlua::Error)->bool{matches!(admission(error),Some(AdmissionFailure::Limit(_)))}
+pub(super) fn is_unsupported(error:&mlua::Error)->bool{matches!(admission(error),Some(AdmissionFailure::Unsupported(_)))}
 
 fn error(message: &'static str) -> mlua::Error { mlua::Error::runtime(message) }
 fn key_is(key: &[u16], text: &str) -> bool { key.iter().copied().eq(text.encode_utf16()) }
@@ -461,7 +462,7 @@ impl<'a> Input<'a> {
     fn text(&self, bytes: &[u8]) -> mlua::Result<Vec<u16>> {
         // Monotonic admission includes vector capacity and overlapping UTF-8/UTF-16 copies.
         self.charge(bytes.len().checked_mul(8).and_then(|n| n.checked_add(64)).ok_or_else(|| limit("values input byte limit exceeded"))?)?;
-        let result = wasmoon_text(bytes);
+        let result = wasmoon_text(bytes)?;
         self.check()?;
         Ok(result)
     }
@@ -484,8 +485,6 @@ impl<'a> Input<'a> {
                 Scalar::String(if lossy { String::from_utf16_lossy(&units) } else { String::from_utf16(&units)
                     .map_err(|_| error("values compatibility: unpaired UTF-16 store string"))? })
             }
-            // The Wasmoon profile leaves it to the host function what such an argument means.
-            _ if lossy && self.null.is_some() => Scalar::Other,
             _ => return Err(error("unsupported scalar value")),
         })
     }
@@ -554,8 +553,8 @@ impl<'a> Input<'a> {
                 }
                 Js::Reference(id)
             }
-            // A promise, an Error or a coroutine cannot be stored either.
-            _ => Js::Function,
+            // This profile creates no JS proxy, promise, pointer or thread capabilities.
+            _ => return Err(mlua::Error::external(AdmissionFailure::Unsupported("unsupported values-profile host capability"))),
         })
     }
 
@@ -829,20 +828,30 @@ impl<'a> Input<'a> {
     }
 }
 
-// Only bytes owned by Lua, including its one trailing NUL, may be consulted. A short text that ends inside a character
-// makes Wasmoon read whatever follows; that character becomes U+FFFD here, as the end of a longer text does.
-pub(super) fn wasmoon_text(bytes: &[u8]) -> Vec<u16> {
+/// A value `Input::scalar_argument` converts as Wasmoon does: a primitive, or a string whose bytes Wasmoon's decoder reads
+/// without going past the string.
+pub(super) fn scalar_like(value: &Value,null:Option<&mlua::AnyUserData>) -> bool {
+    match value {
+        Value::Nil | Value::Boolean(_) | Value::Integer(_) | Value::Number(_) => true,
+        Value::UserData(value)=>null.is_some_and(|null|null.to_pointer()==value.to_pointer()),
+        Value::String(text) => wasmoon_text(&text.as_bytes()).is_ok(),
+        _ => false,
+    }
+}
+
+// Only bytes owned by Lua, including its one trailing NUL, may be consulted.
+pub(super) fn wasmoon_text(bytes: &[u8]) -> mlua::Result<Vec<u16>> {
     let end = bytes.iter().position(|value| *value == 0).unwrap_or(bytes.len());
     if end > 16 {
         let text = String::from_utf8_lossy(&bytes[..end]);
-        return text.strip_prefix('\u{feff}').unwrap_or(&text).encode_utf16().collect();
+        return Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).encode_utf16().collect());
     }
     let mut output = Vec::new();
     let mut position = 0;
     while position < end {
         let first = bytes[position];
         let width = if first & 128 == 0 { 1 } else if first & 224 == 192 { 2 } else if first & 240 == 224 { 3 } else { 4 };
-        if position + width - 1 > bytes.len() { output.push(0xfffd); break; }
+        if position + width - 1 > bytes.len() { return Err(mlua::Error::runtime(format!("values compatibility: unknown UTF-8 tail (lead {position}, required {}, owned through {})", position + width - 1, bytes.len()))); }
         let byte = |offset: usize| if offset == bytes.len() { 0 } else { bytes[offset] };
         let value = match width {
             1 => first as u32,
@@ -855,7 +864,7 @@ pub(super) fn wasmoon_text(bytes: &[u8]) -> Vec<u16> {
         else { let value = value - 65536; output.push((55296 | value >> 10) as u16); output.push((56320 | value & 1023) as u16); }
         position += width;
     }
-    output
+    Ok(output)
 }
 
 fn whitespace(value: u16) -> bool {

@@ -33,24 +33,14 @@ export function noticeRegexTimeout(): void {
     alertToast(language.regexScriptTimeout)
 }
 
-const noticedConversations = { regexTimeout: '', scriptsLeftOut: '' }
-
-/** Whether no row of this conversation gave the notice yet. */
-function isFirst(notice: keyof typeof noticedConversations, characterId: string, conversationId: string): boolean {
-    const conversation = JSON.stringify([characterId, conversationId])
-    if (conversation === noticedConversations[notice]) return false
-    noticedConversations[notice] = conversation
-    return true
-}
+let noticedConversation = ''
 
 /** Tells the user that the display of this conversation left out a regex script. Its other rows say nothing more. */
 export function noticeDisplayRegexTimeout(characterId: string, conversationId: string): void {
-    if (isFirst('regexTimeout', characterId, conversationId)) noticeRegexTimeout()
-}
-
-/** Tells the user that rows of this conversation are shown without some of their scripts, once as the notice above. */
-export function noticeDisplayScriptsLeftOut(characterId: string, conversationId: string): void {
-    if (isFirst('scriptsLeftOut', characterId, conversationId)) alertToast(language.risuNest.displayScriptsLeftOut)
+    const conversation = JSON.stringify([characterId, conversationId])
+    if (conversation === noticedConversation) return
+    noticedConversation = conversation
+    noticeRegexTimeout()
 }
 
 /** Tells the user that the time limit stopped a Lua script. */

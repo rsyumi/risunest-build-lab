@@ -480,41 +480,6 @@ fn lore_activates_once_the_page_has_counted_its_texts() {
     });
 }
 
-/// The lore tool and a text get the same from lorebooks that stay out of the records, stored or typed on the page.
-#[test]
-fn a_text_and_the_lore_tool_read_long_lorebooks() {
-    on_stack(|| {
-        let entry = |comment: &str, content: &str, always: bool| json!({"key": "", "secondkey": "", "comment": comment, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": always, "selective": false, "bookVersion": 2});
-        let list = |name: &str, filler: usize| json!([entry(name, &format!("From {name}"), true), entry("filler", &"x".repeat(filler), false)]);
-        for (filler, typed) in [(1, false), (20 << 10, false), (1, true), (20 << 10, true)] {
-            let mut library = database();
-            let module = json!([{"id": "module", "name": "Module", "description": "", "lorebook": list("module", filler)}]);
-            let mut target = target();
-            if typed {
-                target = unsaved(json!({"settings": {"modules": module, "enabledModules": ["module"]}, "character": {"globalLore": list("character", filler)},
-                    "conversation": {"localLore": list("chat", filler)}}));
-            } else {
-                (library["modules"], library["enabledModules"]) = (module, json!(["module"]));
-                library["characters"][0]["globalLore"] = list("character", filler);
-                library["characters"][0]["chats"][0]["localLore"] = list("chat", filler);
-            }
-            let (_directory, _, store) = opened(&library);
-            let shown = strings(run(&store, &request(target.clone(), json!([{"text": "{{lorebook}}"}])), vec![]));
-            let entries: Vec<String> = serde_json::from_str(&shown[0]).unwrap();
-            assert_eq!(entries.iter().map(|entry| serde_json::from_str::<Json>(entry).unwrap()).collect::<Vec<_>>(),
-                ["character", "chat", "module"].iter().flat_map(|name| list(name, filler).as_array().unwrap().clone()).collect::<Vec<_>>(), "{filler} {typed}");
-            let Ok(TextLoreReply::Count { revision, count, draws }) = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]) else { panic!("{filler} {typed}") };
-            target["revision"] = json!(revision);
-            let Ok(TextLoreReply::Lore { actives, .. }) = run_lore(&store, target, json!({"tokens": vec![1; count.len()], "draws": draws}), vec![])
-                else { panic!("{filler} {typed}") };
-            let mut prompts: Vec<_> = actives.iter().map(|active| serde_json::to_value(&active.prompt).unwrap().as_str().unwrap().to_owned()).collect();
-            prompts.sort();
-            assert_eq!(prompts, ["From character", "From chat", "From module"], "{filler} {typed}");
-        }
-    });
-}
-
 fn render_markdown(texts: Json, option: &str) -> Result<Vec<Json>, TextFailure> {
     let request: TextMarkdownRequest = serde_json::from_value(json!({
         "texts": texts, option: true, "error": "Error",

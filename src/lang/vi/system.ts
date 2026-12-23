@@ -156,7 +156,6 @@ export const system = {
     backgroundDataFailed: "Không thể hoàn tất một số thay đổi dữ liệu.",
     savingDelayed: "Quá trình lưu đang bị chậm vì một tác vụ khác đang sử dụng dữ liệu.",
     scriptTimeout: "Tập lệnh Lua đã bị dừng vì vượt quá thời gian thực thi.",
-    displayScriptsLeftOut: "Không thể áp dụng script cho một số tin nhắn.",
     textServiceFailed: "Không thể xử lý văn bản.",
     luaRequestError: "Đã xảy ra lỗi khi chạy listener editRequest của Lua.",
     luaInputTriggerError: "Đã xảy ra lỗi khi chạy trigger onInput của Lua.",
@@ -169,7 +168,6 @@ export const system = {
         interaction: "Không thể chạy trigger hoặc nút vì có thiết lập hoặc nội dung không hỗ trợ chạy trong ứng dụng. Hãy tắt “Tạo phản hồi trong ứng dụng” ở mục “Hiệu năng” trong cài đặt RisuNest rồi thử lại.",
         continueReroll: "Không thể tiếp tục phản hồi vì quá trình tạo lại chưa hoàn tất. Hãy mở lại cuộc trò chuyện rồi thử lại.",
         receiveInterrupted: "Không thể gửi tin nhắn vì quá trình đồng bộ chưa hoàn tất. Hãy kết nối lại hoặc ngắt kết nối đồng bộ rồi thử lại.",
-        replyLimit: "Không thể xử lý hết phản hồi vì phản hồi vượt quá giới hạn mà ứng dụng có thể xử lý.",
     },
     displayRecovery: {
         notice: "Đã tắt “Sửa đổi hiển thị” và mở cuộc trò chuyện.",

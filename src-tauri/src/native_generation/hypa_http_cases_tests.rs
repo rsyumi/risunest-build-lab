@@ -724,28 +724,27 @@ async fn native_gzip_emits_written_output_before_same_call_footer_error() {
 }
 
 #[tokio::test]
-async fn decoder_work_counts_for_each_reply_and_private_chunks_do_not_escape_reservation() {
-    if isolate_loopback_test(concat!(module_path!(), "::decoder_work_counts_for_each_reply_and_private_chunks_do_not_escape_reservation")) { return; }
-    const REPLIES: usize = 16;
-    let mut replies = vec![Reply::plain(200, JSON); REPLIES];
-    replies.push(Reply::plain(200, &JSON.repeat(3)));
-    let mut server = Loopback::new(replies).await;
+async fn decoder_work_is_cumulative_and_private_chunks_do_not_escape_reservation() {
+    if isolate_loopback_test(concat!(module_path!(), "::decoder_work_is_cumulative_and_private_chunks_do_not_escape_reservation")) { return; }
+    let mut server = Loopback::new(vec![Reply::plain(200, JSON); 64]).await;
     let (operation, budget, slots) = operation();
     let mut small = limits();
     // Identity intake charges 2N byte work, three units per nonempty frame, and two for EOF.
-    // With 1..=N frames, a reply costs 2N+5..=5N+2, so each of the first fits and three times its size cannot.
-    small.decode_work = 5 * JSON.len() + 2;
+    // With 1..=N frames, each reply costs 2N+5..=5N+2, so two fit and five cannot fit.
+    small.decode_work = 2 * (5 * JSON.len() + 2);
     let mut executor = Executor::new(operation, small).unwrap();
-    for sent in 0..=REPLIES {
+    let mut successes = 0;
+    for _ in 0..64 {
         let result = executor.execute(request(format!("{}/v1/embeddings", server.url))).await;
         server.captured().await;
         match result {
-            Ok(reply) if sent < REPLIES => executor.resume(reply, |reply| drop(reply)).unwrap(),
-            Err(Failure::Limit("work")) if sent == REPLIES => break,
-            other => panic!("unexpected decoder result of reply {sent}: {}", other.is_ok()),
+            Ok(reply) => { executor.resume(reply, |reply| drop(reply)).unwrap(); successes += 1; }
+            Err(Failure::Limit("work")) => break,
+            other => panic!("unexpected cumulative decoder result: {}", other.is_ok()),
         }
         assert_eq!(executor.decoder.budget.as_ref().unwrap().owned_bytes(), Budget::context_bytes());
     }
+    assert!((2..=4).contains(&successes), "cumulative decoder budget allowed {successes} replies");
     assert_eq!(executor.phase, Phase::Terminal);
     assert!(budget.owned_bytes() >= small.decode_owned + Budget::context_bytes());
     drop(executor);

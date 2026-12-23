@@ -267,7 +267,7 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
 // The character's six record fields, the persona's prompt and the conversation's `localLore`.
 const MAX_RECORD_UNITS: usize = 8;
 
-fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<UnitKey> {
+pub(super) fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<UnitKey> {
     let parts = match unit {
         RecordUnit::Character(field) => vec!["character", character_id, *field],
         RecordUnit::Persona(id) => vec!["persona", id.as_str(), "personaPrompt"],
