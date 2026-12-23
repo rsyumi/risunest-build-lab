@@ -427,16 +427,6 @@ export async function asksAgain(reason: string, attempt: number, signal?: AbortS
     return true
 }
 
-/** Tells the user that a text stays without its scripts when `reason` says that the app core had no room for them. */
-export async function noticeNoRoom(
-    reason: string, context: Pick<NativeDisplayContext, 'characterId' | 'conversationId'> | undefined, signal?: AbortSignal,
-): Promise<void> {
-    // A cancelled display ends as one without room.
-    if (!context || signal?.aborted || (reason !== 'display-memory' && reason !== 'budget')) return
-    const { noticeDisplayScriptsLeftOut } = await import('../process/scriptTimeoutNotice')
-    noticeDisplayScriptsLeftOut(context.characterId, context.conversationId)
-}
-
 type PreparedText<T> = { text: T, reads: T[], untracked: boolean }
 
 /** The CBS of `source`, a message's text or markup around it, or of the reply that `context` delivers. */
@@ -467,7 +457,6 @@ export async function prepareDisplayNatively(
         checkDelivery(context, reason)
         if (!await asksAgain(reason, attempt, signal)) {
             captured.read({ all: true })
-            await noticeNoRoom(reason, context, signal)
             return null
         }
     }
@@ -527,7 +516,6 @@ export async function renderDisplayNatively(
         if (!await asksAgain(result.reason, attempt, host.signal)) {
             // Any later change can let the row render whole.
             captured.read({ all: true })
-            await noticeNoRoom(result.reason, request.context, host.signal)
             return result
         }
     }
@@ -655,10 +643,7 @@ async function renderOnce(
             const reply = await answer(step)
             host.signal?.throwIfAborted()
             if (scriptDecline) {
-                if (scriptDecline.started) {
-                    captured?.read({ all: true })
-                    await noticeNoRoom(scriptDecline.reason, request.context, host.signal)
-                }
+                if (scriptDecline.started) captured?.read({ all: true })
                 return declined(scriptDecline.reason)
             }
             response = await call('render_display_resume', { session, reply })

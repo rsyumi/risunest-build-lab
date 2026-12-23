@@ -1,7 +1,7 @@
 use super::{query, record_fields::RecordOwner, snapshot, ConversationMutation, ConversationWindowQuery, PersistentStore, RevisionReadLease,
     StoreError, StoreResult, WorkingSetCommit};
 use rusqlite::{Connection, OptionalExtension};
-use crate::native_generation::preparation_effects::PreparedRecord;
+use crate::native_generation::preparation_effects::{PreparedRecord, RecordUnit};
 use crate::native_script::lua_variables::{RawVariables, VariableFinish};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -92,6 +92,11 @@ pub(crate) fn error(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-script:{code}") }
 }
 
+pub(super) fn unit_fence(db: &Connection, unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<Option<UnitFence>> {
+    let key = super::generation::record_unit_key(unit, character_id, conversation_id)?.components();
+    fence(db, &key.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 fn fence(db: &Connection, components: &[&str]) -> StoreResult<Option<UnitFence>> {
     let key = risunest_sync_wire::unit::UnitKey::new(components).map_err(|_| error("invalid-target"))?;
     Ok(db.query_row("SELECT stamp,version FROM lww_units WHERE key=?1", [key.as_str()],
@@ -109,6 +114,16 @@ impl ReadView {
             return Err(error("history-gap"));
         }
         Ok(result.value.messages)
+    }
+
+    /// Every message as `generation_read_rows` reads it, or none when they hold more than `max_bytes`.
+    pub(crate) fn read_all(&self, target: &Target, whole: bool, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
+        let count = usize::try_from(self.messages.count).map_err(|_| error("history-gap"))?;
+        match super::generation::read_rows(&self.lease.connection, &self.lease.target.generation, &target.character_id,
+            &target.conversation_id, 0..count, whole, max_bytes) {
+            Err(failure) if failure == super::generation::invalid("history-limit") => Ok(None),
+            rows => rows.map(Some),
+        }
     }
 
     /// Gives `rows` the stored fields back that were not read.
@@ -134,6 +149,20 @@ impl ReadView {
             _ => return Err(error("invalid-record")),
         };
         Ok(project(value.as_ref()))
+    }
+
+    /// What every write of `unit` changes, so that a reader can tell whether it has to read it again.
+    pub(crate) fn unit_fence(&self, target: &Target, unit: &RecordUnit) -> StoreResult<Option<UnitFence>> {
+        unit_fence(&self.lease.connection, unit, &target.character_id, &target.conversation_id)
+    }
+
+    pub(crate) fn unit(&self, target: &Target, unit: &RecordUnit) -> StoreResult<Option<Value>> {
+        match unit {
+            RecordUnit::Character(field) => self.record_field(target, "character", field),
+            RecordUnit::LocalLore => self.record_field(target, "conversation", "localLore"),
+            RecordUnit::Persona(id) => self.with_record_field(target, "root", "personas", |personas| personas.and_then(Value::as_array)
+                .and_then(|personas| personas.iter().find(|persona| persona["id"] == id.as_str())?.get("personaPrompt").cloned())),
+        }
     }
 
     // The view opened on this character, so it exists here. An archived one keeps only a marker.
@@ -362,8 +391,8 @@ impl PersistentStore {
         Ok(resolved)
     }
 
-    /// `script_issue` for a commit that must not land in a conversation a native generation of this library owns: the
-    /// device journal stays locked from the check until the library commit ends, and an owned target refuses as
+    /// `script_issue` for a commit that waits for a native generation's own commit to the conversation: the device journal
+    /// stays locked from the check until the library commit ends, and a target with a commit open refuses as
     /// `protected-target` without a commit. Check cancellation after waiting for admission, before reserving the intent.
     pub(crate) fn script_issue_unprotected(&mut self, attempt: &FrozenAttempt, target: &Target,
         before_reserve: impl Fn() -> StoreResult<()>) -> StoreResult<Resolution> {
@@ -384,7 +413,7 @@ impl PersistentStore {
             rusqlite::Error::SqliteFailure(ref code, _) if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => StoreError::CommitBusy,
             failure => failure.into(),
         })?;
-        let owned = super::generation::protected_conversations(&db, &self.connection)?;
+        let owned = super::generation::committing_conversations(&db, &self.connection)?;
         if owned.iter().any(|owned| owned.character_id == target.character_id && owned.conversation_id == target.conversation_id) {
             return Err(error("protected-target"));
         }

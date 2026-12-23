@@ -2,8 +2,8 @@
 //! before the `editinput` plugin handlers, CBS over the input, the `editinput` regex scripts, then the
 //! user row, or the `*says nothing*` row for a blank input. The whole stage commits once unless handlers run.
 //! Then `trigger` commits first so the page can adopt its writes, `handlers` calls the WebView with writes
-//! unpaused, and `chained` runs the rest over their text and the updated store. Scripts that need the page, a model
-//! or token counts run as an interaction before the same later calls. Each commit is fenced by the revision the
+//! unpaused, and `chained` runs the rest over their text and the updated store. Scripts that wait, loop or need the page,
+//! a model or token counts run as an interaction before the same later calls. Each commit is fenced by the revision the
 //! WebView saved, and replaying its request id returns its first reply.
 
 use crate::cbs_records;
@@ -17,7 +17,6 @@ use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
 use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, PREPARATION_LIMITS};
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
-use crate::native_generation::root_defaults;
 use crate::native_generation::service::{history_window_selector, GenerationError};
 use crate::native_tokenizer::GenerationCounter;
 use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_BYTES, LONG_HISTORY_MULTIPLIER, MAX_HISTORY_BYTES};
@@ -29,20 +28,19 @@ use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, ScriptMode, ScriptRequest, ScriptRunner, StageError, Step, TokenCounter, TokenInput,
     TriggerRunner};
-use risunest_ir::{json::parse_json, Budget, Text, Value as Ir};
+use risunest_ir::{json::parse_json, writes::Writes, Budget, Text, Value as Ir};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::history_window::{token_budget, Selector};
 use risunest_records::modules::SelectedModules;
 use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
 use risunest_tokenizer::tiktoken::Encoding;
 use risunest_triggers::input::MessageIds;
-use risunest_triggers::runner::{admit, reaches_sends, reaches_tokenize, Dependencies, TriggerRun};
+use risunest_triggers::runner::{admit, reaches_loop, reaches_sends, reaches_tokenize, reaches_wait, Dependencies, TriggerRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 /// The replies a replay can still find.
@@ -204,6 +202,13 @@ pub(crate) struct Records {
 /// does not load, so it runs as an interaction.
 const TOKENIZE: &str = "trigger-effect-v2Tokenize";
 
+/// The name of an `input` trigger that can reach `v2Wait`. The page's saves are held while the stage runs, and Stop does
+/// not end it, so a trigger that waits runs as an interaction.
+const WAIT: &str = "trigger-effect-v2Wait";
+
+/// The name of an `input` trigger that can reach a loop, which may go on until a button or Stop ends it.
+const LOOP: &str = "trigger-effect-v2Loop";
+
 /// The name of an `input` trigger that can reach `/multisend`, whose requests the page makes after an interaction.
 const SENDS: &str = "trigger-sends";
 
@@ -228,6 +233,8 @@ fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, b
     let request = input_request();
     admit(&triggers, &request, Dependencies { lua: true, records: true, ..Dependencies::default() }, budget)?;
     if reaches_tokenize(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(TOKENIZE))); }
+    if reaches_wait(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(WAIT))); }
+    if reaches_loop(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(LOOP))); }
     if reaches_sends(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(SENDS))); }
     lua_admission::screen_input(&triggers, &request, budget)
 }
@@ -265,17 +272,6 @@ fn effect_error(error: PreparationError) -> StageError {
     match error {
         PreparationError::Invalid(name) => StageError::Invalid(Cow::Owned(name)),
         _ => StageError::Invalid(Cow::Borrowed("effect")),
-    }
-}
-
-/// Let device maintenance drain the renderer permit even during a long `v2Wait`.
-fn wait(milliseconds: u32, budget: &Budget, sleep: impl Fn(Duration)) -> Result<(), StageError> {
-    let until = Instant::now() + Duration::from_millis(u64::from(milliseconds));
-    loop {
-        budget.check()?;
-        let remaining = until.saturating_duration_since(Instant::now());
-        if remaining.is_zero() { return Ok(()); }
-        sleep(remaining.min(Duration::from_millis(50)));
     }
 }
 
@@ -324,17 +320,13 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     let text = Processor::with_clock(cbs, rng.clone(), clock);
     let mut run = TriggerRun::new(input, text, SkippedCounts, Patterns::new(None), rng, Ids(new_id)).with_lua().with_records();
     let mut step = run.run(input_request(), budget)?;
-    let mut effects = Vec::new();
+    let mut effects = Writes::default();
     loop {
         for row in run.take_refreshes() {
             if let Some(row) = trigger_row(row.as_ref()) { lua.redraw.push(row); }
         }
         match step {
             Step::Done(output) => { effects.extend(output.effects); break; }
-            Step::NeedsHost(HostRequest::Wait { milliseconds }) => {
-                wait(milliseconds, budget, std::thread::sleep)?;
-                step = run.resume(HostReply::Value(Ir::Undefined), budget)?;
-            }
             Step::NeedsHost(call @ HostRequest::Lua { .. }) => {
                 effects.extend(run.take_effects());
                 let reply = answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_trigger_notice, &mut lua.redraw, budget)?;
@@ -389,11 +381,11 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     if let Some(messages) = plan.messages {
         let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
         let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
-            .filter(|start| start.saturating_add(messages.delete_count) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
-        drop(records.snapshot.history.messages.splice(start..start + messages.delete_count, messages.rows.iter().cloned()));
+            .filter(|start| start.saturating_add(messages.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
+        drop(records.snapshot.history.messages.splice(start..start + messages.base.len(), messages.rows.iter().cloned()));
         set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
         triggered.splice = Some(Splice { start: i64::try_from(messages.start).map_err(|_| invalid())?,
-            delete_count: i64::try_from(messages.delete_count).map_err(|_| invalid())?, messages: messages.rows });
+            delete_count: i64::try_from(messages.base.len()).map_err(|_| invalid())?, messages: messages.rows });
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {
@@ -538,11 +530,10 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     -> Result<Records, ReadError> {
     let root = store.generation_root_at_lease(false, lease)?;
     let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(failed("preset"))) };
-    let mut character = store.read_character(&request.character_id, Some(lease))?
+    let character = store.read_character(&request.character_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-character")))?.value;
-    let mut metadata = store.read_conversation_metadata(&request.character_id, &request.conversation_id, Some(lease))?
+    let metadata = store.read_conversation_metadata(&request.character_id, &request.conversation_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-conversation")))?.value;
-    root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
     let total = usize::try_from(metadata.total_messages).map_err(|_| ReadError::Reply(stale("history-gap")))?;
     let mut snapshot = PreparationSnapshot {
         history: StoredHistory { revision: request.expected_revision, character, conversation: metadata.conversation, messages: Vec::new(), window: None },

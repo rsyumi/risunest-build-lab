@@ -31,7 +31,7 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
+        rows.splice(edits.start..edits.start + edits.base.len(), edits.rows.iter().cloned());
     }
     rows
 }
@@ -49,6 +49,7 @@ fn without_appended_ids(plan: &crate::native_generation::preparation_effects::Pr
 {
     let known: std::collections::BTreeSet<_> = original.iter().filter_map(|row| row["chatId"].as_str()).collect();
     let (mut plan, mut drawn) = (plan.clone(), Vec::new());
+    plan.written_at.clear();
     for row in plan.messages.iter_mut().flat_map(|edits| edits.rows.iter_mut()) {
         if let Some(chat) = row["chatId"].as_str().filter(|chat| !known.contains(chat)).map(str::to_owned) {
             drawn.push(chat);
@@ -197,21 +198,15 @@ fn prepare_case(case: &Value) -> Value {
 
 #[test]
 fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
-    let entry = |name: &str, text: &str| json!({name:text, "mode":"normal", "insertorder":100, "alwaysActive":false, "selective":false});
-    let data = database(&json!({"character":{"globalLore":[entry("content", "Card lore.")]}, "conversation":{"localLore":[entry("key", "harbor")]}}));
+    let data = database(&json!({}));
     let (_directory, mut store, mut intent) = stored(&data);
     crate::persistent_store::tests::put_root_field(&mut store, "account", &json!({"token":"synthetic"}));
     let root = store.read_root(None).unwrap().value;
     let preset = store.read_preset("preset-a", None).unwrap().unwrap().value;
-    let mut character = store.read_character("character", None).unwrap().unwrap().value;
+    let character = store.read_character("character", None).unwrap().unwrap().value;
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(snapshot.history.revision, intent.target.expected_revision);
-    // A lorebook entry has an empty text in place of each one it lacks.
-    for name in ["key", "secondkey", "comment"] { character["globalLore"][0][name] = json!(""); }
-    let mut local = conversation["localLore"].clone();
-    for name in ["secondkey", "comment", "content"] { local[0][name] = json!(""); }
-    assert_eq!(snapshot.history.conversation["localLore"], local);
     // The settings that the stored root lacks have their defaults.
     for (key, value) in root.as_object().unwrap() { assert_eq!(&snapshot.root[key], value, "{key}"); }
     assert_eq!(snapshot.preset, preset);

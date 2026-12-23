@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { readFile } from 'node:fs/promises'
+import { queryObjects } from 'node:v8'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import type { CompleteConversationLease } from 'src/ts/storage/activeWorkingSet.svelte'
@@ -115,6 +116,7 @@ afterEach(async () => {
     app?.restore()
     app = undefined
     vi.doUnmock('src/ts/platform')
+    vi.doUnmock('src/ts/parser/nativeDisplayRouting')
     vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -417,6 +419,39 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
         expect(current.fullReads).toEqual([])
         expect(rows().length).toBeLessThanOrEqual(64)
     } finally { unsubscribe() }
+}, 60_000)
+
+it('lets go of every message a complete operation read once the chat is paged out again', async () => {
+    // As in the app, where a row reads a chat held whole without keeping it whole.
+    vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
+    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' } })
+    await waitForLatest()
+    // Collects garbage first, so what it counts is still referenced somewhere. The spies and the row probe keep a log.
+    const heldObjects = () => {
+        vi.clearAllMocks()
+        Object.assign(current.chatMountProbe, { mounts: [], unmounts: [], streamingUpdates: [], displayUpdates: [], viewportBindings: [] })
+        return queryObjects(Object, { format: 'count' })
+    }
+    const paged = heldObjects()
+
+    // The second time must add nothing to the first.
+    for (let repetition = 0; repetition < 2; repetition++) {
+        let lease: CompleteConversationLease | undefined = await current.runtime.acquireCompleteConversation('synthetic-complete-operation')
+        expect(current.selected().chats[0].message).toHaveLength(5000)
+        // Opening and closing the settings mounts the chat list and the rows again, now over the complete chat.
+        current.stores.settingsOpen.set(true)
+        await vi.waitFor(() => expect(target.querySelector('[data-risu-chat-idx="0"]')).toBeNull())
+        current.stores.settingsOpen.set(false)
+        await vi.waitFor(() => expect(target.querySelector('[data-risu-chat-idx="0"]')).not.toBeNull())
+        await waitForLatest()
+        expect(heldObjects() - paged).toBeGreaterThan(5000)
+
+        lease.release()
+        lease = undefined
+        await vi.waitFor(() => expect(current.runtime.getSelectedConversationMode()).toBe('windowed'))
+        // Counting blocks the page for about a second, so leave it time in between to finish drawing the rows.
+        await vi.waitFor(() => expect(heldObjects() - paged).toBeLessThan(2500), { timeout: 20_000, interval: 1000 })
+    }
 }, 60_000)
 
 it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat list without a full-history lease', async (surface) => {

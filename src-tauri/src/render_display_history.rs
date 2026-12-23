@@ -2,7 +2,7 @@
 //! needs it, the records are read once for all rows of a display, and a message is loaded when a script asks for it.
 
 use super::{records::{RecordTarget, StoredFields}, DisplayReadError, DisplayRecords, DisplayTarget};
-use crate::asset_lists::{AssetList, AssetLists, AssetOwner, KnownLists, ReadFrom};
+use crate::asset_lists::{AssetList, AssetLists, AssetOwner, KnownLists};
 use crate::native_script::lua_thread::ConversationSnapshot;
 use crate::persistent_store::{ConversationWindowQuery, PersistentStore, StoreError, StoredJson};
 use risunest_cbs_experimental::cbs::processor::{HistoryAccess, HistoryRows, HistorySearch};
@@ -63,7 +63,7 @@ struct StoredRecords {
     conversation: String,
     total: usize,
     lua: OnceLock<Arc<ConversationSnapshot>>,
-    /// The long lists that were read.
+    /// The long asset lists that were looked up.
     lists: Mutex<HashMap<AssetOwner, Arc<AssetList>>>,
 }
 
@@ -72,7 +72,7 @@ impl StoredRecords {
     fn read(store: &PersistentStore, target: &RecordTarget, revision: i64, lease: &str, display: bool) -> Result<Self, DisplayReadError> {
         let text = |value: &Json| serde_json::to_string(value).map_err(|_| StageError::Invalid("record".into()));
         let mut fields = StoredFields::read(store, target, true, Some(lease))?;
-        if display { fields.keep_display_fields()?; }
+        if display { fields.keep_selected_modules()?; }
         Ok(Self {
             instance: store.instance().to_owned(), revision, target: target.clone(), root: text(&fields.root)?,
             preset: fields.preset.as_ref().map(text).transpose()?, character: text(&fields.character)?,
@@ -290,16 +290,13 @@ impl StoredConversation {
     }
 
     /// The list a reference in the records stands for. The rows share it.
-    pub(crate) fn list(&self, owner: AssetOwner) -> Result<Arc<AssetList>, StageError> {
+    pub(crate) fn assets(&self, owner: AssetOwner) -> Result<Arc<AssetList>, StageError> {
         let mut lists = lock(&self.records.lists);
         if let Some(list) = lists.get(&owner) { return Ok(list.clone()); }
-        let RecordTarget { character_id, conversation_id, .. } = &self.records.target;
-        let (character_id, conversation_id) = (character_id.as_deref(), conversation_id.as_deref());
-        let from = ReadFrom { revision: self.records.revision,
-            conversation_id: conversation_id.filter(|_| owner == AssetOwner::LocalLore).map(str::to_owned) };
-        let list = self.known.list(character_id, owner, from, || {
-            self.with_lease(|store, lease| store.read_long_list(character_id, conversation_id, owner, Some(lease))?
-                .ok_or(DisplayReadError::Missing("asset-list"))).map_err(store_failure)
+        let character_id = self.records.target.character_id.as_deref();
+        let list = self.known.list(character_id, owner, self.records.revision, || {
+            self.with_lease(|store, lease| store.read_asset_list(character_id, owner, Some(lease))?.ok_or(DisplayReadError::Missing("asset-list")))
+                .map_err(store_failure)
         })?;
         lists.insert(owner, list.clone());
         Ok(list)
@@ -328,10 +325,8 @@ impl StoredConversation {
         let mut conversation = json(&self.records.conversation)?;
         if let Some(fields) = conversation.as_object_mut() { fields.remove("scriptstate"); }
         let modules = crate::script_records::selected_modules(input, &budget)?;
-        let mut module_lore = Vec::new();
-        for module in modules.records() {
-            if let Some(lorebook) = module.get(b"lorebook", &budget)? { module_lore.push(copy(lorebook, &budget)?); }
-        }
+        let module_lore = risunest_records::modules::module_lorebooks(&modules.records().iter().collect::<Vec<_>>(), &budget)?
+            .into_iter().map(|entry| copy(entry, &budget)).collect::<Result<Vec<_>, _>>()?;
         let snapshot = ConversationSnapshot { character: json(&self.records.character)?, conversation, root: Json::Object(root),
             module_lore: module_lore.into(), ..ConversationSnapshot::default() };
         Ok(self.records.lua.get_or_init(|| Arc::new(snapshot)).clone())

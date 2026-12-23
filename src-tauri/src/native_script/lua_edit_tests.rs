@@ -500,7 +500,7 @@ fn request(mode: LuaMode, payload: Value) -> HostRequest {
 #[test]
 fn the_reply_carries_the_batch_result_and_ordered_effects() {
     let budget = budget();
-    let rows = json!([{ "role": "user", "data": "hello", "chatId": "m1" }]);
+    let rows = json!([{ "role": "user", "data": "hello", "chatId": "m1" }, { "role": "user", "data": "there", "chatId": "m2" }]);
     let (_directory, store) = fixture(&rows, &json!({}));
     let pool = AccessPool::new(settings()).unwrap();
     let mut host = host();
@@ -517,7 +517,7 @@ fn the_reply_carries_the_batch_result_and_ordered_effects() {
     let appended = reply("listenEdit('editOutput', function(id, value) return value .. '!' end)", output, text("a"), &Cancellation::default());
     assert!(matches!(&appended, Ok(HostReply::Lua(LuaReply { value: Value::Text(value), effects, stop_sending: false })) if value.as_unicode() == Some("a!") && effects.is_empty()), "{appended:?}");
     for ending in ["return value .. '!'", "error('boom')"] {
-        let code = format!("listenEdit('editOutput', function(id, value) setChatVar(id, 'k', 'v') setChat(id, 0, 'edited') setChatRole(id, 0, 'narrator') setChatRole(id, 0, 'user') stopChat(id) {ending} end)");
+        let code = format!("listenEdit('editOutput', function(id, value) setChatVar(id, 'k', 'v') setChat(id, 0, 'edited') setChatRole(id, 1, 'narrator') setChatRole(id, 0, 'user') stopChat(id) {ending} end)");
         let written = reply(&code, output, text("a"), &Cancellation::default());
         let Ok(HostReply::Lua(LuaReply { value: Value::Text(value), effects, stop_sending: false })) = written else { panic!("{written:?}") };
         assert_eq!(value.as_unicode(), Some(if ending.starts_with("return") { "a!" } else { "a" }));
@@ -527,7 +527,7 @@ fn the_reply_carries_the_batch_result_and_ordered_effects() {
             Effect::Message(MessageEdit::SetRole { index: role_index, role: MessageRole::Char }),
             Effect::Message(MessageEdit::SetRole { index: user_index, role: MessageRole::User }),
         ] if name.as_unicode() == Some("k") && value.as_unicode() == Some("v") && *index == 0.0
-            && data.as_unicode() == Some("edited") && *role_index == 0.0 && *user_index == 0.0), "{effects:?}");
+            && data.as_unicode() == Some("edited") && *role_index == 1.0 && *user_index == 0.0), "{effects:?}");
     }
     let unserved = reply("listenEdit('editOutput', function(id, value) return cbs('x') end)", output, text("a"), &Cancellation::default());
     assert!(matches!(&unserved, Ok(HostReply::Lua(LuaReply { value, effects, .. })) if text_of(value) == Some("a") && effects.is_empty()), "{unserved:?}");
@@ -845,7 +845,8 @@ fn a_number_where_a_text_belongs_is_stored_as_its_text() {
     let budget = budget();
     let code = "function onStart(id)
         upsertLocalLoreBook(id, 7, 8, { key = { 'a', 2 }, secondKey = 3 })
-        upsertLocalLoreBook(id, 7, 'again', { key = 1 })
+        upsertLocalLoreBook(id, 9, 'first', {})
+        upsertLocalLoreBook(id, 9, 'again', { key = 1 })
         addChat(id, 'user', 25)
         setChat(id, 0, 2.5)
         return tostring(pcall(setFullChat, id, { { role = 'user' } }))
@@ -854,13 +855,11 @@ fn a_number_where_a_text_belongs_is_stored_as_its_text() {
         Context { owner: "char-b", triggers: &[], records: Records::Preparation(&one_row(), None), cancellation: &Cancellation::default(), budget: &budget });
     let Ok(HostReply::Lua(LuaReply { value, effects, .. })) = reply else { panic!("{reply:?}") };
     assert_eq!(text_of(&value), Some("false"));
-    let [Effect::ChatField { value: first, .. }, Effect::ChatField { value: last, .. }, Effect::Message(MessageEdit::Append { data: added, .. }),
+    let [Effect::ChatField { value: lore, .. }, Effect::Message(MessageEdit::Append { data: added, .. }),
         Effect::Message(MessageEdit::SetData { data: set, .. })] = effects.as_slice() else { panic!("{effects:?}") };
-    let stored = |value: &Value| serde_json::from_str::<Json>(json::stringify(value, &budget).unwrap().unwrap().as_unicode().unwrap()).unwrap();
-    let entry = |value: &Value| { let list = stored(value); (list.as_array().unwrap().len(), list[0]["comment"].clone(), list[0]["content"].clone(),
-        list[0]["key"].clone(), list[0]["secondkey"].clone()) };
-    assert_eq!(entry(first), (1, json!("7"), json!("8"), json!("a,2"), json!("3")));
-    assert_eq!(entry(last), (1, json!("7"), json!("again"), json!("1"), json!("")));
+    let lore = serde_json::from_str::<Json>(json::stringify(lore, &budget).unwrap().unwrap().as_unicode().unwrap()).unwrap();
+    let entries = lore.as_array().unwrap().iter().map(|entry| ["comment", "content", "key", "secondkey"].map(|name| entry[name].clone())).collect::<Vec<_>>();
+    assert_eq!(entries, [[json!("7"), json!("8"), json!("a,2"), json!("3")], [json!("9"), json!("again"), json!("1"), json!("")]]);
     assert_eq!((text_of(added), text_of(set)), (Some("25"), Some("2.5")));
 }
 
@@ -1114,10 +1113,9 @@ fn trigger_lua_reads_locals_and_the_view_and_reports_writes_as_effects() {
             reply=>panic!("{ending}: {reply:?}"),
         };
         assert!(matches!(effects.as_slice(),[
-            first,Effect::Message(MessageEdit::SetData {index:0.0,data:Value::Text(data)}),second,marker,
-        ] if matches!(variable(first),Some(("loc",value)) if text_of(value)==Some("first"))
+            local,Effect::Message(MessageEdit::SetData {index:0.0,data:Value::Text(data)}),marker,
+        ] if matches!(variable(local),Some(("loc",value)) if text_of(value)==Some("second"))
             && data.as_unicode()==Some("ordered")
-            && matches!(variable(second),Some(("loc",value)) if text_of(value)==Some("second"))
             && matches!(variable(marker),Some(("marker",value)) if text_of(value)==Some("ready"))),"{ending}: {effects:?}");
     }
 
@@ -1614,7 +1612,7 @@ fn retained_edit_memory_is_bounded_across_repeated_small_writes() {
     const CAP:usize=64<<10;
     let budget=Budget::new(risunest_ir::Limits {max_owned_bytes:CAP,..ir_limits()},Default::default()).unwrap();
     let source:Rc<dyn Conversation>=Rc::new(Overlay::new(one_row(),&LuaView::default(),true,&budget).unwrap());
-    let code="function onStart(id) for i=1,10000 do setChatVar(id,'k',tostring(i)..string.rep('v',64)) end end";
+    let code="function onStart(id) for i=1,10000 do setChatVar(id,'k'..i,tostring(i)..string.rep('v',64)) end end";
     let mut host=host();
     let outcome=host.call(Call {owner:"char-b",code,entry:"start",low_level:false,deadline:LuaDeadline::Listener,source:&source,
         cancellation:&Cancellation::default(),budget:&budget}).unwrap();
@@ -1626,16 +1624,17 @@ fn retained_edit_memory_is_bounded_across_repeated_small_writes() {
     let acknowledged=acknowledged_variables(&outcome.saved,&observed);
     assert_eq!(acknowledged.as_array().unwrap().len(),outcome.edits.len());
     for (index,entry) in acknowledged.as_array().unwrap().iter().enumerate() {
-        assert_eq!(entry,&json!(["k",["string",format!("{}{}",index+1,"v".repeat(64))]]));
+        assert_eq!(entry,&json!([format!("k{}",index+1),["string",format!("{}{}",index+1,"v".repeat(64))]]));
     }
     let last=acknowledged.as_array().unwrap().last().unwrap()[1][1].as_str().unwrap();
     let effects=source.finish_variables(VariableFinish::Failure).unwrap();
-    assert_eq!(effects.len(),1);
-    let (key,value)=variable(&effects[0]).unwrap();
-    assert_eq!((key,text_of(value)),("k",Some(last)));
+    assert_eq!(effects.len(),outcome.edits.len());
+    let name=format!("k{}",effects.len());
+    let (key,value)=variable(effects.last().unwrap()).unwrap();
+    assert_eq!((key,text_of(value)),(name.as_str(),Some(last)));
     let applied=LuaView {effects,locals:vec![]};
     let owner:Rc<dyn Conversation>=Rc::new(Overlay::new(one_row(),&applied,false,&observed).unwrap());
-    let read=host.call(Call {owner:"char-b",code:"function onStart(id)return getChatVar(id,'k')end",entry:"start",low_level:false,
+    let read=host.call(Call {owner:"char-b",code:&format!("function onStart(id)return getChatVar(id,'{name}')end"),entry:"start",low_level:false,
         deadline:LuaDeadline::Listener,source:&owner,cancellation:&Cancellation::default(),budget:&observed}).unwrap();
     assert_eq!(read.status,CallStatus::Returned);
     assert_eq!(text_of(&read.value),Some(last));
@@ -1707,7 +1706,7 @@ fn the_persona_processor_starts_after_the_view_and_reads_current_call_message_ed
     let text=|value| Text::from_str(value,&budget).unwrap();
     let row=json!({"role":"char","data":"view row","chatId":"v"});
     let module = json!({"comment":"note","content":"M {{previouschatlog::0}}","key":"{{char}}","alwaysActive":false});
-    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: vec![json::parse_json(&json!([module]).to_string(),&budget).unwrap()].into(), history_start: 0,
+    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: vec![json::parse_json(&module.to_string(),&budget).unwrap()].into(), history_start: 0,
         character:json!({"name":"old","globalLore":[{"comment":"note","content":"G {{char}}"},{"comment":"Note","content":"other"}]}),
         conversation:json!({"localLore":[{"comment":"note","content":"L {{getvar::pending}}"},{"comment":"note","content":"again"}]}),
         messages:vec![json!({"role":"user","data":"old row","chatId":"old"})],
@@ -2282,6 +2281,27 @@ fn persona_history_refresh_keeps_full_coordinates_of_windowed_access() {
     assert_eq!(conversation(&store)["message"], rows, "persona reads must not publish staged messages");
     live.finish_variables(VariableFinish::Finish).unwrap();
     assert_eq!(conversation(&store)["message"][1]["data"], "edited");
+}
+
+#[test]
+fn a_script_that_writes_one_place_again_and_again_holds_its_last_write() {
+    let records = one_row();
+    let peak = |write: &str, rounds: usize| {
+        let budget = budget();
+        let code = format!("function onStart(id) local long = string.rep('x', 20000) for i = 1, {rounds} do {write} end end");
+        let request = trigger_request(&code, "start", false, LuaDeadline::UserStarted, LuaView::default(), &budget);
+        let reply = answer(&mut host(), request, Context { owner: "char-b", triggers: &[], records: Records::Preparation(&records, None),
+            cancellation: &Cancellation::default(), budget: &budget });
+        let Ok(HostReply::Lua(reply)) = reply else { panic!("{write}: {reply:?}") };
+        let [effect] = reply.effects.as_slice() else { panic!("{write}: {} writes", reply.effects.len()) };
+        assert!(format!("{effect:?}").contains(&format!("{rounds}:xxx")), "{write}");
+        budget.peak_bytes()
+    };
+    for write in ["setChatVar(id, 'state', i .. ':' .. long)", "setState(id, 'state', { i .. ':' .. long })", "setDescription(id, i .. ':' .. long)",
+        "upsertLocalLoreBook(id, 'topic', i .. ':' .. long, {})", "setChat(id, 0, i .. ':' .. long)"] {
+        let (once, twice) = (peak(write, 20), peak(write, 40));
+        assert!(twice < once + 20_000, "{write}: {once} bytes for 20 rounds and {twice} for 40");
+    }
 }
 
 // `addChat` appends through `appendMessage`: dropping its edits flushes the variables against the original values.

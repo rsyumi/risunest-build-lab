@@ -26,6 +26,8 @@ export interface NativeGenerationFinishRerollRequest {
 export type NativeGenerationFinishRerollResult =
     | { kind: 'pending' }
     | { kind: 'released' }
+    /** The page's own answer for a send that native could not settle. The candidate stays as it is until native does. */
+    | { kind: 'stalled' }
     | { kind: 'projected'; revision: number; characterId: string; conversationId: string; affectedUnitKeys: string[] }
     | { kind: 'retained'; revision: number; characterId: string; conversationId: string; affectedUnitKeys: string[] }
 
@@ -215,6 +217,8 @@ export interface NativeGenerationStatus {
     checkpoint: NativeGenerationDecimal
     committedRevision: number | null
     pendingCommit: boolean
+    /** Nothing runs for this send any more, and native still has to store what it left. */
+    recovering?: true
     /** The candidate decision is separate from the output commit. */
     rerollPending?: true
     /** Only the active list identifies an abandoned renderer. */
@@ -278,7 +282,7 @@ type ObservedLuaNotice = Pick<NativeLuaNotice, 'kind'>
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
-    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId' | 'regexTimeoutNotice'>
+    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId' | 'regexTimeoutNotice' | 'recovering'>
     & Partial<Pick<NativeGenerationStatus, 'streaming'>> & {
         toolAlerts?: number; redraw?: number
         luaRequestNotice?: ObservedLuaNotice; luaOutputNotice?: ObservedLuaNotice; luaOutputTriggerNotice?: ObservedLuaNotice
@@ -296,6 +300,7 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         ...(status.luaOutputNotice && { luaOutputNotice: { kind: status.luaOutputNotice.kind } }),
         ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: { kind: status.luaOutputTriggerNotice.kind } }),
         ...(status.regexTimeoutNotice && { regexTimeoutNotice: true }),
+        ...(status.recovering && { recovering: true }),
         ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
     }
 }
@@ -332,7 +337,8 @@ export interface NativeGenerationWitness {
 export interface NativeGenerationProof {
     ticket: NativeGenerationTicket
     revision: number
-    at: 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
+    /** `preparing` before the request is sent. */
+    at: 'preparing' | 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
     /** JSON-encoded unit keys, the encoding the unit projection consumes. */
     affectedUnitKeys: string[]
     outputRecordKeys?: string[]
@@ -490,7 +496,8 @@ export async function nativeGenerationPreview(request: NativeGenerationPreviewRe
     return invoke<NativeGenerationPreviewReply>('native_generation_preview', { request })
 }
 
-export type NativeHypaProgress = { summary: number } | { similarity: number } | null
+/** Queued memory work, or the revision a waiting start trigger stored. `null` closes the queue. */
+export type NativeHypaProgress = { summary: number } | { similarity: number } | { stored: number } | null
 
 export async function nativeGenerationExecute(
     ticket: NativeGenerationTicket,
@@ -612,6 +619,12 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''
     return `${prefix}${failure.sdkMessage}`.trim()
+}
+
+/** Refuses input in a conversation whose last send could not be settled after its process ended. */
+export function stalledRecoveryMessage(): string {
+    const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
+    return `${title}: ${codeIntentQuarantinedHelp}`
 }
 
 export function isUnknownNativeGenerationTicket(error: unknown): error is { code: 'validation'; message: string } {

@@ -143,8 +143,6 @@ pub struct RunReport {
     pub skipped: Vec<SkippedRule>,
     /// [`ScriptRunnerConfig::skip_declined`] left something out.
     pub declined: bool,
-    /// A text kept its CBS because that went past a limit.
-    pub cbs_limited: bool,
 }
 
 struct Pending {
@@ -750,7 +748,6 @@ impl<P: TextProcessor> Run<'_, P> {
             Err(error) if preserve_unserved && unserved(&error) => {
                 self.budget.work(1)?;
                 self.report.declined |= self.config.skip_declined;
-                self.report.cbs_limited |= matches!(error, StageError::Limit(_));
                 return Ok(data);
             }
             Err(error) => return Err(error),

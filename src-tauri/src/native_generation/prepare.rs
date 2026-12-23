@@ -15,7 +15,7 @@ use risunest_ir::stage::{
 use risunest_ir::{Budget, Limits, OwnedVec, Text, Value as Ir};
 use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
-use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
+use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages, TriggerWait};
 use risunest_records::{preset::Preset, root::Root, settings::Settings};
 use risunest_tokenizer::counter::google::{Answer, GoogleCloud};
 use serde::Serialize;
@@ -241,7 +241,8 @@ fn prepare_bias<T: Default>(result: Result<T, GenerationCountError>, defer: bool
 fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan,
     budget: &Budget) -> Result<PreparedSend, PreparationError>
 {
-    let (plan, conversion) = preparation_variables(snapshot, &machine.effects);
+    let (mut plan, conversion) = preparation_variables(snapshot, &machine.effects);
+    plan.note_times(&machine.effects, &machine.made);
     *variables = plan;
     // Preserve the original failure even when a later effect cannot be represented.
     match refused(machine.outcome?)? {
@@ -306,7 +307,7 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let mut variables = PreparedVariablePlan::default();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
-    let result = finish_preparation(snapshot, Machine { outcome, effects, text: None, bias_counter: None, schema: None },
+    let result = finish_preparation(snapshot, Machine { outcome, effects, made: Vec::new(), text: None, bias_counter: None, schema: None },
         names, &mut variables, &budget);
     PreparationAttempt { result, variables, process_emotions: Vec::new(), stoppable_embedding_failure: false, dynamic_assets: false }
 }

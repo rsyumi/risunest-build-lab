@@ -140,7 +140,7 @@ fn profile(low_level: bool) -> &'static Profile {
     static PROFILES: OnceLock<[Profile; 2]> = OnceLock::new();
     let build = |low_level: bool| {
         let mut declined: HashMap<&'static str, &'static str> = HOST_API.iter()
-            .filter(|(name, _, gate)| !(route_serves(*gate, low_level) || *name == "sleep" || REDRAW_API.contains(name)))
+            .filter(|(name, _, gate)| !(route_serves(*gate, low_level) || REDRAW_API.contains(name)))
             .map(|(name, ..)| (*name, *name)).collect();
         let helpers = helpers(WRAPPER);
         loop {
@@ -463,6 +463,8 @@ pub(crate) struct LuaRecords {
     stream: bool,
     /// The user started the calls, so what they wrote is handed over before each wait.
     press: bool,
+    /// The scripts of the start trigger do so too.
+    start_waits: bool,
     failed_records: Option<Vec<Effect>>,
     seed: Option<super::cbs::LuaSeed>,
 }
@@ -472,9 +474,18 @@ impl LuaRecords {
 
     pub(super) fn press() -> Self { Self { press: true, ..Self::preparation() } }
 
+    pub(super) fn with_start_waits(self) -> Self { Self { start_waits: true, ..self } }
+
     pub(super) fn buffered_output() -> Self { Self { failed_records: Some(Vec::new()), ..Self::preparation() } }
 
     pub(super) fn failed_records(self) -> Vec<Effect> { self.failed_records.unwrap_or_default() }
+
+    /// The next job reads the snapshot again, which others changed by `stored`. The view of each job holds a changed persona.
+    pub(super) fn observe(&mut self, stored: &[&Effect], budget: &Budget) -> Result<(), StageError> {
+        self.cached = None;
+        let read: Vec<_> = stored.iter().copied().filter(|effect| !matches!(effect, Effect::PersonaPrompt { .. })).collect();
+        match &mut self.seed { Some(seed) => seed.apply(&read, budget), None => Ok(()) }
+    }
 
     pub(crate) fn set_seed(&mut self, seed: super::cbs::LuaSeed) {
         debug_assert!(self.cached.is_none());
@@ -721,7 +732,7 @@ impl Unanswered {
             HostCall::Tokens(_) => Self::Tokens,
             HostCall::Similarity { .. } => Self::Similarity,
             HostCall::Model(call) => Self::Model(call.form),
-            HostCall::Sleep { .. } | HostCall::Redraw(_) | HostCall::OutputWait(..) => return None,
+            HostCall::Sleep { .. } | HostCall::Redraw(_) | HostCall::OutputWait(..) | HostCall::Reread { .. } => return None,
         })
     }
 
@@ -787,6 +798,7 @@ impl<'a> Services<'a> {
             HostCall::Page(page) => page,
             HostCall::Sleep { .. } => return serve_timers(call),
             HostCall::OutputWait(..) => return Served::Failed(StageError::Invalid("lua-output-wait".into())),
+            HostCall::Reread { .. } => return Served::Now(HostAnswer::Stored { effects: Vec::new(), cloned: false }),
             HostCall::Redraw(row) => {
                 if let Some(redraw) = self.redraw { redraw(row); }
                 return Served::Now(HostAnswer::Elapsed);
@@ -848,6 +860,7 @@ pub(super) fn serve_timers(call: HostCall) -> Served<'static> {
         HostCall::Page(_) | HostCall::Similarity { .. } | HostCall::Tokens(_) | HostCall::Request(_) | HostCall::Model(_) | HostCall::OutputWait(..) =>
             Served::Failed(StageError::Cancelled),
         HostCall::Redraw(_) => Served::Now(HostAnswer::Elapsed),
+        HostCall::Reread { .. } => Served::Now(HostAnswer::Stored { effects: Vec::new(), cloned: false }),
         HostCall::Sleep { due } if due <= Instant::now() => Served::Now(HostAnswer::Elapsed),
         HostCall::Sleep { due } => Served::At(due, HostAnswer::Elapsed),
     }
@@ -911,12 +924,14 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
     let listener_waits = records.record_writes && !records.stream && matches!(&request, HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. });
     let output_waits = listener_waits || records.press || match &request {
         HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } => true,
-        // Called by an output trigger.
-        HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. } => records.failed_records.is_some(),
+        HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Start), .. } => records.start_waits,
+        // Called by an output trigger or a start trigger.
+        HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. } => records.failed_records.is_some() || records.start_waits,
         _ => false,
     };
+    // A listener reads only its own text. A trigger reads on in the conversation as it is after each wait.
     let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
-        record_writes: records.record_writes, interactions, calls: Some(calls) };
+        record_writes: records.record_writes, interactions, reread: output_waits && !listener_waits, calls: Some(calls) };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure("lua-host:thread".into()), false)) };
     // Drain deliveries before taking the result. The closed job channel drops any unawaited
@@ -1361,7 +1376,7 @@ mod tests {
             screen_input(&triggers, &request, &budget)
         };
         let image = "function nested(id) generateImage(id, 'sample', '') end";
-        for host in ["alertNormal", "alertError", "alertInput", "alertSelect", "alertConfirm", "getTokens"] {
+        for host in ["alertNormal", "alertError", "alertInput", "alertSelect", "alertConfirm", "getTokens", "sleep"] {
             let code = format!("function nested(id) {host}(id, 'sample') end");
             assert!(matches!(check(false, "nested", &code), Err(StageError::Unsupported(name)) if name.as_ref() == format!("lua-host:{host}")));
         }
@@ -1376,7 +1391,6 @@ mod tests {
         assert!(check(false, "nested", get).is_ok());
         assert!(matches!(check(true, "nested", search), Err(StageError::Unsupported(name)) if name == "lua-host:similarity"));
         assert!(check(false, "nested", search).is_ok());
-        assert!(check(true, "nested", "function nested(id) sleep(id, 1):await() end").is_ok());
         assert!(matches!(check(true, "nested", image), Err(StageError::Unsupported(name)) if name == "lua-host:generateImage"));
         assert!(check(false, "nested", "function nested(id) return cbs(getPersonaDescription(id)), getLoreBooks(id, 'key') end").is_ok());
         for host in ["loadLoreBooksMain", "loadLoreBooks"] {
@@ -1575,7 +1589,7 @@ mod tests {
         let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
         let job = LuaJob { request: call(code, false, &budget), owner: "character".into(), triggers: Vec::new(),
             snapshot: LuaRecords::default().get(&snapshot, &budget).unwrap(), processor: None, budget: budget.clone(),
-            request_listener_notice: None, record_writes: false, interactions: false, output_waits: false, calls: Some(calls) };
+            request_listener_notice: None, record_writes: false, interactions: false, output_waits: false, reread: false, calls: Some(calls) };
         let response = thread.lock().unwrap().as_ref().unwrap().submit(job).ok().unwrap();
         let held = nested.recv_timeout(Duration::from_secs(30)).unwrap();
         stop.store(true, std::sync::atomic::Ordering::Release);

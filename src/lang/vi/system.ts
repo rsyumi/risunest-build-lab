@@ -156,7 +156,6 @@ export const system = {
     backgroundDataFailed: "Không thể hoàn tất một số thay đổi dữ liệu.",
     savingDelayed: "Quá trình lưu đang bị chậm vì một tác vụ khác đang sử dụng dữ liệu.",
     scriptTimeout: "Tập lệnh Lua đã bị dừng vì vượt quá thời gian thực thi.",
-    displayScriptsLeftOut: "Không thể áp dụng script cho một số tin nhắn.",
     textServiceFailed: "Không thể xử lý văn bản.",
     luaRequestError: "Đã xảy ra lỗi khi chạy listener editRequest của Lua.",
     luaInputTriggerError: "Đã xảy ra lỗi khi chạy trigger onInput của Lua.",
