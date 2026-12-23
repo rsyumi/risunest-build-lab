@@ -464,11 +464,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let _preparation_retention = data.retention.take();
     let PreparedData { variables, mut prepared, mut config, mut fallbacks, mut response, .. } = data;
     response.lua_transport = limits.transport;
-    response.waits = Some({
-        let (access, owner) = (access.clone(), owner.clone());
-        Arc::new(move |seen: i64, messages: Option<&WaitedMessages>|
-            run_segment(&*access, |store| store.generation_waited(&owner, seen, messages)).ok().flatten())
-    });
     let mut schema_variables = if prepared.schema.is_some() && (response.has_before_request() || fallbacks.after_request) {
         Some(response.take_schema_variables(variables))
     } else {

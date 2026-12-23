@@ -28,6 +28,8 @@ export interface NativeGenerationGuardStatus {
     readonly phase: NativeGenerationGuardPhase
     readonly pendingCommit: boolean
     readonly output: 'none' | 'committed' | 'emptyChoices' | 'unavailable'
+    /** Nothing runs for the ticket any more, and native settles it in a later process at the earliest. */
+    readonly recovering?: boolean
 }
 
 /** The parts of a working-set commit or unit intent that can reach a guarded target. */
@@ -136,6 +138,8 @@ interface Entry<S extends NativeGenerationGuardStatus> {
     cancelled: boolean
     status: S | null
     adoption: Promise<NativeGenerationSettlement> | null
+    /** The newest commit of the running ticket that was adopted for a write. */
+    adopted: DataRevision | null
     /** Only conflicts with a known revision can resume before terminal adoption. */
     readonly waiters: Map<DataRevision | undefined, Deferred<NativeGenerationHoldOutcome>>
 }
@@ -237,6 +241,10 @@ function settledStatus(status: NativeGenerationGuardStatus): boolean {
     return TERMINAL_PHASES.has(status.phase) && !status.pendingCommit
 }
 
+function stalledEntry(entry: { readonly state: string; readonly status: NativeGenerationGuardStatus | null }): boolean {
+    return entry.state === 'holding' && entry.status?.recovering === true
+}
+
 function isThenable(value: unknown): value is PromiseLike<unknown> {
     return typeof (value as PromiseLike<unknown> | null)?.then === 'function'
 }
@@ -267,7 +275,7 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
         }
         this.guarded.set(id, {
             id, ticket: { epoch: ticket.epoch, sequence: ticket.sequence }, scope,
-            state: 'holding', cancelled: false, status: null, adoption: null, waiters: new Map(),
+            state: 'holding', cancelled: false, status: null, adoption: null, adopted: null, waiters: new Map(),
         })
     }
 
@@ -334,7 +342,10 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
     /** Lets the writes that met a commit of the running ticket through `revision` run again. */
     releaseAdoptedConflicts(ticket: NativeGenerationGuardTicket, revision: DataRevision): void {
         const entry = this.guarded.get(ticketId(ticket))
-        if (entry?.state === 'holding' && !entry.cancelled) this.resolveWaiters(entry, 'released', revision)
+        if (entry?.state !== 'holding') return
+        entry.adopted = revision
+        // The end of a canceled ticket releases them, but a stalled one has none here.
+        if (!entry.cancelled || stalledEntry(entry)) this.resolveWaiters(entry, 'released', revision)
     }
 
     /**
@@ -350,6 +361,7 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
             return Promise.resolve('fenced')
         }
         entry.status = status
+        if (stalledEntry(entry) && entry.adopted !== null) this.resolveWaiters(entry, 'released', entry.adopted)
         if (!settledStatus(status)) return Promise.resolve('pending')
         if (status.output === 'unavailable') {
             this.fenceEntry(entry, 'output-unavailable')
@@ -378,16 +390,17 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
 
     /**
      * Cancels every guarded ticket for an app lifecycle end and waits for settlement and
-     * adoption up to the bound, then fences the tickets that are still open.
+     * adoption up to the bound, then fences the tickets that are still open. A ticket that
+     * native no longer runs cannot settle here and stays guarded as it is.
      */
     close(boundMs: number): Promise<NativeGenerationCloseResult> {
-        const entries = [...this.guarded.values()]
+        const entries = [...this.guarded.values()].filter((entry) => !stalledEntry(entry))
         const fenced = entries.filter((entry) => entry.state === 'fenced').map((entry) => ({ ...entry.ticket }))
         const waiting = entries.filter((entry) => entry.state !== 'fenced')
         for (const entry of waiting) if (entry.state === 'holding') this.cancelOnce(entry)
         if (waiting.length === 0) return Promise.resolve({ released: [], fenced })
         return new Promise((resolve) => {
-            const outcomes = new Map<Entry<S>, NativeGenerationHoldOutcome>()
+            const outcomes = new Map<Entry<S>, NativeGenerationHoldOutcome | 'stalled'>()
             let done = false
             const finish = () => {
                 if (done || outcomes.size < waiting.length) return
@@ -400,10 +413,11 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
             }
             const handle = this.clock.setTimeout(() => {
                 for (const entry of waiting) {
-                    if (!outcomes.has(entry) && this.guarded.get(entry.id) === entry && entry.state !== 'fenced') {
-                        this.fenceEntry(entry, 'close-timeout')
-                    }
+                    if (outcomes.has(entry) || this.guarded.get(entry.id) !== entry || entry.state === 'fenced') continue
+                    if (stalledEntry(entry)) outcomes.set(entry, 'stalled')
+                    else this.fenceEntry(entry, 'close-timeout')
                 }
+                finish()
             }, boundMs)
             for (const entry of waiting) {
                 void this.outcome(entry).then((outcome) => {

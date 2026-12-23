@@ -477,9 +477,6 @@ pub(super) struct SavedResponse {
     reply_id: String,
     /// The history row the reply takes, the row after the history for a new one. `None` for a reply without choices.
     reply_at: Option<usize>,
-    /// The messages after another writer's change, with every message edit before the effect `from`.
-    history: Option<Vec<Value>>,
-    from: usize,
     /// The messages as the last stored edits that move them left them.
     slots: Option<Vec<Slot>>,
 }
@@ -518,32 +515,6 @@ impl SavedResponse {
         }));
     }
 
-    /// Takes over the chat variables as they are stored now. Returns those that another writer changed.
-    pub(super) fn observe_variables(&mut self, snapshot: &PreparationSnapshot, stored: &Map<String, Value>) -> Vec<(String, Option<Value>)> {
-        let read = snapshot.history.conversation.get("scriptstate").and_then(Value::as_object);
-        let names: BTreeSet<&String> = read.into_iter().flat_map(Map::keys).chain(self.variables.keys()).chain(stored.keys()).collect();
-        let known = |name: &str| self.variables.get(name).map_or_else(|| read.and_then(|read| read.get(name)), Option::as_ref);
-        let changed: Vec<_> = names.into_iter().filter(|name| known(name) != stored.get(*name))
-            .map(|name| (name.clone(), stored.get(name).cloned())).collect();
-        self.variables.extend(changed.iter().cloned());
-        changed
-    }
-
-    /// Goes on over the stored messages after another writer's change, which hold the reply at `reply_at` and every message
-    /// edit before the effect `from`.
-    pub(super) fn rebase(&mut self, messages: Vec<Value>, reply_at: Option<usize>, from: usize) {
-        self.rows.clear();
-        self.patched_rows.clear();
-        (self.reply_at, self.from) = (reply_at, from);
-        self.slots = Some(self.stored_slots(&messages));
-        self.history = Some(messages);
-    }
-
-    /// The history under the reply's message edits.
-    pub(super) fn messages<'a>(&'a self, snapshot: &'a PreparationSnapshot) -> &'a [Value] {
-        self.history.as_deref().unwrap_or(&snapshot.history.messages)
-    }
-
     /// Whether [`Self::moves`] stores the message edits of `effects`, every one since the reply arrived.
     pub(super) fn moving(&self, effects: &[ResponseEffect]) -> bool { self.slots.is_some() || edits_rows(effects) }
 
@@ -561,7 +532,7 @@ impl SavedResponse {
         if let Some(note) = plan.note { self.note = Some(note.value); }
         if let Some(edits) = plan.reply_edits {
             let offset = snapshot.history.offset();
-            let mut slots = self.slots.take().unwrap_or_else(|| self.stored_slots(self.messages(snapshot)));
+            let mut slots = self.slots.take().unwrap_or_else(|| self.stored_slots(snapshot));
             let rows: Vec<_> = edits.rows.into_iter().map(|row| match row {
                 EditedRow::New { row, base } => Slot { origin: Origin::New(base.and_then(|at| slots[edits.start - offset + at].origin.history())),
                     changes: match row { Value::Object(changes) => changes, _ => Map::new() } },
@@ -685,13 +656,13 @@ impl SavedResponse {
     }
 
     /// The rows in the store before any edit that moves them, with the reply in its place.
-    fn stored_slots(&self, messages: &[Value]) -> Vec<Slot> {
-        let length = messages.len();
-        (0..self.reply_at.map_or(length, |at| length.max(at + 1))).map(|index| Slot { origin: self.origin(index),
-            changes: self.rows.get(&index).map(|data| ("data".to_owned(), data.clone().into())).into_iter().collect() }).collect()
+    fn stored_slots(&self, snapshot: &PreparationSnapshot) -> Vec<Slot> {
+        let length = snapshot.history.messages.len();
+        let mut slots: Vec<_> = (0..self.reply_at.unwrap_or(length)).map(|index| Slot { origin: Origin::History(index),
+            changes: self.rows.get(&index).map(|data| ("data".to_owned(), data.clone().into())).into_iter().collect() }).collect();
+        if self.reply_at.is_some() { slots.push(Slot { origin: Origin::Reply, changes: Map::new() }); }
+        slots
     }
-
-    fn origin(&self, index: usize) -> Origin { if self.reply_at == Some(index) { Origin::Reply } else { Origin::History(index) } }
 
     /// Every message edit since the reply arrived as one range over the stored rows and the reply, by the index rules of
     /// `risunest_records::edits::edit_window_messages`. A reply its scripts have not appended yet is the last row. `None`
@@ -699,7 +670,7 @@ impl SavedResponse {
     /// value the store cannot hold is stored as TS's next save writes it.
     pub(super) fn moves(&self, snapshot: &PreparationSnapshot, effects: &[ResponseEffect]) -> Result<Option<ReplyEdits>, PreparationError> {
         if !self.moving(effects) { return Ok(None); }
-        let rows = self.messages(snapshot);
+        let rows = &snapshot.history.messages;
         let offset = snapshot.history.offset();
         if self.reply_at.is_some_and(|at| at > rows.len()) { return Err(PreparationError::Invalid("effect.message".into())); }
         let object = |origin| match origin { Origin::History(index) => rows[index].is_object(), _ => true };
@@ -712,9 +683,11 @@ impl SavedResponse {
             Slot { origin: Origin::New(None), changes: row }
         };
         let reply = || Slot { origin: Origin::Reply, changes: Map::new() };
-        let mut slots: Vec<_> = (0..rows.len()).map(|index| Slot { origin: self.origin(index), changes: Map::new() }).collect();
+        let mut slots: Vec<_> = (0..self.reply_at.unwrap_or(rows.len()))
+            .map(|index| Slot { origin: Origin::History(index), changes: Map::new() }).collect();
         let mut waiting = self.reply_at == Some(rows.len());
-        for effect in effects.iter().skip(self.from) {
+        if self.reply_at.is_some() && !waiting { slots.push(reply()); }
+        for effect in effects {
             let edit = match effect {
                 ResponseEffect::Conversation(Effect::Message(edit)) => edit,
                 ResponseEffect::AppendMessage(_) if waiting => { slots.push(reply()); waiting = false; continue }
@@ -751,7 +724,7 @@ impl SavedResponse {
                     if let Some(at) = window_splice_index(*index, offset, length) { slots.insert(at, added(role, data, chat_id)); }
                 }
                 MessageEdit::Replace { messages } =>
-                    slots = self.replaced_slots(rows, &slots, self.reply_at.is_some() && !waiting, messages),
+                    slots = self.replaced_slots(&rows[..self.reply_at.unwrap_or(rows.len())], &slots, self.reply_at.is_some() && !waiting, messages),
                 _ => return Err(PreparationError::Invalid("effect".into())),
             }
         }
@@ -759,7 +732,7 @@ impl SavedResponse {
         // The response stage holds the reply's text.
         for slot in slots.iter_mut().filter(|slot| slot.origin == Origin::Reply) { slot.changes.retain(|field, _| field == "role"); }
 
-        let base = self.slots.clone().unwrap_or_else(|| self.stored_slots(rows));
+        let base = self.slots.clone().unwrap_or_else(|| self.stored_slots(snapshot));
         let holds = |saved: &Slot, field: &str, value: &Value| match (saved.changes.get(field), saved.origin) {
             (Some(saved), _) => saved == value,
             (None, Origin::History(index)) => !self.patched_rows.contains(&(offset + index)) && rows[index].get(field) == Some(value),
@@ -825,7 +798,7 @@ impl SavedResponse {
         }).collect();
         let froms: Vec<_> = list_origins(&before, &row_keys(&replacement)).into_iter().map(|at| slots[at?].origin.history()).collect();
         let mut ids: BTreeMap<&str, Option<usize>> = BTreeMap::new();
-        for (index, row) in rows.iter().enumerate().filter(|(index, _)| self.reply_at != Some(*index)) {
+        for (index, row) in rows.iter().enumerate() {
             if let Some(id) = row["chatId"].as_str() { ids.entry(id).and_modify(|index| *index = None).or_insert(Some(index)); }
         }
         replacement.into_iter().zip(froms).map(|(row, from)| {

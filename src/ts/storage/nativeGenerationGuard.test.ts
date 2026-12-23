@@ -335,6 +335,42 @@ describe('native generation guard', () => {
         expect(idle.fences).toEqual([])
     })
 
+    it('leaves a ticket that native no longer runs as it is on close', async () => {
+        const { guard, cancels, fences, clock } = createGuard()
+        const other = { characterId: 'char-b', conversationId: 'chat-b' }
+        guard.install(ticket('1'), target)
+        await guard.settle({ ...status('1', 'running'), recovering: true })
+        expect(await guard.close(5_000)).toEqual({ released: [], fenced: [] })
+        expect(cancels).toEqual([])
+
+        guard.install(ticket('2'), other)
+        guard.install(ticket('3'), other)
+        const closing = track(guard.close(5_000))
+        expect(cancels).toEqual([ticket('2'), ticket('3')])
+        await guard.settle({ ...status('2', 'running', 'unavailable', true), recovering: true })
+        clock.advance(5_000)
+        await drain()
+        expect(closing.value).toEqual({ released: [], fenced: [ticket('3')] })
+        expect(fences.map((event) => event.ticket)).toEqual([ticket('3')])
+        expect(guard.snapshot().map((entry) => entry.state)).toEqual(['holding', 'holding', 'fenced'])
+    })
+
+    it('lets writes run again that met a ticket which stalled on its cancel', async () => {
+        const { guard } = createGuard()
+        guard.install(ticket('1'), target)
+        void guard.close(5_000)
+        const [first, second] = [5, 7].map((revision) => track(guard.holdConflict([targetChange], revision)!.settled))
+        guard.releaseAdoptedConflicts(ticket('1'), 5)
+        await drain()
+        expect([first.settled, second.settled]).toEqual([false, false])
+        await guard.settle({ ...status('1', 'running', 'unavailable', true), recovering: true })
+        await drain()
+        expect([first.value, second.settled]).toEqual(['released', false])
+        guard.releaseAdoptedConflicts(ticket('1'), 7)
+        await drain()
+        expect(second.value).toBe('released')
+    })
+
     it('guards the tickets of the active list again after a reload', async () => {
         const { guard, cancels } = createGuard()
         const effect = key('character', 'char-a', 'lastInteraction')

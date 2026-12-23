@@ -314,10 +314,15 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     }
 
     /// The owner answers a [`HostRequest::Wait`] after every 101 rounds of loops in one trigger, where TypeScript lets the
-    /// page go on. Such a pause stores no variables ([`TriggerRunner::pauses_loop`]).
+    /// page go on. Such a pause stores no variables ([`TriggerRun::pauses_loop`]).
     pub fn with_loop_pauses(mut self) -> Self {
         self.loop_pauses = true;
         self
+    }
+
+    /// The run waits only to let others go on: what it wrote stays its own until a later wait.
+    pub fn pauses_loop(&self) -> bool {
+        matches!(self.running.as_ref().and_then(|running| running.waiting.as_ref()), Some(Waiting::Loop))
     }
 
     /// Hands over each display refresh whenever the run stops for the host or ends, for an owner that keeps the run
@@ -335,6 +340,23 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     /// run's, so its owner sends them once the run has ended. Any other run belongs to a generation, which only adds the
     /// messages.
     pub fn take_sends(&mut self) -> Vec<Text> { std::mem::take(&mut self.sends) }
+
+    /// The run holds message edits its owner has not taken.
+    pub fn edits_messages(&self) -> bool { self.effects.writes.iter().any(|effect| matches!(effect, Effect::Message(_))) }
+
+    /// What another writer stored while the run waited for its host: a chat variable, or the whole message list, which only
+    /// a run without message edits takes over. The run reads it from then on and hands none of it over, as TypeScript reads the
+    /// conversation of the page after each wait.
+    pub fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        if !matches!(self.phase, Phase::Host { .. }) { return Err(invalid("trigger-observe")); }
+        let Some(state) = self.running.as_mut().and_then(|running| running.state.as_mut()) else { return Ok(()) };
+        match effect {
+            Effect::ChatVariable { name, value } => state.vars.observe(&units(name), copy_value(value, budget)?),
+            Effect::Message(edit @ MessageEdit::Replace { .. }) => edit_chat(&mut state.chat, &mut state.vars, edit, budget)?,
+            _ => return Err(invalid("trigger-observe")),
+        }
+        self.processor.apply(effect, budget)
+    }
 
     /// The source and flags of the last pattern the RegExp constructor rejects, which names them in its error.
     pub fn rejected_pattern(&self) -> Option<&(Text, Text)> { self.rejected.as_ref() }
@@ -820,35 +842,6 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         };
         self.settle(result)
     }
-
-    /// Only a run without message edits takes over a message list. TypeScript reads the conversation of the page after each
-    /// wait.
-    fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        if !matches!(self.phase, Phase::Host { .. }) { return Err(invalid("trigger-observe")); }
-        let pausing = self.pauses_loop();
-        let Some(state) = self.running.as_mut().and_then(|running| running.state.as_mut()) else { return Ok(()) };
-        match effect {
-            Effect::ChatVariable { name, value } => {
-                let own = |effect: &Effect| matches!(effect, Effect::ChatVariable { name: own, .. } if own.equals(name));
-                if self.effects.writes.iter().any(own) {
-                    // The run reads its own value until it stores that over this one, which every other wait has done.
-                    if pausing { return Ok(()); }
-                    self.effects.writes.take_if(own);
-                }
-                state.vars.observe(&units(name), copy_value(value, budget)?);
-            }
-            Effect::Message(edit @ MessageEdit::Replace { .. }) => edit_chat(&mut state.chat, &mut state.vars, edit, budget)?,
-            Effect::GlobalVariables { .. } => {}
-            _ => return Err(invalid("trigger-observe")),
-        }
-        self.processor.apply(effect, budget)
-    }
-
-    fn pauses_loop(&self) -> bool {
-        matches!(self.running.as_ref().and_then(|running| running.waiting.as_ref()), Some(Waiting::Loop))
-    }
-
-    fn edits_messages(&self) -> bool { self.effects.writes.iter().any(|effect| matches!(effect, Effect::Message(_))) }
 
     /// Release record writes before the host can interrupt the trigger. Chat variables wait for a dialog,
     /// image or timer, while a windowed local lorebook stays in the chat draft until success.

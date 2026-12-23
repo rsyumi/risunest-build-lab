@@ -232,7 +232,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const cancellationWaiters: (() => void)[] = []
     let executionFinished = false
     const options = { holdCancellation: false, unsupported: '', lostExecuteReply: false, proofFailure: false, rejectExecute: false, preparationFailure: false,
-        triggerStop: false, cancelBeforeExecution: false, rejectCancellations: 0, failure: undefined as NativeGenerationFailure | undefined,
+        triggerStop: false, cancelBeforeExecution: false, rejectCancellations: 0, onCancel: undefined as (() => void) | undefined, failure: undefined as NativeGenerationFailure | undefined,
         errorInfo: undefined as NativeGenerationStatus['errorInfo'],
         // The record units the reservation names, which the send's triggers and Lua can write.
         outputRecordKeys: [] as string[],
@@ -499,7 +499,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             case 'native_generation_status':
                 observedToolAlerts = args.after?.toolAlerts
                 observedRedraws = args.after?.redraw
-                if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
+                if (args.after && args.waitMs && status.phase === 'running') await new Promise<void>(resolve => {
                     wake.push(resolve)
                     nextPoll.resolve()
                     nextPoll = deferred<void>()
@@ -510,6 +510,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 if (!outputCommitted && !continuing()) streamAnchor ??= (await currentContinueBase())?.chatId
                 return options.onStream(args.have, args.seenEmotions)
             case 'native_generation_cancel':
+                options.onCancel?.()
                 if (options.rejectCancellations > 0) {
                     options.rejectCancellations--
                     throw new Error('Synthetic cancel not delivered')
@@ -4293,6 +4294,82 @@ describe('ordinary native Send', () => {
         await released
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         expect(shown()).toBeUndefined()
+    })
+
+    it.each(['before the exit', 'on the cancel of the exit'])('lets the app exit after native gave up storing a reply %s', async given => {
+        const h = await fixture({ messageCount: 2 })
+        const { nativeGenerationReleased } = await import('./generationState')
+        const { createSyncExitCoordinator } = await import('../storage/syncExitCoordinator')
+        const { retainableReplacementFence } = await import('../storage/retainableReplacementFence')
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
+        // Native cannot cancel a send whose commit it gave up.
+        h.options.onCancel = () => {
+            h.stall()
+            throw new Error('Synthetic busy commit')
+        }
+        if (given === 'before the exit') {
+            h.stall()
+            await expect(sending).resolves.toBe(false)
+        }
+        h.database.username = 'Edited before the exit'
+        h.runtime.markPersistentDataDirty(1)
+        const close = () => h.runtime.closeNativeGenerations(300)
+        const phases: string[] = []
+        const exit = createSyncExitCoordinator({
+            async acquireEditFence() {
+                await close()
+                await nativeGenerationReleased(5_000)
+                const token = await h.runtime.capturePersistentMutationToken('normal-exit-fence', { publishOfficial: false })
+                return retainableReplacementFence(await h.runtime.acquireDestructiveReplacementFence(token))
+            },
+            async flushLocal() {
+                await close()
+                await h.runtime.flushPendingDataLocally('normal-exit')
+            },
+            checkpointLocal: async () => {},
+            captureTarget: async () => ({ revision: h.runtime.revision, libraryEpoch: '1', selectionEpoch: '1', selectionId: 'none:1' }),
+            selectedDrain: () => null,
+        })
+        exit.subscribe(state => {
+            phases.push(state.phase)
+            // A dialog would wait for the person here.
+            if (state.phase === 'edit-blocked' || state.phase === 'local-failed') queueMicrotask(() => exit.decide('cancel-exit'))
+        })
+        await expect(exit.requestExit()).resolves.toBe('exit')
+        await expect(sending).resolves.toBe(false)
+        expect(phases).not.toContain('edit-blocked')
+        expect(phases).not.toContain('local-failed')
+        expect((await h.current.raw.readRoot()).value.username).toBe('Edited before the exit')
+        expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(h.runtime.getNativeGenerationGuards()).toMatchObject([{ state: 'holding' }])
+    })
+
+    it('takes saves again after a refresh when native gave up a send whose proof the page could not read', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.proofFailure = true
+        // Native gives the reply up only after the page saw the failure.
+        h.options.onCancel = () => {
+            h.stall()
+            throw new Error('Synthetic busy commit')
+        }
+        await h.sendChat({ nativeIntent: 'ordinary' }).catch(() => {})
+        h.options.proofFailure = false
+        expect(h.runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+        await expect(h.runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+        expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        ;(await import('../stores.svelte')).DBState.db.username = 'Edited after the refresh'
+        h.runtime.markPersistentDataDirty(1)
+        await h.runtime.flushPendingDataLocally('synthetic-edit')
+        expect((await h.current.raw.readRoot()).value.username).toBe('Edited after the refresh')
+    })
+
+    it('refuses input in the chat of a send that native had given up before the page started, without waiting for a change', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.stall()
+        await h.restoreRunningTicketWithLuaNotices()
+        const refused = h.runtime.waitForStalledNativeRecovery({ characterId, conversationId })
+        await expect(Promise.race([refused, h.pending().then(() => 'waits for a change')])).resolves.toBe('stalled')
     })
 
     it.each([false, true])('reports native failure and retains a committed fallback row (with output=%s)', async withOutput => {

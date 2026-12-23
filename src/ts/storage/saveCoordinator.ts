@@ -1447,6 +1447,8 @@ export class SaveCoordinator {
         }
         this.characterBaseline = null
         this.characterBaselineId = null
+        // The shell is the baseline now. A kept complete one would hold every message of the paged-out chat.
+        this.dropMaterializedCharacter(authority.characterId)
         this.pendingWindowedActivationChange = pendingActivation
         return true
     }
@@ -6766,8 +6768,13 @@ export class SaveCoordinator {
     /** Drops the baselines of a character the working set no longer holds; hydration captures new ones. */
     forgetMaterializedCharacter(characterId: string): void {
         if (this.dependencies.captureCharacter(characterId)) return
+        this.dropMaterializedCharacter(characterId)
+    }
+
+    private dropMaterializedCharacter(characterId: string): void {
         this.materializedBaselines.delete(characterId)
         this.materializedCanonicalBaselines.delete(characterId)
+        this.dependencies.canonicalCapture?.forgetCharacter?.(characterId)
     }
 
     capturePresetRecordBaseline(): botPreset[] {

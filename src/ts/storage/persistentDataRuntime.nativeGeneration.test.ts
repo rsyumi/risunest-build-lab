@@ -1888,6 +1888,34 @@ describe('native generation guard in the save path', () => {
             expect(backgroundErrors).toEqual([])
         })
 
+        it.each([['none', 0], ['unavailable', 0], ['none', 1]] as const)('goes on in another library once native ends a stalled send of the replaced one (output %s, %i failed reads)', async (output, failures) => {
+            const stalled = { ...routeStatus('running', 'unavailable'), pendingCommit: true, recovering: true as const, dispatch: 'issued' as const }
+            const { runtime, native, store, backgroundErrors } = await nativeRuntime({ active: [stalled], page: true })
+            let library = 'synthetic-native-library'
+            store.readLibraryIdentity = async () => library
+            native.publish({ ...stalled })
+            await expect(runtime.waitForStalledNativeRecovery(TARGET)).resolves.toBe('stalled')
+            const replacement = await store.materializeDatabase()
+            replacement.characters[1].chats[0].message[0].data = 'Message of the other library'
+            await expect(runtime.replacePersistentDatabase(replacement, 'synthetic-library-replacement', { authoritative: true }))
+                .resolves.toMatchObject({ projection: 'applied' })
+            library = 'synthetic-replacement-library'
+            for (let count = 0; count < failures; count++) {
+                vi.spyOn(store, 'readLibraryIdentity').mockRejectedValueOnce(new Error('Synthetic identity read failure'))
+            }
+
+            // Native has no proof for a send of a library that is gone.
+            native.publish(routeStatus('stale', output))
+            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
+            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+            getDatabase().username = 'Edited in the other library'
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('synthetic-edit')
+            expect((await store.readRoot()).value.username).toBe('Edited in the other library')
+            expect((await storedRows(store))[0][1]).toBe('Message of the other library')
+            expect(backgroundErrors).toHaveLength(failures)
+        })
+
         it('holds only its own conversation while a send of an ended process cannot be settled', async () => {
             const { store } = await nativeRuntime()
             const stalled = { ...routeStatus('running', 'none'), recovering: true as const }

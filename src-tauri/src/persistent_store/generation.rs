@@ -35,9 +35,6 @@ mod request_patch;
 mod reply_edits;
 mod reroll;
 mod unresolved;
-mod waits;
-
-pub(crate) use waits::{MessagesRead, Waited, WaitedMessages};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -3,9 +3,7 @@
 use super::*;
 use crate::native_generation::inputs::SendMode;
 use crate::persistent_store::generation::test_rows::{add_unread, take_unread};
-use futures::FutureExt;
 use risunest_sync_wire::unit::UnitValue;
-use std::panic::AssertUnwindSafe;
 
 fn recorded(id: &str) -> (Value, Value) {
     let read = |text: &str| {
@@ -46,9 +44,6 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
     let mut triggers = Vec::new();
     if let Some(code) = case["lua"].as_str() {
         triggers.push(json!({"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}));
-    }
-    if case["start"].is_array() {
-        triggers.push(json!({"comment":"","type":"start","conditions":[],"effect":case["start"]}));
     }
     if case["effects"].is_array() {
         triggers.push(json!({"comment":"","type":"output","conditions":[],"effect":case["effects"]}));
@@ -114,17 +109,6 @@ fn resends(harness: &Harness, ticket: &Ticket) -> bool {
     matches!(terminal, Some(generation::TerminalDecision::Normal { resend_chat: true, .. }))
 }
 
-// Presses the button of a case, or switches its toggle, once a trigger of the send stored that it waits.
-async fn change_during_wait(id: &str, case: &Value, store: &mut PersistentStore, ended: impl Fn() -> bool) {
-    use crate::native_generation::interaction::{tests, InteractionReply};
-    while !ended() && store.read_conversation("character", "conversation", None).unwrap().unwrap().value["scriptstate"]["$waiting"] != "yes" {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    if case["during"] == "toggle" { return tests::toggle(store); }
-    let reply = tests::press(store, "Synthetic button").await;
-    assert!(matches!(&reply, InteractionReply::Committed { end: Some(end), .. } if end.ran && end.failed.is_none()), "{id}: {reply:?}");
-}
-
 // Runs a recorded send with the sends that follow it, and compares what it stored and asked with the recording.
 async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
     let (case, expected) = recorded(id);
@@ -134,10 +118,7 @@ async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
 async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<usize>) -> (Harness, Ticket, OwnerExecution) {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let mut replies = tape(case);
-    let during = case["during"].is_string();
-    // The trigger that waits is one of the start or one of the reply.
-    let (mut starting, mut replying) = (during && id.starts_with("start-"), during && id.starts_with("output-"));
-    let mut pressed = (!during && case["pressed"].is_array()).then(|| Arc::new(Notify::new()));
+    let mut pressed = case["pressed"].is_array().then(|| Arc::new(Notify::new()));
     if let Some(release) = &pressed {
         let first = replies.remove(0);
         replies.insert(0, gated(release, first));
@@ -145,15 +126,7 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     let server = serve(replies).await;
     let mut harness = case_harness(&server.origin, case);
     harness.intent.history_window = window.map(|_| crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
-    let mut next = if std::mem::take(&mut starting) {
-        let ticket = harness.reserve();
-        let task = harness.preparing(&ticket);
-        change_during_wait(id, case, &mut harness.store, || task.is_finished()).await;
-        match prepared(task).await.unwrap() {
-            ReadyPreparation::Ready(ready) => ready,
-            other => panic!("{id}: {other:?}"),
-        }
-    } else { ready(&mut harness, &server).await };
+    let mut next = ready(&mut harness, &server).await;
     let journal: Value = serde_json::from_str(&harness.store.device_store().unwrap().connection().query_row(
         "SELECT value FROM device_settings WHERE key='native-generation-journal-v1'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
     let record = &journal["journal"]["records"][next.ticket().sequence.0.to_string()];
@@ -168,7 +141,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
             assert!(matches!(&reply, InteractionReply::Committed { end: Some(end), .. } if end.ran && end.failed.is_none()), "{id}: {reply:?}");
             release.notify_one();
         }
-        if std::mem::take(&mut replying) { change_during_wait(id, case, &mut harness.store, || task.is_finished()).await; }
         let execution = finish(task).await;
         let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
         if let Some(crate::native_generation::operation::FollowUp::Continue { used_continue_tokens, .. }) = follow_up {
@@ -202,18 +174,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
 #[tokio::test]
 async fn a_button_pressed_while_the_answer_is_awaited_writes_beside_the_send() {
     for id in ["pressed-append", "pressed-continue-append", "pressed-edit-cut"] { replay(id).await; }
-}
-
-#[tokio::test]
-async fn a_waiting_output_trigger_goes_on_with_what_others_stored() {
-    let ids = ["output-wait-variable", "output-wait-message", "output-wait-loop-pause", "output-wait-answer", "output-wait-message-edit",
-        "output-wait-message-pause", "output-wait-script", "output-wait-script-message", "output-wait-toggle", "output-wait-reply-edit",
-        "output-wait-own-edit", "output-wait-stream"];
-    let mut failed = Vec::new();
-    for id in ids {
-        if AssertUnwindSafe(replay(id)).catch_unwind().await.is_err() { failed.push(id); }
-    }
-    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[tokio::test]

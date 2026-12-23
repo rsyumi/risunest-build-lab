@@ -8497,7 +8497,10 @@ async fn async_preparing_resolves_a_real_variables_receipt_and_retains_unknown_r
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))).unwrap();
             let original_quarantine = quarantine(&harness.store);
             assert_eq!(original_quarantine, (3, "synthetic".into(), 1));
-            assert!(harness.store.generation_effects_evidence(&ticket).unwrap().is_none());
+            // The page takes over what the send had stored before the commit that was given up.
+            let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
+            assert!(!evidence.receipts.is_empty());
+            assert!(evidence.receipts.iter().all(|receipt| receipt.request_id != request && receipt.revision <= revision));
             assert!(matches!(service::resolve_owner(&mut harness.store, &ticket), Err(StoreError::CommitBusy)));
             assert!(harness.store.generation_status(&ticket).unwrap().pending_commit);
             assert_eq!(journal(&harness.store), original_journal);
@@ -8506,7 +8509,7 @@ async fn async_preparing_resolves_a_real_variables_receipt_and_retains_unknown_r
             assert_eq!(quarantine(&harness.store), original_quarantine);
             assert_eq!(harness.store.revision().unwrap(), revision);
             assert_eq!(harness.conversation(), before);
-            assert!(harness.store.generation_effects_evidence(&ticket).unwrap().is_none());
+            assert_eq!(harness.store.generation_effects_evidence(&ticket).unwrap().unwrap(), evidence);
             assert_eq!(harness.evidence(&ticket), original_owner);
             assert!(owner::registered(&owner::scope(&harness.store).unwrap(), &ticket));
             assert!(original_owner.owned);

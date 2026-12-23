@@ -870,7 +870,7 @@ export function createPersistentDataRuntime(
         unwatchBans?: () => void
         page?: RestoredGeneration
         /** Set for a send that no longer runs and that native has not settled yet. */
-        stalled?: { reached: Promise<'stalled'>; report(): void }
+        stalled?: { reached: Promise<'stalled'>; report(): void; replaced?: boolean }
     }
     const nativeTickets = new Map<string, NativeTicketRecord>()
     /**
@@ -1023,6 +1023,8 @@ export function createPersistentDataRuntime(
             const record = nativeTickets.get(nativeTicketId(status.ticket))
             // A lost acknowledgement can clear the pending flag even though adoption still needs the receipt.
             if (status.rerollPending && record?.restored) record.restored = 'reroll'
+            // Nothing of the send is in the library the working set shows now, and native proves nothing for it.
+            if (record?.stalled?.replaced) return recordNativeSettlement(status, false)
             const proof = await requireNativePort().proof(status.ticket)
             if (nativeTicketId(proof.ticket) !== nativeTicketId(status.ticket) || !endedNativeProof(proof) ||
                 (status.committedRevision != null && proof.revision < status.committedRevision)) {
@@ -1251,9 +1253,21 @@ export function createPersistentDataRuntime(
             }
         }
     }
-    const assertNativeLibrary = async (record: NativeTicketRecord) => {
+    const nativeLibraryReplaced = async (record: NativeTicketRecord) => {
         const library = await record.library
-        if ((library !== undefined && await dependencies.store.readLibraryIdentity?.() !== library) ||
+        return library !== undefined && await dependencies.store.readLibraryIdentity?.() !== library
+    }
+    /** Without an answer the ticket ends as one of the present library. */
+    const settledNativeLibraryReplaced = async (record: NativeTicketRecord) => {
+        for (let failures = 0; failures < nativeRetryAttempts; failures++) {
+            if (failures > 0) await waitForNativeRetry(failures - 1)
+            try { return await nativeLibraryReplaced(record) }
+            catch (error) { dependencies.onBackgroundError?.(error) }
+        }
+        return false
+    }
+    const assertNativeLibrary = async (record: NativeTicketRecord) => {
+        if (await nativeLibraryReplaced(record) ||
             (pendingStoredReceiveRecovery && record.authorityEpoch !== coordinator.storageAuthorityEpoch)) {
             throw new NativeGenerationAdoptionError('library-changed')
         }
@@ -1518,7 +1532,8 @@ export function createPersistentDataRuntime(
         let settlement = await adoptUnderRefreshFence(owner, () => nativeGuard.settle(status))
         if (settlement === 'pending') return 'pending'
         if (entry.state === 'fenced' && settlement === 'fenced') {
-            if (!settledNativeStatus(status)) return 'pending'
+            // A send that nothing runs for any more ends in a later process at the earliest.
+            if (!settledNativeStatus(status)) return status.recovering ? 'abandon' : 'pending'
             if (status.output === 'unavailable') return status.rerollPending ? 'transient' : 'abandon'
             settlement = await adoptUnderRefreshFence(owner, () => nativeGuard.retryAdoption(entry.ticket))
         } else if (settlement === 'fenced' && status.output === 'unavailable') {
@@ -1674,6 +1689,8 @@ export function createPersistentDataRuntime(
         void (async () => {
             let status = initial
             let failures = 0
+            // Input in the chat of a stalled send waits for the first look at it.
+            let waitMs = initial.recovering ? 0 : NATIVE_GENERATION_STATUS_WAIT_MS
             // A restored page only reports rounds completed after it took over the ticket.
             let shownToolAlerts = initial.toolAlerts?.length ?? 0
             while (nativeTickets.has(id)) {
@@ -1687,6 +1704,12 @@ export function createPersistentDataRuntime(
                 }
                 followNativeGenerationStream(status)
                 page?.follow(status)
+                // The page is free beside a stalled send, so another library can have taken the place of the send's.
+                if (record.stalled && settledNativeStatus(status) && record.authorityEpoch !== coordinator.storageAuthorityEpoch
+                    && await settledNativeLibraryReplaced(record)) {
+                    record.stalled.replaced = true
+                    status = { ...status, output: 'none' }
+                }
                 const settled = await settleNativeGeneration(status)
                 if (settled !== 'pending') {
                     if (settled === 'released' && newlyFollowed && coordinator.storageAuthorityEpoch === authorityEpoch) {
@@ -1710,7 +1733,8 @@ export function createPersistentDataRuntime(
                         await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {}))
                     }
                     readyForDrain?.()
-                    status = await requireNativePort().status(status.ticket, NATIVE_GENERATION_STATUS_WAIT_MS)
+                    status = await requireNativePort().status(status.ticket, waitMs)
+                    waitMs = NATIVE_GENERATION_STATUS_WAIT_MS
                     failures = 0
                     if (status.recovering) record.stalled?.report()
                 } catch (error) {

@@ -476,11 +476,8 @@ impl LuaRecords {
 
     pub(super) fn failed_records(self) -> Vec<Effect> { self.failed_records.unwrap_or_default() }
 
-    /// The next job reads the snapshot again, which others changed by `stored`.
-    pub(super) fn observe(&mut self, stored: &[&Effect], budget: &Budget) -> Result<(), StageError> {
-        self.cached = None;
-        match &mut self.seed { Some(seed) => seed.apply(stored, budget), None => Ok(()) }
-    }
+    /// The next job reads a changed snapshot.
+    pub(super) fn forget(&mut self) { self.cached = None; }
 
     pub(crate) fn set_seed(&mut self, seed: super::cbs::LuaSeed) {
         debug_assert!(self.cached.is_none());
@@ -923,9 +920,8 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
         HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. } => records.failed_records.is_some(),
         _ => false,
     };
-    // A listener reads only its own text. A trigger reads on in the conversation as it is after each wait.
     let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
-        record_writes: records.record_writes, interactions, reread: output_waits && !listener_waits, calls: Some(calls) };
+        record_writes: records.record_writes, interactions, reread: records.press, calls: Some(calls) };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure("lua-host:thread".into()), false)) };
     // Drain deliveries before taking the result. The closed job channel drops any unawaited
