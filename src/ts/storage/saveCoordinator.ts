@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { fillShownDetail, fitWriteToStore, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
+import { fillShownDetail, fitWriteToStore, hasShownDefaults, noteStoredFirstChats, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -468,6 +468,16 @@ function shellCanonical(shell: WindowedCharacterShell): string {
 
 function shellVariablesEqual(before: WindowedCharacterShell, after: WindowedCharacterShell) {
     return before.chats.length === after.chats.length && before.chats.every((chat, i) => sameVariables(chat.scriptstate, after.chats[i].scriptstate))
+}
+
+/** Whether two shells differ at most in defaults that only one of them shows. */
+function sameShell(before: WindowedCharacterShell, beforeCanonical: string, after: WindowedCharacterShell, afterCanonical: string): boolean {
+    if (!shellVariablesEqual(before, after)) return false
+    if (beforeCanonical === afterCanonical) return true
+    const streaming = new Set(['scriptstate', 'isStreaming', 'activeStreamingDisplayOptimizationMode'])
+    return diffFields(['character', before.chaId], before, after, new Set(['chats'])).length === 0 &&
+        before.chats.every((chat, i) => chat.id === after.chats[i].id &&
+            diffFields(['conversation', before.chaId, chat.id ?? ''], chat, after.chats[i], streaming).length === 0)
 }
 
 function sameVariables(left: unknown, right: unknown): boolean {
@@ -1616,7 +1626,7 @@ export class SaveCoordinator {
             return false
         const beforeShell = captureWindowedCharacterShell(before)
         const beforeCanonical = shellCanonical(beforeShell)
-        if (beforeCanonical !== baseline.shellCanonical || !shellVariablesEqual(baseline.shell, beforeShell)) return false
+        if (!sameShell(baseline.shell, baseline.shellCanonical, beforeShell, beforeCanonical)) return false
         const afterShell = captureWindowedCharacterShell(after)
         if (shellCanonical(afterShell) === beforeCanonical && shellVariablesEqual(beforeShell, afterShell)) return true
 
@@ -4449,7 +4459,6 @@ export class SaveCoordinator {
     }
 
     private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote', queued?: ConversationEdits): void {
-        const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
         // A closed app can leave a streaming flag saved. This document's own replies decide the state.
@@ -4459,7 +4468,8 @@ export class SaveCoordinator {
         }
         const owner = this.dependencies.captureSelectedCharacter()
         stored = withShownConversationDefaults(owner?.chaId, stored)
-        const resident = owner?.chats.find((chat) => chat.id === stored.id)
+        // The open conversation already holds what a local save stored, or a newer edit, which can equal the old value.
+        const resident = origin === 'local' ? undefined : owner?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
             // Reapply the in-flight keys first, then merge newer edits against that
@@ -4472,7 +4482,7 @@ export class SaveCoordinator {
                 const map = (resident.scriptstate ??= {})
                 writeVariables(map, variableEdits(variableMap(local.scriptstate) ? local.scriptstate : {}, merged.scriptstate))
                 if (merged.scriptstate === stored.scriptstate) stored = { ...stored, scriptstate: captureVariables(resident) as Chat['scriptstate'] }
-            } else if (!localCommit && variableMap(stored.scriptstate)) {
+            } else if (variableMap(stored.scriptstate)) {
                 resident.scriptstate = stored.scriptstate
                 const snapshot = captureVariables(resident) as Chat['scriptstate']
                 if (variableMap(merged.scriptstate) && merged.scriptstate !== stored.scriptstate) {
@@ -4481,10 +4491,10 @@ export class SaveCoordinator {
                 stored = { ...stored, scriptstate: snapshot }
             }
             for (const key of Object.keys(resident)) {
-                if (key !== 'message' && (!localCommit || key !== 'scriptstate') && !Object.hasOwn(merged, key)) delete resident[key]
+                if (key !== 'message' && !Object.hasOwn(merged, key)) delete resident[key]
             }
             for (const key of Object.keys(merged)) {
-                if (key === 'scriptstate' && (localCommit || (variableMap(stored.scriptstate) && variableMap(merged.scriptstate)))) continue
+                if (key === 'scriptstate' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) continue
                 if (!canonicalValuesEqual(resident[key], merged[key])) resident[key] = safeStructuredClone(merged[key])
             }
         }
@@ -4956,7 +4966,7 @@ export class SaveCoordinator {
             if (
                 authority.sessionVersion !== authority.persistedSessionVersion ||
                 authority.totalMessages !== baseline.authority.totalMessages ||
-                current.shellCanonical !== shellCanonical(projectedShell) || !shellVariablesEqual(projectedShell, current.shell)
+                !sameShell(projectedShell, shellCanonical(projectedShell), current.shell, current.shellCanonical)
             ) {
                 throw new WindowedConversationRequiresCompatibilityError(
                     'selected changes have no exact mutation evidence',
@@ -5050,7 +5060,7 @@ export class SaveCoordinator {
         if (
             expectedVersion !== authority.sessionVersion ||
             messageCount !== authority.totalMessages ||
-            shellCanonical(projectedShell) !== current.shellCanonical || !shellVariablesEqual(projectedShell, current.shell)
+            !sameShell(projectedShell, shellCanonical(projectedShell), current.shell, current.shellCanonical)
         ) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'mutation evidence does not explain the selected projection',
@@ -5079,7 +5089,7 @@ export class SaveCoordinator {
         mutations: ConversationMutation[]
         character?: CharacterDetail
     } {
-        if (shellCanonical(projectedShell) !== change.beforeCanonical || !shellVariablesEqual(projectedShell, change.before)) {
+        if (!sameShell(projectedShell, shellCanonical(projectedShell), change.before, change.beforeCanonical)) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'chat-list evidence does not match the persisted baseline',
             )
@@ -5161,9 +5171,8 @@ export class SaveCoordinator {
         if (this.windowedCharacterBaseline) {
             return (
                 captured.windowedCharacter !== null &&
-                captured.windowedCharacter.shellCanonical ===
-                    this.windowedCharacterBaseline.shellCanonical &&
-                shellVariablesEqual(this.windowedCharacterBaseline.shell, captured.windowedCharacter.shell) &&
+                sameShell(this.windowedCharacterBaseline.shell, this.windowedCharacterBaseline.shellCanonical,
+                    captured.windowedCharacter.shell, captured.windowedCharacter.shellCanonical) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     this.windowedCharacterBaseline.authority,
@@ -5829,6 +5838,7 @@ export class SaveCoordinator {
     private async commitAtRevision(input: WorkingSetCommit): Promise<{ revision: DataRevision }> {
         this.operationTrace?.phase('write-entry', input.expectedRevision)
         const result = await this.dependencies.store.commit(input)
+        noteStoredFirstChats(input, result.revision)
         this.operationTrace?.phase('write-outcome', result.revision)
         this.lastCommitExpectedRevision = input.expectedRevision
         const authority = this.windowedCharacterBaseline?.authority
@@ -6639,9 +6649,8 @@ export class SaveCoordinator {
             return (
                 expected.windowedCharacter !== null &&
                 captured.windowedCharacter !== null &&
-                captured.windowedCharacter.shellCanonical ===
-                    expected.windowedCharacter.shellCanonical &&
-                shellVariablesEqual(expected.windowedCharacter.shell, captured.windowedCharacter.shell) &&
+                sameShell(expected.windowedCharacter.shell, expected.windowedCharacter.shellCanonical,
+                    captured.windowedCharacter.shell, captured.windowedCharacter.shellCanonical) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     expected.windowedCharacter.authority,
