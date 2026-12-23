@@ -5050,7 +5050,7 @@ fn check_renderer_plugin_observation(stored: bool) {
             text_value::PART_BYTES as u64, text_value::REQUEST_BYTES)
     });
     let set = |value: &str| Mutation::Set { space: "string".into(), key: "setting".into(), value: value.into() };
-    let candidate = pds_native_receive_prepare(app.state(), source.clone()).unwrap();
+    let candidate = pds_native_receive_prepare(app.state(), source.clone(), None).unwrap().unwrap();
     let request = BeginRequest { candidate, source, native_baseline: None };
     let BeginResult::Admitted { mut state } = block_on(native_receive_begin(app.handle().clone(), request)).unwrap()
         else { panic!("expected fresh receive") };

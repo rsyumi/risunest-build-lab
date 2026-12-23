@@ -1222,7 +1222,7 @@ async fn real_memory_and_shared_ollama_http_obey_network_log_capture_masking_and
     let host = server.url.clone();
     let config = CapturedOllamaConfig { host: &host, model: "synthetic", streaming: false, think: None, additional: None, browser_user_agent: "Synthetic RisuNest" };
     let transport_limits = TransportLimits { decode: limits().decode, max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,
-        max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 };
+        max_buffered_bytes: 65536, max_line_bytes: 65536, max_stream_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 };
     let context = ollama_transport::TransportContext { budget: budget.clone(), cancel: operation.cancel().clone(), interceptors: None };
     let value = ollama_transport::buffered(BufferedOllamaRequest { body: &ollama_body, messages: &messages, user_name: &user, character_name: None },
         &config, None, transport_limits, &context).await.unwrap();
