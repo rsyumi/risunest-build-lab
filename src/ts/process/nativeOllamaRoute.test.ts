@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import type { Channel } from '@tauri-apps/api/core'
-import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
+import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId, interactionSiblingId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
 import type {
     NativeGenerationFailure, NativeGenerationFinishRerollResult, NativeGenerationPreview, NativeGenerationPreviewReply, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket,
@@ -6886,9 +6886,9 @@ describe('ordinary native Send', () => {
                 return value
             }
             const readCharacter = store.readCharacter.bind(store)
-            const readConversation = store.readConversation.bind(store)
+            const readMetadata = store.readConversationMetadata.bind(store)
             if (kind === 'character') vi.spyOn(store, 'readCharacter').mockImplementationOnce((...args) => hold(readCharacter(...args)))
-            else vi.spyOn(store, 'readConversation').mockImplementationOnce((...args) => hold(readConversation(...args)))
+            else vi.spyOn(store, 'readConversationMetadata').mockImplementationOnce((...args) => hold(readMetadata(...args)))
             const otherIndex = h.current.database.getDatabase().characters.findIndex(value => value.chaId === otherCharacter)
             const switching = kind === 'character' ? h.current.characters.changeChar(otherIndex) : changeChatTo(otherConversation)
             await reading.promise
@@ -6969,6 +6969,63 @@ describe('ordinary native Send', () => {
         expect(current[0].char.chats[current[0].chatIndex]).not.toHaveProperty('message')
         expect((await h.current.raw.readConversationMetadata(characterId, otherConversation))!.value.totalMessages).toBe(0)
         expect((await h.current.raw.readConversationMetadata(otherCharacter, 'synthetic-navigation-chat'))!.value.totalMessages).toBe(0)
+    })
+
+    it.each([
+        ['chat', 'before'], ['chat', 'after'], ['character', 'before'], ['character', 'after'],
+    ] as const)('pages in another %s opened during a reply, and opens the answered chat again %s its end', async (kind, moment) => {
+        const otherCharacter = 'synthetic-navigation-owner'
+        const sibling = Array.from({ length: 200 }, (_, index) => (
+            { role: index % 2 ? 'char' : 'user', data: `Sibling row ${index}`, chatId: `sibling-${index}` } as const))
+        const h = await fixture({ messageCount: 300, sibling, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
+        const { changeChatTo } = await import('../globalApi.svelte')
+        const wholeReads = vi.spyOn(h.runtime.store, 'readConversation')
+        const open = async (which: 'other' | 'answered') => {
+            const owner = which === 'other' ? otherCharacter : characterId
+            const index = h.current.database.getDatabase().characters.findIndex(value => value.chaId === owner)
+            await expect(kind === 'character' ? h.current.characters.changeChar(index)
+                : changeChatTo(which === 'other' ? interactionSiblingId : conversationId)).resolves.toBe(true)
+        }
+        const scrollUp = async () => {
+            const source = h.runtime.getActiveConversationViewportSource()!
+            const rows: (string | undefined)[] = []
+            for (const startIndex of [150, 0]) {
+                await source.ensureRange({ startIndex, limit: 20, reason: 'viewport' })
+                rows.push(source.snapshot().rowAt(startIndex)?.message.data)
+            }
+            return { rows, total: source.snapshot().totalMessages }
+        }
+        const answered = { rows: ['Synthetic interaction row 150', 'Synthetic interaction row 0'], total: 300 }
+        const expectOther = async () => {
+            expect(h.runtime.getSelectedConversationMode()).toBe('windowed')
+            expect(wholeReads).not.toHaveBeenCalled()
+            if (kind === 'chat') await expect(scrollUp()).resolves.toEqual({ rows: ['Sibling row 150', 'Sibling row 0'], total: 200 })
+        }
+
+        const sending = h.sendChat({ nativeIntent: 'ordinary', historyLimit: true })
+        await h.pending()
+        await open('other')
+        await expectOther()
+        if (moment === 'before') {
+            await open('answered')
+            await expect(scrollUp()).resolves.toEqual(answered)
+        }
+        await h.finish()
+        await expect(sending).resolves.toBe(true)
+        if (moment === 'after') {
+            await expectOther()
+            await open('answered')
+            expect(wholeReads).not.toHaveBeenCalled()
+        }
+        await expect(h.visibleReply()).resolves.toBe('Synthetic native reply')
+        await expect(scrollUp()).resolves.toEqual({ ...answered, total: 301 })
+        await expect(h.visibleReply()).resolves.toBe('Synthetic native reply')
+        await vi.waitFor(() => expect(h.runtime.getSelectedConversationMode()).toBe('windowed'))
+        expect(h.cancelReasons).toEqual([])
+        const stored = (await h.current.raw.readConversation(characterId, conversationId))!.value.message
+        expect(stored.map(row => row.data)).toEqual([
+            ...Array.from({ length: 300 }, (_, index) => `Synthetic interaction row ${index}`), 'Synthetic native reply'])
+        expect((await h.current.raw.readConversation(characterId, interactionSiblingId))!.value.message).toEqual(sibling)
     })
 
     it('settles a rejected execute that remains Reserved without holding the save queue', async () => {

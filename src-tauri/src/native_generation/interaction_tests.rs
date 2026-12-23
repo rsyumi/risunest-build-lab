@@ -79,8 +79,6 @@ struct Page {
     operation: String,
     answers: Arc<Mutex<VecDeque<String>>>,
     during: Arc<Mutex<Option<String>>>,
-    /// `during` comes a moment after the run stored the variable `waiting`, not at its first dialog.
-    later: bool,
     events: Arc<Mutex<Vec<Value>>>,
     left: Arc<AtomicBool>,
     replies: Arc<Mutex<Vec<InteractionReply>>>,
@@ -97,7 +95,7 @@ struct Page {
 impl Page {
     fn new(store: &Store) -> Self {
         crate::native_generation::commands::host_init(AGENT).unwrap();
-        Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(), later: false,
+        Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(),
             events: Arc::default(), left: Arc::default(), replies: Arc::default(), twice: false, behind: Arc::default(), sending: Arc::default(), requests: None }
     }
 
@@ -107,12 +105,10 @@ impl Page {
         let behind = matches!(step, InteractionStep::Commit { .. }) && self.behind.swap(false, Ordering::AcqRel);
         let request = InteractionRequest { operation: self.operation.clone(), character_id: target.character_id, conversation_id: target.conversation_id,
             expected_revision: store.revision().unwrap() - i64::from(behind), library_identity: target.library_identity, binding_authority: target.binding_authority, step };
-        let reader = Mutex::new(store.open_native_job_store()?);
-        let reads: StoreReads = Arc::new(move |read| { read(&reader.lock().unwrap_or_else(PoisonError::into_inner)); Ok(()) });
         let mut ask = |request| interaction_in(&mut store, request, |agent| {
             let mut host = OwnerHost::new(agent)?;
             host.lua_request = self.requests.clone();
-            Ok(Resources { host, cache: None, draws: Draws::Fresh, reads: Arc::clone(&reads) })
+            Ok(Resources { host, cache: None, draws: Draws::Fresh })
         });
         let reply = ask(request.clone())?;
         if self.twice { assert_eq!(ask(request)?, reply); }
@@ -140,7 +136,6 @@ impl Page {
     /// Starts the run and answers each of its replies as the client does.
     async fn follow(&self, action: &Action, host: HostCapture) -> InteractionReply {
         let pump = tokio::spawn(self.clone().serve());
-        if self.later { tokio::spawn(self.clone().disturb_later()); }
         let this = self.clone();
         let action = action.clone();
         let mut reply = tokio::task::spawn_blocking(move || this.start(&action, host)).await.unwrap();
@@ -160,13 +155,6 @@ impl Page {
                 reply => { pump.await.unwrap(); return reply; }
             };
         }
-    }
-
-    async fn disturb_later(self) {
-        while conversation(&lock(&self.store))["scriptstate"]["$waiting"] != "1" { tokio::time::sleep(Duration::from_millis(5)).await; }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let during = self.during.lock().unwrap().take().unwrap();
-        if during == "stop" { self.status(Some(Halt::Stop), Duration::ZERO).await; } else { change(&mut lock(&self.store), &during); }
     }
 
     async fn serve(self) {
@@ -215,7 +203,7 @@ impl Page {
         }
         let mut store = lock(&self.store);
         self.events.lock().unwrap().push(json!({ "kind": "dialog", "type": shown, "msg": msg, "stored": seen(&store) }));
-        match self.during.lock().unwrap().take_if(|_| !self.later).as_deref() {
+        match self.during.lock().unwrap().take().as_deref() {
             None => {}
             Some("leave") => self.left.store(true, Ordering::Release),
             Some("reload") => reset(),
@@ -326,8 +314,7 @@ impl Oracle {
 
 /// A case's press on a page that answers its dialogs.
 fn page(store: &Store, case: &Value) -> (Page, Action, HostCapture) {
-    let mut page = Page::new(store);
-    page.later = case["later"] == true;
+    let page = Page::new(store);
     *page.answers.lock().unwrap() = case["answers"].as_array().into_iter().flatten().map(|answer| answer.as_str().unwrap().to_owned()).collect();
     *page.during.lock().unwrap() = case["during"].as_str().map(str::to_owned);
     let mut capture = host();
@@ -410,8 +397,8 @@ async fn every_press_does_what_the_typescript_press_did() {
         let actual = json!({ "redraw": redrawn(end), "outcome": outcome(end), "events": events, "rows": rows(&saved, &before), "scriptstate": saved["scriptstate"], "note": saved["note"],
             "notePreset": saved["authorNotePreset"], "localLore": saved["localLore"], "records": records });
         let mut result = result.clone();
-        if case["action"]["kind"] == "input" && matches!(case["during"].as_str(), Some("append" | "edit-other")) {
-            // TypeScript drops the send when another writer changed the messages meanwhile. The native one goes on.
+        if id == "input-during-append" {
+            // TypeScript drops the send when another writer changed the conversation meanwhile. The native one goes on.
             let sent = json!({ "role": "user", "data": "Hello", "time": 1_765_000_000_123_i64, "name": null, "chatId": { "new": true } });
             result["rows"].as_array_mut().unwrap().push(sent);
         }

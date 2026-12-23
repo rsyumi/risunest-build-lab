@@ -151,6 +151,8 @@ export interface ActiveWorkingSetDependencies {
     canUseWindowedSelectedConversation?(): boolean
     isConversationOperationActive?(): boolean
     subscribeConversationOperationActive?(listener: (active: boolean) => void): () => void
+    /** Whether a generation that left navigation open still has to place its reply in this conversation. */
+    isConversationAwaitingReply?(characterId: string, conversationId: string): boolean
     onConversationOwnerChange?(): void
     conversationViewportRowBudget?: number
     conversationPageSize?: number
@@ -1920,7 +1922,8 @@ export class ActiveWorkingSet {
                 this.dependencies.getSelectedCharacterId()
         )
             return Promise.resolve(true)
-        if (this.canDirectlyActivateWindowed()) {
+        const characterId = this.dependencies.getSelectedCharacterId()
+        if (this.canDirectlyActivateWindowed() && !(characterId && this.awaitsReply(characterId, id))) {
             return this.startWindowedConversationActivation(id, options)
         }
         const preparation = this.prepareCompleteNavigation(
@@ -2247,14 +2250,20 @@ export class ActiveWorkingSet {
         })
     }
 
+    /** A conversation opened while its reply runs is opened whole, since the takeover of the reply rebases what the opening changed. */
+    private awaitsReply(characterId: string, conversationId: string): boolean {
+        return this.dependencies.isConversationOperationActive?.() === true &&
+            this.dependencies.isConversationAwaitingReply?.(characterId, conversationId) === true
+    }
+
     private canDirectlyActivateWindowed(
         options: CharacterActivationOptions = {},
     ): boolean {
         return (
             options.prepare === undefined &&
+            // A generation that needs the open chat whole closes navigation, so one that leaves it open reads its own history.
             this.dependencies.canActivateWorkingSet?.() !== false &&
             this.dependencies.canUseWindowedSelectedConversation?.() === true &&
-            this.dependencies.isConversationOperationActive?.() !== true &&
             this.dependencies.coordinator.runSelectedConversationTransition !==
                 undefined &&
             this.dependencies.coordinator.adoptWindowedSelectedConversation !==
@@ -2485,6 +2494,7 @@ export class ActiveWorkingSet {
         } while (cursor !== undefined)
         if (summaries.length === 0) return 'complete-fallback'
         selectedSummary ??= summaries[0]
+        if (this.awaitsReply(id, selectedSummary.id)) return 'complete-fallback'
         const selectedIndex = summaries.indexOf(selectedSummary)
         const metadataVersion =
             await this.dependencies.store.readConversationMetadata(
