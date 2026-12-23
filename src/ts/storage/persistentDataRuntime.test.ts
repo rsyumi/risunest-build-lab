@@ -12,6 +12,7 @@ import {
     isCatalogCharacterStub,
     isCatalogPresetWorkingSet,
     projectCompleteScalableWorkingSet,
+    isWorkingSetCharacterStub,
 } from './workingSetCatalog'
 import { WorkingSetResidencyRegistry } from './workingSetResidency'
 import {
@@ -269,7 +270,7 @@ describe('persistent plugin storage capture', () => {
 })
 
 describe.each([false, true])('received unit projection into the selected conversation (stored page: %s)', (storedPage) => {
-    async function selectedConversationReceiveHarness(receive: (persisted: Database) => string[]) {
+    async function selectedConversationReceiveHarness(receive: (persisted: Database) => string[], archivesOwner = false) {
         const database = makeConversationDatabase('Initial')
         const persisted = structuredClone(database)
         const generating: GeneratingConversation[] = []
@@ -297,6 +298,17 @@ describe.each([false, true])('received unit projection into the selected convers
             },
             lwwFinishReceive: async () => { if (failedFinishes-- > 0) throw new Error('synthetic receive finish failure') },
         })
+        const acquire = store.acquireRevision.bind(store)
+        // The IndexedDB store has no archives either, so the received one is only marked in the summary.
+        if (archivesOwner) store.acquireRevision = async revision => {
+            const lease = await acquire(revision)
+            const summary = lease.readCharacterSummary.bind(lease)
+            lease.readCharacterSummary = async id => {
+                const value = await summary(id)
+                return value && nativeResult ? { ...value, archived: { archivedAt: 1, conversationCount: 1, messageCount: 1 } } : value
+            }
+            return lease
+        }
         const runtime = createPersistentDataRuntime({
             store,
             state: {
@@ -305,8 +317,8 @@ describe.each([false, true])('received unit projection into the selected convers
                 captureCharacters: () => database.characters,
                 captureWorkingSetDatabase: () => database,
                 getGeneratingConversations: () => generating,
-                captureSelectedCharacter: () => database.characters[0] ?? null,
-                captureCharacter: (id) => database.characters.find((character) => character.chaId === id) ?? null,
+                captureSelectedCharacter: () => database.characters.slice(0, 1).find((character) => !isWorkingSetCharacterStub(character)) ?? null,
+                captureCharacter: (id) => database.characters.find((character) => character.chaId === id && !isWorkingSetCharacterStub(character)) ?? null,
                 getSelectedCharacterId: () => database.characters[0]?.chaId,
                 getSelectedConversationId: () => database.characters[0]?.chats[0]?.id,
                 afterRemoteApply: () => { if (failedDerivations-- > 0) throw new Error('Synthetic postpublication derivation failure') },
@@ -332,6 +344,44 @@ describe.each([false, true])('received unit projection into the selected convers
             failDerivations(count: number) { failedDerivations = count },
         }
     }
+
+    it.each(['character', 'conversation'] as const)('applies a received %s deletion and gives up only the unsaved edits of what it removes', async scope => {
+        const harness = await selectedConversationReceiveHarness(persisted => {
+            if (scope === 'character') persisted.characters = []
+            else persisted.characters[0].chats = []
+            return [scope === 'character' ? '["exists","character","char-a"]' : '["exists","conversation","char-a","chat-a"]']
+        })
+        harness.loseResponses(0, () => {
+            harness.chat.note = 'Edit of the deleted chat'
+            harness.session.append({ role: 'user', data: 'Row of the deleted chat' })
+            harness.database.username = 'Unrelated pending root edit'
+            harness.runtime.markPersistentDataDirty(1)
+        })
+        await harness.applyReceive()
+        expect(harness.session.isActive).toBe(false)
+        expect(harness.runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(harness.database.characters[0]?.chats ?? []).toEqual([])
+        await harness.runtime.flushPendingDataLocally('after-received-deletion')
+        expect((await harness.storage.store.readRoot()).value.username).toBe('Unrelated pending root edit')
+        expect(await harness.storage.store.readConversation('char-a', 'chat-a')).toBeNull()
+    })
+
+    it.each(['character', 'conversation'] as const)('removes a locally added %s that another device deleted', async scope => {
+        const key = scope === 'character' ? '["exists","character","local-owner"]' : '["exists","conversation","char-a","local-chat"]'
+        const harness = await selectedConversationReceiveHarness(() => [key])
+        const addedChat = { ...structuredClone(harness.chat), id: 'local-chat', note: 'New local chat' }
+        const addedOwner = { ...structuredClone(harness.database.characters[0]), chaId: 'local-owner', chats: [addedChat] }
+        harness.loseResponses(0, () => {
+            if (scope === 'character') harness.database.characters.push(addedOwner)
+            else harness.database.characters[0].chats.push(addedChat)
+            harness.runtime.markPersistentDataDirty(1)
+        })
+        await harness.applyReceive()
+        expect(harness.database.characters.map(owner => [owner.chaId, owner.chats.map(chat => chat.id)])).toEqual([['char-a', ['chat-a']]])
+        await harness.runtime.flushPendingDataLocally('after-received-deletion')
+        expect((await harness.storage.store.materializeDatabase()).characters.map(owner => [owner.chaId, owner.chats.map(chat => chat.id)]))
+            .toEqual([['char-a', ['chat-a']]])
+    })
 
     if (storedPage) {
         it('keeps local saving available after a first-attempt stale binding rejection', async () => {
@@ -369,49 +419,10 @@ describe.each([false, true])('received unit projection into the selected convers
             expect(harness.runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
         })
 
-        it.each(['character', 'conversation'] as const)('retains unsaved local edits when the received %s was deleted', async scope => {
-            const harness = await selectedConversationReceiveHarness(persisted => {
-                if (scope === 'character') persisted.characters = []
-                else persisted.characters[0].chats = []
-                return [scope === 'character' ? '["exists","character","char-a"]' : '["exists","conversation","char-a","chat-a"]']
-            })
-            harness.loseResponses(0, () => { harness.chat.note = 'Local edit during deletion'; harness.runtime.markPersistentDataDirty(1) })
-            await expect(harness.applyReceive()).rejects.toThrow('Received deletion conflicts with unsaved')
-            expect(harness.database.characters[0].chats[0]).toBe(harness.chat)
-            expect(harness.chat.note).toBe('Local edit during deletion')
-            expect(harness.runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
-        })
-
-        it.each(['character', 'conversation'] as const)('discards only the confirmed selected edits after received %s deletion', async scope => {
-            const harness = await selectedConversationReceiveHarness(persisted => {
-                if (scope === 'character') persisted.characters = []
-                else persisted.characters[0].chats = []
-                return [scope === 'character' ? '["exists","character","char-a"]' : '["exists","conversation","char-a","chat-a"]']
-            })
-            harness.loseResponses(0, () => {
-                harness.chat.note = 'Explicitly discarded local note'
-                harness.database.username = 'Unrelated pending root edit'
-                harness.runtime.markPersistentDataDirty(1)
-            })
-            await expect(harness.applyReceive()).rejects.toThrow('Received deletion conflicts with unsaved')
-            harness.loseResponses(0)
-            const action = harness.runtime.captureStoredReceiveDiscard('char-a', 'chat-a')!
-            expect(await action.discard()).toMatchObject({ kind: 'committed', projection: 'applied' })
-            expect(harness.session.isActive).toBe(false)
-            expect(harness.runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(harness.database.characters[0]?.chats ?? []).toEqual([])
-            await harness.runtime.flushPendingDataLocally('after-confirmed-discard')
-            expect((await harness.storage.store.readRoot()).value.username).toBe('Unrelated pending root edit')
-            expect(await harness.storage.store.readConversation('char-a', 'chat-a')).toBeNull()
-        })
-
         it('rejects a stale discard confirmation and retains the newer selected edit', async () => {
-            const harness = await selectedConversationReceiveHarness(persisted => {
-                persisted.characters[0].chats = []
-                return ['["exists","conversation","char-a","chat-a"]']
-            })
+            const harness = await selectedConversationReceiveHarness(() => ['["archive","char-a"]'], true)
             harness.loseResponses(0, () => { harness.chat.note = 'First local note'; harness.runtime.markPersistentDataDirty(1) })
-            await expect(harness.applyReceive()).rejects.toThrow('Received deletion conflicts with unsaved')
+            await expect(harness.applyReceive()).rejects.toThrow('Received archive conflicts with unsaved')
             harness.loseResponses(0)
             const action = harness.runtime.captureStoredReceiveDiscard('char-a', 'chat-a')!
             harness.chat.note = 'Later local note'
@@ -421,11 +432,8 @@ describe.each([false, true])('received unit projection into the selected convers
             expect(harness.runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
         })
 
-        it.each(['conversation', 'folder'] as const)('keeps an unrelated dirty %s when selected discard cannot accept owner deletion', async scope => {
-            const harness = await selectedConversationReceiveHarness(persisted => {
-                persisted.characters = []
-                return ['["exists","character","char-a"]']
-            })
+        it.each(['conversation', 'folder'] as const)('keeps an unrelated dirty %s when selected discard cannot accept the owner archive', async scope => {
+            const harness = await selectedConversationReceiveHarness(() => ['["archive","char-a"]'], true)
             const other = { ...structuredClone(harness.chat), id: 'other-chat', note: '' }
             harness.database.characters[0].chats.push(other)
             const folders = [{ id: 'other-folder', name: 'Other folder', folded: false }]
@@ -437,7 +445,7 @@ describe.each([false, true])('received unit projection into the selected convers
                 else folders[0].name = 'Unrelated local folder'
                 harness.runtime.markPersistentDataDirty(1)
             })
-            await expect(harness.applyReceive()).rejects.toThrow('Received deletion conflicts with unsaved')
+            await expect(harness.applyReceive()).rejects.toThrow('Received archive conflicts with unsaved')
             harness.loseResponses(0)
             expect(await harness.runtime.captureStoredReceiveDiscard('char-a', 'chat-a')!.discard()).toMatchObject({ projection: 'refresh-required' })
             expect(harness.database.characters[0].chats).toContain(other)
@@ -452,12 +460,9 @@ describe.each([false, true])('received unit projection into the selected convers
         })
 
         it('keeps a later selected edit that arrives while discard awaits the native receipt', async () => {
-            const harness = await selectedConversationReceiveHarness(persisted => {
-                persisted.characters[0].chats = []
-                return ['["exists","conversation","char-a","chat-a"]']
-            })
+            const harness = await selectedConversationReceiveHarness(() => ['["archive","char-a"]'], true)
             harness.loseResponses(0, () => { harness.chat.note = 'Confirmed local note'; harness.runtime.markPersistentDataDirty(1) })
-            await expect(harness.applyReceive()).rejects.toThrow('Received deletion conflicts with unsaved')
+            await expect(harness.applyReceive()).rejects.toThrow('Received archive conflicts with unsaved')
             const action = harness.runtime.captureStoredReceiveDiscard('char-a', 'chat-a')!
             harness.loseResponses(0, () => { harness.chat.note = 'Edit during discard await' })
             expect(await action.discard()).toMatchObject({ projection: 'refresh-required' })
@@ -467,10 +472,7 @@ describe.each([false, true])('received unit projection into the selected convers
         })
 
         it('retires a confirmed net-zero selected journal without reporting it persisted', async () => {
-            const harness = await selectedConversationReceiveHarness(persisted => {
-                persisted.characters[0].chats = []
-                return ['["exists","conversation","char-a","chat-a"]']
-            })
+            const harness = await selectedConversationReceiveHarness(() => ['["archive","char-a"]'], true)
             harness.loseResponses(0, () => {
                 harness.session.append({ role: 'user', data: 'Temporary local row' })
                 harness.session.replaceRange(harness.session.positionAt(harness.chat.message.length - 1), 1, [])
@@ -481,24 +483,9 @@ describe.each([false, true])('received unit projection into the selected convers
             expect(await harness.runtime.captureStoredReceiveDiscard('char-a', 'chat-a')!.discard()).toMatchObject({ projection: 'applied' })
             expect(harness.session.persistedVersion).toBe(persistedVersion)
             expect(harness.session.isActive).toBe(false)
+            const kept = (await harness.storage.store.readConversation('char-a', 'chat-a'))!.value
             await harness.runtime.flushPendingDataLocally('discarded-net-zero-journal')
-            expect(await harness.storage.store.readConversation('char-a', 'chat-a')).toBeNull()
-        })
-
-        it.each(['character', 'conversation'] as const)('retains a locally added %s when its incoming deletion has no baseline record', async scope => {
-            const key = scope === 'character' ? '["exists","character","local-owner"]' : '["exists","conversation","char-a","local-chat"]'
-            const harness = await selectedConversationReceiveHarness(() => [key])
-            const addedChat = { ...structuredClone(harness.chat), id: 'local-chat', note: 'New local chat' }
-            const addedOwner = { ...structuredClone(harness.database.characters[0]), chaId: 'local-owner', chats: [addedChat] }
-            harness.loseResponses(0, () => {
-                if (scope === 'character') harness.database.characters.push(addedOwner)
-                else harness.database.characters[0].chats.push(addedChat)
-                harness.runtime.markPersistentDataDirty(1)
-            })
-            await expect(harness.applyReceive()).rejects.toThrow('Received deletion conflicts with unsaved')
-            if (scope === 'character') expect(harness.database.characters).toContain(addedOwner)
-            else expect(harness.database.characters[0].chats).toContain(addedChat)
-            expect(harness.runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+            expect((await harness.storage.store.readConversation('char-a', 'chat-a'))?.value).toEqual(kept)
         })
 
         it('refuses discard capture while effective and coordinator baselines are at different publication checkpoints', async () => {
@@ -1017,6 +1004,17 @@ describe('stable working-set selection', () => {
             'missing-chat',
             selectCharacterIndex,
         )
+
+        expect(selectCharacterIndex).toHaveBeenCalledWith(-1)
+    })
+
+    it('clears selection when the stable character was archived', () => {
+        const database = makeDatabase('Replacement')
+        database.characters[0] = createCatalogCharacterStub({ id: 'char-a', name: 'Archived', type: 'character', conversationCount: 0, configuredIndex: 0,
+            recentAt: 0, trashed: false, archived: { archivedAt: 5, conversationCount: 1, messageCount: 2 } })
+        const selectCharacterIndex = vi.fn()
+
+        restoreStableWorkingSetSelection(database, 'char-a', null, selectCharacterIndex)
 
         expect(selectCharacterIndex).toHaveBeenCalledWith(-1)
     })
