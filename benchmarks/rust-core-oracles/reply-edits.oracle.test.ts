@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { setImmediate as immediate } from 'node:timers/promises'
+import { setImmediate as immediate, setTimeout as sleep } from 'node:timers/promises'
 import { readOracleCases, settleOracle } from './oracleFile'
 
 const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], ready: false, dispose: [] as (() => void)[] }))
@@ -16,14 +16,15 @@ vi.mock('svelte/internal/client', async (original) => {
         return () => dispose?.()
     } }
 })
-const alerts = vi.hoisted(() => ({ errors: [] as string[] }))
+const alerts = vi.hoisted(() => ({ errors: [] as string[], input: async () => '' }))
 vi.mock('../../src/ts/alert', async (original) => {
     const actual = await original<typeof import('../../src/ts/alert')>()
-    return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(message instanceof Error ? message.message : message) } }
+    return { ...actual, alertError: (message: string | Error) => { alerts.errors.push(message instanceof Error ? message.message : message) },
+        alertInput: () => alerts.input() }
 })
 vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('../generation-send/happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
 
-import { normalizeDatabaseDefaults, deriveEffectivePresetMirrors, setDatabase, getDatabase, type Database, type Message } from '../../src/ts/storage/database.svelte'
+import { normalizeDatabaseDefaults, deriveEffectivePresetMirrors, setDatabase, getCurrentChat, getDatabase, type Database, type Message } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { selectedCharID } from '../../src/ts/stores.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
@@ -31,21 +32,34 @@ import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStore
 import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { sendChat } from '../../src/ts/process/index.svelte'
+import { generateResponseCandidate } from '../../src/ts/durableReroll'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { reserveGeneration } from '../../src/ts/process/generationState'
+import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { runInteractionInTypeScript } from '../../src/ts/process/interactionFallback'
+import { setToggleValue } from '../../src/ts/sidebarToggles'
 import luaRuntimeWasmUrl from 'wasmoon/dist/glue.wasm?url'
 import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 
 type RecordValue = Record<string, unknown>
+/** Fields of the chat, the character and the selected persona, and chat variables. */
+type Fields = { chat?: RecordValue; character?: RecordValue; persona?: string; variables?: Record<string, string> }
+type During = 'wait' | 'twice' | 'toggle' | 'stop' | Fields
 type Reply = { content: string } | { stream: string[] } | { multiline: string[] }
 type Case = {
     id: string
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages: Message[]
     continue?: boolean
+    /** Generates another candidate for the last answer. */
+    reroll?: true
     effects?: RecordValue[]
+    start?: RecordValue[]
     lua?: string
     pressed?: RecordValue[]
+    during?: During
+    /** `during` happens in the first call of a plugin that edits the output, or while the first dialog of a script is open. */
+    within?: 'plugin' | 'dialog'
+    records?: true
     replies: Reply[]
 }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue }
@@ -61,6 +75,7 @@ function databaseFor(entry: Case): Database {
     const stream = entry.replies.some(reply => 'stream' in reply)
     const triggerscript = [
         ...(entry.lua ? [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua', code: entry.lua }] }] : []),
+        ...(entry.start ? [{ comment: '', type: 'start', conditions: [], effect: entry.start }] : []),
         ...(entry.effects ? [{ comment: '', type: 'output', conditions: [], effect: entry.effects }] : []),
         ...(entry.pressed ? [{ comment: 'Synthetic button', type: 'manual', conditions: [], effect: entry.pressed }] : []),
     ]
@@ -88,6 +103,28 @@ function answer(reply: Reply) {
             { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } })
     }
     return new Response(line(reply.content, true), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+/** Presses the button or Stop, switches the toggle or edits fields of the page once a trigger of the send waits. */
+async function changeDuringWait(during: During, stop: AbortController, waits: () => boolean = () => getCurrentChat().scriptstate?.$waiting === 'yes') {
+    while (!waits()) await sleep(1)
+    if (during === 'stop') return stop.abort()
+    if (during === 'toggle') return void setToggleValue('toggle_go', '1')
+    if (typeof during === 'object') {
+        // As the editors of the page assign them.
+        const database = getDatabase()
+        const { chat, character, persona, variables } = JSON.parse(JSON.stringify(during)) as Fields
+        Object.assign(getCurrentChat(), chat)
+        Object.assign(database.characters[0], character)
+        if (persona !== undefined) database.personaPrompt = database.personas[0].personaPrompt = persona
+        getPersistentDataRuntime().getActiveConversationSession()!.updateChatVariables(new Map(Object.entries(variables ?? {})))
+        return
+    }
+    const press = async () => expect(await runInteractionInTypeScript({ kind: 'trigger', name: 'Synthetic button' }, undefined)).toBe(true)
+    await press()
+    if (during !== 'twice') return
+    while (getCurrentChat().scriptstate?.$waiting !== 'again') await sleep(1)
+    await press()
 }
 
 afterEach(() => {
@@ -137,14 +174,35 @@ it('records the stored conversation after output triggers that move messages', a
         await immediate()
         answers = [...entry.replies]
         bodies = []
-        pressed = entry.pressed !== undefined
+        pressed = entry.pressed !== undefined && !entry.during
         alerts.errors.length = 0
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)
         let returned: boolean | { error: string }
-        try { returned = await sendChat({ historyLimit: false, continue: entry.continue === true }, reservation) }
+        const stop = new AbortController()
+        const press = entry.during && !entry.within && changeDuringWait(entry.during, stop)
+        let calls = 0
+        const within = async () => {
+            if (calls++ === 0) await changeDuringWait(entry.during!, stop, () => true)
+            return 'Edited.'
+        }
+        alerts.input = within
+        const plugin = async (text: string) => `${text} ${await within()}`
+        if (entry.within === 'plugin') pluginV2.editoutput.add(plugin)
+        const lease = entry.reroll && await runtime.acquireCompleteConversation(entry.id)
+        const send = () => sendChat({ historyLimit: false, continue: entry.continue === true, signal: stop.signal }, reservation)
+        try {
+            returned = await (entry.reroll ? generateResponseCandidate({ chat: getCurrentChat(), currentChat: getCurrentChat,
+                session: () => runtime.getActiveConversationSession(), isCurrent: () => true, createId: () => crypto.randomUUID(),
+                flush: () => runtime.flushPendingDataLocally('reroll'), generate: send, aborted: () => false }) : send())
+        }
         catch (error) { returned = { error: error instanceof Error ? error.message : String(error) } }
-        finally { reservation.release() }
+        finally {
+            pluginV2.editoutput.delete(plugin)
+            reservation.release()
+            if (lease) lease.release()
+        }
+        await press
         await runtime.flushPendingDataLocally(`reply-edits-${entry.id}-after`)
         const chat = (await store.readConversation('character', 'conversation'))!.value
         const known = new Set(entry.messages.map(row => row.chatId))
@@ -157,9 +215,12 @@ it('records the stored conversation after output triggers that move messages', a
             return known.has(row.chatId) ? { ...row } : { ...row, chatId: 'new' }
         })
         const variables = { ...chat.scriptstate }
+        const { name, desc, firstMessage, replaceGlobalNote, backgroundHTML, globalLore } = (await store.readCharacter('character'))!.value as unknown as RecordValue
+        const records = entry.records && { localLore: chat.localLore, character: { name, desc, firstMessage, replaceGlobalNote, backgroundHTML, globalLore },
+            persona: getDatabase().personas[0]?.personaPrompt, prompt: bodies.at(-1)?.messages }
         results.push(JSON.parse(JSON.stringify({ returned, alerts: [...alerts.errors], requests: bodies.length, unanswered: answers.length,
             lastPrompt: (bodies.at(-1)?.messages as RecordValue[] | undefined)?.slice(-3) ?? null,
-            messages, note: chat.note ?? null, scriptstate: variables })))
+            messages, note: chat.note ?? null, scriptstate: variables, records })))
     }
     expect(settleOracle(set, results, { generator: import.meta.url, tsSources })).toMatch(/written|matched/)
 }, 600000)

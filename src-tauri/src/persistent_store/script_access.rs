@@ -1,7 +1,7 @@
 use super::{query, record_fields::RecordOwner, snapshot, ConversationMutation, ConversationWindowQuery, PersistentStore, RevisionReadLease,
     StoreError, StoreResult, WorkingSetCommit};
 use rusqlite::{Connection, OptionalExtension};
-use crate::native_generation::preparation_effects::PreparedRecord;
+use crate::native_generation::preparation_effects::{PreparedRecord, RecordUnit};
 use crate::native_script::lua_variables::{RawVariables, VariableFinish};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -92,6 +92,11 @@ pub(crate) fn error(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-script:{code}") }
 }
 
+pub(super) fn unit_fence(db: &Connection, unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<Option<UnitFence>> {
+    let key = super::generation::record_unit_key(unit, character_id, conversation_id)?.components();
+    fence(db, &key.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 fn fence(db: &Connection, components: &[&str]) -> StoreResult<Option<UnitFence>> {
     let key = risunest_sync_wire::unit::UnitKey::new(components).map_err(|_| error("invalid-target"))?;
     Ok(db.query_row("SELECT stamp,version FROM lww_units WHERE key=?1", [key.as_str()],
@@ -144,6 +149,20 @@ impl ReadView {
             _ => return Err(error("invalid-record")),
         };
         Ok(project(value.as_ref()))
+    }
+
+    /// What every write of `unit` changes, so that a reader can tell whether it has to read it again.
+    pub(crate) fn unit_fence(&self, target: &Target, unit: &RecordUnit) -> StoreResult<Option<UnitFence>> {
+        unit_fence(&self.lease.connection, unit, &target.character_id, &target.conversation_id)
+    }
+
+    pub(crate) fn unit(&self, target: &Target, unit: &RecordUnit) -> StoreResult<Option<Value>> {
+        match unit {
+            RecordUnit::Character(field) => self.record_field(target, "character", field),
+            RecordUnit::LocalLore => self.record_field(target, "conversation", "localLore"),
+            RecordUnit::Persona(id) => self.with_record_field(target, "root", "personas", |personas| personas.and_then(Value::as_array)
+                .and_then(|personas| personas.iter().find(|persona| persona["id"] == id.as_str())?.get("personaPrompt").cloned())),
+        }
     }
 
     // The view opened on this character, so it exists here. An archived one keeps only a marker.

@@ -1148,6 +1148,13 @@ describe('character card additions', () => {
         const [input] = mocks.exportNativeCharacterCardFromPicker.mock.calls[0]
         expect(input).toMatchObject({ characterId: 'native-v2', suggestedName: 'Before dialog.png', format: 'png-card-v2' })
         if (outcome === 'saved') {
+            const { globalLore: _globalLore, ...incomplete } = pinned
+            recordShownDefaults(incomplete, 1, { ...pinned, chats: [{ id: 'chat', message: [] }] } as any)
+            expect(input.projectCharacter(incomplete).data.character_book.entries).toEqual([])
+            const bareEntry = { mode: 'normal', insertorder: 100, alwaysActive: false, selective: true }
+            expect(input.projectCharacter({ ...pinned, globalLore: [bareEntry] }).data.character_book.entries).toMatchObject([
+                { keys: [''], secondary_keys: [''], content: '', comment: '' },
+            ])
             const metadata = input.projectCharacter(pinned)
             expect(metadata).toMatchObject({
                 spec: 'chara_card_v2',

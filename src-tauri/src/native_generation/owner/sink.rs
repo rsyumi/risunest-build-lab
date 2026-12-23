@@ -184,7 +184,8 @@ fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner
     if previous.is_some() != text.is_some() { return Err(evidence()); }
     let choice = previous.as_ref().zip(text);
     let result = receive.run_held(access, save, |store, late| {
-        let written = if cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
+        let stopped = late && store.generation_execution(&owner.ticket)?.is_some_and(|run| run.cancel.is_some());
+        let written = if stopped || cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
             else { store.generation_commit_listener(owner, effects, choice, records, inlays) };
         // Stop drops the script's write that a receive held up, not the reply.
         refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || matches!(written, Err(StoreError::CommitBusy)));

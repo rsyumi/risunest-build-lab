@@ -276,11 +276,12 @@ pub(super) trait Conversation {
     }
     fn expand_cbs(&self, _input: &Text, _budget: &Budget) -> Result<Text, String> { Err("lua-host-capability:cbs".into()) }
     fn persona_description(&self, _budget: &Budget) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
-    /// Whether the call edited messages, which other writers' changes then no longer reach.
-    fn edits_messages(&self) -> bool { true }
-    /// Reads what another writer stored while the script waited: a chat variable, the global variables, or the whole
-    /// message list.
-    fn observe(&self, _stored: &Effect) -> Result<(), String> { Err("lua-view-observe".into()) }
+    /// Reads what another writer stored while the script waited: a chat variable, the global variables, a record that
+    /// scripts write, or the whole message list, after which come the call's own edits where they stand in that list.
+    /// `cloned` as in [`super::lua_edit::HostAnswer::Stored`].
+    fn observe(&self, _stored: &Effect, _cloned: bool) -> Result<(), String> { Err("lua-view-observe".into()) }
+    /// Whether another writer gave `field` of the character another value than the call captured or wrote.
+    fn taken(&self, _field: &str) -> bool { false }
     /// The clock and zone of `os.time` and `os.date`, which the CBS of the call reads too.
     fn date(&self, _read: DateRead) -> Option<f64> { None }
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String>;
@@ -410,6 +411,8 @@ struct State {
     persona: Option<Value>,
     /// The root's `globalChatVariables` once another writer changed them.
     globals: Option<Value>,
+    /// The character fields another writer changed during this call, with the value the call captured or wrote.
+    taken: Vec<(String, Option<Json>)>,
 }
 
 enum StoredVariable<'a> { Missing, Value(&'a Value), Json(&'a Json) }
@@ -864,12 +867,24 @@ impl VariableReader for OverlayVariables<'_> {
     }
 }
 
+/// The fields of the character that the macros of a trigger read from the trigger's own copy.
+pub(crate) fn cloned_field(field: &Text) -> bool { field.equals_ascii(b"desc") || field.equals_ascii(b"globalLore") }
+
+/// `upsertLocalLoreBook`: `entry` goes to the end in place of the entries with its `comment ?? ''`.
+pub(crate) fn put_lore(lore: &mut Vec<Json>, entry: Json) {
+    fn comment(entry: &Json) -> Option<&str> {
+        match entry.get("comment") { None | Some(Json::Null) => Some(""), Some(comment) => comment.as_str() }
+    }
+    lore.retain(|held| { let held = comment(held); held.is_none() || held != comment(&entry) });
+    lore.push(entry);
+}
+
 // A trigger writes the selected persona, even when the conversation reads a different one.
-fn bound_elsewhere(snapshot: &ConversationSnapshot) -> bool {
-    let Some(id) = snapshot.conversation.get("bindedPersona").and_then(Json::as_str).filter(|id| !id.is_empty()) else { return false };
-    let Some(Json::Array(personas)) = snapshot.root.get("personas") else { return false };
+pub(crate) fn bound_elsewhere(root: &Json, conversation: &Json) -> bool {
+    let Some(id) = conversation.get("bindedPersona").and_then(Json::as_str).filter(|id| !id.is_empty()) else { return false };
+    let Some(Json::Array(personas)) = root.get("personas") else { return false };
     let bound = personas.iter().take_while(|persona| !persona.is_null()).position(|persona| persona["id"] == id);
-    bound.is_some() && bound != selected_persona(&snapshot.root, personas)
+    bound.is_some() && bound != selected_persona(root, personas)
 }
 
 /// Replay only the processor's inputs. TextScope reads variables directly from the live overlay.
@@ -884,7 +899,7 @@ pub(crate) fn apply_cbs_view(processor: &mut dyn ScopedTextProcessor, view: &Lua
             }
             Effect::ChatVariable { .. } => {}
             Effect::ChatField { field, .. } if !field.equals_ascii(b"note") && !field.equals_ascii(b"localLore") => {}
-            Effect::PersonaPrompt { .. } if bound_elsewhere(snapshot) => {}
+            Effect::PersonaPrompt { .. } if bound_elsewhere(&snapshot.root, &snapshot.conversation) => {}
             _ => processor.apply(effect, budget)?,
         }
     }
@@ -1107,7 +1122,10 @@ impl Conversation for Overlay {
         if let Some(raw) = self.state.borrow_mut().raw.as_mut() { raw.rebind_budget(budget); }
         Ok(())
     }
-    fn begin(&self) -> Result<(), String> { Ok(()) }
+    fn begin(&self) -> Result<(), String> {
+        self.state.borrow_mut().taken.clear();
+        Ok(())
+    }
 
     fn end(&self) -> Result<(), String> { Ok(()) }
 
@@ -1206,6 +1224,7 @@ impl Conversation for Overlay {
             processor.borrow_mut().apply(effect, &self.budget()).map_err(|error| format!("lua-cbs: {error:?}"))?;
         }
         upsert(fields, field.to_owned(), value);
+        state.taken.retain(|(name, _)| name != field);
         Ok(())
     }
 
@@ -1325,9 +1344,30 @@ impl Conversation for Overlay {
         process_persona(self, budget)
     }
 
-    fn edits_messages(&self) -> bool { self.state.borrow().rows.is_some() }
+    fn taken(&self, field: &str) -> bool {
+        let captured = self.state.borrow().taken.iter().find(|(name, _)| name == field).map(|(_, value)| value.clone());
+        captured.is_some_and(|captured| self.record_field("character", field).map_or(true, |live| live != captured))
+    }
 
-    fn observe(&self, stored: &Effect) -> Result<(), String> {
+    fn observe(&self, stored: &Effect, cloned: bool) -> Result<(), String> {
+        let read = |effect: &Effect| match &self.processor {
+            Some(processor) => processor.borrow_mut().apply(effect, &self.budget()).map_err(|error| format!("lua-cbs: {error:?}")),
+            None => Ok(()),
+        };
+        if let Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } = stored {
+            let name = unicode(field, "lua-view-field")?;
+            let captured = self.record_field("character", &name)?;
+            let value = match stored {
+                Effect::CharacterField { value, .. } => Value::Text(value.copy(&self.budget()).map_err(ir_error)?),
+                Effect::CharacterValue { value, .. } => copy_value(value, &self.budget()).map_err(ir_error)?,
+                _ => return Err("lua-view-observe".into()),
+            };
+            let mut state = self.state.borrow_mut();
+            if !state.taken.iter().any(|(held, _)| *held == name) { state.taken.push((name.clone(), captured)); }
+            upsert(&mut state.character_fields, name, value);
+            drop(state);
+            return if cloned && cloned_field(field) { Ok(()) } else { read(stored) };
+        }
         let mut state = self.state.borrow_mut();
         match stored {
             Effect::ChatVariable { name, value } => {
@@ -1336,8 +1376,9 @@ impl Conversation for Overlay {
                 upsert(&mut state.stored, stored_name(name), value);
                 Ok(())
             }
-            Effect::Message(edit @ MessageEdit::Replace { .. }) if state.rows.is_none() => {
+            Effect::Message(edit) => {
                 self.apply(&mut state, edit)?;
+                if !matches!(edit, MessageEdit::Replace { .. }) { return Ok(()); }
                 let rows = state.rows.take().ok_or("lua-view-rows")?;
                 state.committed_rows = Some((rows, state.rows_charge.take().ok_or("lua-view-rows")?));
                 Ok(())
@@ -1345,10 +1386,17 @@ impl Conversation for Overlay {
             Effect::GlobalVariables { shared, own } => {
                 state.globals = Some(copy_value(shared, &self.budget()).map_err(ir_error)?);
                 upsert(&mut state.chat_fields, "GLGlobalVariables".into(), copy_value(own, &self.budget()).map_err(ir_error)?);
-                match &self.processor {
-                    Some(processor) => processor.borrow_mut().apply(stored, &self.budget()).map_err(|error| format!("lua-cbs: {error:?}")),
-                    None => Ok(()),
-                }
+                read(stored)
+            }
+            Effect::ChatField { field, value } if field.equals_ascii(b"note") || field.equals_ascii(b"localLore") => {
+                // The note comes as the chat shows it, whether it is the chat's own or that of a preset.
+                if field.equals_ascii(b"note") { upsert(&mut state.chat_fields, "authorNotePreset".into(), Value::Undefined); }
+                upsert(&mut state.chat_fields, unicode(field, "lua-view-field")?, copy_value(value, &self.budget()).map_err(ir_error)?);
+                read(stored)
+            }
+            Effect::PersonaPrompt { value } => {
+                state.persona = Some(copy_value(value, &self.budget()).map_err(ir_error)?);
+                if bound_elsewhere(&self.snapshot.root, &self.snapshot.conversation) { Ok(()) } else { read(stored) }
             }
             _ => Err("lua-view-observe".into()),
         }

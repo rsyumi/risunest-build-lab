@@ -14,13 +14,16 @@ use super::{
     scripts::ProcessEmotions,
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, LuaMode, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, OwnedVec, Text, Value};
 use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
 use tokio::{sync::Semaphore, task::JoinHandle, time::Instant};
 
 mod summary_batch;
 use summary_batch::SummaryBatch;
+mod waits;
+pub(super) use waits::StartStore;
+use waits::StartWaits;
 
 fn operation_slots() -> Arc<Semaphore> {
     static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -266,6 +269,8 @@ pub(super) struct Resources {
     operation: Operation,
     /// Stops the send hard when the document serving a bound call is gone.
     page_lost: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Where the start trigger stores its variables before a wait and reads what others stored after it.
+    start_store: Option<StartStore>,
 }
 
 impl Resources {
@@ -273,11 +278,11 @@ impl Resources {
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
         let executor = Executor::new(operation.clone(), limits)?;
-        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, plugin_port: None, prompt_only: false, preview: false, lua: LuaRecords::preparation(), charge, operation, page_lost: None })
+        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, plugin_port: None, prompt_only: false, preview: false, lua: LuaRecords::preparation(), charge, operation, page_lost: None, start_store: None })
     }
     pub(super) fn no_memory(operation: Operation, transport: TransportLimits) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
-        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, plugin_port: None, prompt_only: false, preview: false, lua: LuaRecords::preparation(), charge, operation, page_lost: None })
+        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, plugin_port: None, prompt_only: false, preview: false, lua: LuaRecords::preparation(), charge, operation, page_lost: None, start_store: None })
     }
     pub(super) fn for_snapshot(operation: Operation, transport: TransportLimits, host: &OwnerHost, stop: Option<Cancellation>,
         cache: Option<NativeCache>) -> Result<Self, Failure> {
@@ -308,6 +313,11 @@ impl Resources {
     /// What ends the send when a page call is lost; without it the call still ends the preparation cancelled.
     pub(super) fn with_page_loss(mut self, lost: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.page_lost = Some(lost);
+        self
+    }
+    pub(super) fn with_start_store(mut self, store: StartStore) -> Self {
+        self.lua = self.lua.with_start_waits();
+        self.start_store = Some(store);
         self
     }
     fn memory_http(&mut self) -> Result<Executor, Failure> {
@@ -716,6 +726,43 @@ fn failed_script_call(error: OwnerError, operation: &Operation) -> Result<HostRe
     }))
 }
 
+// The store calls of a waiting start trigger block.
+async fn with_waits<T: Send + 'static>(waits: &mut Option<StartWaits>, context: &mut Option<(PreparationSnapshot, Names)>,
+    work: impl FnOnce(&mut StartWaits, &PreparationSnapshot) -> T + Send + 'static) -> Result<Option<T>, OwnerError> {
+    let Some((snapshot, names)) = context.take_if(|_| waits.is_some()) else { return Ok(None) };
+    let mut held = waits.take().expect("checked above");
+    let work = move || { let value = work(&mut held, &snapshot); (held, snapshot, value) };
+    let (held, snapshot, value) = tokio::task::spawn_blocking(work).await.map_err(|_| OwnerError::Join)?;
+    (*waits, *context) = (Some(held), Some((snapshot, names)));
+    Ok(Some(value))
+}
+
+/// Whether TypeScript lets others go on while a start trigger waits for this request. A notice waits for nobody.
+fn lets_others_go_on(request: &HostRequest, core: &MachineCore) -> bool {
+    match request {
+        HostRequest::Page(PageCall::Normal(_) | PageCall::Error(_)) => false,
+        HostRequest::Page(_) | HostRequest::Wait { .. } | HostRequest::Llm(_) | HostRequest::Lua { .. } => true,
+        HostRequest::Embed(_) | HostRequest::Http(_) => core.waiting_on_trigger_search(),
+        _ => false,
+    }
+}
+
+/// After a wait the start trigger reads what the store holds by then, unless a script has read it already.
+async fn go_on(work: &mut Work, waits: &mut Option<StartWaits>, context: &mut Option<(PreparationSnapshot, Names)>, resources: &mut Resources, read: bool)
+    -> Result<(), OwnerError> {
+    let (Work::Resume { core, .. } | Work::ResumeEmbedding { core, .. } | Work::ResumeHttp { core, .. }) = work else { return Ok(()) };
+    let budget = resources.operation.budget().clone();
+    if read {
+        let budget = budget.clone();
+        with_waits(waits, context, move |waits, snapshot| waits.read(&[], true, snapshot, &budget).map(drop)).await?.transpose()?;
+    }
+    let (Some(waits), Some((snapshot, _))) = (waits, context) else { return Ok(()) };
+    let (stored, changed) = waits.settle(snapshot, &budget)?;
+    let beside = super::wait_reads::beside_trigger(&changed);
+    if !beside.is_empty() { resources.lua.observe(&beside, &budget)?; }
+    Ok(core.observe(stored, changed, &budget)?)
+}
+
 async fn drive(mut work: Work, mut resources: Resources) -> Completion {
     let page = resources.plugin_port.as_deref().map(HostPort::preparing);
     let mut context = None;
@@ -724,6 +771,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
     let mut summaries: Option<SummaryBatch> = None;
     // Subrequests render before the preparation writes have been collected into a record plan.
     let mut renamed = None;
+    let mut waits = None;
     let mut abandonment = Abandonment { operation: resources.operation.clone(), armed: true };
     loop {
         #[cfg(test)]
@@ -742,7 +790,14 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
         let StepOutput { value, charge, operation } = output;
         let progress = match value {
             TaskValue::Built { snapshot, start } => match start {
-                Ok(prepare::OwnedStart { names, budget: _, progress }) => { context = Some((snapshot, names)); progress }
+                Ok(prepare::OwnedStart { names, budget: _, progress }) => {
+                    waits = match resources.start_store.take().map(|store| StartWaits::new(store, &snapshot, resources.operation.budget())).transpose() {
+                        Ok(waits) => waits,
+                        Err(error) => return Completion::failed(error.into(), FailureState::None, resources),
+                    };
+                    context = Some((snapshot, names));
+                    progress
+                }
                 Err(error) => {
                     abandonment.armed = false;
                     return Completion::finished(CompletionValue::Prepared { snapshot, attempt: PreparationAttempt {
@@ -795,6 +850,19 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 // The operation is sequential: no machine task runs while this one host request is pending.
                 if let Err(error) = resources.operation.check() {
                     return Completion::failed(error.into(), FailureState::Core(core), resources);
+                }
+                let waiting = core.trigger_wait().filter(|_| waits.is_some() && lets_others_go_on(&request, &core));
+                let (waits_for_others, script) = (waiting.is_some(), matches!(&request, HostRequest::Lua { .. }));
+                let listener = matches!(&request, HostRequest::Lua { mode: LuaMode::EditRequest, .. });
+                if let (Some(mut waiting), Some(held)) = (waiting, &mut waits) {
+                    let writes = std::mem::take(&mut waiting.writes);
+                    held.begin(waiting);
+                    if script { held.call(writes, listener); }
+                    else if !writes.is_empty() {
+                        if let Err(error) = with_waits(&mut waits, &mut context, move |waits, snapshot| waits.keep(&writes, snapshot)).await {
+                            return Completion::failed(error, FailureState::Core(core), resources);
+                        }
+                    }
                 }
                 match request {
                     HostRequest::Inlay(request) if context.is_some() => {
@@ -962,13 +1030,22 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     }
                     // The wait for the Lua thread blocks, so it runs where the machine steps run; a stop is observed once
                     // the call returns.
-                    request @ HostRequest::Lua { .. } if context.is_some() => {
+                    mut request @ HostRequest::Lua { .. } if context.is_some() => {
+                        core.seed_lua(&mut resources.lua);
+                        if let (Some(waits), HostRequest::Lua { view, .. }) = (&mut waits, &mut request) {
+                            let late = if waits_for_others && !listener { Vec::new() } else { waits.late() };
+                            let budget = resources.operation.budget();
+                            let read = if late.is_empty() { Ok(()) } else { resources.lua.observe(&late.iter().collect::<Vec<_>>(), budget) };
+                            if let Err(error) = read.and_then(|()| waits.show(view, budget)) {
+                                return Completion::failed(error.into(), FailureState::Core(core), resources);
+                            }
+                        }
                         let (snapshot, names) = context.take().unwrap();
+                        let mut reads = waits.take();
                         let (mut records, operation) = (std::mem::take(&mut resources.lua), resources.operation.clone());
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let lua_request = resources.host.as_ref().and_then(|host| host.lua_request.clone());
                         let redraw = resources.host.as_ref().and_then(|host| host.redraw.clone());
-                        core.seed_lua(&mut records);
                         let module_lua = core.module_lua.clone();
                         let (host, plugin_port) = (resources.host.clone(), resources.plugin_port.clone());
                         let (port, lost) = (page.clone(), resources.page_lost.clone());
@@ -978,12 +1055,16 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(), models,
                                 page: port.as_ref(), page_gone: false, request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport,
                                 redraw: redraw.as_ref() };
-                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
-                                &mut |call| services.serve(call));
+                            let mut answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
+                                &mut |call| match &mut reads {
+                                    Some(reads) => reads.serve(call, &snapshot, operation.budget(), |call| services.serve(call)),
+                                    None => services.serve(call),
+                                });
+                            if let (Some(reads), Ok((reply, _))) = (&mut reads, &mut answer) { reads.finish(reply); }
                             if matches!(answer, Err(StageError::Cancelled)) && !operation.cancel().is_cancelled() {
                                 if let Some(lost) = &lost { lost(); }
                             }
-                            (snapshot, names, records, answer)
+                            (snapshot, names, records, reads, answer)
                         };
                         #[cfg(test)]
                         let run = {
@@ -995,10 +1076,11 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             }
                         };
                         let handle = tokio::task::spawn_blocking(run);
-                        let Ok((snapshot, names, records, answer)) = handle.await else {
+                        let Ok((snapshot, names, records, reads, answer)) = handle.await else {
                             return Completion::failed(OwnerError::Join, FailureState::Core(core), resources);
                         };
                         context = Some((snapshot, names));
+                        waits = reads;
                         resources.lua = records;
                         if let Err(error) = resources.operation.check() {
                             return Completion::failed(error.into(), FailureState::Core(core), resources);
@@ -1043,6 +1125,11 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     },
                     // The machine ends with the name and keeps what it changed before.
                     request => work = Work::Resume { core, reply: HostReply::Unsupported(prepare::unanswered_name(&request)) },
+                }
+                if waits_for_others {
+                    if let Err(error) = go_on(&mut work, &mut waits, &mut context, &mut resources, !script).await {
+                        return Completion::failed(error, FailureState::Work(work), resources);
+                    }
                 }
             }
         }

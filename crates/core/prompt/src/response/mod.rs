@@ -56,6 +56,7 @@ use risunest_ir::stage::{
     ScriptRunner, StageError, Step, TextContext, TextProcessor, TriggerCbsVariables, TriggerMode, TriggerOutput,
     TriggerRequest, TriggerRunner,
 };
+use risunest_ir::writes::same_name;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::root::{copy, is_text};
 use std::borrow::Cow;
@@ -193,7 +194,7 @@ fn validate_edit(effect: &Effect, records: bool) -> Result<(), StageError> {
         Effect::ChatVariable { .. } | Effect::Message(MessageEdit::SetData { data: Value::Text(_), .. } | MessageEdit::SetRole { .. }
             | MessageEdit::Cut { .. } | MessageEdit::Remove { .. } | MessageEdit::Append { .. } | MessageEdit::Insert { .. }
             | MessageEdit::Replace { .. }) => Ok(()),
-        Effect::CharacterField { field, .. } if records && ["name", "desc", "firstMessage", "backgroundHTML"].iter()
+        Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } if records && ["name", "desc", "firstMessage", "backgroundHTML"].iter()
             .any(|name| field.equals_ascii(name.as_bytes())) => Ok(()),
         Effect::ChatField { field, .. } if records && field.equals_ascii(b"localLore") => Ok(()),
         _ => Err(invalid("response-edit-effect")),
@@ -482,18 +483,55 @@ impl ResponseStage {
         self.resume_edit(reply, true, budget)
     }
 
-    /// Mirror a plugin write before the streamed script resumes. The store already committed it.
+    /// Mirror a variable that a plugin or another writer stored before the script resumes.
     pub fn apply_committed_variable(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        if !self.streamed || !matches!(self.phase, Phase::Script { .. })
-            || !matches!(effect, Effect::ChatVariable {
-                value: Value::Text(_) | Value::Bool(_) | Value::Number(_) | Value::Undefined, ..
-            }) {
-            return Err(invalid("response-stream-variable"));
-        }
+        if !matches!((&self.phase, effect), (Phase::Script { .. }, Effect::ChatVariable { .. })) { return Err(invalid("response-variable")); }
         self.progressed = true;
         self.share(effect, budget)?;
         apply_conversation_effect(&mut self.conversation, effect, budget)
     }
+
+    /// What another writer stored while the output trigger waited, which the trigger reads from then on, as
+    /// [`TriggerRunner::observe`] takes it, with the output in a message list. It is no effect of the reply, but a record
+    /// that the reply wrote before has this value now.
+    pub fn observe(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        if !matches!(self.phase, Phase::Trigger) { return Err(invalid("response-observe")); }
+        self.trigger.as_mut().ok_or_else(|| invalid("response-observe"))?.observe(effect, budget)?;
+        if let Effect::GlobalVariables { own, .. } = effect {
+            let own = copy(own, budget)?;
+            return Ok(self.conversation.define(Text::from_str("GLGlobalVariables", budget)?, own, budget)?);
+        }
+        // The trigger still holds its own edits.
+        if matches!(effect, Effect::Message(edit) if !matches!(edit, MessageEdit::Replace { .. })) { return Ok(()); }
+        self.take_over(effect, budget)?;
+        if moves_messages(effect) { self.retarget(budget) } else { Ok(()) }
+    }
+
+    /// What another writer stored while an output script waited, as [`Self::observe`] takes it for the trigger, which reads
+    /// it too. `shown` is unset for a persona that no macro reads.
+    pub fn observe_script(&mut self, effect: &Effect, shown: bool, budget: &Budget) -> Result<(), StageError> {
+        if matches!(effect, Effect::ChatVariable { .. }) { return self.apply_committed_variable(effect, budget); }
+        if !matches!(self.phase, Phase::Script { .. }) { return Err(invalid("response-observe")); }
+        if let Some(triggers) = self.stages.triggers.as_mut() { triggers.apply_record(effect, budget)?; }
+        if shown { self.share(effect, budget)?; }
+        self.take_over(effect, budget)
+    }
+
+    fn take_over(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        if !matches!(effect, Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. }) {
+            return apply_conversation_effect(&mut self.conversation, effect, budget);
+        }
+        if self.pending.iter().any(|own| matches!(own, ResponseEffect::Conversation(own) if same_name(own, effect))) {
+            self.pending.push(ResponseEffect::Conversation(effect.copy(budget)?));
+        }
+        apply_character_effect(&mut self.character, effect, budget)
+    }
+
+    /// Whether the output trigger waits only to let others go on, and stores nothing.
+    pub fn pauses_loop(&self) -> bool { self.trigger.as_ref().is_some_and(|runner| runner.pauses_loop()) }
+
+    /// The writes the output trigger has not handed over.
+    pub fn held(&self) -> Vec<&Effect> { self.trigger.as_ref().map(|runner| runner.held()).unwrap_or_default() }
 
     /// The streamed output replaces edits to its own slot, including the existing tail on Continue.
     pub fn resume_stream_edit(&mut self, reply: HostReply, budget: &Budget)
