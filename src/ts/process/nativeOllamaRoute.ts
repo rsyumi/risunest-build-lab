@@ -516,7 +516,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     }
     let consumedChoices = 0
     let primary: { message: string; messageId: string; continuedIndex?: number } | undefined
-    // An edit can cancel this ticket before either the page or the host sees the cancellation.
+    // The end of the page can cancel this ticket before the host sees the cancellation.
     const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
         entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
         && entry.characterId === target.characterId && entry.conversationId === target.conversationId
@@ -567,11 +567,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
         await adopt(committed)
         const { row, continuedIndex } = await readOutput(current)
-        if (!row) throw new PersistentMutationFencedError()
+        // Another writer took the row or changed its text. Native ends the send as stale at its next step.
+        if (!row) return
         const hash = new Sha256()
         hash.update(row.data)
         const digest = Array.from(hash.digestSync(), byte => byte.toString(16).padStart(2, '0')).join('')
-        if (digest !== outputHash) throw new PersistentMutationFencedError()
+        if (digest !== outputHash) return
         assertAuthority()
         hostSignal.throwIfAborted()
         signal?.throwIfAborted()

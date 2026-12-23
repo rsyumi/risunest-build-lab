@@ -332,7 +332,8 @@ export interface NativeGenerationWitness {
 export interface NativeGenerationProof {
     ticket: NativeGenerationTicket
     revision: number
-    at: 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
+    /** `preparing` before the request is sent. */
+    at: 'preparing' | 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
     /** JSON-encoded unit keys, the encoding the unit projection consumes. */
     affectedUnitKeys: string[]
     outputRecordKeys?: string[]

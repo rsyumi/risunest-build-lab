@@ -105,7 +105,7 @@ vi.mock('./process/files/inlayProviderImage', async () => (await import('./boots
 
 import { getPersistentDataRuntime, configurePersistentDataRuntime, initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
 import { checkpointNativePersistentStore } from './storage/nativePersistentMaintenance'
-import { NativeGenerationGuard, type NativeGenerationGuardCancelReason } from './storage/nativeGenerationGuard'
+import { NativeGenerationGuard } from './storage/nativeGenerationGuard'
 import type { WorkingSetCommit } from './storage/persistentDataStore'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
 import { SaveCoordinator, makeStore, committedChanges, captureRoot, makeDatabase } from './storage/saveCoordinator.testSupport'
@@ -596,11 +596,11 @@ describe('native generation normal exit', () => {
         const root = captureRoot(makeDatabase())
         let username = 'Stored input'
         let storedUsername = username
-        const cancellations: NativeGenerationGuardCancelReason[] = []
+        const cancellations: string[] = []
         let expireClose: (() => void) | undefined
         let closeBound: number | undefined
         const guard: NativeGenerationGuard = new NativeGenerationGuard({
-            cancel: (_ticket, reason) => { cancellations.push(reason) },
+            cancel: (value) => { cancellations.push(value.sequence) },
             adopt: async () => {},
             fence: () => save.markCommittedWorkingSetRefreshRequired(save.revision, new Error('Native close timed out')),
             clock: {
@@ -658,7 +658,7 @@ describe('native generation normal exit', () => {
         else vi.mocked(checkpointNativePersistentStore).mockImplementationOnce(async () => { h.holdEdit() })
         const exiting = h.exit.requestExit()
         try {
-            await vi.waitFor(() => expect(h.cancellations).toEqual(['lifecycle']))
+            await vi.waitFor(() => expect(h.cancellations).toEqual(['1']))
             expect(h.storedUsername).toBe('Stored input')
             await h.settle()
             await expect(exiting).resolves.toBe('exit')
@@ -730,7 +730,7 @@ describe('native generation normal exit', () => {
         await vi.waitFor(() => expect(blocked).toBe(2))
         expect(h.exit.decide('cancel-exit')).toBe(true)
         await expect(exiting).resolves.toBe('cancelled')
-        expect(h.cancellations).toEqual(['lifecycle'])
+        expect(h.cancellations).toEqual(['1'])
         expect(h.save.pendingWorkingSetRefreshRevision).toBe(1)
         await expect(h.save.flushPendingDataLocally('after-cancel-exit')).rejects.toBeInstanceOf(PersistentMutationFencedError)
         expect(h.storedUsername).toBe('Stored input')
