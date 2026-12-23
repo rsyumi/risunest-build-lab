@@ -426,7 +426,7 @@ pub(crate) fn plan_hypa_v3_boundary(
     let Ok(Some((start, memo))) = memos.summary_boundary(&data, settings.preserve_orphaned_memory, settings.query_chat_count, &budget)
         else { return Ok(None) };
     let boundary_memo = Some(memo.to_owned());
-    Ok(Some((start, PreparedHypaV3Window { boundary_memo, greeting: true, effective_memos: memos.into_effective_memos() })))
+    Ok(Some((start, PreparedHypaV3Window { boundary_memo, effective_memos: memos.into_effective_memos() })))
 }
 
 pub(crate) fn history_window_selector(

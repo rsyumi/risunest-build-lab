@@ -478,7 +478,7 @@ impl TokenCounter for HttpTokenizer {
 }
 
 /// A run over `effects` as one start trigger, with `counter` and without a similarity search.
-fn bare_run<C: TokenCounter>(effects: &str, counter: C, budget: &Budget) -> TriggerRun<risunest_cbs_experimental::cbs::processor::Processor<SharedTape>, C, JsPatternEngine, SharedTape, CountingIds> {
+fn bare_run<C: TokenCounter>(effects: &str, counter: C, budget: &Budget) -> TriggerRun<Logged, C, JsPatternEngine, SharedTape, CountingIds> {
     let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":true,"triggerscript":[{{"comment":"t","type":"start",
         "conditions":[],"effect":[{effects}]}}]}}}}"#), budget);
     let record = character(&database, budget);
@@ -642,8 +642,8 @@ fn unbounded_low_level_recursion_stops_at_the_depth_limit() {
     let again = r#"{"type":"v2SetVar","operator":"+=","var":"count","valueType":"value","value":"1","indent":0},
         {"type":"v2RunTrigger","target":"again","indent":0}"#;
     let failed = run_effects(again, "{}", true, TriggerMode::Manual, Some("again"));
-    assert_eq!(failed.result.unwrap_err(), StageError::Limit(Cow::Borrowed("depth")));
-    assert_eq!(failed.effects.len(), 65, "one write per invocation up to the limit");
+    assert_eq!(failed.result.as_ref().unwrap_err(), &StageError::Limit(Cow::Borrowed("depth")));
+    assert_eq!(written(&failed, "count"), r#""65""#, "one write per invocation up to the limit");
 }
 
 #[test]
@@ -677,25 +677,22 @@ fn captured_modules_select_the_module_triggers_instead_of_the_root_mirror() {
     let database = case_database(&case, &budget);
     let record = character(&database, &budget);
     let chat = conversation(record, &budget);
-    let writes = |input: TriggerInput| -> Vec<String> {
+    let seq = |input: TriggerInput| -> String {
         let tape = SharedTape::new(Vec::new());
         let mut run = runner(&database, input, &tape, &budget);
         let driven = drive(&mut run, request(TriggerMode::Start, None, None, &budget), &budget);
         assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
-        driven.effects.iter().filter_map(|effect| match effect {
-            Effect::ChatVariable { value: Value::Text(value), .. } => Some(string(value)),
-            _ => None,
-        }).collect()
+        written(&driven, "seq")
     };
     let sources = ModuleSources::for_conversation(&database, record, chat, &budget).unwrap();
     let effective = Value::Text(Text::from_str("effective", &budget).unwrap());
     let captured = SelectedModules::capture(&sources, Some(&effective), &budget).unwrap();
-    assert_eq!(writes(TriggerInput::from_records_with_modules(&database, record, chat, &captured, &budget).unwrap()), ["c", "ceffective"]);
+    assert_eq!(seq(TriggerInput::from_records_with_modules(&database, record, chat, &captured, &budget).unwrap()), r#""ceffective""#);
     // An absent effective setting integrates nothing, never the mirror.
     let none = SelectedModules::capture(&sources, None, &budget).unwrap();
-    assert_eq!(writes(TriggerInput::from_records_with_modules(&database, record, chat, &none, &budget).unwrap()), ["c"]);
+    assert_eq!(seq(TriggerInput::from_records_with_modules(&database, record, chat, &none, &budget).unwrap()), r#""c""#);
     // `from_records` reads the stored root as it stands.
-    assert_eq!(writes(TriggerInput::from_records(&database, record, chat, &budget).unwrap()), ["c", "cmirror"]);
+    assert_eq!(seq(TriggerInput::from_records(&database, record, chat, &budget).unwrap()), r#""cmirror""#);
 }
 
 #[test]
@@ -1158,14 +1155,18 @@ fn record_writes_leave_as_whole_values_for_an_owner_that_stores_them_and_decline
     let record = character(&database, &budget);
     let input = || TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
     let start = request(TriggerMode::Start, None, None, &budget);
-    let driven = drive(&mut runner(&database, input(), &SharedTape::new(Vec::new()), &budget), request(TriggerMode::Start, None, None, &budget), &budget);
+    let (mut run, log) = logged_runner(&database, input(), &SharedTape::new(Vec::new()), &budget);
+    let driven = drive(&mut run, request(TriggerMode::Start, None, None, &budget), &budget);
     assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
     let json = |value: &Value| stringify(value, &budget).unwrap().map_or_else(|| "undefined".into(), |text| string(&text));
-    let emitted: Vec<String> = driven.effects.iter().map(|effect| match effect {
-        Effect::CharacterValue { field, value } => format!("{} {}", string(field), json(value)),
-        Effect::PersonaPrompt { value } => format!("persona {}", json(value)),
-        other => format!("{other:?}"),
-    }).collect();
+    let shown = |effects: &[Effect]| -> Vec<String> {
+        effects.iter().map(|effect| match effect {
+            Effect::CharacterValue { field, value } => format!("{} {}", string(field), json(value)),
+            Effect::PersonaPrompt { value } => format!("persona {}", json(value)),
+            other => format!("{other:?}"),
+        }).collect()
+    };
+    let emitted = shown(&log.take());
     let created = r#"{"key":"nk","comment":"N","content":"nc","mode":"normal","insertorder":7,"alwaysActive":false,"secondkey":"","selective":false}"#;
     let modified = r#"{"key":"mk","comment":"M","content":"mc","mode":"normal","insertorder":7,"alwaysActive":false,"secondkey":"","selective":false}"#;
     let always = modified.replace(r#""alwaysActive":false"#, r#""alwaysActive":true"#);
@@ -1180,6 +1181,8 @@ fn record_writes_leave_as_whole_values_for_an_owner_that_stores_them_and_decline
         r#"replaceGlobalNote "n""#.into(),
         r#"persona "p""#.into(),
     ]);
+    // The owner gets the last write of each record.
+    assert_eq!(shown(&driven.effects), [format!("globalLore [{always}]"), r#"desc "d""#.into(), r#"replaceGlobalNote "n""#.into(), r#"persona "p""#.into()]);
 
     // The app's owner leaves the switch off: each write, a called trigger's included, declines before anything runs,
     // and the reads pass.
@@ -1280,5 +1283,44 @@ fn wait_delays_as_set_timeout_converts_its_milliseconds() {
         assert!(driven.result.is_ok(), "{seconds}: {:?}", driven.result.as_ref().err());
         let [HostRequest::Wait { milliseconds }] = driven.hosts.as_slice() else { panic!("{seconds}: {:?}", driven.hosts) };
         assert_eq!(*milliseconds, expected, "{seconds}");
+    }
+}
+
+#[test]
+fn a_loop_that_writes_one_place_again_and_again_holds_its_last_write() {
+    let long = "x".repeat(8000);
+    let peak = |write: &str, rounds: usize| {
+        let effects = [
+            r#"{"type":"v2SetVar","operator":"=","var":"i","valueType":"value","value":"0","indent":0}"#.to_owned(),
+            format!(r#"{{"type":"v2LoopNTimes","valueType":"value","value":"{rounds}","indent":0}}"#), write.to_owned(),
+            r#"{"type":"v2SetVar","operator":"+=","var":"i","valueType":"value","value":"1","indent":1}"#.to_owned(),
+            r#"{"type":"v2EndIndent","indent":1,"endOfLoop":true}"#.to_owned(),
+        ].join(",");
+        // Reading the records takes far more than the run holds, so they have a budget of their own.
+        let (stored, budget) = (budget(), budget());
+        let database = case_database(&format!(r#"{{"character":{{"desc":"","globalLore":[{{"key":"k","comment":"c","content":"{long}"}}],
+            "triggerscript":[{}]}},"chat":{{"message":[{{"role":"user","data":"first"}}]}},
+            "root":{{"personas":[{{"name":"P0","personaPrompt":"old","id":"p0"}}],"selectedPersona":0}}}}"#, trigger("start", "t", &effects)), &stored);
+        let record = character(&database, &stored);
+        let input = TriggerInput::from_records(&database, record, conversation(record, &stored), &budget).unwrap();
+        let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget);
+        let driven = drive(&mut run, request(TriggerMode::Start, None, None, &budget), &budget);
+        assert!(driven.result.is_ok(), "{write}: {:?}", driven.result.as_ref().err());
+        assert_eq!(written(&driven, "i"), format!(r#""{rounds}""#), "{write}");
+        assert_eq!(driven.effects.len(), 2, "{write}");
+        budget.peak_bytes()
+    };
+    let value = format!(r#""value":"{{{{getvar::i}}}}{long}","valueType":"value""#);
+    for write in [
+        r#"{"type":"v2SetLorebookAlwaysActive","index":"0","indexType":"value","value":true,"indent":1}"#.to_owned(),
+        format!(r#"{{"type":"v2SetVar","operator":"=","var":"state",{value},"indent":1}}"#),
+        format!(r#"{{"type":"v2ModifyChat","index":"0","indexType":"value",{value},"indent":1}}"#),
+        format!(r#"{{"type":"v2SetCharacterDesc",{value},"indent":1}}"#),
+        format!(r#"{{"type":"v2SetReplaceGlobalNote",{value},"indent":1}}"#),
+        format!(r#"{{"type":"v2SetPersonaDesc",{value},"indent":1}}"#),
+        format!(r#"{{"type":"v2SetAuthorNote",{value},"indent":1}}"#),
+    ] {
+        let (once, twice) = (peak(&write, 20), peak(&write, 40));
+        assert!(twice < once + long.len(), "{write}: {once} bytes for 20 rounds and {twice} for 40");
     }
 }
