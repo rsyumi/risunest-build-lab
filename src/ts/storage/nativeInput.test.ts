@@ -22,6 +22,7 @@ import type { PersistentDataStore } from './persistentDataStore'
 import { getPersistentDataStore } from './persistentDataStoreFactory'
 import { createPersistentDataRuntime, type PersistentDataRuntime } from './persistentDataRuntime'
 import { createProductionStateAdapter } from './persistentDataRuntime.svelte'
+import { deferred } from './saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from './workingSetCatalog'
 import { workingSetResidency } from './workingSetResidency'
 import { createPersistentStoreHarness } from '../../../tests/support/persistentStoreHarness'
@@ -138,14 +139,15 @@ describe('runNativeInput', () => {
         native.invoke.mockRejectedValue({ code: 'store-error', message: 'native script input worker stopped' })
 
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
-            message: 'Native generation input: native script input worker stopped' })
+            message: language.risuNest.nativeGeneration.interrupted.replace('{0}', 'native script input worker stopped') })
         expect(requests()).toHaveLength(2)
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(before)
     })
 
     it.each([
         ['unchanged', { kind: 'unchanged', revision: 0 }, { kind: 'stored' }],
-        ['failed', { kind: 'failed', name: 'cbs.lorebook' }, { kind: 'ended', stored: false, message: 'Native generation input: cbs.lorebook' }],
+        ['failed', { kind: 'failed', name: 'cbs.lorebook' }, { kind: 'ended', stored: false, message: language.risuNest.nativeGeneration.interrupted.replace('{0}', 'cbs.lorebook') }],
+        ['too long chat', { kind: 'failed', name: 'history-limit' }, { kind: 'ended', stored: false, message: language.errors.chatTooLong }],
         ['stale', { kind: 'stale', reason: 'protected-target' }, { kind: 'ended', stored: false, message: language.chatConversationActionFailed }],
     ] as const)('maps a %s reply without adopting anything', async (_kind, reply, outcome) => {
         const { runtime } = await inputRuntime()
@@ -278,7 +280,7 @@ describe('runNativeInput with scripts that need the page', () => {
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual(declined)
         native.usesTypeScript.mockReturnValue(false)
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
-            message: language.risuNest.nativeGeneration.interaction })
+            message: language.risuNest.nativeGeneration.interaction.replace('{0}', 'Lua') })
     })
 
     it('stores the input only once the messages its scripts sent have their replies', async () => {
@@ -541,6 +543,23 @@ describe('runNativeInput with editinput plugin handlers', () => {
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'ended', stored: false, message: 'Synthetic handler failure.' })
         expect(inputRequests().map(request => request.phase)).toEqual(['trigger', 'handlers'])
         expect(chat().scriptstate).toEqual({ $a: '1' })
+        expect(liveRows()).toEqual(['m1', 'm2'])
+    })
+
+    it('ends when the page can no longer serve the handlers, also when the first calls that say so are lost', async () => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        const invoke = native.invoke.getMockImplementation()!
+        const handlers = deferred<NativeInputReply>()
+        let lostCloses = 3
+        native.invoke.mockImplementation(async (command, args) => {
+            if ((args.request as InputRequest | undefined)?.phase === 'handlers') return handlers.promise
+            if (command !== 'native_script_input_host_exchange') return invoke(command, args)
+            if (args.end !== 'close' || lostCloses-- > 0) throw new Error('Synthetic lost exchange')
+            handlers.resolve({ kind: 'failed', name: 'plugin-lost', message: 'Synthetic lost page.' })
+            return { state: 'closed' }
+        })
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'ended', stored: false, message: 'Synthetic lost page.' })
         expect(liveRows()).toEqual(['m1', 'm2'])
     })
 

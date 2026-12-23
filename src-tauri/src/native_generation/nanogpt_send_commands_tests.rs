@@ -1,7 +1,7 @@
 use super::{
     finish, loopback,
     openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply},
-    owner, service, setup_database, wait_for_live_text, ReadyPreparation,
+    owner, page_host, service, setup_database, wait_for_live_text, ReadyPreparation,
 };
 use risunest_tokenizer::tiktoken::Encoding;
 use serde_json::{json, Value};
@@ -38,6 +38,7 @@ async fn live_nanogpt_send_matches_fresh_typescript_oracle() {
         database["characters"] = json!([db["character"]]);
         let mut harness = setup_database(database);
         harness.intent.effective_preset_id = case["effectivePresetId"].as_str().unwrap().into();
+        harness.intent.host = Some(page_host());
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
         let ticket = service::reserve_ollama(&mut harness.store, &harness.intent)

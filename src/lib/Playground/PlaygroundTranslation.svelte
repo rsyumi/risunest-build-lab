@@ -108,7 +108,7 @@
                 const prContext = prContexts.length > 0 ? prContexts.join('\n\n') : ''
 
                 if(prContext){
-                    bulkProgressText += ` (previous ${await tokenize(prContext)} tokens)`
+                    bulkProgressText += ` (previous ${await tokenize(prContext).catch(() => '?')} tokens)`
                 }
 
                 const translatedChunk = await runTranslator(preChunks[i], false, sourceLang, outputLang, {

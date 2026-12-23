@@ -6,7 +6,7 @@
 //!
 //! `mcpModule` is the error TS raises for a module with `mcp`. Declines, where TS throws a TypeError or follows JS
 //! semantics: `module` (not an object), `protoKey` (an own `__proto__` key anywhere), `lorebook` (a lore entry that is
-//! not an object with a string `content`, or a truthy `lorebook` that is not an array), `assets` (a truthy `assets`
+//! not an object with a string or absent `content`, or a truthy `lorebook` that is not an array), `assets` (a truthy `assets`
 //! that is not an array of arrays) and `defaultToggleValues` (a spread of something other than an object or `null`).
 
 use crate::card_import::default_sd_data;
@@ -130,8 +130,12 @@ pub fn convert_module_to_character(module: &Value, root: &Value, ids: &mut dyn I
     let units_of = |value: &Text| value.units().collect::<Vec<u16>>();
     for entry in lore {
         budget.work(1)?;
-        let Some(Value::Text(content)) = object(Some(entry)).map(|entry| field(entry, "content", budget)).transpose()?.flatten() else {
-            return Err(unsupported("lorebook"));
+        // `fillLorebookText` gives an entry the texts it lacks.
+        let empty = Text::from_str("", budget)?;
+        let content = match object(Some(entry)).map(|entry| field(entry, "content", budget)).transpose()? {
+            Some(Some(Value::Text(content))) => content,
+            Some(content) if nullish(content) => &empty,
+            _ => return Err(unsupported("lorebook")),
         };
         // `/^@@indicator\s+(?:replace_global_note|phi)/` removes exactly the prefix `startsWith` found.
         let indicator = ["@@indicator replace_global_note", "@@indicator phi"].into_iter().find(|prefix| starts_with(content, prefix));
@@ -155,7 +159,11 @@ pub fn convert_module_to_character(module: &Value, root: &Value, ids: &mut dyn I
             }
             greetings = Some(array(alternates, budget)?);
         } else {
-            kept.push(copy(entry, budget)?)?;
+            let mut entry = copy(entry, budget)?;
+            for key in ["key", "secondkey", "comment", "content"] {
+                if nullish(field(&entry, key, budget)?) { set(&mut entry, key, text("", budget)?, budget)?; }
+            }
+            kept.push(entry)?;
         }
     }
     let raw = |key: &str| -> Result<Value, StageError> { Ok(copy_or_undefined(read(key)?, budget)?) };
