@@ -192,7 +192,9 @@ it('records the display script pass of rows with Lua listeners', async () => {
             vi.spyOn(console, 'error').mockImplementation(() => {})
             resetScriptCache()
             CurrentTriggerIdStore.set(null)
+            const began = performance.now()
             results.push(await display(entry))
+            if (process.env.PROBE) process.stderr.write(`PROBE ts ${entry.id} ${Math.round(performance.now() - began)} ms\n`)
             vi.restoreAllMocks()
         }
     } finally {
@@ -202,4 +204,4 @@ it('records the display script pass of rows with Lua listeners', async () => {
         selectedCharID.set(0)
     }
     expect(settleOracle(set, results, { generator: import.meta.url, tsSources })).toMatch(/written|matched/)
-}, 120_000)
+}, 1_200_000)

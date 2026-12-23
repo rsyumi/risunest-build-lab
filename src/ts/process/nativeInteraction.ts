@@ -49,8 +49,8 @@ interface InteractionEnd {
     readonly redraw?: readonly (number | string | null)[]
     /** The text of a composer send as its listeners left it. */
     readonly text?: string
-    /** The error of an `editInput` listener, with its line. */
-    readonly listenerError?: string
+    /** An `editInput` listener failed. */
+    readonly listenerFailed?: boolean
     /** The arguments of the `/multisend` commands that ran, for this page to send in order. */
     readonly sends?: readonly string[]
 }
@@ -209,7 +209,7 @@ function finish(end: InteractionEnd, isCurrent: () => boolean): Ended {
     if (isCurrent()) {
         applyScriptRedraws(end.redraw ?? [])
         if (end.timedOut) noticeScriptTimeout(false)
-        if (end.listenerError !== undefined) alertStore.set({ type: 'error', msg: `${language.risuNest.luaInputError}\n${end.listenerError}` })
+        if (end.listenerFailed) alertStore.set({ type: 'error', msg: language.risuNest.luaInputError })
     }
     const failed = end.error !== undefined ? new Error(end.error) : end.failed !== undefined ? failure(end.failed) : undefined
     if (failed && !(end.sends?.length && isCurrent())) throw failed

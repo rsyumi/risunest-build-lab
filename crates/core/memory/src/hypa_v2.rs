@@ -40,13 +40,6 @@ pub enum SummaryOutput {
 pub trait SummaryService {
     fn summarize(&mut self, input: Text, budget: &Budget) -> Result<Step<SummaryOutput>, StageError>;
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<SummaryOutput>, StageError>;
-    /// Whether [`Self::summarize_all`] can hand several inputs to the host at once.
-    fn runs_together(&self) -> bool { false }
-    /// Starts a summary of every input and waits for the first. [`Self::following`] waits for each later one.
-    fn summarize_all(&mut self, _inputs: Vec<Text>, _budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
-        Err(invalid("summary-batch"))
-    }
-    fn following(&mut self) -> Result<Step<SummaryOutput>, StageError> { Err(invalid("summary-batch")) }
 }
 
 const DOCUMENT_PREFIX: &str = "search_document: ";

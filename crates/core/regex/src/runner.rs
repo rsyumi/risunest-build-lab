@@ -186,7 +186,7 @@ struct KeyPart {
 
 /// The execution plan and cache key parts of one mode, kept while the scripts are unchanged like
 /// `getRegexExecutionPlan`'s plan cache.
-struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart>, runs_again: bool }
+struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart>, uses_conversation: bool }
 
 impl ModePlan {
     fn build(scripts: &[CustomScript], mode: ScriptMode, budget: &Budget) -> Result<Self, StageError> {
@@ -203,8 +203,8 @@ impl ModePlan {
             after_chat.push(if script.able_flag { 49 } else { 48 });
             KeyPart { cbs_pattern: cbs.then(|| script.pattern.units().collect()), before_chat, after_chat }
         }).collect();
-        let runs_again = entries.iter().any(directives::runs_again);
-        Ok(Self { entries, key, runs_again })
+        let uses_conversation = entries.iter().any(directives::uses_conversation);
+        Ok(Self { entries, key, uses_conversation })
     }
 }
 
@@ -440,7 +440,7 @@ impl<P: TextProcessor> Runner<P> {
         let Self { config, processor, cache, patterns, report, plans, .. } = self;
         let config: &ScriptRunnerConfig = config;
         let has_scripts = !recovery && !config.scripts.is_empty();
-        let empty = ModePlan { entries: Vec::new(), key: Vec::new(), runs_again: false };
+        let empty = ModePlan { entries: Vec::new(), key: Vec::new(), uses_conversation: false };
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
         let state = RunState { context, prompt_index, effects, emotion_changed: false, repeated: false, messages, stale };
         let mut run = Run { config, processor, patterns, report, budget, mode, state, output_limits: self.output_limits.as_deref() };
@@ -454,7 +454,7 @@ impl<P: TextProcessor> Runner<P> {
         if let Some(key) = &key {
             if let Some(hit) = cache.get(&key.data) {
                 // What such a rule reads or writes can have changed since.
-                if plan.runs_again { run.state.repeated = true; } else {
+                if plan.uses_conversation { run.state.repeated = true; } else {
                     let text = Text::from_units(hit, budget)?;
                     run.report.cache_hit = true;
                     return Ok(Step::Done(ScriptOutput { text, emotion_changed: false, effects: run.state.effects }));
@@ -575,9 +575,8 @@ impl<P: TextProcessor> ScriptRunner for Runner<P> {
                 };
                 match value {
                     Value::Text(text) => pending.data = text,
-                    Value::Number(_) => pending.data = value.to_text(budget)?,
-                    // A listener that returns anything else leaves the reply as it was.
-                    _ => {}
+                    Value::Undefined | Value::Null => {}
+                    _ => return Err(invalid("lua-edit-result")),
                 }
                 for effect in effects { self.absorb(&mut pending, effect, budget)?; }
                 self.next_hook(pending, 0, budget)
@@ -1613,21 +1612,6 @@ mod tests {
         assert_eq!(refused.processor().mark.calls, 0);
     }
 
-    /// The reply a user paid for stays when a listener returns something that is no text.
-    #[test]
-    fn a_listener_result_that_is_no_text_leaves_the_reply() {
-        let budget = budget();
-        for (value, expected) in [(Value::Bool(false), "reply"), (Value::Array(risunest_ir::OwnedVec::new(&budget).unwrap()), "reply"), (Value::Number(2.5), "2.5")] {
-            let mut config = ScriptRunnerConfig::new(Vec::new());
-            config.lua_listeners = true;
-            let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
-            let run = ScriptRequest { chat_index: 0, ..request(ScriptMode::EditOutput, "reply", &budget) };
-            assert!(matches!(runner.run(run, &budget), Ok(Step::NeedsHost(HostRequest::Lua { .. }))));
-            let lua = HostReply::Lua(LuaReply { value, effects: Vec::new(), stop_sending: false });
-            assert_eq!(lossy(&finish(runner.resume(lua, &budget)).text), expected);
-        }
-    }
-
     #[test]
     fn repeat_back_reads_the_source_from_the_host() {
         let budget = budget();
@@ -1940,40 +1924,6 @@ mod tests {
         let scripts = (0..70).map(|index| plain("$", "x", ScriptMode::EditOutput, if index == 3 { "g<order x>" } else { "g" }, &budget)).collect();
         let mut runner = Runner::new(ScriptRunnerConfig::new(scripts), NoCbs, ResultLimits::NORMAL);
         assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "a", &budget), &budget)).text), format!("a{}", "x".repeat(70)));
-    }
-
-    /// The value of every macro, which a listener changes between two runs.
-    struct Changing(&'static str);
-    impl TextProcessor for Changing {
-        fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-            let text = lossy(input);
-            let shown = match (text.find("{{"), text.rfind("}}")) {
-                (Some(start), Some(end)) => format!("{}{}{}", &text[..start], self.0, &text[end + 2..]),
-                _ => text,
-            };
-            Ok(TextOutput { text: Text::from_str(&shown, budget)?, effects: Vec::new() })
-        }
-        fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
-    }
-
-    #[test]
-    fn a_rule_that_can_read_the_conversation_runs_again_for_the_same_text() {
-        let budget = budget();
-        let text = |value: &str| Text::from_str(value, &budget).unwrap();
-        for (out, second) in [("{{getvar::x}}", "a2"), ("{{random::{{getvar::x}}}}", "a2"), ("{{rollp::6}}", "a2"),
-            ("{{random::1::2}}", "a1"), ("{{random}}", "a1"), ("{{ Rand_int::1::2}}", "a1")] {
-            let mut config = ScriptRunnerConfig::new(vec![plain("b", out, ScriptMode::EditOutput, "", &budget),
-                plain("a", "@@emo happy", ScriptMode::EditOutput, "", &budget)]);
-            config.emotions = Some(vec![(text("happy"), text("happy.png"))]);
-            let mut runner = Runner::new(config, Changing("1"), ResultLimits::NORMAL);
-            let mut runs = Vec::new();
-            for value in ["1", "2"] {
-                runner.processor().0 = value;
-                let output = finish(runner.run(request(ScriptMode::EditOutput, "ab", &budget), &budget));
-                runs.push((lossy(&output.text), runner.report().emotions.len()));
-            }
-            assert_eq!(runs, [("a1".into(), 1), (second.into(), 0)], "{out}");
-        }
     }
 
     #[test]

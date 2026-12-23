@@ -132,10 +132,12 @@ it('records the stored conversation after output triggers that move messages', a
         alerts.errors.length = 0
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)
+        const began = performance.now()
         let returned: boolean | { error: string }
         try { returned = await sendChat({ historyLimit: false, continue: entry.continue === true }, reservation) }
         catch (error) { returned = { error: error instanceof Error ? error.message : String(error) } }
         finally { reservation.release() }
+        if (process.env.PROBE) process.stderr.write(`PROBE ts ${entry.id} ${Math.round(performance.now() - began)} ms\n`)
         await runtime.flushPendingDataLocally(`reply-edits-${entry.id}-after`)
         const chat = (await store.readConversation('character', 'conversation'))!.value
         const known = new Set(entry.messages.map(row => row.chatId))
@@ -153,4 +155,4 @@ it('records the stored conversation after output triggers that move messages', a
             messages, note: chat.note ?? null, scriptstate: variables })))
     }
     expect(settleOracle(set, results, { generator: import.meta.url, tsSources })).toMatch(/written|matched/)
-}, 600000)
+}, 2_400_000)

@@ -1,49 +1,34 @@
 -- The globals a main-thread Wasmoon 1.16 engine created with injectObjects adds (Promise, Error, null), print,
 -- `require` for the mounted files, and the parts of the standard libraries this VM does not open.
 --
--- Promise values are held as JS holds them: undefined is nil, null is the null userdata, a table is the copy `to_js`
--- made when it entered JS, and any other Lua value stays as it was until it reaches Lua again, where `into_lua` converts
--- it as Wasmoon's pushValue would. A Lua function JS calls runs in a Lua thread of its own and may wait there.
-local make_metatable, new_userdata, new_array, js_text, decline, is_entry, host_error, loaders, wait_until,
-    engine_ms, read_date, elapsed, traceback, used_memory = ...
+-- Promise values are held as JS holds them: undefined is nil, null is the null userdata, and a Lua value stays as it
+-- entered JS until it reaches Lua again, where `into_lua` converts it as Wasmoon's pushValue would. A Lua function
+-- JS calls runs here as a protected call on the calling thread; a yield inside one fails as it does across
+-- Wasmoon's pcall.
+local make_metatable, new_userdata, new_array, js_text, decline, is_entry, is_memory, loaders, wait_until,
+    read_date, elapsed, traceback, used_memory = ...
 local type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable =
     type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable
-local math_type, tointeger, floor, fmod, huge = math.type, math.tointeger, math.floor, math.fmod, math.huge
-local create, status, yield, close = coroutine.create, coroutine.status, coroutine.yield, coroutine.close
+local math_type, tointeger, floor, huge = math.type, math.tointeger, math.floor, math.huge
+local running, yield = coroutine.running, coroutine.yield
 local sub, rep, find, gsub, gmatch, concat = string.sub, string.rep, string.find, string.gsub, string.gmatch, table.concat
-local unpack = table.unpack
 local weak = { __mode = 'k' }
 
 -- Wasmoon's heap grows where this VM meets its memory limit, so an allocation failure is declined wherever Lua code
 -- could catch it.
-local make_error
--- An error a host function raised is the JS Error it threw.
-local function lua_error(reason)
-    local out_of_memory, message = host_error(reason)
-    if out_of_memory then decline('lua-memory') end
-    if message then return make_error(message) end
-    return reason
-end
 local function caught(ok, ...)
-    if ok then return ok, ... end
-    return ok, lua_error((...))
+    if not ok and is_memory((...)) then decline('lua-memory') end
+    return ok, ...
 end
 local function loaded(chunk, ...)
-    if chunk == nil then return chunk, lua_error((...)) end
+    if chunk == nil and is_memory((...)) then decline('lua-memory') end
     return chunk, ...
 end
 -- Each wrapped function is called through a local of its own name, which an argument error names.
 local pcall = (function(pcall) return function(...) return caught(pcall(...)) end end)(pcall)
 _G.pcall = pcall
-xpcall = (function(xpcall)
-    return function(...)
-        local run, handler = ...
-        if type(handler) ~= 'function' then return caught(xpcall(...)) end
-        return caught(xpcall(run, function(reason) return handler(lua_error(reason)) end, select(3, ...)))
-    end
-end)(xpcall)
-local resume = (function(resume) return function(...) return caught(resume(...)) end end)(coroutine.resume)
-coroutine.resume = resume
+xpcall = (function(xpcall) return function(...) return caught(xpcall(...)) end end)(xpcall)
+coroutine.resume = (function(resume) return function(...) return caught(resume(...)) end end)(coroutine.resume)
 load = (function(load) return function(...) return loaded(load(...)) end end)(load)
 
 local null_meta = make_metatable('js_null')
@@ -53,54 +38,10 @@ null_meta.__tostring = function() return 'null' end
 null_meta.__eq = function(left, right) return rawequal(left, right) end
 null = null_value
 
--- Arrays JS built, with their length, and its plain objects.
-local js_arrays = setmetatable({}, weak)
-local js_objects = setmetatable({}, weak)
-
--- Wasmoon makes an Array of a table whose keys enumerate as 1..n, and of any other table an object with its keys as
--- text. Metatables stay behind, and `seen` keeps what one value holds twice.
-local function copied(value, seen)
-    local copy = seen[value]
-    if copy then return copy end
-    copy = {}
-    seen[value] = copy
-    local count, listed = 0, true
-    for key in next, value do
-        count = count + 1
-        if key ~= count then listed = false break end
-    end
-    if listed and count > 0 then
-        js_arrays[copy] = count
-        for index = 1, count do
-            local item = value[index]
-            copy[index] = type(item) == 'table' and copied(item, seen) or item
-        end
-        return copy
-    end
-    local names = {}
-    count, listed = 0, true
-    for key in next, value do
-        count = count + 1
-        local name = tostring(key)
-        names[count] = find(name, '[^\1-\127]') and js_text(name) or name
-        if name ~= tostring(count) then listed = false end
-    end
-    listed = listed and count > 0
-    if listed then js_arrays[copy] = count else js_objects[copy] = true end
-    local at = 0
-    for _, item in next, value do
-        at = at + 1
-        if type(item) == 'table' then item = copied(item, seen) end
-        copy[listed and at or names[at]] = item
-    end
-    return copy
-end
-
 -- An argument as JS receives it: a missing one is undefined, a nil one is null.
 local function to_js(present, value)
     if not present then return nil end
     if value == nil then return null_value end
-    if type(value) == 'table' then return copied(value, {}) end
     return value
 end
 
@@ -122,7 +63,7 @@ error_meta.__index = function(self, key)
     return null_value
 end
 error_meta.__tostring = function(self) return into_lua(messages[self]) end
-function make_error(message)
+local function make_error(message)
     local value = new_userdata('js_error')
     messages[value] = message
     return value
@@ -147,6 +88,9 @@ Error = {
 local promise_meta = make_metatable('js_promise')
 -- Each crossing into Lua makes a new userdata; equality compares the promise it refers to.
 local records = setmetatable({}, weak)
+-- Arrays JS built, with their length, and its plain objects.
+local js_arrays = setmetatable({}, weak)
+local js_objects = setmetatable({}, weak)
 local function wrap(record)
     local value = new_userdata('js_promise')
     records[value] = record
@@ -158,16 +102,11 @@ local function record_of(value) return type(value) == 'userdata' and records[val
 local function number_into_lua(value)
     if math_type(value) == 'integer' then value = value + 0.0 end
     if value ~= value or value == huge or value == -huge or value ~= floor(value) then return value end
-    -- A 64-bit integer keeps the low bits.
-    if value < -2 ^ 63 or value >= 2 ^ 63 then
-        value = fmod(value, 2 ^ 64)
-        if value >= 2 ^ 63 then value = value - 2 ^ 64 elseif value < -2 ^ 63 then value = value + 2 ^ 64 end
-    end
-    return tointeger(value)
+    if value >= -2 ^ 63 and value < 2 ^ 63 then return tointeger(value) end
+    decline('lua-promise-number')
 end
 
-local called_through_js
-function into_lua(value, seen)
+function into_lua(value)
     local kind = type(value)
     if kind == 'nil' or kind == 'boolean' then return value end
     if kind == 'number' then return number_into_lua(value) end
@@ -179,30 +118,44 @@ function into_lua(value, seen)
         local message = messages[value]
         if message ~= nil then return make_error(message) end
     elseif kind == 'table' then
-        seen = seen or {}
-        if seen[value] then return seen[value] end
         local count = js_arrays[value]
-        local made = new_array(count or 0)
-        seen[value] = made
         if count then
-            for index = 1, count do made[index] = into_lua(value[index], seen) end
-        else
-            for name, field in next, value do made[name] = into_lua(field, seen) end
+            local items = {}
+            for index = 1, count do items[index] = into_lua(value[index]) end
+            return new_array(items, count)
         end
-        return made
-    elseif kind == 'function' then
-        return called_through_js(value)
+        if js_objects[value] then
+            local fields = {}
+            for key, field in next, value do fields[key] = into_lua(field) end
+            return fields
+        end
     end
-    return value
+    -- Wasmoon copies a table or wraps a function on the way through JS.
+    decline('lua-promise-value:' .. kind)
 end
 
 -- A Lua error reaching JS: an Error with the error value's text as its message.
 local function error_value(reason)
     local ok, message = pcall(tostring, reason)
-    return make_error(ok and message or '(error object is a ' .. type(reason) .. ' value)')
+    if not ok or type(message) ~= 'string' then decline('lua-promise-error') end
+    return make_error(message)
+end
+
+local js_calls = setmetatable({}, weak)
+-- A Lua function called from JS with arguments already converted for Lua: its first result as JS reads it, or the
+-- Error JS receives when it throws.
+local function call_from_js(callback, ...)
+    local thread = running()
+    js_calls[thread] = (js_calls[thread] or 0) + 1
+    local ok, result = pcall(callback, ...)
+    js_calls[thread] = js_calls[thread] - 1
+    if ok then return true, to_js(true, result) end
+    return false, error_value(result)
 end
 
 local queue, head, tail = {}, 1, 0
+-- Jobs TS runs only after the invocation revoked its access key; user handlers among them are declined.
+local trailing = false
 local function enqueue(job) tail = tail + 1; queue[tail] = job end
 local function new_record() return { state = 'pending', reactions = {} } end
 
@@ -224,52 +177,7 @@ local function subscribe(record, reaction)
     end
 end
 
--- The resolving function as Lua code calls it.
-local function js_function(callback)
-    return function(...) callback(to_js(select('#', ...) > 0, (...))) end
-end
-
--- The timers `sleep` started in this invocation, each with its due time and the promise it settles with true.
-local timers, timer_count = {}, 0
-local function add_timer(due, yielded)
-    local record = new_record()
-    timer_count = timer_count + 1
-    timers[timer_count] = { due = due, record = record, yielded = yielded }
-    return record
-end
-
--- What JS reads when the Lua thread of a call has ended: the first result, or the Error it throws.
-local function finished(thread, ok, result)
-    if not ok then close(thread)
-    -- A key's `__tostring` may fail.
-    else ok, result = pcall(to_js, true, result) end
-    if ok then return true, result end
-    return false, error_value(result)
-end
-
 local resolving
--- A Lua function called from JS with arguments already converted for Lua: its first result as JS reads it, a promise of
--- that when the function waits, or the Error JS receives when it throws.
-local function call_from_js(callback, ...)
-    local thread = create(callback)
-    local ok, result = resume(thread, ...)
-    if status(thread) == 'dead' then return finished(thread, ok, result) end
-    local record = new_record()
-    local resolve, reject = resolving(record)
-    local function wait(yielded)
-        -- JS goes on once the promise the thread yielded is settled, and in a later task when it yielded none.
-        subscribe(record_of(yielded) or add_timer(engine_ms(), true), function(state, value)
-            if state == 'rejected' then return reject(value) end
-            local ok, result = resume(thread)
-            if status(thread) ~= 'dead' then return wait(result) end
-            ok, result = finished(thread, ok, result)
-            if ok then resolve(result) else reject(result) end
-        end)
-    end
-    wait(result)
-    return true, wrap(record)
-end
-
 local function adopt(record, value)
     local other = record_of(value)
     if other == record then
@@ -282,13 +190,9 @@ local function adopt(record, value)
                 if state == 'fulfilled' then resolve(result) else reject(result) end
             end)
         end)
-    elseif js_objects[value] and type(value['then']) == 'function' then
-        enqueue(function()
-            local resolve, reject = resolving(record)
-            local ok, reason = call_from_js(value['then'], js_function(resolve), js_function(reject))
-            if not ok then reject(reason) end
-        end)
     else
+        -- The object JS made of a table would be a thenable.
+        if type(value) == 'table' and not js_arrays[value] and rawget(value, 'then') ~= nil then decline('lua-promise-thenable') end
         settle(record, 'fulfilled', value)
     end
 end
@@ -306,7 +210,13 @@ function resolving(record)
     end
 end
 
--- A 'user' handler is Lua code JS calls. Any other belongs to this file, and takes and returns values as JS holds them.
+-- The resolving function as Lua code calls it.
+local function js_function(callback)
+    return function(...) callback(to_js(select('#', ...) > 0, (...))) end
+end
+
+-- A 'user' handler is Lua code JS calls; 'prelude' and 'internal' handlers belong to this file and take and return
+-- values as JS holds them. Only 'internal' handlers run no user code.
 local function chain(record, on_fulfilled, on_rejected, mode)
     local derived = new_record()
     local resolve, reject = resolving(derived)
@@ -317,6 +227,7 @@ local function chain(record, on_fulfilled, on_rejected, mode)
             if state == 'fulfilled' then resolve(value) else reject(value) end
             return
         end
+        if trailing and mode ~= 'internal' then decline('lua-edit-trailing-microtasks') end
         local ok, result
         if mode == 'user' then ok, result = call_from_js(handler, into_lua(value))
         else ok, result = pcall(handler, value) end
@@ -342,33 +253,18 @@ local function finally(record, on_finally)
         return wrap(chain(resolved(result), function()
             if rejected then error(value, 0) end
             return value
-        end))
+        end, nil, 'internal'))
     end
-    return chain(record, function(value) return after(value, false) end, function(reason) return after(reason, true) end)
-end
-
--- A Lua function that went through JS: a call copies its arguments and its first result, and returns a promise.
-function called_through_js(callback)
-    return function(...)
-        local arguments, count = { ... }, select('#', ...)
-        for index = 1, count do arguments[index] = into_lua(to_js(true, arguments[index])) end
-        local ok, result = call_from_js(callback, unpack(arguments, 1, count))
-        if ok then return wrap(resolved(result)) end
-        local record = new_record()
-        settle(record, 'rejected', result)
-        return wrap(record)
-    end
+    return chain(record, function(value) return after(value, false) end, function(reason) return after(reason, true) end, 'prelude')
 end
 
 local function self_record(self)
     local record = record_of(self)
     if record then return record end
-    local given = to_js(true, self)
-    if js_objects[given] and type(given['then']) == 'function' then return resolved(given) end
+    if type(self) == 'table' and rawget(self, 'then') ~= nil then decline('lua-promise-thenable') end
     throw('promise method called without self instance')
 end
 
-local run_next
 promise_meta.__index = {
     next = function(self, on_fulfilled, on_rejected) return wrap(chain(self_record(self), on_fulfilled, on_rejected, 'user')) end,
     catch = function(self, on_rejected) return wrap(chain(self_record(self), nil, on_rejected, 'user')) end,
@@ -376,15 +272,13 @@ promise_meta.__index = {
     await = function(self)
         local record = self_record(self)
         local state, value
-        local awaiting = chain(chain(record, function(result) state, value = 'fulfilled', result end), nil,
-            function(reason) state, value = 'rejected', reason end)
-        if is_entry() then
-            -- Source that is still loading waits here.
-            while state == nil do run_next() end
-        else
-            yield(wrap(awaiting))
-            while state == nil do yield() end
-        end
+        local awaiting = chain(chain(record, function(result) state, value = 'fulfilled', result end, nil, 'internal'), nil,
+            function(reason) state, value = 'rejected', reason end, 'internal')
+        if (js_calls[running()] or 0) > 0 then error('attempt to yield across a C-call boundary', 0) end
+        -- Wasmoon awaits a promise yielded by top-level source; this VM has no scheduler for that.
+        if is_entry() then decline('lua-await-top-level') end
+        yield(wrap(awaiting))
+        while state == nil do yield() end
         if state == 'rejected' then
             if falsy(value) then value = make_error('promise rejected with no error') end
             error(into_lua(value), 0)
@@ -400,13 +294,8 @@ end
 Promise = {
     create = function(...)
         local callback = to_js(select('#', ...) > 0, (...))
-        if type(callback) ~= 'function' then
-            -- V8 names the value in its TypeError.
-            local named = 'undefined'
-            if type(callback) == 'table' then named = js_arrays[callback] and '[object Array]' or '#<Object>'
-            elseif callback ~= nil then named = tostring(into_lua(callback)) end
-            throw('Promise resolver ' .. named .. ' is not a function')
-        end
+        -- V8 names the value in its TypeError.
+        if type(callback) ~= 'function' then decline('lua-promise-resolver') end
         local record = new_record()
         local resolve, reject = resolving(record)
         local ok, reason = call_from_js(callback, js_function(resolve), js_function(reject))
@@ -415,14 +304,21 @@ Promise = {
     end,
     all = function(...)
         local list = to_js(select('#', ...) > 0, (...))
-        local count = js_arrays[list]
-        if not count then throw('argument must be an array of promises') end
+        -- Wasmoon converts a table to an Array when its keys enumerate as 1..n.
+        if type(list) ~= 'table' then throw('argument must be an array of promises') end
+        local items, count = {}, 0
+        for key, value in next, list do
+            count = count + 1
+            if tostring(key) ~= tostring(count) then throw('argument must be an array of promises') end
+            items[count] = value
+        end
+        if count == 0 then throw('argument must be an array of promises') end
         local result = new_record()
         local resolve, reject = resolving(result)
         local values, remaining = {}, count
         js_arrays[values] = count
         for index = 1, count do
-            subscribe(resolved(list[index]), function(state, value)
+            subscribe(resolved(items[index]), function(state, value)
                 if state ~= 'fulfilled' then return reject(value) end
                 values[index] = value
                 remaining = remaining - 1
@@ -448,7 +344,7 @@ end
 -- A read the host leaves unanswered has no zone to answer from.
 local function date(read, value)
     local result = read_date(read, value)
-    if result == nil then error('the clock is not available here', 0) end
+    if result == nil then decline('lua-host-capability:os') end
     return result
 end
 local function now() return floor(date('now') / 1000) end
@@ -636,10 +532,6 @@ os = {
         local count, left, right = select('#', ...), ...
         return checked_integer(left, count, 1, 'difftime') - checked_integer(right, count, 2, 'difftime') + 0.0
     end,
-    -- The page's runtime makes these up.
-    getenv = function(name)
-        return ({ HOME = '/home/web_user', LOGNAME = 'web_user', PATH = '/', PWD = '/', USER = 'web_user' })[name]
-    end,
 }
 
 -- Output goes where `print` writes.
@@ -653,11 +545,7 @@ local function write(first, ...)
 end
 output.write = function(...) return write(...) end
 output.flush = function() return output end
-io = {
-    stdout = output, stderr = output, write = function(...) return write(output, ...) end,
-    -- The page's file system starts empty. A file a script writes there lives as long as its engine, and is not kept here.
-    open = function(name) return nil, tostring(name) .. ': No such file or directory', 2 end,
-}
+io = { stdout = output, stderr = output, write = function(...) return write(output, ...) end }
 
 debug = {
     traceback = function(...)
@@ -739,7 +627,14 @@ local function host_promise(value, rejected)
     return wrap(record)
 end
 
-local function timer(due) return wrap(add_timer(due)) end
+-- The timers `sleep` started in this invocation, each with its due time and the promise it settles with true.
+local timers, timer_count = {}, 0
+local function timer(due)
+    local record = new_record()
+    timer_count = timer_count + 1
+    timers[timer_count] = { due = due, record = record }
+    return wrap(record)
+end
 
 -- The owner has started these calls. Lua observes the replies only once the current jobs have run.
 local interactions = {}
@@ -767,8 +662,7 @@ local function run_pending()
     local pending = next(interactions) ~= nil
     if not earliest and not pending then return false end
     local entry = timers[earliest]
-    local id, value, rejected
-    if pending or not entry.yielded then id, value, rejected = wait_until(entry and entry.due, pending) end
+    local id, value, rejected = wait_until(entry and entry.due, pending)
     if id then
         local record = interactions[id]
         if not record then decline('lua-host-reply') end
@@ -790,59 +684,61 @@ local function run_job()
     job()
 end
 
-function run_next()
-    if head > tail and not run_pending() then throw('the script waits for a promise that nothing settles') end
-    if head <= tail then run_job() end
-end
-
--- Jobs that the loaded source left run before the first handler.
-local function run_loaded()
+local function drain_trailing()
+    trailing = true
     while head <= tail do run_job() end
-end
-
--- TS `await` of what `call_from_js` returned. The invocation ends once that is settled, and what still waits is lost.
-local function awaited(ok, result)
-    local record = ok and record_of(result)
-    if record then
-        ok, result = pcall(function()
-            while record.state == 'pending' do run_next() end
-            if record.state == 'rejected' then error(record.value, 0) end
-            return record.value
-        end)
-    end
+    trailing = false
     queue, head, tail = {}, 1, 0
     timers, timer_count = {}, 0
     interactions = {}
     -- A kept engine must not hold what one long conversation left behind.
     if used_memory() > 32 * 1024 * 1024 then collect('collect') end
+end
+
+-- TS `await` of what `call_from_js` returned: the await reaction joins the job queue at the call's return, and the
+-- invocation ends when it runs. `pending` declines a promise no job, timer or host reply can settle.
+local function awaited(pending, ok, result)
+    local done, state, outcome = false
+    if ok then
+        local record = record_of(result)
+        if record then
+            subscribe(record, function(s, v) done, state, outcome = true, s, v end)
+        else
+            enqueue(function() done, state, outcome = true, 'fulfilled', result end)
+        end
+        while not done do
+            if head > tail and not run_pending() then decline(pending) end
+            if head <= tail then run_job() end
+        end
+    end
+    drain_trailing()
     if not ok then error(result, 0) end
-    return result
+    if state == 'rejected' then error(outcome, 0) end
+    return outcome
 end
 
 -- TS `await func(mode, key, value, meta)` for the four edit modes.
 local function listen(mode, key, value, meta)
-    run_loaded()
+    drain_trailing()
     -- `getFunction` reads the global into JS and calls it when truthy.
     local listener = callListenMain
     if falsy(listener) then return nil end
     if type(listener) ~= 'function' then error('callListenMain is not a function') end
-    local outcome = awaited(call_from_js(listener, mode, key, value, meta))
+    local outcome = awaited('lua-edit-pending-promise', call_from_js(listener, mode, key, value, meta))
     if outcome == nil or rawequal(outcome, null_value) then return nil end
-    local kind = type(outcome)
-    if kind == 'string' then return outcome end
-    if kind == 'number' or kind == 'boolean' then return tostring(into_lua(outcome)) end
-    throw('callListenMain must return text')
+    if type(outcome) == 'string' then return outcome end
+    decline('lua-edit-result:' .. type(outcome))
 end
 
 -- TS `res = await func(key, ...)` for a handler `runScripted` reads by its global name (`onStart`, a manual name):
 -- nothing when the global is falsy, otherwise the settled first result, of which the host reads only a primitive.
 local function handle(name, ...)
-    run_loaded()
+    drain_trailing()
     local handler = _ENV[name]
     if falsy(handler) then return nil end
     -- JS throws calling a value that is not a function, and runScripted logs it.
     if type(handler) ~= 'function' then error('handler is not a function') end
-    local outcome = awaited(call_from_js(handler, ...))
+    local outcome = awaited('lua-handler-pending-promise', call_from_js(handler, ...))
     local kind = type(outcome)
     if kind == 'boolean' or kind == 'number' or kind == 'string' then return outcome end
     return nil

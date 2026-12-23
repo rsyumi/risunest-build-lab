@@ -336,8 +336,7 @@ fn input_lua_recovers_the_original_text_notice_and_record_keys_after_losing_the_
     let reply = run(&mut store, &first).unwrap();
     let key = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
     assert_eq!(json!(reply), json!({ "kind": "committed", "revision": first.expected_revision + 1,
-        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated",
-        "luaInputTriggerNotice": { "kind": "error", "message": "[string \"...\"]:4: input error" } }));
+        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated", "luaInputTriggerNotice": { "kind": "error" } }));
     assert_eq!(run(&mut store, &first).unwrap(), reply);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "updated");
     assert_eq!(store.revision().unwrap(), first.expected_revision + 1);
@@ -360,7 +359,7 @@ fn input_lua_text_only_empty_result_survives_replay_and_plugin_admission() {
 
 #[test]
 fn input_lua_invalid_final_result_and_initialization_failure_end_without_an_append() {
-    for code in ["listenEdit('editInput', function(id, text) return false end)", "listenEdit('editInput', function(id, text) return #text end)", "error('initialization failed')"] {
+    for code in ["listenEdit('editInput', function(id, text) return false end)", "error('initialization failed')"] {
         let (_directory, mut store) = lua_card(code);
         let first = request(&store, "draft");
         let reply = run(&mut store, &first).unwrap();
