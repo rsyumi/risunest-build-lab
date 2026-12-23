@@ -306,12 +306,13 @@ impl WriteLog {
     pub fn take(&self) -> Vec<Effect> { std::mem::take(&mut *self.0.lock().unwrap()) }
 }
 
-pub struct Logged { inner: Processor<SharedTape>, log: WriteLog }
+/// Without a log no copy of a write counts for the run's budget.
+pub struct Logged { inner: Processor<SharedTape>, log: Option<WriteLog> }
 
 impl TextProcessor for Logged {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> { self.inner.process(input, context, budget) }
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        self.log.0.lock().unwrap().push(effect.copy(budget)?);
+        if let Some(log) = &self.log { log.0.lock().unwrap().push(effect.copy(budget)?); }
         self.inner.apply(effect, budget)
     }
 }
@@ -332,15 +333,19 @@ pub type Run = TriggerRun<Logged, Counter, JsPatternEngine, SharedTape, Counting
 /// A run whose owner answers every host request the stage makes: plugin tokenizer counts, model requests, searches and
 /// page calls.
 pub fn runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: &Budget) -> Run {
-    logged_runner(database, input, tape, budget).0
+    runner_with(database, input, tape, None, budget)
 }
 
 pub fn logged_runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: &Budget) -> (Run, WriteLog) {
     let log = WriteLog::default();
-    let processor = Logged { inner: processor(database, tape.clone(), budget), log: log.clone() };
-    (TriggerRun::new(input, processor, Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
+    (runner_with(database, input, tape, Some(log.clone()), budget), log)
+}
+
+fn runner_with(database: &Value, input: TriggerInput, tape: &SharedTape, log: Option<WriteLog>, budget: &Budget) -> Run {
+    let processor = Logged { inner: processor(database, tape.clone(), budget), log };
+    TriggerRun::new(input, processor, Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
         JsPatternEngine::default(), tape.clone(), CountingIds(0)).with_similarity(Box::new(ReversedSimilarity::default())).with_llm()
-        .with_records().with_page_calls(), log)
+        .with_records().with_page_calls()
 }
 
 /// The request the oracle makes for `mode`: the display and request triggers run with `displayMode` and the
