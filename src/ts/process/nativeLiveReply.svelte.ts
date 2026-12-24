@@ -34,7 +34,7 @@ interface ReplyReader {
     display?: { sequence: NativeGenerationDecimal; appliedAt: number; acknowledged: boolean }
     place?: NativeLiveReplyPlace
     readBackoff: boolean
-    /** Whether the view has yet to catch up with the reply since the chat was left or hidden. */
+    /** Whether the view has yet to show an update since the chat was left or hidden. */
     away: boolean
 }
 
@@ -169,7 +169,6 @@ async function readLatest(reader: ReplyReader, scope: { mounts: number }, visibi
         // Sequence zero also represents a closed stream whose last frame is no longer available.
         if (update.sequence === '0' && update.closed) return
         reader.have = update.sequence
-        if (!update.behind) reader.away = false
         if (update.sequence === reader.reply.sequence) return
         if (!reader.closed) reader.display = { sequence: update.sequence, appliedAt: performance.now(), acknowledged: false }
         reader.reply = {
@@ -178,6 +177,7 @@ async function readLatest(reader: ReplyReader, scope: { mounts: number }, visibi
             text: reader.reply.text.slice(0, update.keep) + update.append,
         }
         replies.set(reader.key, reader.reply)
+        reader.away = false
     } catch (error) {
         if (!isCurrent()) return
         if (error instanceof NativeGenerationUnknownTicketError) reader.closed = true

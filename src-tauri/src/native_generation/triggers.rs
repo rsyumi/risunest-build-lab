@@ -190,11 +190,7 @@ pub(super) struct BufferedOutput {
     search: Option<Box<dyn SimilaritySearch + Send>>,
     /// The persona prompt that another writer changed before the run.
     persona: Option<Effect>,
-    gate: Option<OutputGate>,
 }
-
-/// Sees the conversation with the finished reply before the output triggers start, and can refuse them.
-pub(super) type OutputGate = Box<dyn FnMut(&Value, &Budget) -> Result<(), StageError> + Send>;
 
 impl BufferedOutput {
     #[allow(clippy::too_many_arguments)]
@@ -210,18 +206,13 @@ impl BufferedOutput {
             history_start: input.history_start,
             history_ended_at_all_before: input.history_ended_at_all_before,
             continue_instruction: input.continue_instruction,
-        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens, refresh, limits, models: false, search: None, persona: None, gate: None })
+        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens, refresh, limits, models: false, search: None, persona: None })
     }
 
     /// The owner answers the model requests, and those of `search`.
     pub(super) fn with_calls(mut self, search: Option<Box<dyn SimilaritySearch + Send>>) -> Self {
         self.models = true;
         self.search = search;
-        self
-    }
-
-    pub(super) fn with_gate(mut self, gate: OutputGate) -> Self {
-        self.gate = Some(gate);
         self
     }
 
@@ -292,7 +283,6 @@ impl OutputTriggers for BufferedOutput {
     }
 
     fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError> {
-        if let Some(gate) = &mut self.gate { gate(conversation, budget)?; }
         self.input.conversation = copy(conversation, budget)?;
         if let Some(lua_seed) = &self.lua_seed {
             // The appended reply and current-chat parser edits are now visible to onOutput.

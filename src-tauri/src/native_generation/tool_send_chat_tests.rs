@@ -379,8 +379,6 @@ async fn graphmem_stream_listener_sees_the_write_before_eof() {
     let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
     live.read(Some(0), Duration::ZERO, None).await;
     assert_eq!(live.newest().as_deref(), Some("Updating memory. []"));
-    // Without a read the write waits for the listener with the text.
-    live.wait_for_kept().await;
     live.read(Some(1), Duration::from_secs(20), None).await;
     let preview = live.newest().unwrap();
     assert_graph_value(&json!(preview.as_ref()), None);

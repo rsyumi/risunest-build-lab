@@ -48,7 +48,7 @@ it.each(streams)('displays the texts of $id that the scripts of the page would g
     }
 })
 
-it('tells the reply on screen from one whose chat was left or hidden and has not caught up since', async () => {
+it('tells the reply on screen from one whose chat was left or hidden and shows no update since', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     const show = (value: DocumentVisibilityState) => {
         visibility.mockReturnValue(value)
@@ -56,14 +56,14 @@ it('tells the reply on screen from one whose chat was left or hidden and has not
     }
     const target = { characterId: 'character', conversationId: 'conversation' }
     const ticket = { epoch: '1', sequence: '2' }
-    const reads: ((text: string, more?: { behind?: boolean, sequence?: string }) => void)[] = []
+    const reads: ((text: string) => void)[] = []
     const read: NativeGenerationPort['stream'] = () => new Promise(resolve => {
         const sequence = String(reads.length + 1)
-        reads.push((append, more) => resolve({ sequence, keep: 0, append, closed: false, ...more }))
+        reads.push(append => resolve({ sequence, keep: 0, append, closed: false }))
     })
-    const update = async (index: number, text: string, behind?: boolean) => {
+    const update = async (index: number, text: string) => {
         await vi.waitFor(() => expect(reads).toHaveLength(index + 1))
-        reads[index](text, { behind })
+        reads[index](text)
         await vi.waitFor(() => expect(getNativeLiveReply('character', 'conversation')?.text).toBe(text))
         acknowledgeNativeLiveReply('character', 'conversation', ticket, String(index + 1))
     }
@@ -96,22 +96,8 @@ it('tells the reply on screen from one whose chat was left or hidden and has not
         unwatch = watch()
         expect(isNativeLiveReplyOnScreen(target)).toBe(false)
         reads[3]('late')
-        // The text of the last pass comes at once, before the one for all that arrived in the meantime.
-        await update(4, 'three', true)
-        expect(isNativeLiveReplyOnScreen(target)).toBe(false)
-        await update(5, 'four')
+        await update(4, 'three')
         expect(isNativeLiveReplyOnScreen(target)).toBe(true)
-
-        // Handlers can hide all that arrived. The answer of a read that waited in vain is as new as the reply.
-        await vi.waitFor(() => expect(reads).toHaveLength(7))
-        show('hidden')
-        show('visible')
-        reads[6]('late')
-        await vi.waitFor(() => expect(reads).toHaveLength(8))
-        expect(isNativeLiveReplyOnScreen(target)).toBe(false)
-        reads[7]('', { sequence: '6' })
-        await vi.waitFor(() => expect(isNativeLiveReplyOnScreen(target)).toBe(true))
-        expect(getNativeLiveReply('character', 'conversation')?.text).toBe('four')
     } finally {
         release()
         unwatch()

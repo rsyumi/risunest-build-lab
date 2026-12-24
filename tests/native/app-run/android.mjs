@@ -82,8 +82,9 @@ export class AndroidApp extends App {
         await this.shell('cmd connectivity airplane-mode enable')
         for (const scale of ['window_animation_scale', 'transition_animation_scale', 'animator_duration_scale']) await this.shell(`settings put global ${scale} 0`)
         await this.shell('svc power stayon true; wm dismiss-keyguard')
-        // The app's own text field would raise the keyboard over the page.
-        for (const method of (await this.shell('ime list -s')).split(/\s+/).filter(Boolean)) await this.shell(`ime disable ${method}`)
+        // A keyboard would cover the page and mark words in the text fields that the run types into. The system turns one
+        // on again after `ime disable` as soon as any package changes, so its service is taken away.
+        for (const method of (await this.shell('ime list -a -s')).split(/\s+/).filter(Boolean)) await this.shell(`pm disable ${method}`)
         return { webview: /Current WebView package[^\n]*/.exec(await this.shell('dumpsys webviewupdate'))?.[0], release: await this.shell('getprop ro.build.version.release'),
             sdk: await this.shell('getprop ro.build.version.sdk') }
     }
