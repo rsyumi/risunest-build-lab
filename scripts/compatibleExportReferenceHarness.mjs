@@ -138,6 +138,8 @@ export function createReferenceHarness(target) {
         .map((key) => ({ name: key.slice(6), isFile: () => true }));
     },
   };
+  let input;
+  let upload;
   const bundledSources = [];
   const readGlob = (folder) => {
     const root = path.join(directory, "src/ts/preset/registry/bundled", folder);
@@ -206,7 +208,18 @@ export function createReferenceHarness(target) {
     // Vite's eager JSON imports, using the real bundled reference definitions.
     baseProviderModules: readGlob("base-providers"),
     profileModules: readGlob("profiles"),
-    document: { createElement: forbidden },
+    document: {
+      createElement: (kind) => {
+        if (kind !== "input") return forbidden();
+        input = {
+          remove() {},
+          click() {
+            upload = input.onchange();
+          },
+        };
+        return input;
+      },
+    },
     location: { search: "", origin: "https://synthetic.invalid" },
     alertStore: { set() {} },
     alertWait() {},
@@ -474,7 +487,18 @@ export function createReferenceHarness(target) {
           },
         });
       };
-      await context.LoadLocalBackup({ size: bytes.length, stream });
+      context.document.createElement = () => {
+        input = {
+          files: [{ size: bytes.length, stream }],
+          remove() {},
+          click() {
+            upload = input.onchange();
+          },
+        };
+        return input;
+      };
+      context.LoadLocalBackup();
+      await upload;
       const database = memoryStorage.get("database/database.bin");
       if (!database)
         throw new Error("Reference importer did not activate a database");

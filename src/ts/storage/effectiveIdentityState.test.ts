@@ -185,10 +185,10 @@ describe('authoritative identity records and mirrors', () => {
 describe('protected shared preset groups', () => {
     it.each([
         ['doNotChangeSeperateModels', 'seperateModelsForAxModels', true],
-        ['doNotChangeSeperateModels', 'seperateModels', { memory: 'local', emotion: '', translate: '', otherAx: '' }],
-        ['doNotChangeFallbackModels', 'fallbackModels', { memory: [], emotion: [], translate: [], otherAx: [], model: ['local'] }],
+        ['doNotChangeSeperateModels', 'seperateModels', { memory: 'local' }],
+        ['doNotChangeFallbackModels', 'fallbackModels', { model: ['local'] }],
         ['doNotChangeFallbackModels', 'fallbackWhenBlankResponse', true],
-        ['disableSeperateParameterChangeOnPresetChange', 'seperateParameters', { memory: {}, emotion: {}, translate: {}, otherAx: {}, overrides: { local: {} } }],
+        ['disableSeperateParameterChangeOnPresetChange', 'seperateParameters', { overrides: { local: {} } }],
     ])('preserves %s/%s through enable, edits, switch, remote derive and disable', (flag, field, value) => {
         const db = database()
         const fields = db as unknown as Record<string, unknown>
@@ -275,10 +275,10 @@ describe('mirror derivation without changed inputs', () => {
         expect(db.seperateModels).toBe(protectedValue)
         db.protectedPresetValues.seperateModels = { memory: 'remote protected' } as never
         derive(db)
-        expect(db.seperateModels).toEqual({ memory: 'remote protected', emotion: '', translate: '', otherAx: '' })
+        expect(db.seperateModels).toEqual({ memory: 'remote protected' })
         db.doNotChangeSeperateModels = false
         derive(db)
-        expect(db.seperateModels).toEqual({ memory: 'record', emotion: '', translate: '', otherAx: '' })
+        expect(db.seperateModels).toEqual({ memory: 'record' })
     })
 })
 

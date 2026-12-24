@@ -20,8 +20,14 @@ const mocks = vi.hoisted(() => ({
     characterProcess: vi.fn(),
     nativeCharacter: vi.fn(),
     nativeModule: vi.fn(),
+    nativeModuleJson: vi.fn(),
     moduleData: vi.fn(),
     preset: vi.fn(),
+    appendPreset: vi.fn(),
+    preparedPreset: vi.fn(),
+    presetRequests: [] as unknown[],
+    forgotten: [] as string[],
+    reads: [] as string[],
     appendLorebook: vi.fn(),
     restore: vi.fn(),
     restoreAndroid: vi.fn(),
@@ -38,7 +44,28 @@ vi.mock('@tauri-apps/api/core', () => ({
             return sources.map(({ displayName }) => mocks.classified.get(displayName)
                 ?? { kind: 'unsupported', refusal: 'unsupported-format' })
         }
-        if (command === 'native_content_source_metadata') return mocks.spools.get(args.token)!.slice().buffer
+        if (command === 'native_content_source_metadata') {
+            mocks.reads.push(args.token)
+            return mocks.spools.get(args.token)!.slice().buffer
+        }
+        if (command === 'native_file_job_start') {
+            mocks.presetRequests.push(args.request)
+            return { jobId: 'preset-job' }
+        }
+        if (command === 'native_file_job_status') return {
+            jobId: 'preset-job', kind: 'prepare-preset-import', state: 'succeeded', phase: 'complete',
+            progress: { completedBytes: 3, completedItems: 0 },
+        }
+        if (command === 'native_file_job_prepared_preset') return mocks.preparedPreset()
+        if (command === 'native_file_job_preset_source') {
+            mocks.reads.push(args.jobId)
+            return [0, 255, 128]
+        }
+        if (command === 'native_file_job_cancel') return 'terminal'
+        if (command === 'native_file_job_forget') {
+            mocks.forgotten.push(args.jobId)
+            return true
+        }
         throw new Error(`unexpected ${command}`)
     }),
 }))
@@ -56,7 +83,10 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
             close: async () => {},
         }
     }),
-    readFile: vi.fn(async (path: string) => mocks.files.get(path)!),
+    readFile: vi.fn(async (path: string) => {
+        mocks.reads.push(path)
+        return mocks.files.get(path)!
+    }),
     remove: vi.fn(async (path: string) => {
         mocks.removed.push(path)
         mocks.files.delete(path)
@@ -78,7 +108,11 @@ vi.mock('../stores.svelte', () => ({
     customSideBarConfigDialogStore: { open: false },
 }))
 vi.mock('../storage/persistentDataRuntime.svelte', () => ({ persistentWorkingSetInputBlocked: writable(false) }))
-vi.mock('../storage/database.svelte', () => ({ getDatabase: () => mocks.db, importPreset: mocks.preset }))
+vi.mock('../storage/database.svelte', () => ({
+    getDatabase: () => mocks.db,
+    importPreset: mocks.preset,
+    appendPreparedPreset: mocks.appendPreset,
+}))
 vi.mock('../globalApi.svelte', () => ({ checkCharOrder: vi.fn() }))
 vi.mock('../characterCards', () => ({
     importCharacterPathInOperation: mocks.characterPath,
@@ -89,6 +123,7 @@ vi.mock('../characterCards', () => ({
 vi.mock('../process/modules', () => ({
     importModuleData: mocks.moduleData,
     importPreparedNativeModuleContent: mocks.nativeModule,
+    importNativeModuleJsonSource: mocks.nativeModuleJson,
 }))
 vi.mock('../process/lorebook.svelte', () => ({
     lorebookFileEntries: (imported: { data: unknown[] }) => imported.data,
@@ -122,7 +157,7 @@ import { NativeFileJobError } from '../storage/nativeFileJobs'
 import { persistentWorkingSetInputBlocked } from '../storage/persistentDataRuntime.svelte'
 import { loadedStore, selectedCharID, settingsOpen, SettingsMenuIndex } from '../stores.svelte'
 import { appUpdateState } from '../update/state.svelte'
-import { chatMediaDragOver, importDropOverlayGap } from './chatMediaDrop'
+import { importIntakeItem } from './batch'
 import { handleAppDrop } from './drop'
 import { pluginInstallDialog } from './pluginInstall'
 import { installImportIntake, submitImportDelivery } from './intake'
@@ -183,8 +218,15 @@ beforeEach(() => {
         return mocks.db.characters.length - 1
     })
     mocks.nativeModule.mockResolvedValue({ kind: 'imported', value: 'native-module' })
+    mocks.nativeModuleJson.mockResolvedValue(undefined)
     mocks.moduleData.mockResolvedValue({ kind: 'module-from-lorebook' })
     mocks.preset.mockResolvedValue(3)
+    mocks.appendPreset.mockResolvedValue(4)
+    mocks.presetRequests.length = mocks.forgotten.length = mocks.reads.length = 0
+    mocks.preparedPreset.mockImplementation(() => ({
+        displayName: mocks.classifyRequests.at(-1)?.[0].displayName, sourceBytes: 3,
+        nativeMapping: { outcome: 'mapped', preset: { id: 'native-id', name: 'Mapped' } },
+    }))
     mocks.appendLorebook.mockResolvedValue(true)
     mocks.restore.mockResolvedValue(null)
     outcomes = []
@@ -238,14 +280,38 @@ describe('one dropped file', () => {
         expect(outcomes).toEqual([expect.objectContaining({ state: 'succeeded', location })])
         expect(get(importSheet)).toBeNull()
         if (result.kind === 'preset') {
-            expect(mocks.preset).toHaveBeenCalledExactlyOnceWith({ name: 'preset.risup', data: encode('{"type":"risu","data":[]}') })
+            expect(mocks.presetRequests).toEqual([{
+                kind: 'prepare-preset-import', source: mocks.classifyRequests[0][0].source, displayName: name, format: 'risup',
+            }])
+            expect(mocks.appendPreset).toHaveBeenCalledExactlyOnceWith({ id: 'native-id', name: 'Mapped' }, expect.any(AbortSignal))
+            expect(mocks.preset).not.toHaveBeenCalled()
+            expect(mocks.reads).toEqual([])
+            expect(mocks.forgotten).toEqual(['preset-job'])
+            expect(operationsOpened).toBe(1)
+            expect(inboxCopies()).toEqual([])
         }
+    })
+
+    it('uses the prepared source for a dropped module JSON without invoking the raw converter', async () => {
+        classify('module.json', { kind: 'module', format: 'json' })
+        mocks.nativeModuleJson.mockImplementation(async (_source, _name, context) => {
+            context.setLocation({ kind: 'module' })
+            return 'native-json-id'
+        })
+        await submitImportDelivery(drop(dropped('module.json', '{"type":"risuModule","name":"Module","id":"source"}')))
+        expect(mocks.nativeModuleJson).toHaveBeenCalledExactlyOnceWith(
+            { type: 'desktopPath', path: expect.stringContaining('/content-import-inbox/') },
+            'module.json', expect.anything(),
+        )
+        expect(mocks.moduleData).not.toHaveBeenCalled()
+        expect(outcomes).toEqual([expect.objectContaining({ state: 'succeeded', location: { kind: 'module' } })])
     })
 
     it('imports a dropped .preset file, which the preset picker also accepts', async () => {
         classify('legacy.preset', { kind: 'preset', format: 'json' })
         await submitImportDelivery(drop(dropped('legacy.preset', '{"temperature":1}')))
-        expect(mocks.preset).toHaveBeenCalledExactlyOnceWith({ name: expect.stringMatching(/^legacy\.preset/), data: encode('{"temperature":1}') })
+        expect(mocks.presetRequests).toEqual([expect.objectContaining({ displayName: 'legacy.preset', format: 'json' })])
+        expect(mocks.reads).toEqual([])
         expect(outcomes).toEqual([expect.objectContaining({ state: 'succeeded', location: { kind: 'preset' } })])
     })
 
@@ -296,6 +362,20 @@ describe('one dropped file', () => {
         // A file of an unknown extension is never copied or read.
         expect(mocks.classifyRequests.flat().map(({ displayName }) => displayName)).toEqual(['photo.jpg', 'huge.png', 'shared.json'])
         expect(outcomes).toEqual([])
+        expect(inboxCopies()).toEqual([])
+    })
+
+    it('releases the job and inbox copy if cancelled while receiving the preset', async () => {
+        classify('cancel.json', { kind: 'preset', format: 'json' })
+        mocks.preparedPreset.mockImplementationOnce(() => {
+            cancelActiveNativeFileOperation()
+            return { displayName: 'cancel.json', sourceBytes: 3, nativeMapping: { outcome: 'mapped', preset: { id: 'cancelled' } } }
+        })
+        await submitImportDelivery(drop(dropped('cancel.json')))
+        expect(outcomes).toEqual([expect.objectContaining({ state: 'cancelled' })])
+        expect(mocks.appendPreset).not.toHaveBeenCalled()
+        expect(mocks.preset).not.toHaveBeenCalled()
+        expect(mocks.forgotten).toEqual(['preset-job'])
         expect(inboxCopies()).toEqual([])
     })
 
@@ -366,6 +446,7 @@ describe('destination choices', () => {
         expect(request.lorebookCharacter).toEqual({ chaId: 'alice', name: 'Alice' })
         expect(request.defaults[request.items[0].id]).toEqual({ lorebookTarget: { type: 'character', chaId: 'alice', name: 'Alice' } })
         expect(mocks.appendLorebook).toHaveBeenCalledExactlyOnceWith('alice', [{ key: 'synthetic' }])
+        expect(mocks.nativeModuleJson).not.toHaveBeenCalled()
         expect(mocks.moduleData).not.toHaveBeenCalled()
         expect(outcomes).toEqual([expect.objectContaining({
             state: 'succeeded', location: { kind: 'character-lorebook', chaId: 'alice', characterName: 'Alice' },
@@ -483,6 +564,7 @@ describe('several files', () => {
         ])
         expect(mocks.restore).not.toHaveBeenCalled()
         expect(mocks.preset).not.toHaveBeenCalled()
+        expect(mocks.presetRequests).toEqual([])
         expect(outcomes).toEqual([expect.objectContaining({
             state: 'failed',
             batch: expect.objectContaining({ total: 3, imported: 1, declined: ['other.png'], entries: [
@@ -668,7 +750,10 @@ describe('Android shares', () => {
         ])
         // The batch outcome reports the import, so the card importer stays quiet, and it ends with the batch.
         expect(mocks.characterProcess).toHaveBeenCalledExactlyOnceWith({ name: 'card.json', data: encode('{"name":"Synthetic"}'), quiet: true, signal: expect.any(AbortSignal) })
-        expect(mocks.preset).toHaveBeenCalledExactlyOnceWith({ name: 'preset.risup', data: encode('synthetic preset') })
+        expect(mocks.presetRequests).toEqual([{
+            kind: 'prepare-preset-import', source: mocks.classifyRequests.flat().at(-1)!.source, displayName: 'preset.risup', format: 'risup',
+        }])
+        expect(mocks.forgotten).toEqual(['preset-job'])
         expect(outcomes).toEqual([expect.objectContaining({
             state: 'succeeded',
             batch: expect.objectContaining({ entries: [
@@ -677,6 +762,7 @@ describe('Android shares', () => {
             ] }),
         })])
         expect(mocks.restoreAndroid).not.toHaveBeenCalled()
+        expect(mocks.reads).toEqual(['card-token'])
         expect(mocks.discarded.sort()).toEqual(['backup-token', 'card-token'])
         expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(`backup.risunest: ${failureReason('discard-failed')}`)
         // The cache copy belongs to the opened-file queue, which acknowledges it after the delivery.
@@ -698,6 +784,40 @@ describe('Android shares', () => {
         expect(outcomes).toEqual([expect.objectContaining({ state: 'succeeded', location: { kind: 'character', chaId: 'shared-card' } })])
     })
 
+    it('claims a JSON preset under its exact spool name and uses the classified format', async () => {
+        const name = 'Shared.JSON'
+        classify(name, { kind: 'preset', format: 'json' })
+        await submitImportDelivery({ origin: 'opened', sources: [spool('preset-token', name, '{"temperature":1}')] })
+        expect(mocks.presetRequests).toEqual([{
+            kind: 'prepare-preset-import', source: { type: 'androidSpool', token: 'preset-token' }, displayName: name, format: 'json',
+        }])
+        expect(outcomes).toEqual([expect.objectContaining({ state: 'succeeded', location: { kind: 'preset' } })])
+        expect(mocks.reads).toEqual([])
+        expect(mocks.discarded).toEqual(['preset-token'])
+        expect(mocks.forgotten).toEqual(['preset-job'])
+    })
+
+    it.each(['mapped', 'declined'] as const)('returns the appended index for a %s preset', async outcome => {
+        const name = 'Shared.RISUPRESET'
+        mocks.preparedPreset.mockResolvedValueOnce({
+            displayName: name, sourceBytes: 3,
+            nativeMapping: outcome === 'mapped' ? { outcome, preset: { id: 'mapped-id' } }
+                : { outcome, reason: 'unsupported', name: 'msgpackValue' },
+        })
+        const source = { type: 'path' as const, path: `/data/cache/opened_files/${'a'.repeat(64)}-0-${name}` }
+        const result = await runSharedNativeFileOperation('import', 'shared-preset', context =>
+            importIntakeItem({ id: '1', kind: 'preset', format: 'risupreset', name, source }, {}, context))
+        expect(result).toBe(outcome === 'mapped' ? 'preset:4' : 'preset:3')
+        expect(mocks.reads).toEqual(outcome === 'mapped' ? [] : ['preset-job'])
+        expect(mocks.forgotten).toEqual(['preset-job'])
+        if (outcome === 'declined') {
+            expect(mocks.appendPreset).not.toHaveBeenCalled()
+            expect(mocks.preset).toHaveBeenCalledExactlyOnceWith({
+                name: 'Shared.risupreset', data: Uint8Array.of(0, 255, 128),
+            }, expect.any(AbortSignal))
+        }
+    })
+
     it('releases a lone shared backup when its restore is refused before it starts', async () => {
         classify('backup.risunest', { kind: 'backup', format: 'portable' })
         mocks.restoreAndroid.mockRejectedValueOnce(new NativeFileJobError('generation-active', 'generation-active'))
@@ -709,12 +829,16 @@ describe('Android shares', () => {
     })
 
     it('names an opened cache copy after the shared file', async () => {
-        classify('preset.risup', { kind: 'preset', format: 'risup' })
-        const path = `/data/cache/opened_files/${'a'.repeat(64)}-0-preset.risup`
-        mocks.files.set(path, encode('synthetic preset'))
+        classify('preset.RISUP', { kind: 'preset', format: 'json' })
+        const path = `/data/cache/opened_files/${'a'.repeat(64)}-0-preset.RISUP`
+        mocks.files.set(path, encode('{"temperature":1}'))
         await submitImportDelivery({ origin: 'opened', sources: [{ type: 'path', path }] })
-        expect(mocks.classifyRequests).toEqual([[{ source: { type: 'desktopPath', path }, displayName: 'preset.risup' }]])
-        expect(mocks.preset).toHaveBeenCalledExactlyOnceWith({ name: 'preset.risup', data: encode('synthetic preset') })
+        expect(mocks.classifyRequests).toEqual([[{ source: { type: 'desktopPath', path }, displayName: 'preset.RISUP' }]])
+        expect(mocks.presetRequests).toEqual([{
+            kind: 'prepare-preset-import', source: mocks.classifyRequests.flat().at(-1)!.source, displayName: 'preset.RISUP', format: 'json',
+        }])
+        expect(mocks.forgotten).toEqual(['preset-job'])
+        expect(mocks.reads).toEqual([])
         expect(mocks.removed).toEqual([])
     })
 
@@ -729,10 +853,9 @@ describe('Android shares', () => {
     })
 })
 
-function dragEvent(type: string, files: File[], types = ['Files'], fileTypes: string[] = []) {
+function dragEvent(type: string, files: File[], types = ['Files']) {
     const event = new Event(type, { bubbles: true, cancelable: true })
-    const items = fileTypes.map(type => ({ kind: 'file', type }))
-    Object.defineProperty(event, 'dataTransfer', { value: { types, files, items, dropEffect: 'none' } })
+    Object.defineProperty(event, 'dataTransfer', { value: { types, files, dropEffect: 'none' } })
     return event as DragEvent
 }
 
@@ -817,77 +940,6 @@ describe('drops on the window', () => {
         close()
         await vi.waitFor(() => expect(outcomes).toHaveLength(1))
         expect(mocks.characterPath).toHaveBeenCalledOnce()
-    })
-
-    describe('over the chat input bar', () => {
-        let bar: HTMLElement
-        let input: HTMLElement
-        let covered: boolean
-
-        beforeEach(() => {
-            bar = document.createElement('div')
-            bar.className = 'risu-chat-input-bar'
-            bar.setAttribute('data-attach-drop', '')
-            input = document.createElement('textarea')
-            bar.append(input)
-            document.body.append(bar)
-            covered = false
-            bar.getBoundingClientRect = () => ({ left: 10, top: 500, right: 610, bottom: 544 }) as DOMRect
-            document.elementFromPoint = (x, y) => !covered && x > 10 && x < 610 && y > 500 && y < 544 ? input : document.body
-        })
-        afterEach(() => {
-            bar.remove()
-            delete (document as Partial<Document>).elementFromPoint
-        })
-        const hints = () => ({ overlay: get(importDropOverlayVisible), bar: get(chatMediaDragOver) })
-
-        it('leaves a drop of media to the bar and still keeps the WebView from opening it', async () => {
-            const received = vi.fn()
-            bar.addEventListener('drop', received)
-            const event = dragEvent('drop', [dropped('card.png'), dropped('voice.MP3'), dropped('clip.webm')])
-            input.dispatchEvent(event)
-            expect(event.defaultPrevented).toBe(true)
-            expect(received).toHaveBeenCalledOnce()
-            await new Promise(resolve => setTimeout(resolve, 0))
-            expect(mocks.classifyRequests).toEqual([])
-        })
-
-        it.each([
-            ['other files among the media', () => {}, ['card.png', 'notes.txt']],
-            ['media while the chat takes no attachments', () => bar.removeAttribute('data-attach-drop'), ['card.png']],
-        ])('imports %s', async (_name, prepare, names) => {
-            prepare()
-            input.dispatchEvent(dragEvent('drop', names.map(name => dropped(name))))
-            await vi.waitFor(() => expect(mocks.classifyRequests.flat().map(({ displayName }) => displayName)).toContain('card.png'))
-        })
-
-        it.each([
-            ['media', ['image/png', 'audio/mpeg'], { overlay: false, bar: true }],
-            ['files the WebView does not list', [], { overlay: false, bar: true }],
-            ['media among other files', ['image/png', 'application/json'], { overlay: true, bar: false }],
-            ['an image the chat cannot attach', ['image/svg+xml'], { overlay: true, bar: false }],
-            ['a file of an unknown type', [''], { overlay: true, bar: false }],
-        ])('shows where %s will go', (_name, types, expected) => {
-            input.dispatchEvent(dragEvent('dragenter', [], ['Files'], types))
-            expect(hints()).toEqual(expected)
-            input.dispatchEvent(dragEvent('dragover', [], ['Files'], types))
-            expect(hints()).toEqual(expected)
-            input.dispatchEvent(dragEvent('dragleave', [], ['Files'], types))
-            expect(hints()).toEqual({ overlay: false, bar: false })
-        })
-
-        it('keeps the overlay off a visible bar while media is dragged elsewhere', () => {
-            const over = (types: string[]) => {
-                document.body.dispatchEvent(dragEvent('dragenter', [], ['Files'], types))
-                document.body.dispatchEvent(dragEvent('dragover', [], ['Files'], types))
-                return get(importDropOverlayGap)
-            }
-            expect(over(['image/png'])).toEqual({ left: 10, top: 500, right: 610, bottom: 544 })
-            expect(hints()).toEqual({ overlay: true, bar: false })
-            expect(over(['application/json'])).toBeNull()
-            covered = true
-            expect(over(['image/png'])).toBeNull()
-        })
     })
 
     it('leaves in-app drags alone', () => {

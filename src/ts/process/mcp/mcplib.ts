@@ -168,11 +168,7 @@ export class MCPClient{
             const {done, value} = await reader.read()
             if(done) break
 
-            // SSE lines may end with CRLF, CR or LF; a trailing CR is kept until the
-            // next chunk shows whether it is the first half of a CRLF pair
-            buffer = (buffer + decoder.decode(value, {stream: true}))
-                .replace(/\r\n/g, "\n")
-                .replace(/\r(?!$)/g, "\n")
+            buffer = (buffer + decoder.decode(value, {stream: true})).replace(/\r\n/g, "\n")
 
             let parts = buffer.split("\n\n")
             buffer = parts.pop() || ""
@@ -182,12 +178,11 @@ export class MCPClient{
                 let data = ""
                 let eventName = ""
                 for(const line of lines){
-                    // the single space after the colon is optional per the SSE spec
-                    if(line.startsWith("data:")){
-                        data += line.slice(5).replace(/^ /, "") + "\n"
+                    if(line.startsWith("data: ")){
+                        data += line.slice(6) + "\n"
                     }
-                    else if(line.startsWith("event:")){
-                        eventName = line.slice(6).trim()
+                    else if(line.startsWith("event: ")){
+                        eventName = line.slice(7).trim()
                     }
                 }
 
@@ -302,10 +297,13 @@ export class MCPClient{
 
         if(this.customTransport){
             const { signal } = this.customTransport
-            if(signal?.aborted) throw new Error('MCP client stopped')
-            if(options.notifications){
-                // A notification has no answer to wait for.
-                await this.customTransport.send(body as JsonRPC)
+            if (signal?.aborted) throw new Error('MCP client stopped')
+            if(method !== 'response' && options.notifications){
+                try {
+                    await this.customTransport.send(body as JsonRPC)
+                } catch {
+                    throw new Error('Failed to send stdio MCP notification')
+                }
                 return {
                     rpc: { jsonrpc: "2.0", id: body.id, result: null },
                     http: { status: 200, headers: {} }
@@ -334,10 +332,10 @@ export class MCPClient{
                 }
                 signal?.addEventListener('abort', stopped, { once: true })
                 Promise.resolve(this.customTransport.addListener(func))
-                    .then(() => this.customTransport.send(body as JsonRPC))
-                    .catch((error) => {
+                    .then(() => { if (!signal?.aborted) return this.customTransport.send(body as JsonRPC) })
+                    .catch(() => {
                         detach()
-                        reject(new Error(`Failed to send stdio MCP request: ${error}`, { cause: error }))
+                        reject(new Error('Failed to send stdio MCP request'))
                     })
             })
         }
@@ -530,7 +528,7 @@ export class MCPClient{
     async handshake(refreshed = false){
 
         if(this.destroyed) throw new Error('MCP client stopped')
-        console.log("MCP Handshake", this.url, this.mcpClientObjectId)
+        if(!this.customTransport) console.log("MCP Handshake", this.url, this.mcpClientObjectId)
         this.protocolVersion = '2025-03-26' //default to latest version
         let {rpc:d,http} = await this.request('initialize', {
             "protocolVersion": this.protocolVersion,
@@ -650,13 +648,13 @@ export class MCPClient{
             
             
             if(d?.result?.protocolVersion !== "2025-03-26" && d?.result?.protocolVersion !== "2024-11-05"){
-                console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion)
+                if(!this.customTransport) console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion)
             }
             else{
                 this.protocolVersion = d.result.protocolVersion
             }
 
-            console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId)
+            if(!this.customTransport) console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId)
             this.initialized = true
 
             return this.serverInfo
@@ -686,8 +684,7 @@ export class MCPClient{
                 refresh_token: refreshTokenData.refreshToken,
                 client_id: refreshTokenData.clientId,
                 client_secret: refreshTokenData.clientSecret
-            })).toString(),
-            logFetch: false,
+            })).toString()
         })
         if(tokenResponse.status !== 200) return false
         const tokenData = await tokenResponse.json()
@@ -754,8 +751,7 @@ export class MCPClient{
                 response_types: ["code"],
                 grant_types: ["authorization_code"],
                 token_endpoint_auth_method: "client_secret_basic"
-            }),
-            logFetch: false,
+            })
         })
 
         if(registerResponse.status !== 201){
@@ -773,8 +769,7 @@ export class MCPClient{
         authUrl.searchParams.set("response_type", "code")
         authUrl.searchParams.set("redirect_uri", redirectURL)
         authUrl.searchParams.set("scope", "")
-        const state = v4()
-        authUrl.searchParams.set("state", state)
+        authUrl.searchParams.set("state", v4())
         authUrl.searchParams.set("code_challenge", code_challenge)
         authUrl.searchParams.set("code_challenge_method", "S256")
 
@@ -791,8 +786,7 @@ export class MCPClient{
             }),
             headers: {
                 "Accept": "application/json"
-            },
-            logFetch: false,
+            }
         })
 
         const authHelperResponseJson = await authHelperResponse.json()
@@ -802,10 +796,6 @@ export class MCPClient{
         }
 
         const payload = authHelperResponseJson.payload
-
-        if(payload?.state !== state){
-            throw new Error("OAuth state mismatch")
-        }
 
         const tokenResponse = await fetchNative(discoveryURLS.token_endpoint, {
             signal,
@@ -820,8 +810,7 @@ export class MCPClient{
                 client_id: clientData.client_id,
                 client_secret: clientData.client_secret,
                 code_verifier: code_verifier
-            })).toString(),
-            logFetch: false,
+            })).toString()
         })
 
         if(tokenResponse.status !== 200){
@@ -901,7 +890,7 @@ export class MCPClient{
             }
 
             const response = await this.request("tools/list", args)
-            console.log("MCP Tools List Response", response)
+            if(!this.customTransport) console.log("MCP Tools List Response", response)
             if(response.rpc.result?.tools){
                 tools.push(...response.rpc.result.tools)
                 if(response.rpc.result.nextCursor){

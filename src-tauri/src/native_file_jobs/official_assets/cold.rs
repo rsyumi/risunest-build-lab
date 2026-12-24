@@ -5,19 +5,17 @@
 //! takes it. An item staging asks for that is not read yet is read next. When
 //! the reader does not know the key yet, it first waits until the snapshot
 //! scan has passed every block staging has read, so a key the scan names is
-//! read as the scan names it. A Sionyw access token that expires on the way is
-//! renewed by the renderer while the restore keeps what it has read.
-use super::download::{latin1_header, refused, AccountReader};
+//! read as the scan names it.
+use super::download::{latin1_header, AccountReader};
 use super::scheduler::{Attempt, Exchange, Outcome, Pause, Scheduler, Settled, StopReason};
-use crate::native_file_jobs::account_response::account_moved;
-use crate::native_file_jobs::official_snapshot::{authenticated_headers, await_network_operation, OfficialSnapshotCredential, NETWORK_IDLE_TIMEOUT};
+use crate::native_file_jobs::official_snapshot::{await_network_operation, OfficialSnapshotCredential, NETWORK_IDLE_TIMEOUT};
 use crate::native_file_jobs::restore::cold_keys::{self, ColdKey};
 use crate::native_file_jobs::restore::{is_zlib_header, report_cold_payload_bytes, ColdPayloadProgress, ColdPayloadUnavailable};
-use crate::native_file_jobs::{JobControl, NativeJobError, OfficialCredentialAnswer};
+use crate::native_file_jobs::{JobControl, NativeJobError};
 use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use futures::future::{FutureExt, LocalBoxFuture};
 use futures::stream::{FuturesUnordered, StreamExt};
-use reqwest::header::{HeaderMap, ACCEPT_ENCODING, CONTENT_ENCODING, RETRY_AFTER};
+use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, RETRY_AFTER};
 use risunest_network_log::reqwest::RequestBuilderExt;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -25,13 +23,11 @@ use std::io::{BufReader, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const TICK: Duration = Duration::from_millis(150);
 /// The restore's nominal account read slots.
 const SLOTS: usize = 2;
-/// How long the restore waits for the renderer to renew its access token.
-const RENEWAL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What the reader may hold ahead of staging: items read or being read, and
 /// the inflated bytes of those read. Zero items reads each item only when
@@ -54,8 +50,6 @@ type Position = (u64, u64);
 
 pub(crate) struct ColdSource<'a> {
     reader: AccountReader,
-    /// Whether the credential is an access token that expires.
-    bearer: bool,
     job: &'a JobControl,
     limit: u64,
     spool: SpoolLimits,
@@ -145,7 +139,6 @@ impl<'a> ColdSource<'a> {
     ) -> Result<Self, NativeJobError> {
         Ok(Self {
             reader: AccountReader::new(base_url, credential, directory)?,
-            bearer: credential.is_bearer(),
             job,
             limit,
             spool,
@@ -283,13 +276,13 @@ impl<'a> ColdSource<'a> {
     }
 
     /// Reads one item into `path` and counts the bytes received.
-    async fn read(&self, key: &str, credential: HeaderMap, path: PathBuf, character: bool) -> (Read, u64) {
+    async fn read(&self, key: &str, path: PathBuf, character: bool) -> (Read, u64) {
         let mut received = 0;
-        let read = self.request(key, credential, path, character, &mut received).await;
+        let read = self.request(key, path, character, &mut received).await;
         (read, received)
     }
 
-    async fn request(&self, key: &str, credential: HeaderMap, path: PathBuf, character: bool, received: &mut u64) -> Read {
+    async fn request(&self, key: &str, path: PathBuf, character: bool, received: &mut u64) -> Read {
         let Some(key_header) = latin1_header(key) else {
             return Read::Ended(Exchange::Permanent);
         };
@@ -297,7 +290,7 @@ impl<'a> ColdSource<'a> {
             .reader
             .client
             .get(format!("{}/hub/account/coldstorage", self.reader.base_url))
-            .headers(credential)
+            .headers(self.reader.credential.clone())
             .header("x-risu-key", key_header)
             .header(ACCEPT_ENCODING, "identity")
             .send_logged("account-cold-read");
@@ -308,7 +301,7 @@ impl<'a> ColdSource<'a> {
         let status = response.status().as_u16();
         match status {
             200 => {}
-            401 | 403 => return Read::Ended(refused(status, response.headers())),
+            401 | 403 => return Read::Ended(Exchange::Rejected),
             404 => return Read::Ended(Exchange::Missing),
             408 | 429 | 500..=u16::MAX => {
                 return Read::Ended(Exchange::Retryable {
@@ -435,14 +428,7 @@ struct Prefetch<'s, 'a> {
     pending: BTreeMap<Position, ColdKey>,
     /// Each started key by its scheduler index, while it is read or waits for a retry.
     reading: HashMap<usize, Reading>,
-    /// Each running read and the access token it carries, counted by renewals.
-    in_flight: HashMap<u64, (Attempt, u32)>,
-    credential: HeaderMap,
-    renewals: u32,
-    /// Until when the reader waits for a new access token; no read starts meanwhile.
-    renewing: Option<Instant>,
-    /// The renewed access token has not read anything yet, so refusing it ends the restore.
-    unproven: bool,
+    in_flight: HashMap<u64, Attempt>,
     /// The scheduler holds a fresh start not given a key yet.
     offered: bool,
     /// A key staging waits for that the snapshot scan does not name.
@@ -461,9 +447,8 @@ type PendingRead<'s> = LocalBoxFuture<'s, (u64, Read, u64)>;
 
 impl<'s, 'a> Prefetch<'s, 'a> {
     fn new(source: &'s ColdSource<'a>, keys: mpsc::Receiver<ColdKey>) -> Self {
-        // Cold reads keep a pause of their own, and a credential that cannot be
-        // renewed ends the job so the renderer can sign in again and restart
-        // the restore.
+        // Cold reads keep a pause of their own, and a rejected credential ends
+        // the job so the renderer can sign in again and restart the restore.
         let scheduler = Scheduler::new(SLOTS, Arc::new(Mutex::new(Pause::default())), usize::MAX, false, Box::new(super::jitter));
         Self {
             source,
@@ -473,10 +458,6 @@ impl<'s, 'a> Prefetch<'s, 'a> {
             pending: BTreeMap::new(),
             reading: HashMap::new(),
             in_flight: HashMap::new(),
-            credential: source.reader.credential.clone(),
-            renewals: 0,
-            renewing: None,
-            unproven: false,
             offered: false,
             unnamed: None,
             sequence: 0,
@@ -492,7 +473,7 @@ impl<'s, 'a> Prefetch<'s, 'a> {
             if (closed || cancel || self.scheduler.reason().is_some()) && !self.in_flight.is_empty() {
                 // Dropping a read aborts its request and removes its files.
                 reads = FuturesUnordered::new();
-                for (_, (attempt, _)) in self.in_flight.drain() {
+                for (_, attempt) in self.in_flight.drain() {
                     self.scheduler.abandon(attempt);
                 }
             }
@@ -508,12 +489,8 @@ impl<'s, 'a> Prefetch<'s, 'a> {
                 let _ = tokio::time::timeout(TICK, source.wake.notified()).await;
                 continue;
             }
-            self.renew(Instant::now());
-            if self.scheduler.reason().is_some() {
-                continue;
-            }
             self.receive();
-            let open = self.renewing.is_none() && self.start(&mut reads);
+            let open = self.start(&mut reads);
             let wait = self
                 .scheduler
                 .wake_at(open)
@@ -527,44 +504,6 @@ impl<'s, 'a> Prefetch<'s, 'a> {
                 self.finished(sequence, read, bytes);
             }
         }
-    }
-
-    /// Takes the renderer's answer to a request for a new access token, or ends
-    /// the restore when none came.
-    fn renew(&mut self, now: Instant) {
-        let Some(deadline) = self.renewing else { return };
-        let renewed = match self.source.job.take_official_credential() {
-            Some(OfficialCredentialAnswer::Token(token)) => authenticated_headers(&OfficialSnapshotCredential::Bearer { token }).ok(),
-            Some(OfficialCredentialAnswer::Unavailable) => None,
-            None if now < deadline => return,
-            None => None,
-        };
-        self.renewing = None;
-        self.source.job.end_official_credential_request();
-        match renewed {
-            Some(credential) => {
-                self.credential = credential;
-                self.renewals += 1;
-                self.unproven = true;
-            }
-            None => self.scheduler.stop(StopReason::ReauthenticationNeeded),
-        }
-    }
-
-    /// Whether a refused read is read again with a newer access token. The first
-    /// refusal of a token asks for it; a new token that is refused at once does not.
-    fn renews(&mut self, renewals: u32) -> bool {
-        if !self.source.bearer {
-            return false;
-        }
-        if renewals != self.renewals || self.renewing.is_some() {
-            return true;
-        }
-        if self.unproven || self.source.job.request_official_credential().is_err() {
-            return false;
-        }
-        self.renewing = Some(Instant::now() + RENEWAL_TIMEOUT);
-        true
     }
 
     /// Whether the reader already holds, reads or will read `key`. Staging
@@ -672,11 +611,10 @@ impl<'s, 'a> Prefetch<'s, 'a> {
             self.sequence += 1;
             let (sequence, key, character) = (self.sequence, reading.key.clone(), reading.character);
             let path = source.reader.directory.join(format!("cold-{sequence}.json"));
-            let credential = self.credential.clone();
-            self.in_flight.insert(sequence, (attempt, self.renewals));
+            self.in_flight.insert(sequence, attempt);
             reads.push(
                 async move {
-                    let (read, bytes) = source.read(&key, credential, path, character).await;
+                    let (read, bytes) = source.read(&key, path, character).await;
                     (sequence, read, bytes)
                 }
                 .boxed_local(),
@@ -685,7 +623,7 @@ impl<'s, 'a> Prefetch<'s, 'a> {
     }
 
     fn finished(&mut self, sequence: u64, read: Read, bytes: u64) {
-        let Some((attempt, renewals)) = self.in_flight.remove(&sequence) else { return };
+        let Some(attempt) = self.in_flight.remove(&sequence) else { return };
         let index = attempt.index;
         if let Some(reading) = self.reading.get_mut(&index) {
             reading.bytes += bytes;
@@ -695,16 +633,9 @@ impl<'s, 'a> Prefetch<'s, 'a> {
                 self.scheduler.abandon(attempt);
                 return;
             }
-            Read::Ended(Exchange::Rejected) if self.renews(renewals) => {
-                self.scheduler.requeue(attempt);
-                return;
-            }
             Read::Body(fetched) => (Exchange::Body, Some(fetched)),
             Read::Ended(exchange) => (exchange, None),
         };
-        if renewals == self.renewals && matches!(exchange, Exchange::Body | Exchange::Missing) {
-            self.unproven = false;
-        }
         let (item, chats) = match (self.scheduler.finish(attempt, exchange, super::now_ms()), fetched) {
             (Outcome::Install, Some(Fetched::Present(payload, chats))) => (Item::Present(payload), chats),
             (Outcome::Install, Some(Fetched::Unavailable(reason))) => (Item::Unavailable(reason), Vec::new()),
@@ -765,7 +696,6 @@ impl Drop for ReaderExit<'_, '_> {
         state.ready.clear();
         state.ready_bytes = 0;
         drop(state);
-        self.0.job.end_official_credential_request();
         self.0.settled.notify_all();
     }
 }
@@ -808,7 +738,6 @@ fn stopped(reason: StopReason) -> NativeJobError {
             NativeJobError::new("store-error", "Official account cold item could not be stored")
         }
         StopReason::Service => NativeJobError::new("network-error", "Official account cold storage is not responding"),
-        StopReason::AccountMoved => account_moved(),
     }
 }
 
@@ -855,23 +784,5 @@ mod tests {
         assert_eq!(reading(&mut prefetch), [("cold-c".to_owned(), Some((0, 0)), true)]);
         source.scanned.store(u64::MAX, Ordering::Release);
         assert_eq!(reading(&mut prefetch), [("cold-c".to_owned(), Some((0, 0)), true), ("cold-x".to_owned(), None, false)]);
-    }
-
-    #[test]
-    fn a_renewal_nobody_answers_ends_the_restore_at_its_deadline() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let job = JobRegistry::default().create(JobKind::RestoreOfficialAccountSnapshot).unwrap();
-        let credential = OfficialSnapshotCredential::Bearer { token: "expired-token".to_owned() };
-        let source = ColdSource::new("http://127.0.0.1:9", &credential, directory.path(), &job, 1024, SpoolLimits::default()).unwrap();
-        let mut prefetch = Prefetch::new(&source, mpsc::sync_channel(1).1);
-
-        assert!(prefetch.renews(0));
-        assert_eq!(job.status().official_credential_request, Some(1));
-        let deadline = prefetch.renewing.unwrap();
-        prefetch.renew(deadline - Duration::from_millis(1));
-        assert_eq!(prefetch.scheduler.reason(), None);
-        prefetch.renew(deadline);
-        assert_eq!(prefetch.scheduler.reason(), Some(StopReason::ReauthenticationNeeded));
-        assert_eq!(job.status().official_credential_request, None);
     }
 }

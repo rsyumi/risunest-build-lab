@@ -12,13 +12,10 @@
     due to the lack of legal documents configured.
 
 -->
-<script lang="ts">
-    import { ColorSchemeTypeStore } from 'src/ts/gui/colorscheme';
-</script>
 
 
 <div class="w-full flex justify-center">
-    <div class="prose max-w-2xl w-full p-4" class:prose-invert={$ColorSchemeTypeStore === 'dark'}>
+    <div class="prose prose-invert max-w-2xl w-full p-4">
         {#if navigator.language.toLowerCase().startsWith('zh')}
             <h2>法律文件未配置</h2>
 

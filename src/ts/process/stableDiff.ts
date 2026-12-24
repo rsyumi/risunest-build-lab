@@ -1,5 +1,4 @@
 import { get } from "svelte/store"
-import { replaceThoughtBlocks } from "../parser/thoughts"
 import { getDatabase, type character } from "../storage/database.svelte"
 import { requestChatData } from "./request/request"
 import { alertError } from "../alert"
@@ -9,7 +8,6 @@ import type { OpenAIChat } from "./index.svelte"
 import { processZip } from "./processzip"
 import { keiServerURL } from "../kei/kei"
 import random from "lodash/random"
-import { buildNAICharacterPrompts, naiEmphasis, type NAIImageGenOptions } from "./naiCharacterPrompts"
 
 export async function stableDiff(currentChar:character,prompt:string){
     let db = getDatabase()
@@ -35,6 +33,7 @@ export async function stableDiff(currentChar:character,prompt:string){
     ]
 
     const rq = await requestChatData({
+        nativeAux: true,
         formated: promptbody,
         currentChar: currentChar,
         temperature: 0.2,
@@ -54,7 +53,7 @@ export async function stableDiff(currentChar:character,prompt:string){
         return false
     }
 
-    const r = replaceThoughtBlocks(rq.result, () => '').trim()
+    const r = rq.result.replace(/<Thoughts>[\s\S]*?<\/Thoughts>/g, '').trim()
 
 
     const genPrompt = currentChar.newGenData.prompt.replaceAll('{{slot}}', r)
@@ -63,8 +62,16 @@ export async function stableDiff(currentChar:character,prompt:string){
     return await generateAIImage(genPrompt, currentChar, neg, '')
 }
 
-export async function generateAIImage(genPrompt:string, currentChar:character, neg:string, returnSdData:string, options?:ImageGenerationOptions):Promise<string|false>{
+export async function generateAIImage(genPrompt:string, currentChar:Pick<character, 'chaId' | 'image'>, neg:string, returnSdData:string,
+    options?:ImageGenerationOptions, signal?: AbortSignal,
+    view?: { ownsReply: () => Promise<boolean>, onAccountRestored: () => void }):Promise<string|false>{
     const db = getDatabase()
+    if(db.sdProvider === 'kei' && !db.account?.token){
+        db.account = JSON.parse(localStorage.getItem("fallbackRisuToken"))
+        view?.onAccountRestored()
+    }
+    if(view && !await view.ownsReply()) return false
+    signal?.throwIfAborted()
     console.log(db.sdProvider)
     if(db.sdProvider === 'webui'){
 
@@ -125,10 +132,13 @@ export async function generateAIImage(genPrompt:string, currentChar:character, n
     if(db.sdProvider === 'novelai'){
         const dimensions = applyImageOrientation(db.NAIImgConfig.width, db.NAIImgConfig.height, options?.orientation)
 
-        genPrompt = naiEmphasis(genPrompt)
-
-        // Per-character prompts (NAI v4/v4.5 multi-character prompting), supplied by modules via Lua
-        const { useCoords, posCharCaptions, negCharCaptions, characterPrompts } = buildNAICharacterPrompts(options)
+        genPrompt = genPrompt
+            .replaceAll('\\(', "♧")
+            .replaceAll('\\)', "♤")
+            .replaceAll('(','{')
+            .replaceAll(')','}')
+            .replaceAll('♧','(')
+            .replaceAll('♤',')')
 
         let reqlist:any = {}
 
@@ -160,22 +170,20 @@ export async function generateAIImage(genPrompt:string, currentChar:character, n
                     "legacy": false,
                     //add v4
                     "autoSmea": false,
-                    "use_coords": useCoords,
-                    "characterPrompts": characterPrompts,
+                    "use_coords": false,
                     "legacy_uc": db.NAIImgConfig.legacy_uc,
                     "v4_prompt":{
                         caption:{
                             base_caption:genPrompt,
-                            char_captions: posCharCaptions
+                            char_captions: []
                         },
-                        use_coords: useCoords,
-                        // novelai-python keeps use_order on even with coordinates enabled
+                        use_coords: false,
                         use_order: true,
                     },
                     "v4_negative_prompt":{
                         caption:{
                             base_caption:neg,
-                            char_captions: negCharCaptions
+                            char_captions: []
                         },
                         legacy_uc: db.NAIImgConfig.legacy_uc,
                     },
@@ -587,16 +595,7 @@ export async function generateAIImage(genPrompt:string, currentChar:character, n
         }
     }
     if(db.sdProvider === 'kei'){
-        const db = getDatabase()
-        let auth = db?.account?.token
-        if(!auth){
-            const fallbackAccount = JSON.parse(localStorage.getItem("fallbackRisuToken"))
-            // never replace an existing account (e.g. a sionyw login) or set it to null
-            if(fallbackAccount && !db.account){
-                db.account = fallbackAccount
-            }
-            auth = fallbackAccount?.token
-        }
+        const auth = db.account?.token
         const da = await globalFetch(keiServerURL() + '/imaggen', {
             body: {
                 "prompt": genPrompt,
@@ -957,7 +956,7 @@ export async function generateAIImage(genPrompt:string, currentChar:character, n
 
 export type ImageOrientation = 'landscape' | 'portrait'
 
-export interface ImageGenerationOptions extends NAIImageGenOptions {
+export interface ImageGenerationOptions {
     orientation?: ImageOrientation
 }
 

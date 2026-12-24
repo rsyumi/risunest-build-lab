@@ -17,37 +17,10 @@ import {
     type HypaCacheProducer,
     type HypaEmbeddingIdentity,
 } from "./hypaCacheKey";
-import { batchByTokenBudget, countUtf8Bytes } from "./embeddingBatch";
+import { localModels, type LocalModel } from "./localModels";
 
-export type HypaModel = 'custom'|'ada'|'openai3small'|'openai3large'|'MiniLM'|'MiniLMGPU'|'nomic'|'nomicGPU'|'bgeSmallEn'|'bgeSmallEnGPU'|'bgem3'|'bgem3GPU'|'multiMiniLM'|'multiMiniLMGPU'|'bgeM3Ko'|'bgeM3KoGPU'|'voyageContext3'|'voyageContext4'
-
-// In a typical environment, bge-m3 is a heavy model.
-// If your GPU can't handle this model, you'll see errror below.
-// Failed to execute 'mapAsync' on 'GPUBuffer': [Device] is lost
-export const localModels = {
-    models: {
-        'MiniLM':'Xenova/all-MiniLM-L6-v2',
-        'MiniLMGPU': "Xenova/all-MiniLM-L6-v2",
-        'nomic':'nomic-ai/nomic-embed-text-v1.5',
-        'nomicGPU':'nomic-ai/nomic-embed-text-v1.5',
-        'bgeSmallEn': 'Xenova/bge-small-en-v1.5',
-        'bgeSmallEnGPU': 'Xenova/bge-small-en-v1.5',
-        'bgem3': 'Xenova/bge-m3',
-        'bgem3GPU': 'Xenova/bge-m3',
-        'multiMiniLM': 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
-        'multiMiniLMGPU': 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
-        'bgeM3Ko': 'HyperBlaze/BGE-m3-ko',
-        'bgeM3KoGPU': 'HyperBlaze/BGE-m3-ko',
-    },
-    gpuModels:[
-        'MiniLMGPU',
-        'nomicGPU',
-        'bgeSmallEnGPU',
-        'bgem3GPU',
-        'multiMiniLMGPU',
-        'bgeM3KoGPU',
-    ]
-}
+export { localModels }
+export type HypaModel = 'custom'|'ada'|'openai3small'|'openai3large'|LocalModel|'voyageContext3'|'voyageContext4'
 
 export class HypaProcesser{
     signal?: AbortSignal
@@ -69,10 +42,7 @@ export class HypaProcesser{
     }
 
     async embedDocuments(texts: string[]): Promise<VectorArray[]> {
-        let subPrompts = chunkArray(texts,50);
-        if(!Object.keys(localModels.models).includes(this.model) && !isContextModel(this.model)){
-            subPrompts = batchByTokenBudget(texts, texts.map(countUtf8Bytes), 50);
-        }
+        const subPrompts = chunkArray(texts,50);
     
         const embeddings: VectorArray[] = [];
     
@@ -242,22 +212,22 @@ export class HypaProcesser{
 
     private similaritySearchVectorWithScore(
         query: VectorArray,
-    ): [string, number][] {
-        const memoryVectors = this.vectors
-        const sim = similarity
-        const searches = memoryVectors
-            .map((vector, index) => ({
-                similarity: sim(query, vector.embedding),
-                index,
-            }))
-            .sort((a, b) => b.similarity - a.similarity)
-
-        const result: [string, number][] = searches.map((search) => [
-            memoryVectors[search.index].content,
-            search.similarity,
-        ]);
-
-        return result;
+      ): [string, number][] {
+          const memoryVectors = this.vectors
+          const sim = similarity
+          const searches = memoryVectors
+                .map((vector, index) => ({
+                    similarity: sim(query, vector.embedding),
+                    index,
+                }))
+                .sort((a, b) => (a.similarity > b.similarity ? -1 : 0))
+      
+          const result: [string, number][] = searches.map((search) => [
+              memoryVectors[search.index].content,
+              search.similarity,
+          ]);
+      
+          return result;
     }
 
     similarityCheck(query1:number[],query2: number[]) {

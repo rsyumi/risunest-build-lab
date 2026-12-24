@@ -6,7 +6,6 @@ import type {
     AccountStorage,
 } from '../accountStorage'
 import {
-    NativeFileJobError,
     continueNativeOfficialPublication,
     runNativeOfficialAssetPublication,
     type NativeFileJobDependencies,
@@ -56,7 +55,6 @@ function receipt(
 function accountHarness() {
     const completeReload = vi.fn(async () => undefined)
     const warnings: Array<string | null | undefined> = []
-    const progressed = vi.fn()
     const account: Pick<AccountStorage, 'writeOfficialDatabaseFromNative'> = {
         async writeOfficialDatabaseFromNative<T>(
             attempt: AccountNativeOfficialWriteAttempt<T>,
@@ -67,23 +65,20 @@ function accountHarness() {
                 session: 'session-1',
                 saveDate: '1700000000000',
                 signal: options?.signal,
-                progressed,
             })
             if (attempted === null) return null
             warnings.push(attempted.warning)
             if (attempted.kind === 'auth-warning') return { kind: 'auth-warning' }
-            if (attempted.kind === 'reauthentication-needed' || attempted.kind === 'account-moved') {
+            if (attempted.kind === 'reauthentication-needed') {
                 attempted = await attempt({
-                    credential: attempted.kind === 'account-moved'
-                        ? { kind: 'bearer', token: 'access-token' } : { kind: 'risu-auth', token: 'fresh-token' },
+                    credential: { kind: 'risu-auth', token: 'fresh-token' },
                     session: attempted.session,
                     saveDate: '1700000000001',
                     signal: options?.signal,
-                    progressed,
                 })
                 if (attempted === null) return null
                 if (attempted.kind === 'auth-warning') return { kind: 'auth-warning' }
-                if (attempted.kind === 'reauthentication-needed' || attempted.kind === 'account-moved') {
+                if (attempted.kind === 'reauthentication-needed') {
                     throw new Error('Harness received repeated reauthentication')
                 }
             }
@@ -95,7 +90,7 @@ function accountHarness() {
             }
         },
     }
-    return { account, completeReload, warnings, progressed }
+    return { account, completeReload, warnings }
 }
 
 describe('native official publication job publisher', () => {
@@ -282,7 +277,6 @@ describe('native official publication job publisher', () => {
                     session: 'session-1',
                     saveDate: '1700000000000',
                     signal: options?.signal,
-                    progressed: () => {},
                 })
                 expect(attempted).toMatchObject({ kind: 'reauthentication-needed' })
                 return null
@@ -360,7 +354,6 @@ describe('native official publication job publisher', () => {
                     session: 'session-1',
                     saveDate: '1700000000000',
                     signal: options?.signal,
-                    progressed: () => {},
                 })
                 expect(first).toMatchObject({ kind: 'reauthentication-needed' })
                 await attempt({
@@ -368,7 +361,6 @@ describe('native official publication job publisher', () => {
                     session: first?.session ?? null,
                     saveDate: '1700000000001',
                     signal: options?.signal,
-                    progressed: () => {},
                 })
                 throw new Error('Continuation polling must abort')
             },
@@ -444,7 +436,6 @@ describe('native official publication job publisher', () => {
                     session: 'session-1',
                     saveDate: '1700000000000',
                     signal: options?.signal,
-                    progressed: () => {},
                 })
                 throw loginFailure
             },
@@ -568,30 +559,6 @@ it('uses indeterminate mobile progress for reauthentication retries and forwards
     expect(onStatus).toHaveBeenCalledTimes(2)
 })
 
-it('starts a new publication job with the Sionyw credential after the account has moved', async () => {
-    const harness = accountHarness()
-    const continueAttempt = vi.fn()
-    const runAttempt = vi.fn(async (request: NativeOfficialPublicationRequest) => {
-        if (request.credential.kind === 'risu-auth') throw new NativeFileJobError('account-moved', 'Synthetic moved account')
-        return { kind: 'completed' as const, receipt: receipt({
-            kind: 'not-modified', accountId: 'account-1', session: 'session-2', saveDate: request.saveDate, status: 304,
-            replacementKey: 'database/database.bin',
-        }) }
-    })
-    const publish = createNativeOfficialPublicationJobPublisher({
-        account: harness.account, baseUrl: 'https://hub.invalid', runAttempt, continueAttempt, cancelAttempt: vi.fn(async () => null),
-    })
-
-    await expect(publish({
-        revision: 7, accountId: 'account-1', lease: pinnedLease(), resourceReplacements: {}, background: unprotectedMobileTask(new AbortController().signal),
-    })).resolves.toMatchObject({ databaseFingerprint: 'a'.repeat(64) })
-
-    expect(runAttempt.mock.calls.map(([request]) => request.credential)).toEqual([
-        { kind: 'risu-auth', token: 'legacy-token' }, { kind: 'bearer', token: 'access-token' },
-    ])
-    expect(continueAttempt).not.toHaveBeenCalled()
-})
-
 describe('native official asset publisher', () => {
     const assets = [
         { key: 'assets/a.png', localKey: 'assets/a.png' },
@@ -658,7 +625,6 @@ describe('native official asset publisher', () => {
         expect(guard).toHaveBeenCalled()
         expect(invoke).toHaveBeenLastCalledWith('native_file_job_forget', { jobId: 'asset-publication-1' })
         expect(harness.completeReload).toHaveBeenCalledOnce()
-        expect(harness.progressed).toHaveBeenCalled()
     })
 
     it('fails the publication when the native job settles an asset without a replacement key', async () => {
@@ -686,21 +652,6 @@ describe('native official asset publisher', () => {
             ['fresh-token', 'session-2', [assets[1]]],
         ])
         expect(harness.warnings).toEqual(['synthetic-warning'])
-    })
-
-    it('continues with the Sionyw credential and only the unwritten assets after the account has moved', async () => {
-        const run = vi.fn<NonNullable<NativeOfficialAssetPublisherDependencies['run']>>()
-            .mockResolvedValueOnce(published({ reason: 'account-moved', unwritten: [assets[1].key] }))
-            .mockResolvedValueOnce(published({}))
-        const publish = createNativeOfficialAssetPublisher({ ...accountHarness(), baseUrl: 'https://hub.invalid', run })
-
-        await expect(publish({ accountId: 'account-1', lease: pinnedLease(), assets, background: unprotectedMobileTask(), guard: async () => {}, written: () => {} }))
-            .resolves.toBe(true)
-
-        expect(run.mock.calls.map(([request]) => [request.credential, request.assets])).toEqual([
-            [{ kind: 'risu-auth', token: 'legacy-token' }, assets],
-            [{ kind: 'bearer', token: 'access-token' }, [assets[1]]],
-        ])
     })
 
     it('fails when an asset stays unwritten, on an authorization warning, and on cancellation', async () => {

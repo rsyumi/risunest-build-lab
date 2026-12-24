@@ -20,7 +20,7 @@
 <style>
   .ico {
     cursor: pointer;
-    border-radius: var(--radius-md);
+    border-radius: 0.375rem;
     height: 3.5rem;
     width: 3.5rem;
     min-height: 3.5rem;

@@ -3,6 +3,7 @@
     
     import { DBState } from 'src/ts/stores.svelte';
     import { longpress } from 'src/ts/gui/longtouch';
+    import { messageEditor } from 'src/ts/gui/messageEditor';
 
     let textarea:HTMLElement = $state();
     let previousScrollHeight = 0;
@@ -19,12 +20,15 @@
         textarea.style.height = `calc(${textarea.scrollHeight}px + 1rem)`; // Set the new height
     }
 
-    function handleInput() {
+    function handleInput(text: string) {
+        value = text;
         if (textarea.scrollHeight !== previousScrollHeight) {
             previousScrollHeight = textarea.scrollHeight;
             resize();
         }
     }
+
+    const editor = messageEditor(handleInput);
 
     onMount(() => {
         resize();
@@ -33,10 +37,10 @@
   
 <textarea
     bind:this={textarea}
-    oninput={handleInput}
+    {@attach editor}
     use:longpress={{ onLongPress: handleLongPress, touch: touchLongPress }}
-    bind:value={value}
-    class="rounded-control p-2 text-textcolor bg-transparent resize-none overflow-y-hidden border border-darkborderc w-full message-edit-area"
+    {value}
+    class="rounded-md p-2 text-textcolor bg-transparent resize-none overflow-y-hidden border border-darkborderc w-full message-edit-area"
     style:font-size="{0.875 * (DBState.db.zoomsize / 100)}rem"
     style:line-height="{(DBState.db.lineHeight ?? 1.25) * (DBState.db.zoomsize / 100)}rem"
 ></textarea>

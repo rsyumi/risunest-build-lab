@@ -18,6 +18,7 @@ vi.mock('../RisuNest/RisuNestSettingRows.svelte', async () => {
     const groups = new Map<unknown, string>([
         [data.risuNestUiSettingsItems, 'ui'],
         [data.risuNestStreamingSettingsItems, 'streaming'],
+        [data.risuNestInlaySettingsItems, 'attachments'],
     ])
     return { default: (anchor: never, props: { items: unknown }) => Stub(anchor, { name: `rows:${groups.get(props.items)}` }) }
 })
@@ -105,7 +106,7 @@ describe('RisuNest settings tabs', () => {
         render(shape)
         expect(selectedTab()).toBe('settings')
         expect(panelChildren()).toEqual([
-            'startup-exclusions', 'performance', 'rows:ui', 'rows:streaming', ...native,
+            'startup-exclusions', 'performance', 'rows:ui', 'rows:streaming', 'rows:attachments', ...native,
         ])
     })
 

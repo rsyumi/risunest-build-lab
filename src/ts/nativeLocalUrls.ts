@@ -1,6 +1,5 @@
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link'
 import { dispatchRisuLocalUrl } from './deepLinkDispatcher'
-import { receiveSionywCallback } from './sionywCallback'
 import { serverSyncNavigation } from './storage/sync/serverSyncDeepLink'
 import { receiveServerRegistration } from './storage/sync/serverSyncRegistrationDispatch'
 
@@ -15,7 +14,6 @@ export function createNativeLocalUrlInitializer(
                 for (const uri of urls)
                     dispatchRisuLocalUrl(uri, {
                         onRealm,
-                        onSionywLogin: receiveSionywCallback,
                         onServerSync: (value) => {
                             serverSyncNavigation.receive(value)
                         },

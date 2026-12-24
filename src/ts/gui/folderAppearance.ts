@@ -5,12 +5,6 @@ import type { folder } from '../storage/database.svelte'
 export const folderPresetColors = ['default', 'red', 'yellow', 'green', 'blue', 'indigo', 'purple', 'pink'] as const
 export type FolderPresetColor = typeof folderPresetColors[number]
 export type FolderIconType = 'text' | 'image' | 'glyph'
-/** The glyphs `folder.icon` can name, in the order the manager offers them. */
-export const folderGlyphs = [
-    'folder', 'star', 'heart', 'sparkles', 'flame', 'moon', 'sun', 'crown',
-    'gem', 'book', 'music', 'gamepad', 'sword', 'ghost', 'cat', 'paw',
-] as const
-export type FolderGlyph = typeof folderGlyphs[number]
 export type FolderColorMode = 'preset' | 'solid' | 'gradient'
 /** Gradient directions in the order the manager offers them: → ↘ ↓ ↗. */
 export const folderColorAngles = [90, 135, 180, 45] as const
@@ -126,8 +120,6 @@ export interface FolderAppearance {
     iconType: FolderIconType
     /** The icon text, or the name when none is set. */
     text: string
-    /** The glyph to draw; a name this build does not know draws the folder. */
-    glyph: FolderGlyph
     preset: FolderPresetColor
     /** One opaque colour or two gradient stops; null for a preset. */
     stops: string[] | null
@@ -136,7 +128,7 @@ export interface FolderAppearance {
     textColor: string | null
 }
 
-type FolderFields = Pick<folder, 'name' | 'color' | 'imgFile' | 'icon' | 'iconText' | 'iconType' | 'colorStops' | 'colorAngle' | 'textColor'>
+type FolderFields = Pick<folder, 'name' | 'color' | 'imgFile' | 'iconText' | 'iconType' | 'colorStops' | 'colorAngle' | 'textColor'>
 
 function storedStops(value: unknown): string[] | null {
     if (!Array.isArray(value) || value.length < 1 || value.length > 2) return null
@@ -148,16 +140,11 @@ function storedAngle(value: unknown): number {
     return folderColorAngles.includes(value as typeof folderColorAngles[number]) ? value as number : defaultAngle
 }
 
-/** Without a chosen type the image comes first, then a named glyph, then the text. */
-export function folderIconType(folder: Pick<folder, 'imgFile' | 'icon' | 'iconType'>): FolderIconType {
+export function folderIconType(folder: Pick<folder, 'imgFile' | 'iconType'>): FolderIconType {
     const chosen = folder.iconType
     if (chosen === 'glyph' || chosen === 'text') return chosen
-    if (folder.imgFile) return 'image'
-    return typeof folder.icon === 'string' && folder.icon ? 'glyph' : 'text'
-}
-
-export function folderGlyph(icon: unknown): FolderGlyph {
-    return folderGlyphs.includes(icon as FolderGlyph) ? icon as FolderGlyph : 'folder'
+    if (chosen === 'image') return folder.imgFile ? 'image' : 'text'
+    return folder.imgFile ? 'image' : 'text'
 }
 
 export function resolveFolderAppearance(folder: FolderFields): FolderAppearance {
@@ -165,7 +152,6 @@ export function resolveFolderAppearance(folder: FolderFields): FolderAppearance 
     return {
         iconType: folderIconType(folder),
         text: iconText || (typeof folder.name === 'string' ? folder.name : ''),
-        glyph: folderGlyph(folder.icon),
         preset: folderPresetName(folder.color),
         stops: storedStops(folder.colorStops),
         angle: storedAngle(folder.colorAngle),
@@ -208,8 +194,6 @@ export interface FolderDraft {
     name: string
     iconText: string
     iconType: FolderIconType
-    /** The stored glyph name, kept as is when this build does not know it. */
-    icon: string
     imgFile: string | null
     colorMode: FolderColorMode
     preset: FolderPresetColor
@@ -228,7 +212,6 @@ export function folderDraftFrom(folder: FolderFields, theme: { darkbg: string })
         name: typeof folder.name === 'string' ? folder.name : '',
         iconText: typeof folder.iconText === 'string' ? folder.iconText : '',
         iconType: appearance.iconType,
-        icon: typeof folder.icon === 'string' && folder.icon ? folder.icon : 'folder',
         imgFile: folder.imgFile || null,
         colorMode: !stops ? 'preset' : stops.length === 1 ? 'solid' : 'gradient',
         preset: appearance.preset,
@@ -257,12 +240,9 @@ export function applyFolderDraft<T extends folder>(folder: T, draft: FolderDraft
         next.imgFile = null
         next.img = ''
     }
-    set('icon', draft.icon === 'folder' ? undefined : draft.icon)
-    const shown = folderIconType({ imgFile: next.imgFile, icon: next.icon })
-    // The image icon type without an image is stored as what the folder shows instead.
-    const chosen = draft.iconType === 'image' ? shown : draft.iconType
-    // A reader that does not know `icon` has to find the same type, so the key is left out only when both agree.
-    set('iconType', chosen === shown && chosen === folderIconType({ imgFile: next.imgFile }) ? undefined : chosen)
+    // The image icon type without an image shows the text, so it is stored as text.
+    const chosen = draft.iconType === 'image' && !next.imgFile ? 'text' : draft.iconType
+    set('iconType', chosen === folderIconType({ imgFile: next.imgFile }) ? undefined : chosen)
     const stops = draft.colorMode === 'solid' ? [normalizeHexColor(draft.solid)] : draft.colorMode === 'gradient' ? draft.gradient.map(normalizeHexColor) : null
     if (stops && stops.every((stop): stop is string => stop !== null)) {
         set('colorStops', stops)

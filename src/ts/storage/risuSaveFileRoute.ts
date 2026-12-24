@@ -1,4 +1,3 @@
-import { language } from 'src/lang'
 import { prepareExternalDatabaseImport } from './upstreamImport'
 import type { ExportExclusions } from './exportExcludedReport'
 import type { Database } from './database.svelte'
@@ -12,8 +11,6 @@ import {
     type reserveAndroidSafDestination,
 } from './androidSafBridge'
 import type { PersistentDataRuntime } from './persistentDataRuntime.svelte'
-import { noRestoreLosses, restoreLossCodes, restoreLossWarnings, RisuSaveDamagedError } from './restoreLosses'
-import type { RisuSaveDecodeOptions } from './risuSave'
 import { listenRecoveredPublications } from './recoveredPublicationListener'
 import {
     NativeFileJobError,
@@ -74,9 +71,7 @@ export interface RisuSaveFileRouteDependencies {
         destination: string,
         options: NativeFileExportJobOptions,
     ): Promise<NativeFileJobResult>
-    decodeRisuSave(bytes: Uint8Array, options: RisuSaveDecodeOptions): Promise<unknown>
-    /** Asks before a web import leaves data out; false keeps the library. Present only where a person can answer. */
-    confirmLosses?(warnings: string[]): Promise<boolean>
+    decodeRisuSave(bytes: Uint8Array): Promise<unknown>
     collectWebExport(omitAccount: boolean): Promise<{ bytes: Uint8Array; exclusions: ExportExclusions }>
     downloadWebExport(name: string, bytes: Uint8Array): Promise<void>
     withFlushedExport<T>(
@@ -394,25 +389,9 @@ async function importWithBytes(
     webImportStatus(options, 'decoding-database', bytes.byteLength, bytes.byteLength)
     const { prepareUpstreamImport } = await import('./importedIdentity')
     const { importColdPluginStorage } = await import('../process/coldPayloadExpansion')
-    const { omitUnavailableColdData } = await import('./unavailableColdData')
-    const losses = noRestoreLosses()
-    let decoded: Database
-    try {
-        decoded = prepareExternalDatabaseImport(await dependencies.decodeRisuSave(bytes, { losses }) as Database, losses)
-    } catch (error) {
-        if (error instanceof RisuSaveDamagedError) throw new NativeFileJobError('corrupt-input', error.message)
-        throw error
-    }
-    // A save file carries no cold items, so references to them can only be left out.
-    losses.missing += omitUnavailableColdData(decoded)
+    const decoded = prepareExternalDatabaseImport(await dependencies.decodeRisuSave(bytes) as Database)
+    // A save file carries no cold items, so cold plugin storage references can only be left out.
     const plugins = await importColdPluginStorage(decoded, async () => ({ kind: 'missing' }))
-    const warnings = [
-        ...restoreLossWarnings(losses),
-        ...(plugins.omitted > 0 ? [language.portableBackup.omittedRestoreData.pluginStorage(plugins.omitted)] : []),
-    ]
-    if (warnings.length > 0 && await dependencies.confirmLosses?.(warnings) === false) {
-        throw new DOMException('Import cancelled', 'AbortError')
-    }
     const database = prepareUpstreamImport(decoded)
     webImportStatus(options, 'activating', bytes.byteLength, bytes.byteLength)
     let pluginsRestarted = false
@@ -429,7 +408,7 @@ async function importWithBytes(
     if (!pluginsRestarted) await dependencies.reloadPlugins()
     return {
         mode: 'web',
-        warningCodes: [...restoreLossCodes(losses), ...(plugins.omitted > 0 ? ['upstream-restore-losses'] : [])],
+        warningCodes: plugins.omitted > 0 ? ['upstream-restore-losses'] : [],
         bytes: bytes.byteLength,
     }
 }

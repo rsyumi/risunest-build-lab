@@ -7,7 +7,6 @@ export interface ChatProbeMount {
     image: string
     character: unknown
     bookmarked?: boolean
-    isStreaming?: boolean
     parserProjectionKind?: 'bounded'
     projectedChatID?: number
     parserAbortSignal?: AbortSignal
@@ -16,7 +15,6 @@ export interface ChatProbeMount {
 export interface ChatProbeStreamingUpdate {
     instanceId: number
     rawStreamingText: string
-    isStreaming: boolean
     isOptimizedStreamingMessage: boolean
 }
 

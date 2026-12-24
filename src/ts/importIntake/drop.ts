@@ -6,14 +6,6 @@ import { isAppLockInputBlocked } from '../appLock/input'
 import { RISU_APP_INTERNAL_DRAG_TYPE, RISU_SIDEBAR_DRAG_TYPE } from '../dragTypes'
 import { isTauri } from '../platform'
 import { DBState, loadedStore } from '../stores.svelte'
-import {
-    attachableDroppedFiles,
-    chatMediaDragOver,
-    findChatInputBarGap,
-    importDropOverlayGap,
-    isOverChatInputBar,
-    mayAttachDraggedFiles,
-} from './chatMediaDrop'
 import { importDropOverlayVisible } from './sheetStore'
 import type { ImportIntakeDelivery } from './types'
 
@@ -41,11 +33,6 @@ export function importDropsAccepted(): boolean {
     return get(loadedStore)
         && onboardingFinished(DBState.db)
         && !isAppLockInputBlocked()
-}
-
-/** The media files of a drop on the chat input bar, which attaches them. Any other drop imports its files. */
-export function chatInputMediaDrop(e: DragEvent): File[] | null {
-    return isFileDrag(e) && importDropsAccepted() && isOverChatInputBar(e) ? attachableDroppedFiles(e) : null
 }
 
 export function handleAppDragOver(e: DragEvent): void {
@@ -109,8 +96,7 @@ export async function handleAppDrop(e: DragEvent): Promise<void> {
 /**
  * Watches file drags on the whole document: shows the drop overlay while an accepted drag is over
  * the window, keeps the WebView from opening a dropped file, and hands each accepted drop to
- * `submit` as one delivery in drop order. Media dropped on the chat input bar is left to the bar.
- * Returns the disposer.
+ * `submit` as one delivery in drop order. Returns the disposer.
  */
 export function installImportDropListeners(submit: (delivery: ImportIntakeDelivery) => void): () => void {
     // Elements the drag is over. One removed during the drag gets its dragleave while detached, which
@@ -120,43 +106,33 @@ export function installImportDropListeners(submit: (delivery: ImportIntakeDelive
         for (const target of entered) if (target instanceof Node && !target.isConnected) entered.delete(target)
         return entered.size > 0
     }
-    const show = (e: DragEvent, accepted: boolean) => {
-        const inside = accepted && dragInside()
-        const attachable = inside && mayAttachDraggedFiles(e)
-        const overBar = attachable && isOverChatInputBar(e)
-        chatMediaDragOver.set(overBar)
-        importDropOverlayGap.set(attachable && !overBar ? findChatInputBarGap() : null)
-        importDropOverlayVisible.set(inside && !overBar)
-    }
     const hide = () => {
         entered.clear()
-        chatMediaDragOver.set(false)
-        importDropOverlayGap.set(null)
         importDropOverlayVisible.set(false)
     }
     const onDragEnter = (e: DragEvent) => {
         if (!isFileDrag(e)) return
         e.preventDefault()
         if (e.target) entered.add(e.target)
-        show(e, importDropsAccepted())
+        importDropOverlayVisible.set(importDropsAccepted())
     }
     const onDragOver = (e: DragEvent) => {
         if (!isFileDrag(e)) return
         e.preventDefault()
         const accepted = importDropsAccepted()
         if (e.dataTransfer) e.dataTransfer.dropEffect = accepted ? 'copy' : 'none'
-        show(e, accepted)
+        importDropOverlayVisible.set(accepted && dragInside())
     }
     const onDragLeave = (e: DragEvent) => {
         if (!isFileDrag(e)) return
         if (e.target) entered.delete(e.target)
-        if (!dragInside()) hide()
+        if (!dragInside()) importDropOverlayVisible.set(false)
     }
     const onDrop = (e: DragEvent) => {
         if (!isFileDrag(e)) return
         e.preventDefault()
         hide()
-        if (!importDropsAccepted() || chatInputMediaDrop(e)) return
+        if (!importDropsAccepted()) return
         // The list is only readable during the event, so the files are taken now.
         const files = Array.from(e.dataTransfer?.files ?? [])
         if (files.length) submit({ origin: 'drop', sources: files.map(file => ({ type: 'file', file })) })

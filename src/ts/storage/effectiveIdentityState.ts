@@ -7,7 +7,7 @@ import { isConversationSummaryStub } from './conversationResidency'
 import { isCatalogPresetLoaded } from './workingSetCatalog'
 
 export const presetMirrorMap = Object.fromEntries([
-    ...('apiType localNetworkMode localNetworkTimeoutSec mainPrompt jailbreak globalNote temperature maxContext maxResponse frequencyPenalty PresensePenalty formatingOrder aiModel subModel currentPluginProvider textgenWebUIStreamURL textgenWebUIBlockingURL forceReplaceUrl promptPreprocess bias koboldURL proxyKey ooba ainconfig proxyRequestModel openrouterRequestModel openrouterRequestModelName promptTemplate NAIadventure NAIappendName localStopStrings autoSuggestPrompt autoSuggestPrefix autoSuggestClean customProxyRequestModel reverseProxyOobaArgs top_p promptSettings repetition_penalty min_p top_a openrouterProvider useInstructPrompt customPromptTemplateToggle templateDefaultVariables moduleIntergration top_k instructChatTemplate JinjaTemplate jsonSchemaEnabled jsonSchema strictJsonSchema extractJson namedMessageRole messageNameTemplate seperateParametersEnabled seperateParameters customAPIFormat systemContentReplacement systemRoleReplacement customFlags enableCustomFlags thinkingTokens thinkingType deepseekThinkingType adaptiveThinkingEffort deepseekReasoningEffort outputImageModal seperateModelsForAxModels seperateModels modelTools fallbackModels fallbackWhenBlankResponse verbosity dynamicOutput').split(' ').map(key => [key, key]),
+    ...('apiType localNetworkMode localNetworkTimeoutSec mainPrompt jailbreak globalNote temperature maxContext maxResponse frequencyPenalty PresensePenalty formatingOrder aiModel subModel currentPluginProvider textgenWebUIStreamURL textgenWebUIBlockingURL forceReplaceUrl promptPreprocess bias koboldURL proxyKey ooba ainconfig proxyRequestModel openrouterRequestModel promptTemplate NAIadventure NAIappendName localStopStrings autoSuggestPrompt autoSuggestPrefix autoSuggestClean customProxyRequestModel reverseProxyOobaArgs top_p promptSettings repetition_penalty min_p top_a openrouterProvider useInstructPrompt customPromptTemplateToggle templateDefaultVariables moduleIntergration top_k instructChatTemplate JinjaTemplate jsonSchemaEnabled jsonSchema strictJsonSchema extractJson namedMessageRole messageNameTemplate seperateParametersEnabled seperateParameters customAPIFormat systemContentReplacement systemRoleReplacement customFlags enableCustomFlags thinkingTokens thinkingType deepseekThinkingType adaptiveThinkingEffort deepseekReasoningEffort outputImageModal seperateModelsForAxModels seperateModels modelTools fallbackModels fallbackWhenBlankResponse verbosity dynamicOutput').split(' ').map(key => [key, key]),
     ['NAIsettings', 'NAISettings'], ['presetRegex', 'regex'], ['reasoningEffort', 'reasonEffort'],
 ]) as Record<string, string>
 
@@ -47,22 +47,6 @@ const snapshot = (db: Database, map: Record<string, string>): Snapshot =>
     Object.fromEntries(Object.keys(map).map(key => [key, clone(root(db)[key])]))
 const equal = (left: unknown, right: unknown): boolean => left === undefined || right === undefined
     ? left === right : canonicalValuesEqual(left, right)
-
-const presetMaps: [field: string, members: string[], empty: () => unknown][] = [
-    ['seperateModels', ['memory', 'emotion', 'translate', 'otherAx'], () => ''],
-    ['seperateParameters', ['memory', 'emotion', 'translate', 'otherAx', 'overrides'], () => ({})],
-    ['fallbackModels', ['memory', 'emotion', 'translate', 'otherAx', 'model'], () => []],
-]
-/** Gives `db` the model and parameter maps that settings screens and requests read without a check. */
-export function fillPresetMaps(db: Database): void {
-    const fields = root(db)
-    for (const [field, members, empty] of presetMaps) {
-        fields[field] ??= {}
-        // Read back, since a reactive root holds its own copy of an assigned object.
-        const map = fields[field] as Snapshot
-        if (typeof map === 'object') for (const member of members) map[member] ??= empty()
-    }
-}
 
 function state(db: Database): IdentityState {
     let current = states.get(db)
@@ -183,8 +167,6 @@ function derivePresetMirrors(db: Database, apply: ApplyPreset): void {
             root(db)[key] = clone(value)
         }
     }
-    // Filled before the snapshot, so a map the stored values lack is not an edit to save.
-    fillPresetMaps(db)
     current.presetId = id
     current.applied = canonicalClone(applied)
     current.preset = snapshot(db, presetMirrorMap)

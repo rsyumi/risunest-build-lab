@@ -462,14 +462,13 @@
                 <!-- chats in folder -->
                 <!-- An empty folder keeps no child element, so its whole area takes a dropped chat. -->
                 <div data-risu-chat-empty-label={language.editorText.empty} class="risu-chat flex flex-col w-full text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md {folder.folded ? 'hidden' : ''}">
-                    {#each folderRow.chats as chatRow (chatRow.chat.id)}
-                    {@const chat = chatRow.chat}
-                    {@const chatIndex = chatRow.index}
+                    {#each folderRow.chats as chat (chat.id)}
+                    {@const chatIndex = chat.index}
                     <button data-risu-chat-idx={chatIndex} onclick={async () => {
                         if(!editMode){
                             await changeChatTo(chat.id)
                         }
-                    }} class="risu-chats risu-chat-row flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"class:bg-selected={chatIndex === chara.chatPage}>
+                    }} class="risu-chats flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"class:bg-selected={chatIndex === chara.chatPage}>
                         {#if editMode}
                             <TextInput value={chat.name} onchange={(e) => renameChat(chara.chaId, chat.id, e.currentTarget.value)} className="grow min-w-0" padding={false}/>
                         {:else}
@@ -512,15 +511,14 @@
         </div>
         <!-- chat without folder div -->
         <div class="risu-chat risu-chat-ungrouped flex flex-col">
-            {#each indexedRows.ungrouped as chatRow (chatRow.chat.id)}
-            {@const chat = chatRow.chat}
-            {@const i = chatRow.index}
+            {#each indexedRows.ungrouped as chat (chat.id)}
+            {@const i = chat.index}
             <button data-risu-chat-idx={i} onclick={async () => {
                 if(!editMode){
                     await changeChatTo(chat.id)
                 }
             }}
-            class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md risu-chat-row"
+            class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"
             class:bg-selected={i === chara.chatPage}>
                 {#if editMode}
                     <TextInput value={chat.name} onchange={(e) => renameChat(chara.chaId, chat.id, e.currentTarget.value)} className="grow min-w-0" padding={false}/>
@@ -630,7 +628,7 @@
     /* With every chat in a folder, a dragged chat still needs room to leave them. */
     .risu-chat-dragging > .risu-chat-ungrouped:not(:has(> [data-risu-chat-idx]:not(:global(.sortable-fallback)))) {
         min-height: 2.5rem;
-        border-radius: var(--radius-md);
+        border-radius: 0.375rem;
         outline: 1px dashed var(--risu-theme-darkborderc);
         outline-offset: -1px;
     }

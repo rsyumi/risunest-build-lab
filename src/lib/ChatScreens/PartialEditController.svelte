@@ -4,6 +4,7 @@
     import { isCompositionKey } from 'src/ts/hotkeyModifier';
     import { DBState } from 'src/ts/stores.svelte';
     import { language } from 'src/lang';
+    import { messageEditor } from 'src/ts/gui/messageEditor';
     import { modalNavigation } from 'src/ts/ui/modalNavigation';
     import ChatWindowLayer from './ChatWindowLayer.svelte';
     import { 
@@ -493,6 +494,12 @@
         }
     }
 
+    function typed(text: string) {
+        editText = text;
+        adjustHeight();
+    }
+    const editor = messageEditor(typed, handleKeydown);
+
     // Auto-adjust textarea height
     function adjustHeight() {
         if (textareaRef) {
@@ -861,10 +868,9 @@
             </div>
             <textarea
                 bind:this={textareaRef}
-                bind:value={editText}
+                value={editText}
                 class="partial-edit-textarea"
-                onkeydown={handleKeydown}
-                oninput={adjustHeight}
+                {@attach editor}
                 style:font-size="{0.875 * (DBState.db.zoomsize / 100)}rem"
                 style:line-height="{(DBState.db.lineHeight ?? 1.25) * (DBState.db.zoomsize / 100)}rem"
             ></textarea>
@@ -907,7 +913,7 @@
         padding: 8px;
         background: rgba(255, 255, 255, 0.95);
         border: 1px solid rgba(0, 0, 0, 0.15);
-        border-radius: var(--radius-md);
+        border-radius: 6px;
         cursor: pointer;
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
         transition: all 0.15s ease;
@@ -928,7 +934,7 @@
 
     .partial-match-failed-modal {
         background: var(--risu-theme-bgcolor, #fff);
-        border-radius: var(--radius-xl);
+        border-radius: 12px;
         padding: 20px;
         width: 50vw;
         max-width: 500px;
@@ -960,7 +966,7 @@
 
     .partial-delete-modal {
         background: var(--risu-theme-bgcolor, #fff);
-        border-radius: var(--radius-xl);
+        border-radius: 12px;
         padding: 20px;
         width: 50vw;
         max-width: 1600px;
@@ -992,7 +998,7 @@
     .partial-delete-preview {
         padding: 12px;
         background: var(--risu-theme-darkbg, #f5f5f5);
-        border-radius: var(--radius-lg);
+        border-radius: 8px;
         font-size: 13px;
         color: var(--risu-theme-textcolor, #000);
         max-height: 100px;
@@ -1006,7 +1012,7 @@
         gap: 6px;
         padding: 8px 16px;
         border: none;
-        border-radius: var(--radius-md);
+        border-radius: 6px;
         font-size: 14px;
         font-weight: 500;
         cursor: pointer;
@@ -1035,7 +1041,7 @@
 
     .partial-edit-modal {
         background: var(--risu-theme-bgcolor, #fff);
-        border-radius: var(--radius-xl);
+        border-radius: 12px;
         padding: 20px;
         width: 50vw;
         max-width: 1600px;
@@ -1074,7 +1080,7 @@
         font-size: 11px;
         font-weight: 600;
         padding: 2px 6px;
-        border-radius: var(--radius-sm);
+        border-radius: 4px;
         background: #10b981;
         color: white;
     }
@@ -1089,7 +1095,7 @@
         max-height: 50vh;
         padding: 12px;
         border: 1px solid var(--risu-theme-darkborderc, #ddd);
-        border-radius: var(--radius-lg);
+        border-radius: 8px;
         background: var(--risu-theme-darkbg, #f5f5f5);
         color: var(--risu-theme-textcolor, #000);
         font-family: inherit;
@@ -1116,7 +1122,7 @@
         gap: 6px;
         padding: 8px 16px;
         border: none;
-        border-radius: var(--radius-md);
+        border-radius: 6px;
         font-size: 14px;
         font-weight: 500;
         cursor: pointer;
@@ -1144,7 +1150,7 @@
     /* Match Selection Modal */
     .partial-match-selection-modal {
         background: var(--risu-theme-bgcolor, #fff);
-        border-radius: var(--radius-xl);
+        border-radius: 12px;
         padding: 20px;
         width: 50vw;
         max-width: 1200px;
@@ -1174,7 +1180,7 @@
         font-size: 13px;
         font-weight: 500;
         padding: 4px 10px;
-        border-radius: var(--radius-xl);
+        border-radius: 12px;
         background: var(--risu-theme-darkbg, #f5f5f5);
         color: var(--risu-theme-textcolor, #000);
     }
@@ -1194,7 +1200,7 @@
         gap: 8px;
         padding: 16px;
         border: 1px solid var(--risu-theme-darkborderc, #ddd);
-        border-radius: var(--radius-lg);
+        border-radius: 8px;
         background: var(--risu-theme-darkbg, #f9f9f9);
         cursor: pointer;
         transition: all 0.15s ease;
@@ -1220,14 +1226,14 @@
         color: var(--risu-theme-textcolor, #000);
         background: var(--risu-theme-bgcolor, #fff);
         padding: 2px 8px;
-        border-radius: var(--radius-sm);
+        border-radius: 4px;
     }
 
     .match-confidence {
         font-size: 11px;
         font-weight: 600;
         padding: 3px 8px;
-        border-radius: var(--radius-sm);
+        border-radius: 4px;
         color: white;
     }
 
@@ -1247,7 +1253,7 @@
         font-size: 11px;
         font-weight: 500;
         padding: 2px 6px;
-        border-radius: var(--radius-sm);
+        border-radius: 4px;
         background: var(--risu-theme-bgcolor, #fff);
         color: var(--risu-theme-textcolor, #000);
         font-family: monospace;
@@ -1259,7 +1265,7 @@
         color: var(--risu-theme-textcolor, #000);
         padding: 8px 12px;
         background: var(--risu-theme-bgcolor, #fff);
-        border-radius: var(--radius-md);
+        border-radius: 6px;
         border-left: 3px solid var(--risu-theme-darkborderc, #ddd);
         line-height: 1.5;
         font-style: italic;
@@ -1271,7 +1277,7 @@
         color: var(--risu-theme-textcolor, #000);
         padding: 10px 12px;
         background: var(--risu-theme-bgcolor, #fff);
-        border-radius: var(--radius-md);
+        border-radius: 6px;
         border-left: 3px solid #3b82f6;
         line-height: 1.5;
         font-weight: 500;

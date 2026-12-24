@@ -166,7 +166,7 @@
     .catalog-item {
         position: relative;
         cursor: pointer;
-        border-radius: calc(10px * var(--risu-radius-scale, 1));
+        border-radius: 10px;
         -webkit-user-select: none;
         user-select: none;
         -webkit-touch-callout: none;
@@ -189,7 +189,7 @@
     .catalog-pic {
         position: relative;
         aspect-ratio: 4 / 5;
-        border-radius: var(--radius-lg);
+        border-radius: 8px;
         overflow: hidden;
         background: var(--risu-theme-darkbutton);
     }
@@ -197,7 +197,7 @@
     .catalog-pic > :global(.catalog-face) {
         position: absolute;
         inset: 0;
-        border-radius: var(--radius-lg);
+        border-radius: 8px;
     }
     .catalog-folder .catalog-pic {
         background: none;
@@ -306,7 +306,7 @@
         height: 22px;
         display: grid;
         place-items: center;
-        border-radius: var(--radius-md);
+        border-radius: 6px;
         background: rgba(0, 0, 0, 0.4);
         color: #fff;
         transition: transform 0.15s;
@@ -324,7 +324,7 @@
         align-items: center;
         gap: 4px;
         padding: 2px 6px 2px 4px;
-        border-radius: var(--radius-md);
+        border-radius: 6px;
         background: rgba(10, 11, 16, 0.72);
         color: #fff;
         font-size: 11px;
@@ -340,7 +340,7 @@
         width: 10px;
         height: 10px;
         flex: none;
-        border-radius: calc(3px * var(--risu-radius-scale, 1));
+        border-radius: 3px;
     }
     .catalog-check {
         position: absolute;
@@ -389,7 +389,7 @@
         gap: 10px;
         min-height: 58px;
         padding: 6px 6px 6px 8px;
-        border-radius: var(--radius-lg);
+        border-radius: 8px;
     }
     .catalog-row .catalog-check {
         position: static;
@@ -412,7 +412,7 @@
     .catalog-lface > :global(*) {
         position: absolute;
         inset: 0;
-        border-radius: var(--radius-lg);
+        border-radius: 8px;
     }
     .catalog-ltx {
         flex: 1;
@@ -432,7 +432,7 @@
         flex: none;
         padding: 3px 8px;
         border: 1px solid var(--risu-theme-selected);
-        border-radius: var(--radius-md);
+        border-radius: 6px;
         color: var(--color-subtext);
         font-size: 12px;
     }
@@ -447,7 +447,7 @@
         flex: none;
         display: grid;
         place-items: center;
-        border-radius: var(--radius-lg);
+        border-radius: 8px;
         color: var(--color-subtext);
     }
     .catalog-more:hover {

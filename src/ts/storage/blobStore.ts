@@ -2,7 +2,7 @@ import type { ImageGeometryStore } from './imageGeometry'
 
 export type BlobKind = 'asset' | 'inlay'
 export type InlayBlobType = 'image' | 'video' | 'audio' | 'signature'
-export type InlayEncodeFormat = 'webp' | 'jpeg' | 'png' | 'original'
+export type InlayEncodeFormat = 'webp' | 'png' | 'original'
 
 export interface InlayEncodeOptions {
     format: InlayEncodeFormat
@@ -12,8 +12,6 @@ export interface InlayEncodeOptions {
     /** Frames per second an animation is thinned down to, or 0 to keep its own rate. */
     animationMaxFps: number
     animationDecodeBytes?: number
-    /** Carry the generation metadata of the source over to a re-encoded image. */
-    preserveMetadata?: boolean
 }
 
 export const MAX_INLAY_DIMENSION = 0xffff_ffff
@@ -21,13 +19,12 @@ export const MAX_INLAY_ANIMATION_FPS = 240
 
 export const defaultInlayEncodeOptions: InlayEncodeOptions = {
     format: 'webp', quality: 85, maxDimension: 0, skipReencode: true, animationMaxFps: 0, animationDecodeBytes: 256 * 1024 * 1024,
-    preserveMetadata: false,
 }
 
 export function normalizeInlayEncodeOptions(
     input: Partial<InlayEncodeOptions> | undefined,
 ): InlayEncodeOptions {
-    const format = input?.format === 'jpeg' || input?.format === 'png' || input?.format === 'original'
+    const format = input?.format === 'png' || input?.format === 'original'
         ? input.format
         : defaultInlayEncodeOptions.format
     const quality = Math.min(100, Math.max(1, Math.round(
@@ -43,8 +40,7 @@ export function normalizeInlayEncodeOptions(
     const animationDecodeBytes = Math.min(512 * 1024 * 1024, Math.max(1, Math.floor(
         Number.isFinite(input?.animationDecodeBytes) ? input!.animationDecodeBytes! : defaultInlayEncodeOptions.animationDecodeBytes!,
     )))
-    const preserveMetadata = input?.preserveMetadata === true
-    return { format, quality, maxDimension, skipReencode, animationMaxFps, animationDecodeBytes, preserveMetadata }
+    return { format, quality, maxDimension, skipReencode, animationMaxFps, animationDecodeBytes }
 }
 
 export interface AssetBlobMetadata {
@@ -91,6 +87,15 @@ export interface BlobListQuery {
 
 export type ConditionalBlobWrite = (data: Uint8Array, metadata: BlobWriteMetadata, sourceBytes: Uint8Array) => Promise<BlobMetadata | null>
 
+export interface SelectedAssetSource {
+    path: string
+    name: string
+    bytes?: number
+    image: boolean
+}
+
+export type DescribeSelectedAsset = (hash: string, imageExt: string | null) => Omit<AssetBlobMetadata, 'size'>
+
 export interface BlobImageSource {
     url: string
     metadata: BlobMetadata
@@ -100,7 +105,16 @@ export interface BlobImageSource {
     recordDimensions(width: number, height: number): Promise<void>
 }
 
+export interface NewInlayImageInput {
+    name: string
+    options?: InlayEncodeOptions
+    metadata?: Record<string, unknown>
+    /** Recheck a generation's authority immediately before publishing a reusable alias. */
+    assertCurrent?(): void
+}
+
 export interface BlobStore {
+    putSelectedAsset?(source: SelectedAssetSource, describe: DescribeSelectedAsset, beforeActivate: () => void): Promise<BlobMetadata>
     imageGeometry?: ImageGeometryStore
     resolveImageSource?(key: string): Promise<BlobImageSource | null>
     captureConditionalWrite?(key: string): Promise<ConditionalBlobWrite | null>
@@ -110,7 +124,7 @@ export interface BlobStore {
     putNewInlayImage?(
         key: string,
         data: Uint8Array,
-        input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
+        input: NewInlayImageInput,
     ): Promise<InlayBlobMetadata>
     read(key: string, range?: BlobReadRange, options?: BlobReadOptions): Promise<Uint8Array | null>
     stat(key: string): Promise<BlobMetadata | null>

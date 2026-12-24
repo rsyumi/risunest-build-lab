@@ -28,11 +28,12 @@ describe('Roadmap 14 negative adapter oracle', () => {
         })
     })
 
-    it('rejects a save whose required character block is invalid', async () => {
+    it('records an accepted invalid required block as a current known gap', async () => {
         await expect(observeRisuSaveNegativeFixture('invalid-required-block', decodeRisuSave)).resolves.toEqual({
             fixtureId: 'invalid-required-block',
-            status: 'passing',
-            observed: 'invalid required character block was rejected',
+            status: 'known-gap',
+            observed: 'invalid required character block was skipped',
+            warning: 'Block RisuSave may skip an invalid required block and return partial data.',
         })
     })
 

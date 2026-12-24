@@ -4,9 +4,8 @@ import isEqual from 'lodash/isEqual';
 import { checkNullish, decryptBuffer, encryptBuffer, selectSingleFile } from '../util';
 import { changeLanguage, language } from '../../lang';
 import type { RisuPlugin } from '../plugins/plugins.svelte';
-import type { MessageActionSetting } from '../messageActions';
 import type {triggerscript as triggerscriptMain} from '../process/triggers';
-import { defaultAutoSuggestPrompt, defaultJailbreak, defaultMainPrompt, legacyAutoSuggestPrompt } from './defaultPrompts';
+import { defaultAutoSuggestPrompt, defaultJailbreak, defaultMainPrompt } from './defaultPrompts';
 import { alertNormal } from '../alert';
 import type { NAISettings } from '../process/models/nai';
 import { prebuiltNAIpresets, prebuiltPresets } from '../process/templates/templates';
@@ -370,12 +369,8 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.globalscript ??= []
     data.sendWithEnter ??= true
     data.autoSuggestPrompt ??= defaultAutoSuggestPrompt
-    if(data.autoSuggestPrompt === legacyAutoSuggestPrompt){
-        data.autoSuggestPrompt = defaultAutoSuggestPrompt
-    }
     data.autoSuggestPrefix ??= ""
     data.OAIPrediction ??= ''
-    data.requestLocation ??= ''
     data.autoSuggestClean ??= true
     data.imageCompression ??= true
     data.enableBlockPartialEdit ??= false
@@ -398,19 +393,15 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.ainconfig ??= safeStructuredClone(defaultAIN)
     data.openrouterKey ??= ''
     data.openrouterRequestModel ??= 'openai/gpt-3.5-turbo'
-    data.openrouterRequestModelName ??= ''
-    data.openrouterInputMode ??= 'list'
     data.nanogptKey ??= ''
     data.nanogptRequestModel ??= ''
     data.nanogptRequestModelName ??= ''
-    data.nanogptInputMode ??= data.nanogptRequestModel && !data.nanogptRequestModelName ? 'manual' : 'list'
     data.nanogptProvider ??= ''
     data.nanogptSubscriptionState ??= ''
     data.nanogptUseSubscriptionEndpoint ??= false
     data.NAIsettings ??= safeStructuredClone(prebuiltNAIpresets)
     data.assetWidth ??= -1
     data.animationSpeed ??= 0.4
-    data.radiusScale ??= 1
     data.colorScheme ??= safeStructuredClone(defaultColorScheme)
     data.colorSchemeName ??= 'default'
     data.customColorScheme ??= safeStructuredClone(data.colorSchemeName === 'custom' ? data.colorScheme : defaultColorScheme)
@@ -516,9 +507,6 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     }
     if (data.botPresets) {
         for (const preset of data.botPresets) {
-            if(preset.autoSuggestPrompt === legacyAutoSuggestPrompt){
-                preset.autoSuggestPrompt = defaultAutoSuggestPrompt
-            }
             if(Array.isArray(preset.promptTemplate)){
                 preset.promptTemplate = normalizePromptTemplate(preset.promptTemplate)
             }
@@ -601,7 +589,14 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.vertexPrivateKey ??= ''
     data.vertexRegion ??= 'global'
     data.seperateParametersEnabled ??= false
-    identity.fillPresetMaps(data)
+    data.seperateParameters ??= {
+        memory: {},
+        emotion: {},
+        translate: {},
+        otherAx: {},
+        overrides: {}
+    }
+    data.seperateParameters.overrides ??= {}
     data.customFlags ??= []
     data.enableCustomFlags ??= false
     data.assetMaxDifference ??= 4
@@ -667,6 +662,13 @@ export function normalizeDatabaseDefaults(data:Database): Database {
         data.hotkeys = data.hotkeys.filter(h => h.action !== 'scrollToActiveChar')
     }
     
+    data.fallbackModels ??= {
+        memory: [],
+        emotion: [],
+        translate: [],
+        otherAx: [],
+        model: []
+    }
     data.fallbackModels = {
         model: data.fallbackModels.model.filter((v) => v !== ''),
         memory: data.fallbackModels.memory.filter((v) => v !== ''),
@@ -706,6 +708,9 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.newMessageButtonStyle ??= 'bottom-center'
     data.chatLoadInitialPages = normalizeChatLoadPages(data.chatLoadInitialPages, DEFAULT_CHAT_LOAD_INITIAL_PAGES)
     data.chatLoadAdditionalPages = normalizeChatLoadPages(data.chatLoadAdditionalPages, DEFAULT_CHAT_LOAD_ADDITIONAL_PAGES)
+    data.risunestInlayFormat = data.risunestInlayFormat === 'png' || data.risunestInlayFormat === 'original'
+        ? data.risunestInlayFormat
+        : 'webp'
     const normalizedInlayOptions = normalizeInlayEncodeOptions({
         format: data.risunestInlayFormat,
         quality: data.risunestInlayWebpQuality,
@@ -713,7 +718,6 @@ export function normalizeDatabaseDefaults(data:Database): Database {
         skipReencode: data.risunestInlaySkipReencode,
         animationMaxFps: data.risunestInlayAnimationMaxFps,
     })
-    data.risunestInlayFormat = normalizedInlayOptions.format
     data.risunestInlayWebpQuality = normalizedInlayOptions.quality
     data.risunestInlayMaxDimension = normalizedInlayOptions.maxDimension
     data.risunestInlaySkipReencode = normalizedInlayOptions.skipReencode
@@ -987,7 +991,6 @@ export interface Database{
     useAutoTranslateInput:boolean
     imageCompression:boolean
     account?:{
-        /** legacy token; empty for a sionyw-only login */
         token:string
         id:string,
         data: {
@@ -997,10 +1000,6 @@ export interface Database{
         }
         useSync?:boolean
         kei?:boolean
-        /** sionyw is the active login */
-        sionyw?:boolean
-        /** sionyw username, for display only; ownership uses `id` */
-        name?:string
     },
     classicMaxWidth: boolean,
     useChatSticker:boolean,
@@ -1014,14 +1013,11 @@ export interface Database{
     ainconfig: AINsettings
     personaPrompt:string
     openrouterRequestModel:string
-    openrouterRequestModelName:string
-    openrouterInputMode:'list'|'manual'
     openrouterKey:string
     openrouterMiddleOut:boolean
     nanogptKey:string
     nanogptRequestModel:string
     nanogptRequestModelName:string
-    nanogptInputMode:'list'|'manual'
     nanogptProvider:string
     nanogptSubscriptionState:string
     nanogptUseSubscriptionEndpoint:boolean
@@ -1031,11 +1027,9 @@ export interface Database{
     personaNote:boolean
     assetWidth:number
     animationSpeed:number
-    radiusScale:number
     botSettingAtStart:boolean
     NAIsettings:NAISettings
     hideRealm:boolean
-    hideRelatedLinks:boolean
     blockedRealmCreators:BlockedRealmCreator[]
     colorScheme:ColorScheme
     colorSchemeName:string
@@ -1224,7 +1218,7 @@ export interface Database{
     realmDirectOpen:boolean
     OaiCompAPIKeys: {[key:string]:string}
     inlayErrorResponse:boolean
-    risunestInlayFormat?: 'webp' | 'jpeg' | 'png' | 'original'
+    risunestInlayFormat?: 'webp' | 'png' | 'original'
     risunestInlayWebpQuality?: number
     risunestInlayMaxDimension?: number
     risunestInlaySkipReencode?: boolean
@@ -1232,8 +1226,6 @@ export interface Database{
     risunestInlayAnimationStillFrame?: boolean
     risunestGoogleSearchApiKey?: string
     risunestGoogleSearchEngineId?: string
-    risunestGoogleSearchBaseUrl?: string
-    inlayPreserveMetadata?: boolean
     risunestIrisDialogue?: IrisDialogueLine[]
     reasoningEffort:number
     bulkEnabling:boolean
@@ -1248,7 +1240,7 @@ export interface Database{
     thinkingType: 'off' | 'budget' | 'adaptive'
     deepseekThinkingType: 'off' | 'enabled'
     adaptiveThinkingEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-    deepseekReasoningEffort: 'low' | 'high' | 'max'
+    deepseekReasoningEffort: 'high' | 'max'
     antiServerOverloads: boolean
     hypaCustomSettings: {
         url: string,
@@ -1341,7 +1333,6 @@ export interface Database{
     settingsCloseButtonSize:number
     promptDiffPrefs:PromptDiffPrefs
     enableBookmark?: boolean
-    messageActions?: MessageActionSetting[]
     hideAllImages?: boolean
     autoScrollToNewMessage?: boolean
     alwaysScrollToNewMessage?: boolean
@@ -1404,7 +1395,7 @@ export interface SeparateParameters{
     thinking_type?: 'off' | 'budget' | 'adaptive'
     deepseek_thinking_type?: 'off' | 'enabled'
     adaptive_thinking_effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-    deepseek_reasoning_effort?: 'low' | 'high' | 'max'
+    deepseek_reasoning_effort?: 'high' | 'max'
     outputImageModal?:boolean
     verbosity?:number
 }
@@ -1642,7 +1633,6 @@ export interface botPreset{
     bias: [string, number][]
     proxyRequestModel?:string
     openrouterRequestModel?:string
-    openrouterRequestModelName?:string
     proxyKey?:string
     ooba: OobaSettings
     ainconfig: AINsettings
@@ -1700,7 +1690,7 @@ export interface botPreset{
     thinkingType?: 'off' | 'budget' | 'adaptive'
     deepseekThinkingType?: 'off' | 'enabled'
     adaptiveThinkingEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-    deepseekReasoningEffort?: 'low' | 'high' | 'max'
+    deepseekReasoningEffort?: 'high' | 'max'
     outputImageModal?:boolean
     seperateModelsForAxModels?:boolean
     seperateModels?:{
@@ -1736,7 +1726,6 @@ export interface folder{
     id:string
     imgFile?:string
     img?:string
-    icon?:string
     // RisuNest folder appearance; older readers ignore these and keep showing `color` and the image.
     iconText?:string
     iconType?:'text'|'image'|'glyph'
@@ -1917,12 +1906,8 @@ export interface CharacterOnboarding{
     description?:string
     questions:OnboardingQuestion[]
     html?:string
-    /** When true in HTML mode, renders the popup in a frameless full-viewport canvas. */
-    fullCustomHTML?:boolean
     /** Also shows a floating button on the chat screen that opens the onboarding. */
     floatingButton?:boolean
-    /** Custom HTML rendered inside the top-right floating button when floatingButton is enabled. */
-    floatingButtonHTML?:string
 }
 
 export interface IrisDialogueLine{
@@ -1958,9 +1943,6 @@ export interface MessageGenerationInfo{
     inputTokens?: number
     outputTokens?: number
     maxContext?: number
-    tokenBreakdown?: PromptTokenBreakdown
-    stopReason?: string
-    truncated?: boolean
     stageTiming?: {
         stage1?: number
         stage2?: number
@@ -1968,11 +1950,6 @@ export interface MessageGenerationInfo{
         stage4?: number
     }
 }
-
-export type PromptTokenSource = 'prompt'|'description'|'persona'|'authorNote'|'lorebook'|'memory'|'chat'|'postEverything'|'other'
-
-// Input tokens per prompt block. Zero entries are omitted to keep chat saves small.
-export type PromptTokenBreakdown = Partial<Record<PromptTokenSource, number>>
 
 export interface MessagePresetInfo{
     promptName?: string,
@@ -2201,9 +2178,10 @@ async function applyPresetBody(db: Database, id: string, apply: () => void, sour
     })
 }
 
-export async function activatePresetOverride(id: string | null): Promise<void> {
+export async function activatePresetOverride(id: string | null, wanted = () => true): Promise<void> {
     const runtime = await import('./persistentDataRuntime.svelte')
     await runtime.flushPendingData('preset-chain')
+    if (!wanted()) return
     const db = getDatabase()
     if (id === null) {
         setEffectivePresetOverride(null, db)
@@ -2211,11 +2189,13 @@ export async function activatePresetOverride(id: string | null): Promise<void> {
     }
     if (!db.botPresets.some(preset => preset?.id === id)) throw new Error('Preset was not found')
     // A replacement during or after the read applies the preset as the new library holds it.
-    if (!await applyPresetBody(db, id, () => setEffectivePresetOverride(id, db)) || getDatabase() !== db) return activatePresetOverride(id)
+    if (!await applyPresetBody(db, id, () => setEffectivePresetOverride(id, db), undefined, wanted) || getDatabase() !== db) {
+        if (wanted()) return activatePresetOverride(id, wanted)
+    }
 }
 
 /** The preset ID a conversation binds when it names a preset in the library; summary stubs carry no binding. */
-function resolveConversationPresetBinding(db: Database, chat: Chat | undefined): string | null {
+export function resolveConversationPresetBinding(db: Database, chat: Chat | undefined): string | null {
     const id = chat && !isConversationSummaryStub(chat) ? chat.promptPresetId : undefined
     return typeof id === 'string' && id && db.botPresets?.some(preset => preset?.id === id) ? id : null
 }
@@ -2253,7 +2233,9 @@ export async function applyConversationPresetBinding(db: Database, chat: Chat | 
  * Applies the binding of the conversation a request generates for, before the request reads
  * the mirrors. Returns true when that conversation is bound, which replaces the preset chain.
  */
-export async function activateRequestPresetBinding(target: { characterId: string, conversationId: string } | undefined): Promise<boolean> {
+export async function activateRequestPresetBinding(
+    target: { characterId: string, conversationId: string } | undefined, wanted = () => true,
+): Promise<boolean> {
     ++presetBindingGeneration
     const db = getDatabase()
     const chat = target ? db.characters?.find(character => character.chaId === target.characterId)
@@ -2265,7 +2247,9 @@ export async function activateRequestPresetBinding(target: { characterId: string
     }
     // A replacement during or after the read applies the binding as the new library holds it.
     const apply = () => identity.setEffectivePresetBinding(db, id, applyEffectivePreset, { clearOverride: true })
-    if (!await applyPresetBody(db, id, apply) || getDatabase() !== db) return activateRequestPresetBinding(target)
+    if (!await applyPresetBody(db, id, apply, undefined, wanted) || getDatabase() !== db) {
+        return wanted() && activateRequestPresetBinding(target, wanted)
+    }
     return identity.getEffectivePresetBinding(db) === id
 }
 
@@ -2387,8 +2371,12 @@ export function changeToPreset(id = 0, savecurrent = true, expectedNames?: Prese
     return presetWorkingSetController.changeToPreset(id, savecurrent, expectedNames)
 }
 
-export function addPreset(preset: botPreset, activate = false, reason?: 'add-preset' | 'import-preset'): Promise<number> {
-    return presetWorkingSetController.addPreset(preset, activate, reason)
+export function addPreset(preset: botPreset, activate = false, reason?: 'add-preset' | 'import-preset', signal?: AbortSignal): Promise<number> {
+    return presetWorkingSetController.addPreset(preset, activate, reason, signal)
+}
+
+export function appendPreparedPreset(preset: botPreset, signal?: AbortSignal): Promise<number> {
+    return presetWorkingSetController.appendPreparedPreset(preset, signal)
 }
 
 export function removePreset(id: number, expectedNames?: PresetListExpectation): Promise<void> {
@@ -2456,20 +2444,10 @@ export function setPreset(db:Database, newPres: botPreset){
     db.proxyKey = newPres.proxyKey ?? db.proxyKey
     db.ooba = safeStructuredClone(newPres.ooba ?? db.ooba)
     db.ainconfig = safeStructuredClone(newPres.ainconfig ?? db.ainconfig)
-    if (newPres.openrouterRequestModel != null) {
-        if (newPres.openrouterRequestModelName != null) {
-            db.openrouterRequestModelName = newPres.openrouterRequestModelName
-        } else if (newPres.openrouterRequestModel !== db.openrouterRequestModel) {
-            // Older presets have no display name; drop the stale one instead of showing it for another model
-            db.openrouterRequestModelName = ''
-        }
-        db.openrouterRequestModel = newPres.openrouterRequestModel
-    }
+    db.openrouterRequestModel = newPres.openrouterRequestModel ?? db.openrouterRequestModel
     db.proxyRequestModel = newPres.proxyRequestModel ?? db.proxyRequestModel
     db.NAIsettings = safeStructuredClone(newPres.NAISettings ?? db.NAIsettings)
-    db.autoSuggestPrompt = newPres.autoSuggestPrompt === legacyAutoSuggestPrompt
-        ? defaultAutoSuggestPrompt
-        : newPres.autoSuggestPrompt ?? db.autoSuggestPrompt
+    db.autoSuggestPrompt = newPres.autoSuggestPrompt ?? db.autoSuggestPrompt
     db.autoSuggestPrefix = newPres.autoSuggestPrefix ?? db.autoSuggestPrefix
     db.autoSuggestClean = newPres.autoSuggestClean ?? db.autoSuggestClean
     db.promptTemplate = normalizePromptTemplate(newPres.promptTemplate)
@@ -2557,7 +2535,6 @@ export function setPreset(db:Database, newPres: botPreset){
     db.modelTools = safeStructuredClone(newPres.modelTools ?? [])
     db.verbosity = newPres.verbosity ?? 1
     db.dynamicOutput = newPres.dynamicOutput
-    identity.fillPresetMaps(db)
 
     return db
 }
@@ -2580,6 +2557,31 @@ export async function downloadPreset(id:number, type:'json'|'risupreset'|'return
     const { downloadFile } = await import('../globalApi.svelte')
     assertPresetNames(DBState.db.botPresets, expectedNames)
     const pres = (await readPresetBodies([id], expectedNames))[0]
+    if (isTauri && type !== 'return') {
+        const afterRead = capturePresetNames(DBState.db.botPresets)
+        const { exportNativePresetFromPicker } = await import('./nativePresetExportRoute')
+        const native = await exportNativePresetFromPicker({
+            presetIndex: id,
+            preset: pres,
+            format: type === 'json' ? 'json' : 'risup',
+            assertIdentity: () => {
+                assertPresetNames(DBState.db.botPresets, afterRead)
+                if (DBState.db.botPresets[id]?.id !== pres.id) throw new Error('Preset identity changed')
+            },
+            encodeFallback: async (preset) => {
+                const exported = exportMessageNameSettings(preset as unknown as Record<string, unknown>)
+                if (type === 'json') return Buffer.from(JSON.stringify(exported, null, 2))
+                return encodeRPack(fflate.compressSync(encodeMsgpack({
+                    presetVersion: 2, type: 'preset',
+                    preset: await encryptBuffer(encodeMsgpack(exported), 'risupreset'),
+                })))
+            },
+        })
+        if (native) {
+            if (native.published) alertNormal(language.successExport)
+            return { data: native.data, buf: null }
+        }
+    }
     pres.openAIKey = ''
     pres.forceReplaceUrl = ''
     pres.forceReplaceUrl2 = ''
@@ -2644,7 +2646,11 @@ export async function readPresetBodies(ids: readonly number[], expectedNames: Pr
 export async function importPreset(f:{
     name:string
     data:Uint8Array
-}|null = null): Promise<number | undefined>{
+}|null = null, signal?: AbortSignal): Promise<number | undefined>{
+    if (!f && isTauri) {
+        const { importNativePresetFromPicker } = await import('./nativePresetImportRoute')
+        if (await importNativePresetFromPicker({ append: appendPreparedPreset, importLegacy: importPreset }, { signal })) return
+    }
     if(!f){
         f = await selectSingleFile(["json", "preset", "risupreset", "risup"])
     }
@@ -2692,7 +2698,8 @@ export async function importPreset(f:{
         pr.NAISettings.mirostat_lr = pre.parameters.mirostat_lr
         pr.NAISettings.mirostat_tau = pre.parameters.mirostat_tau
         pr.name = pre.name ?? "Imported"
-        return await addPreset(pr, false, 'import-preset')
+        signal?.throwIfAborted()
+        return await addPreset(pr, false, 'import-preset', signal)
     }
 
     if(Array.isArray(pre?.prompt_order?.[0]?.order) && Array.isArray(pre?.prompts)){
@@ -2797,11 +2804,13 @@ export async function importPreset(f:{
         }
         pr.promptTemplate = normalizePromptTemplate(pr.promptTemplate)
         pr.name = "Imported ST Preset"
-        return await addPreset(pr, false, 'import-preset')
+        signal?.throwIfAborted()
+        return await addPreset(pr, false, 'import-preset', signal)
     }
     importMessageNameSettings(pre)
     pre.name ??= "Imported"
-    return await addPreset(pre, false, 'import-preset')
+    signal?.throwIfAborted()
+    return await addPreset(pre, false, 'import-preset', signal)
 }
 
 function normalizePromptRole(role: unknown): 'user'|'bot'|'system'|null {

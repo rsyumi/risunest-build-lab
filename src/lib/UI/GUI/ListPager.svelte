@@ -21,7 +21,7 @@
 {#if pages > 1}
     <nav
         aria-label={language.risuNest.pager.pages}
-        class="risunest-ui flex w-full items-center justify-center gap-3 py-2 text-sm text-textcolor2"
+        class="flex w-full items-center justify-center gap-3 py-2 text-sm text-textcolor2"
     >
         <button
             aria-label={language.risuNest.pager.previous}

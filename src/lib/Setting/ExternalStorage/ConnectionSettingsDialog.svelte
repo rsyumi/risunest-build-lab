@@ -168,7 +168,7 @@
         overflow-y: auto;
         padding: 1.25rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: var(--radius-lg);
+        border-radius: 0.5rem;
         background: var(--risu-theme-bgcolor);
         color: var(--risu-theme-textcolor);
     }

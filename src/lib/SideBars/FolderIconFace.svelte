@@ -12,10 +12,10 @@
 </script>
 
 <script lang="ts">
+    import FolderIcon from '@lucide/svelte/icons/folder'
     import FolderOpenIcon from '@lucide/svelte/icons/folder-open'
     import { canvasLineMeasure, fitFolderIconText, folderIconLineHeight } from 'src/ts/gui/folderIconFit'
     import { folderTextStyle, type FolderAppearance } from 'src/ts/gui/folderAppearance'
-    import { folderGlyphIcons } from './folderGlyphIcons'
 
     interface Props {
         appearance: FolderAppearance
@@ -50,11 +50,10 @@
     style:--folder-icon-shadow={text.shadow}
 >
     {#if appearance.iconType === 'glyph'}
-        {#if open && appearance.glyph === 'folder'}
+        {#if open}
             <FolderOpenIcon />
         {:else}
-            {@const Glyph = folderGlyphIcons[appearance.glyph]}
-            <Glyph />
+            <FolderIcon />
         {/if}
     {:else}
         <!-- An image tile shows its text only while the image cannot be read. -->

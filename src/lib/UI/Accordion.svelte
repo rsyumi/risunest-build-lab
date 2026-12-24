@@ -42,10 +42,9 @@
 {#if disabled}
     {@render children?.()}
 {:else if styled}
-    <div class="flex flex-col mt-2 risu-accordion">
-        <button class="hover:bg-selected px-6 py-2 text-lg rounded-t-md border-selected border risu-accordion-head"
+    <div class="flex flex-col mt-2">
+        <button class="hover:bg-selected px-6 py-2 text-lg rounded-t-md border-selected border"
             class:bg-selected={open}
-            aria-expanded={open}
             class:rounded-b-md={!open}
             class:relative={!!summary}
             onclick={() => {
@@ -57,18 +56,18 @@
             <Help key={help} />
         {/if}{#if summary}<span class="absolute right-4 inset-y-0 flex items-center text-sm text-textcolor2">{summary}</span>{/if}</button>
         {#if open}
-            <div class={"flex flex-col border border-selected p-2 rounded-b-md risu-accordion-body " + className}>
+            <div class={"flex flex-col border border-selected p-2 rounded-b-md " + className}>
                 {@render children?.()}
             </div>
         {/if}
     </div>
 {:else}
-    <div class="flex flex-col risu-accordion-plain">
-        <button class="hover:bg-selected px-6 py-2 text-lg risu-accordion-plain-head" class:bg-selected={open} aria-expanded={open} onclick={() => {
+    <div class="flex flex-col">
+        <button class="hover:bg-selected px-6 py-2 text-lg" class:bg-selected={open} onclick={() => {
             open = !open
         }}>{name}</button>
         {#if open}
-            <div class="flex flex-col bg-darkbg risu-accordion-plain-body">
+            <div class="flex flex-col bg-darkbg">
                 {@render children?.()}
             </div>
         {/if}

@@ -15,7 +15,6 @@
         chosenTextContrast,
         folderColorAngles,
         folderFillImage,
-        folderGlyphs,
         folderPresetBaseHex,
         folderPresetColors,
         folderTextStyle,
@@ -36,7 +35,6 @@
         themeColors,
     } from 'src/ts/gui/folderManager.svelte'
     import FolderIconFace from './FolderIconFace.svelte'
-    import { folderGlyphIcons } from './folderGlyphIcons'
     import SidebarAvatar from './SidebarAvatar.svelte'
 
     type Picker = 'solid' | 'start' | 'end' | 'text'
@@ -177,7 +175,7 @@
 <svelte:window bind:innerWidth bind:innerHeight />
 
 {#snippet segmented(options: [string, string][], current: string, choose: (value: string) => void, label: string)}
-    <div class="risu-seg flex overflow-hidden rounded-md border border-darkborderc" role="group" aria-label={label}>
+    <div class="flex overflow-hidden rounded-md border border-darkborderc" role="group" aria-label={label}>
         {#each options as [value, name], index (value)}
             <button
                 type="button"
@@ -219,12 +217,12 @@
 {/snippet}
 
 {#if appearance}
-    <div class="risunest-ui fixed inset-0 z-[1000]" role="presentation">
+    <div class="fixed inset-0 z-[1000]" role="presentation">
         <div class="absolute inset-y-0 right-0 bg-black/45" style:left={sheet ? '0px' : `${folderManager.anchor?.right ?? 0}px`}></div>
         <div
             bind:this={panel}
             bind:offsetHeight={panelHeight}
-            class="risunest-dialog absolute flex flex-col overflow-hidden border border-darkborderc bg-darkbg text-textcolor shadow-2xl"
+            class="absolute flex flex-col overflow-hidden border border-darkborderc bg-darkbg text-textcolor shadow-2xl"
             class:sheet
             class:desktop={!sheet}
             class:rounded-lg={!sheet}
@@ -283,21 +281,6 @@
                             {#if draft.imgFile}
                                 <button type="button" class="button" onclick={() => { draft.imgFile = null }}>{text.removeImage}</button>
                             {/if}
-                        </div>
-                    {:else}
-                        <div class="grid grid-cols-8 gap-1" role="group" aria-label={text.iconGlyph}>
-                            {#each folderGlyphs as glyph (glyph)}
-                                {@const Glyph = folderGlyphIcons[glyph]}
-                                <button
-                                    type="button"
-                                    class="flex h-9 items-center justify-center rounded-md text-textcolor transition-colors hover:bg-selected"
-                                    class:bg-selected={draft.icon === glyph}
-                                    aria-label={text.glyphNames[glyph]}
-                                    aria-pressed={draft.icon === glyph}
-                                    data-folder-glyph={glyph}
-                                    onclick={() => { draft.icon = glyph }}
-                                ><Glyph size={18} /></button>
-                            {/each}
                         </div>
                     {/if}
                 </div>
@@ -380,7 +363,7 @@
         bottom: 0;
         max-height: 85dvh;
         border-width: 1px 0 0;
-        border-radius: calc(14px * var(--risu-radius-scale, 1)) calc(14px * var(--risu-radius-scale, 1)) 0 0;
+        border-radius: 14px 14px 0 0;
     }
     .desktop {
         width: 360px;
@@ -390,7 +373,7 @@
     }
     .field {
         width: 100%;
-        border-radius: var(--radius-md);
+        border-radius: 0.375rem;
         border: 1px solid var(--risu-theme-darkborderc);
         background: var(--risu-theme-bgcolor);
         padding: 0.5rem 0.625rem;
@@ -411,7 +394,7 @@
     }
     .button {
         white-space: nowrap;
-        border-radius: var(--radius-md);
+        border-radius: 0.375rem;
         border: 1px solid var(--risu-theme-darkborderc);
         background: var(--risu-theme-darkbutton);
         padding: 0.4375rem 1rem;

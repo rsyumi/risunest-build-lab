@@ -81,7 +81,7 @@
 </script>
 
   <div
-    class="contain w-full max-w-full mt-2 flex flex-col border-selected border-1 bg-darkbg rounded-md p-3 risu-panel risu-list"
+    class="contain w-full max-w-full mt-2 flex flex-col border-selected border-1 bg-darkbg rounded-md p-3"
     bind:this={ele}
   >
     {#if value.length === 0}
@@ -103,7 +103,7 @@
     {/each}
   </div>
   <button
-    class="font-medium cursor-pointer hover:text-textcolor mb-2 text-textcolor2 risu-trigger-v1-add"
+    class="font-medium cursor-pointer hover:text-textcolor mb-2 text-textcolor2"
     onclick={() => {
       value.push({
         comment: '',

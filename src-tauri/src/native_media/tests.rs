@@ -51,7 +51,7 @@ fn cas_request(method: Method, physical_key: &str, mime: &str, size: u64) -> Req
         .unwrap()
 }
 
-fn write_cas_object(root: &Path, bytes: &[u8]) -> (String, String) {
+pub(super) fn write_cas_object(root: &Path, bytes: &[u8]) -> (String, String) {
     let hash = sha256_hex(bytes);
     let physical_key = format!("assets/objects/{}/{}", &hash[..2], &hash[2..]);
     let payload = root.join(physical_key.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -213,7 +213,7 @@ fn rejects_missing_or_corrupt_cas_descriptors_and_preserves_zero_byte_behavior()
 
 
 
-fn encoded_fixture(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
+pub(super) fn encoded_fixture(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
     let image = DynamicImage::ImageRgba8(RgbaImage::from_fn(width, height, |x, y| {
         Rgba([(x * 17) as u8, (y * 29) as u8, 91, 255])
     }));
@@ -235,7 +235,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 /// Noise, so that neither the source nor the re-encoded animation compresses
 /// away to nothing and hides what the encoder actually did.
-fn animation_frame(width: u32, height: u32, seed: u32) -> RgbaImage {
+pub(super) fn animation_frame(width: u32, height: u32, seed: u32) -> RgbaImage {
     RgbaImage::from_fn(width, height, |x, y| {
         let mixed = x
             .wrapping_mul(2_654_435_761)
@@ -251,7 +251,7 @@ fn animation_frame(width: u32, height: u32, seed: u32) -> RgbaImage {
     })
 }
 
-fn animated_gif_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
+pub(super) fn animated_gif_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
     let mut output = Vec::new();
     {
         let mut encoder = GifEncoder::new(Cursor::new(&mut output));
@@ -270,7 +270,7 @@ fn animated_gif_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
     output
 }
 
-fn animated_webp_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
+pub(super) fn animated_webp_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> {
     let frames: Vec<RgbaImage> = (0..delays_ms.len())
         .map(|index| animation_frame(width, height, index as u32))
         .collect();
@@ -293,7 +293,7 @@ fn animated_webp_fixture(delays_ms: &[u32], width: u32, height: u32) -> Vec<u8> 
     encoded
 }
 
-fn png_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+pub(super) fn png_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let mut chunk = Vec::with_capacity(payload.len() + 12);
     chunk.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     chunk.extend_from_slice(kind);
@@ -303,7 +303,7 @@ fn png_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     chunk
 }
 
-fn png_chunks(png: &[u8]) -> Vec<(String, Vec<u8>)> {
+pub(super) fn png_chunks(png: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut chunks = Vec::new();
     let mut offset = 8usize;
     while offset + 12 <= png.len() {
@@ -330,7 +330,7 @@ fn apng_frame_control(sequence: u32, width: u32, height: u32, delay_ms: u16) -> 
 }
 
 /// Every frame repeats the default image, which is enough to check frame timing.
-fn animated_apng_fixture(delays_ms: &[u16], width: u32, height: u32) -> Vec<u8> {
+pub(super) fn animated_apng_fixture(delays_ms: &[u16], width: u32, height: u32) -> Vec<u8> {
     let frame_png = |seed: u32| {
         let mut buffer = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(animation_frame(width, height, seed))
@@ -421,7 +421,6 @@ fn animation_options(max_dimension: u32, animation_max_fps: u32) -> InlayEncodeO
         skip_reencode: true,
         animation_max_fps,
         animation_decode_bytes: default_animation_decode_bytes(),
-        preserve_metadata: false,
     }
 }
 
@@ -554,7 +553,6 @@ fn preserves_an_animation_the_settings_ask_to_keep_as_it_is() {
             skip_reencode: true,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
-            preserve_metadata: false,
         }),
     )
     .unwrap();
@@ -645,7 +643,6 @@ fn configurable_inlay_encoding_preserves_original_and_skipped_webp_bytes() {
                 skip_reencode: skip,
                 animation_max_fps: 0,
                 animation_decode_bytes: default_animation_decode_bytes(),
-                preserve_metadata: false,
             }),
         )
         .unwrap();
@@ -664,12 +661,30 @@ fn configurable_inlay_encoding_preserves_original_and_skipped_webp_bytes() {
             skip_reencode: false,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
-            preserve_metadata: false,
         }),
     )
     .unwrap();
     assert_eq!(&png_result.data[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!(png_result.metadata.mime, "image/png");
+}
+
+#[test]
+fn generated_inlay_uses_send_settings() {
+    let ipc = super::ipc::NativeMediaIpcState::default();
+    let webp = encoded_fixture(ImageFormat::WebP, 20, 10);
+    let defaults = InlayEncodeOptions::for_generation(&json!({}), false);
+    let (stored, _) = super::encode_generated_inlay(&ipc, "generated", webp.clone(), defaults).unwrap();
+    assert_eq!(stored, webp, "default Send should preserve WebP bytes");
+
+    let options = InlayEncodeOptions::for_generation(&json!({
+        "risunestInlayFormat": "png",
+        "risunestInlayMaxDimension": 4.5,
+    }), true);
+    let (png, metadata) = super::encode_generated_inlay(&ipc, "generated", webp, options).unwrap();
+    assert_eq!(metadata.mime, "image/png");
+    assert_eq!((metadata.width, metadata.height), (Some(5), Some(3)));
+    let decoded = image::load_from_memory_with_format(&png, ImageFormat::Png).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (5, 3));
 }
 
 #[test]
@@ -686,7 +701,6 @@ fn configurable_inlay_encoding_resizes_before_webp_encoding() {
             skip_reencode: false,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
-            preserve_metadata: false,
         }),
     )
     .unwrap();
@@ -695,6 +709,46 @@ fn configurable_inlay_encoding_resizes_before_webp_encoding() {
         (Some(5), Some(3))
     );
     assert_eq!(result.metadata.mime, "image/webp");
+
+    // Each side rounds on its own, as the canvas encoder rounds it: 33.3 and 100, not a fit inside 100x33.
+    let source = encoded_fixture(ImageFormat::Png, 1000, 333);
+    let result = encode_inlay_image("resize-sides", &source, "source", Some(InlayEncodeOptions {
+        format: InlayEncodeFormat::Webp,
+        quality: 70,
+        max_dimension: 100,
+        skip_reencode: false,
+        animation_max_fps: 0,
+        animation_decode_bytes: default_animation_decode_bytes(),
+    }))
+    .unwrap();
+    assert_eq!((result.metadata.width, result.metadata.height), (Some(100), Some(33)));
+    let decoded = image::load_from_memory_with_format(&result.data, ImageFormat::WebP).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (100, 33));
+}
+
+#[test]
+fn a_still_wider_than_webp_allows_is_stored_as_it_arrived() {
+    for (width, max_dimension) in [(16_384, 0), (20_000, 17_000)] {
+        let source = encoded_fixture(ImageFormat::Png, width, 1);
+        let options = InlayEncodeOptions {
+            format: InlayEncodeFormat::Webp,
+            quality: 85,
+            max_dimension,
+            skip_reencode: false,
+            animation_max_fps: 0,
+            animation_decode_bytes: default_animation_decode_bytes(),
+        };
+        let result = std::panic::catch_unwind(|| encode_inlay_image("wide", &source, "wide.png", Some(options)));
+        let Ok(Ok(result)) = result else { panic!("a {width} px wide still failed instead of being stored") };
+        assert_eq!(result.data.as_ref(), source.as_slice());
+        assert!(matches!(result.data, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(
+            (result.metadata.mime.as_str(), result.metadata.ext.as_str()),
+            ("image/png", "png")
+        );
+        assert_eq!((result.metadata.width, result.metadata.height), (Some(width), Some(1)));
+        assert_eq!(result.metadata.preservation_reason, None);
+    }
 }
 
 #[test]
@@ -714,7 +768,6 @@ fn configured_webp_quality_is_forwarded_instead_of_using_the_default() {
             skip_reencode: false,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
-            preserve_metadata: false,
         }),
     )
     .unwrap();
@@ -759,7 +812,6 @@ fn configured_png_resizes_losslessly_with_truthful_dimensions() {
             skip_reencode: true,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
-            preserve_metadata: false,
         }),
     )
     .unwrap();
@@ -853,7 +905,6 @@ fn configured_png_converts_jpeg_and_webp_sources() {
                 skip_reencode: false,
                 animation_max_fps: 0,
                 animation_decode_bytes: default_animation_decode_bytes(),
-                preserve_metadata: false,
             }),
         )
         .unwrap();
@@ -882,7 +933,6 @@ fn skipped_webp_reencodes_when_max_dimension_requires_resize() {
             skip_reencode: true,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
-            preserve_metadata: false,
         }),
     )
     .unwrap();
@@ -939,7 +989,6 @@ fn original_inlay_ignores_max_dimension_and_preserves_oriented_jpeg_bytes() {
             skip_reencode: false,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
-            preserve_metadata: false,
         }),
     )
     .unwrap();
@@ -1089,309 +1138,4 @@ fn tagged_still_images_preserve_the_source_profile_and_exact_bytes() {
     let result = encode_inlay_image("profile", &source, "profile.png", None).unwrap();
     assert_eq!(result.data, source);
     assert_eq!(result.metadata.preservation_reason.as_deref(), Some("color-profile"));
-}
-
-fn with_png_texts(png: &[u8], texts: &[(&str, &str)]) -> Vec<u8> {
-    let mut output = png[..8].to_vec();
-    for (kind, payload) in png_chunks(png) {
-        if kind == "IDAT" {
-            for (key, text) in texts {
-                let (kind, separator): (&[u8; 4], &[u8]) =
-                    if text.is_ascii() { (b"tEXt", &[0]) } else { (b"iTXt", &[0; 5]) };
-                output.extend(png_chunk(kind, &[key.as_bytes(), separator, text.as_bytes()].concat()));
-            }
-        }
-        output.extend(png_chunk(kind.as_bytes().try_into().unwrap(), &payload));
-    }
-    output
-}
-
-fn png_texts(png: &[u8]) -> Vec<Vec<u8>> {
-    png_chunks(png)
-        .into_iter()
-        .filter(|(kind, _)| kind == "tEXt" || kind == "iTXt")
-        .map(|(_, payload)| payload)
-        .collect()
-}
-
-fn stored_exif(data: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = ImageReader::new(Cursor::new(data)).with_guessed_format().unwrap().into_decoder().unwrap();
-    decoder.exif_metadata().unwrap()
-}
-
-fn holds(data: &[u8], text: &[u8]) -> bool {
-    data.windows(text.len()).any(|bytes| bytes == text)
-}
-
-fn stored_with_metadata(source: &[u8], format: InlayEncodeFormat, max_dimension: u32) -> super::EncodedInlayImage<'_> {
-    encode_inlay_image("metadata", source, "source.png", Some(InlayEncodeOptions {
-        format, max_dimension, preserve_metadata: true, ..Default::default()
-    })).unwrap()
-}
-
-fn compressed_text(key: &str, text: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    zlib.write_all(text).unwrap();
-    png_chunk(b"iTXt", &[key.as_bytes(), b"\0\x01\0\0\0", &zlib.finish().unwrap()].concat())
-}
-
-/// Puts whole chunks behind the header of a PNG.
-fn with_png_chunks(png: &[u8], chunks: &[Vec<u8>]) -> Vec<u8> {
-    [&png[..33], &chunks.concat(), &png[33..]].concat()
-}
-
-fn metadata_within(source: &[u8], limit: usize) -> super::inlay_metadata::GenerationMetadata<'_> {
-    let mut decoder = ImageReader::new(Cursor::new(source)).with_guessed_format().unwrap().into_decoder().unwrap();
-    let mut metadata = super::inlay_metadata::GenerationMetadata::read(source, &mut decoder, limit);
-    if metadata.is_empty() {
-        metadata.read_stealth(&DynamicImage::from_decoder(decoder).unwrap());
-    }
-    metadata
-}
-
-/// Hides `text` in the alpha channel the way NovelAI does.
-fn stealth_fixture(text: &str) -> Vec<u8> {
-    use std::io::Write;
-    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gzip.write_all(text.as_bytes()).unwrap();
-    let hidden = gzip.finish().unwrap();
-    let bytes = [b"stealth_pngcomp", &(hidden.len() as u32 * 8).to_be_bytes()[..], &hidden].concat();
-    let image = RgbaImage::from_fn(128, 128, |x, y| {
-        let bit = (x * 128 + y) as usize;
-        let hidden = bytes.get(bit / 8).map_or(1, |byte| byte >> (7 - bit % 8) & 1);
-        Rgba([(x * 2) as u8, (y * 2) as u8, 91, 254 | hidden])
-    });
-    let mut output = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image).write_to(&mut output, ImageFormat::Png).unwrap();
-    output.into_inner()
-}
-
-#[test]
-fn jpeg_stores_opaque_images_at_the_chosen_quality_and_size() {
-    let source = {
-        let mut output = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(animation_frame(64, 32, 1)).write_to(&mut output, ImageFormat::Png).unwrap();
-        output.into_inner()
-    };
-    let stored = |quality| encode_inlay_image("jpeg", &source, "source.png", Some(InlayEncodeOptions {
-        format: InlayEncodeFormat::Jpeg, quality, max_dimension: 32, ..Default::default()
-    })).unwrap();
-    let (low, high) = (stored(10), stored(95));
-    assert_eq!(image::guess_format(&high.data).unwrap(), ImageFormat::Jpeg);
-    assert_eq!((high.metadata.mime.as_str(), high.metadata.ext.as_str()), ("image/jpeg", "jpg"));
-    assert_eq!((high.metadata.width, high.metadata.height), (Some(32), Some(16)));
-    assert_eq!(image::load_from_memory(&high.data).unwrap().width(), 32);
-    assert!(low.data.len() < high.data.len());
-}
-
-#[test]
-fn jpeg_stores_a_transparent_image_as_png() {
-    let image = |alpha| {
-        let mut output = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(RgbaImage::from_pixel(8, 4, Rgba([9, 8, 7, alpha])))
-            .write_to(&mut output, ImageFormat::Png)
-            .unwrap();
-        output.into_inner()
-    };
-    for (alpha, mime, ext) in [(253, "image/png", "png"), (254, "image/jpeg", "jpg")] {
-        let source = image(alpha);
-        let stored = stored_with_metadata(&source, InlayEncodeFormat::Jpeg, 0);
-        assert_eq!((stored.metadata.mime.as_str(), stored.metadata.ext.as_str()), (mime, ext));
-        assert_eq!(inlay_mime(&stored.data), mime);
-    }
-}
-
-fn inlay_mime(data: &[u8]) -> &'static str {
-    image::guess_format(data).unwrap().to_mime_type()
-}
-
-#[test]
-fn re_encoded_images_keep_generation_metadata_only_when_asked() {
-    let source = with_png_texts(
-        &encoded_fixture(ImageFormat::Png, 24, 12),
-        &[("Software", "NovelAI"), ("Comment", r#"{"steps":28}"#), ("Description", "1girl, \u{d55c}")],
-    );
-    let options = |format| InlayEncodeOptions { format, max_dimension: 12, ..Default::default() };
-    for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg, InlayEncodeFormat::Png] {
-        let plain = encode_inlay_image("plain", &source, "source.png", Some(options(format.clone()))).unwrap();
-        assert!(!holds(&plain.data, b"NovelAI"));
-
-        let kept = stored_with_metadata(&source, format.clone(), 12);
-        assert_eq!(image::load_from_memory(&kept.data).unwrap().width(), 12);
-        assert_eq!(kept.metadata.size, kept.data.len() as u64);
-        if format == InlayEncodeFormat::Png {
-            assert_eq!(png_texts(&kept.data), png_texts(&source));
-        } else {
-            let comment = br#"ASCII   {"Software":"NovelAI","Comment":"{\"steps\":28}","Description":"1girl, \ud55c"}"#;
-            let comment: Vec<u8> = comment.iter().enumerate()
-                .map(|(index, byte)| if (5..8).contains(&index) { 0 } else { *byte }).collect();
-            assert!(holds(&stored_exif(&kept.data).unwrap(), &comment));
-        }
-    }
-}
-
-#[test]
-fn comfy_and_webui_metadata_use_the_tags_their_readers_expect() {
-    let source = with_png_texts(
-        &encoded_fixture(ImageFormat::Png, 8, 8),
-        &[("prompt", "{\"1\":1}"), ("workflow", "{\"n\":[]}"), ("parameters", "cat\nSteps: 20")],
-    );
-    let expected = [
-        &b"II\x2a\0\x08\0\0\0\x03\0"[..],
-        &[0x0f, 1, 2, 0, 18, 0, 0, 0, 50, 0, 0, 0],
-        &[0x10, 1, 2, 0, 15, 0, 0, 0, 68, 0, 0, 0],
-        &[0x69, 0x87, 4, 0, 1, 0, 0, 0, 84, 0, 0, 0],
-        &[0; 4],
-        b"workflow:{\"n\":[]}\0",
-        b"prompt:{\"1\":1}\0\0",
-        &[1, 0, 0x86, 0x92, 7, 0, 21, 0, 0, 0, 102, 0, 0, 0],
-        &[0; 4],
-        b"ASCII\0\0\0cat\nSteps: 20\0",
-    ]
-    .concat();
-    for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg] {
-        assert_eq!(stored_exif(&stored_with_metadata(&source, format, 0).data).unwrap(), expected);
-    }
-
-    let source = with_png_texts(&encoded_fixture(ImageFormat::Png, 8, 8), &[("parameters", "\u{ace0}")]);
-    let stored = stored_with_metadata(&source, InlayEncodeFormat::Webp, 0);
-    assert!(holds(&stored_exif(&stored.data).unwrap(), b"UNICODE\0\xac\xe0"));
-}
-
-#[test]
-fn metadata_survives_encoding_a_stored_webp_or_jpeg_again() {
-    let source = with_png_texts(
-        &encoded_fixture(ImageFormat::Png, 32, 16),
-        &[("prompt", "{\"1\":1}"), ("workflow", "{}"), ("parameters", "\u{ace0}\nSteps: 20")],
-    );
-    for first in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg] {
-        let stored = stored_with_metadata(&source, first, 0);
-        for second in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg] {
-            let again = stored_with_metadata(&stored.data, second, 8);
-            assert_eq!(image::load_from_memory(&again.data).unwrap().width(), 8);
-            assert_eq!(stored_exif(&again.data), stored_exif(&stored.data));
-        }
-        let png = stored_with_metadata(&stored.data, InlayEncodeFormat::Png, 0);
-        let mut texts = png_texts(&png.data);
-        texts.sort();
-        let mut expected = png_texts(&source);
-        expected.sort();
-        assert_eq!(texts, expected);
-    }
-}
-
-#[test]
-fn text_hidden_in_the_alpha_channel_is_kept_without_the_channel() {
-    let source = stealth_fixture(r#"{"Software":"NovelAI","Comment":{"steps":28}}"#);
-    for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg] {
-        let stored = stored_with_metadata(&source, format, 0);
-        assert!(!image::load_from_memory(&stored.data).unwrap().color().has_alpha());
-        let exif = stored_exif(&stored.data).unwrap();
-        assert!(holds(&exif, br#"{"Software":"NovelAI","Comment":"{\"steps\":28}"}"#));
-    }
-    let png = stored_with_metadata(&source, InlayEncodeFormat::Png, 0);
-    assert!(holds(&png.data, b"Comment\0{\"steps\":28}"));
-}
-
-#[test]
-fn a_workflow_too_large_for_jpeg_is_left_out() {
-    let workflow = "w".repeat(70_000);
-    let source = with_png_texts(
-        &encoded_fixture(ImageFormat::Png, 8, 8),
-        &[("prompt", "{}"), ("workflow", &workflow)],
-    );
-    let jpeg = stored_with_metadata(&source, InlayEncodeFormat::Jpeg, 0);
-    let exif = stored_exif(&jpeg.data).unwrap();
-    assert!(holds(&exif, b"prompt:{}\0") && !holds(&exif, b"workflow"));
-    let webp = stored_with_metadata(&source, InlayEncodeFormat::Webp, 0);
-    assert!(holds(&stored_exif(&webp.data).unwrap(), workflow.as_bytes()));
-    image::load_from_memory(&webp.data).unwrap();
-}
-
-#[test]
-fn a_re_encoded_animation_keeps_its_metadata_and_frames() {
-    let source = with_png_texts(&animated_apng_fixture(&[50, 70], 48, 32), &[("prompt", "{\"1\":1}")]);
-    let stored = stored_with_metadata(&source, InlayEncodeFormat::Webp, 0);
-    assert_eq!(stored.metadata.mime, "image/webp");
-    assert!(holds(&stored_exif(&stored.data).unwrap(), b"prompt:{\"1\":1}\0"));
-    let frames = WebPDecoder::new(Cursor::new(&stored.data)).unwrap().into_frames().collect_frames().unwrap();
-    assert!(!frames.is_empty());
-}
-
-#[test]
-fn metadata_over_the_total_limit_is_left_out() {
-    let png = encoded_fixture(ImageFormat::Png, 8, 8);
-    let texts = |count: usize, size: usize| -> Vec<Vec<u8>> {
-        (0..count).map(|index| compressed_text(&format!("key{index}"), &vec![b'a'; size])).collect()
-    };
-    // 100 user comments that all point at the same text.
-    let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0\x64\0".to_vec();
-    let comment = [&b"ASCII\0\0\0Steps: 20 "[..], &[b'a'; 1000]].concat();
-    for _ in 0..100 {
-        exif.extend(b"\x86\x92\x07\0");
-        exif.extend((comment.len() as u32).to_le_bytes());
-        exif.extend((0x1a_u32 + 2 + 1200 + 4).to_le_bytes());
-    }
-    exif.extend([0; 4]);
-    exif.extend(&comment);
-    let mut jpeg = encoded_fixture(ImageFormat::Jpeg, 8, 8);
-    let segment = [&[0xff, 0xe1], &(exif.len() as u16 + 2).to_be_bytes()[..], &exif].concat();
-    jpeg.splice(2..2, segment);
-    let members: Vec<String> = (0..100).map(|index| format!("\"k{index}\":\"\"")).collect();
-    let cases = [
-        ("one text", with_png_chunks(&png, &texts(1, 100_000)), 100_000, 103_000),
-        ("sum of texts", with_png_chunks(&png, &texts(4, 30_000)), 100_000, 130_000),
-        ("number of texts", with_png_chunks(&png, &texts(100, 1)), 100_000, 110_000),
-        ("one text many times", jpeg, 100_000, 210_000),
-        ("hidden text", stealth_fixture(&format!("{{\"Comment\":\"{}\"}}", "a".repeat(100_000))), 100_000, 103_000),
-        ("number of hidden texts", stealth_fixture(&format!("{{{}}}", members.join(","))), 100_000, 110_000),
-    ];
-    let read = |limit: fn(usize, usize) -> usize| -> Vec<&str> {
-        cases.iter()
-            .filter(|(_, source, under, over)| !metadata_within(source, limit(*under, *over)).is_empty())
-            .map(|(case, ..)| *case)
-            .collect()
-    };
-    assert_eq!(read(|under, _| under), [""; 0]);
-    assert_eq!(read(|_, over| over), cases.each_ref().map(|(case, ..)| *case));
-}
-
-#[test]
-fn metadata_that_grows_past_the_limit_when_written_is_left_out() {
-    // Each letter takes three bytes in the source and six in the comment.
-    let source = with_png_texts(&encoded_fixture(ImageFormat::Png, 8, 8), &[("Comment", &"\u{d55c}".repeat(10_000))]);
-    for (limit, kept) in [(50_000, false), (70_000, true)] {
-        let metadata = metadata_within(&source, limit);
-        assert!(!metadata.is_empty());
-        let mut encoded = encoded_fixture(ImageFormat::WebP, 8, 8);
-        metadata.write_to(&mut encoded, ImageFormat::WebP, 8, 8);
-        assert_eq!(stored_exif(&encoded).is_some(), kept);
-    }
-    let jpeg = stored_with_metadata(&source, InlayEncodeFormat::Jpeg, 0);
-    assert!(stored_exif(&jpeg.data).is_some());
-
-    let source = with_png_texts(&encoded_fixture(ImageFormat::Png, 8, 8), &[("Comment", &"\u{d55c}".repeat(11_000))]);
-    let jpeg = stored_with_metadata(&source, InlayEncodeFormat::Jpeg, 0);
-    assert!(stored_exif(&jpeg.data).is_none());
-    image::load_from_memory(&jpeg.data).unwrap();
-}
-
-#[test]
-fn a_small_image_that_inflates_past_the_limit_is_stored_without_metadata() {
-    let bomb = vec![b'a'; super::inlay_metadata::MAX_METADATA_BYTES / 2];
-    let source = with_png_chunks(
-        &with_png_texts(&encoded_fixture(ImageFormat::Png, 8, 8), &[("prompt", "{}")]),
-        &[compressed_text("one", &bomb), compressed_text("two", &bomb)],
-    );
-    assert!(source.len() < 100_000);
-    for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg, InlayEncodeFormat::Png] {
-        let stored = stored_with_metadata(&source, format.clone(), 0);
-        assert_eq!(image::load_from_memory(&stored.data).unwrap().width(), 8);
-        if format == InlayEncodeFormat::Png {
-            assert!(png_texts(&stored.data).is_empty());
-        } else {
-            assert!(stored_exif(&stored.data).is_none());
-        }
-    }
 }

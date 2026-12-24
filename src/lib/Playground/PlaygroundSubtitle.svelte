@@ -7,9 +7,10 @@
     import { DBState } from "src/ts/stores.svelte";
     import { getModelInfo, LLMFlags } from "src/ts/model/modellist";
     import { requestChatData } from "src/ts/process/request/request";
+    import { readSingleReply } from "src/ts/process/request/singleReply";
     import { asBuffer, selectFileByDom, selectSingleFile, sleep } from "src/ts/util";
     import { alertError, alertSelect } from "src/ts/alert";
-    import { risuChatParser } from "src/ts/parser/parser.svelte";
+    import { evaluateText } from "src/ts/text/textService";
     import { uiLanguageFor } from "src/lang/uiLanguages";
     import { AppendableBuffer, downloadFile, getLanguageCodes } from "src/ts/globalApi.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
@@ -92,37 +93,22 @@
         const v =await requestChatData({
             formated: [{
                 role: "user",
-                content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::time}}/g, time),
+                content: (await evaluateText(prompt)).replace(/{{slot}}/g, selLang).replace(/{{slot::time}}/g, time),
                 multimodals: [media]
             }],
             bias: {},
-            noMultiGen: true,
-            useStreaming: true
+            nativeAux: 'stream',
+            useStreaming: true,
+            noMultiGen: true
         }, 'model')
 
-        if(v.type === 'multiline'){
-            alertError(v.result[0][1])
+        const reply = await readSingleReply(v, text => { outputText = text })
+        if(reply.type === 'fail'){
+            alertError(reply.result)
             outputText = ''
             return
         }
-
-        if(v.type !== 'streaming'){
-            alertError(v.result)
-            outputText = ''
-            return
-        }
-
-        const reader = v.result.getReader()
-
-        while(true){
-            const { done, value } = await reader.read()
-            if(done){
-                break
-            }
-            const firstKey = Object.keys(value)[0]
-
-            outputText = value[firstKey]
-        }
+        outputText = reply.result
 
         const extracted = outputText.matchAll(/```(web)?(vtt)?\n(.*?)\n```/gs)
 
@@ -146,9 +132,9 @@
             'mp3', 'ogg', 'wav', 'flac',
             'mp4', 'webm', 'mkv', 'avi', 'mov'  
 
-        ], 'single')
+        ])
 
-        const file = files[0]
+        const file = files?.[0]
 
         let requestFile:File = null
 
@@ -322,39 +308,22 @@
         const v = await requestChatData({
             formated: [{
                 role: "user",
-                content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
+                content: (await evaluateText(prompt)).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
             }],
             bias: {},
-            noMultiGen: true,
-            useStreaming: true
+            nativeAux: 'stream',
+            useStreaming: true,
+            noMultiGen: true
         }, 'model')
 
-
-        if(v.type === 'multiline'){
-            alertError(v.result[0][1])
+        const reply = await readSingleReply(v, text => { outputText = text })
+        if(reply.type === 'fail'){
+            alertError(reply.result)
             outputText = ''
             return
         }
+        outputText = reply.result
 
-        if(v.type !== 'streaming'){
-            alertError(v.result)
-            outputText = ''
-            return
-        }
-
-        console.log("Reading...")
-
-        const reader = v.result.getReader()
-
-        while(true){
-            const { done, value } = await reader.read()
-            if(done){
-                break
-            }
-            const firstKey = Object.keys(value)[0]
-
-            outputText = value[firstKey]
-        }
         if(!outputText.trim().endsWith('```')){
             outputText = outputText.trim() + '\n```'
         }

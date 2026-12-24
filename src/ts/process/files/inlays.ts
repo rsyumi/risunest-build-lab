@@ -74,7 +74,7 @@ function inlayWriteId(id?: string): string {
 export function getInlayEncodeOptions(): InlayEncodeOptions {
     const db = (getDatabase() ?? {}) as Partial<Pick<Database,
         'risunestInlayFormat' | 'risunestInlayWebpQuality' | 'risunestInlayMaxDimension'
-        | 'risunestInlaySkipReencode' | 'risunestInlayAnimationMaxFps' | 'inlayPreserveMetadata'>>
+        | 'risunestInlaySkipReencode' | 'risunestInlayAnimationMaxFps'>>
     return normalizeInlayEncodeOptions({
         format: db.risunestInlayFormat,
         quality: db.risunestInlayWebpQuality,
@@ -82,7 +82,6 @@ export function getInlayEncodeOptions(): InlayEncodeOptions {
         skipReencode: db.risunestInlaySkipReencode,
         animationMaxFps: db.risunestInlayAnimationMaxFps,
         animationDecodeBytes: getRuntimePerformanceBudgets().inlayAnimationDecodeBytes,
-        preserveMetadata: db.inlayPreserveMetadata,
     })
 }
 
@@ -167,13 +166,14 @@ function imageReadiness(imgObj: HTMLImageElement, sourceUrl?: string): Promise<v
 
 export async function writeInlayImage(
     imgObj: HTMLImageElement,
-    arg: { name?: string, ext?: string, id?: string, data?: Uint8Array, metadata?: Record<string, unknown>, signal?: AbortSignal } = {},
+    arg: { name?: string, ext?: string, id?: string, data?: Uint8Array, metadata?: Record<string, unknown>, signal?: AbortSignal,
+        assertCurrent?: () => void } = {},
     sourceUrl?: string,
 ) {
     const imgid = inlayWriteId(arg.id)
     const provenance = arg.metadata ?? newInlayMetadata()
     const source = sourceUrl || imgObj.currentSrc || imgObj.src
-    if (!source) throw new Error('Inlay image source is unavailable')
+    if (!source && !(isTauri && arg.data)) throw new Error('Inlay image source is unavailable')
     const data = arg.data ?? await (async () => {
         const response = await fetch(source)
         if (!response.ok) throw new Error(`Failed to read Inlay image source: ${response.status}`)
@@ -185,8 +185,11 @@ export async function writeInlayImage(
         // The native encoder decides what it can improve and keeps the rest as it is.
         const blobStore = await resolveBlobStore()
         if (!blobStore.putNewInlayImage) throw new Error('Native Inlay image writer is unavailable')
-        const metadata = await blobStore.putNewInlayImage(imgid, data, { name: arg.name ?? imgid, options, metadata: provenance })
-        // An aborted caller removes the inlay again.
+        arg.assertCurrent?.()
+        const metadata = await blobStore.putNewInlayImage(imgid, data, {
+            name: arg.name ?? imgid, options, metadata: provenance,
+            ...(arg.assertCurrent && { assertCurrent: arg.assertCurrent }),
+        })
         if (metadata.preservationReason === 'animation-cost' && !arg.signal?.aborted) alertToast(language.risuNest.inlay.animationPreserved)
         return imgid
     }
@@ -219,7 +222,7 @@ export async function writeInlayImage(
         })
         return `${imgid}`
     }
-    const encoded = await encodeInlayImageWithCanvas(imgObj, drawWidth, drawHeight, options, data)
+    const encoded = await encodeInlayImageWithCanvas(imgObj, drawWidth, drawHeight, options)
 
     await (await resolveBlobStore()).put(imgid, encoded.data, {
         kind: 'inlay', inlayType: 'image', metadata: provenance, mime: encoded.mime,
@@ -498,6 +501,14 @@ export function supportsInlayImage(){
 export async function reencodeImage(img:Uint8Array){
     if(getImageType(img) === 'PNG'){
         return img
+    }
+    if(isTauri){
+        try {
+            return await (await import('./reencodeImageNative')).nativeReencodePng(img)
+        } catch (error) {
+            // The canvas draws what the native encoder declines.
+            void error
+        }
     }
     const canvas = document.createElement('canvas')
     const imgObj = new Image()

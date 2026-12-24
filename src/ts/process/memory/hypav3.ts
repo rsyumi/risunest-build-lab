@@ -15,7 +15,6 @@ import {
 } from "./hypamemoryv2";
 import { type DisplayMode as ModalDisplayMode } from "src/lib/Others/HypaV3Modal/types";
 import { parseChatML } from "src/ts/parser/chatML";
-import { replaceThoughtBlocks } from "src/ts/parser/thoughts";
 import {
     type Chat,
     type character,
@@ -249,20 +248,10 @@ async function hypaMemoryV3MainExp(
     let startIdx = 0;
 
     if (data.summaries.length > 0) {
-        // Walk summaries backwards to find the latest summarized chat that still exists.
-        // The last memo of the last summary may be missing if the user deleted that chat
-        // while preserveOrphanedMemory is on; falling back to 0 would re-summarize everything.
-        let lastChatIndex = -1;
-
-        for (let i = data.summaries.length - 1; i >= 0 && lastChatIndex === -1; i--) {
-            for (const memo of [...data.summaries[i].chatMemos].reverse()) {
-                lastChatIndex = chats.findIndex((chat) => chat.memo === memo);
-
-                if (lastChatIndex !== -1) {
-                    break;
-                }
-            }
-        }
+        const lastSummary = data.summaries.at(-1);
+        const lastChatIndex = chats.findIndex(
+            (chat) => chat.memo === [...lastSummary.chatMemos].at(-1)
+        );
 
         if (lastChatIndex !== -1) {
             startIdx = lastChatIndex + 1;
@@ -549,6 +538,7 @@ async function hypaMemoryV3MainExp(
     const randomMemoryRatio =
         1 - settings.recentMemoryRatio - settings.similarMemoryRatio;
     const selectedImportantSummaries: Summary[] = [];
+    await tokenizer.prefetch(data.summaries.map((summary) => summary.text + summarySeparator));
 
     // Select important summaries
     {
@@ -1041,11 +1031,9 @@ async function hypaMemoryV3Main(
     let startIdx = 0;
 
     if (data.summaries.length > 0) {
+        const lastSummary = data.summaries.at(-1);
+        const lastSummaryMemo = [...lastSummary.chatMemos].at(-1);
         if (preparedHistory && 'historyStartIndex' in preparedHistory) {
-            const survivingMemos = new Set(preparedHistory.effectiveMessageMemos);
-            const lastSummaryMemo = data.summaries
-                .flatMap((summary) => [...summary.chatMemos])
-                .findLast((memo) => survivingMemos.has(memo));
             if (lastSummaryMemo !== preparedHistory.boundaryMemo) {
                 throw new Error('Prepared history summary boundary became stale');
             }
@@ -1054,20 +1042,9 @@ async function hypaMemoryV3Main(
                 currentTokens -= await tokenizer.tokenizeChat(chat);
             }
         } else {
-        // Walk summaries backwards to find the latest summarized chat that still exists.
-        // The last memo of the last summary may be missing if the user deleted that chat
-        // while preserveOrphanedMemory is on; falling back to 0 would re-summarize everything.
-        let lastChatIndex = -1;
-
-        for (let i = data.summaries.length - 1; i >= 0 && lastChatIndex === -1; i--) {
-            for (const memo of [...data.summaries[i].chatMemos].reverse()) {
-                lastChatIndex = chats.findIndex((chat) => chat.memo === memo);
-
-                if (lastChatIndex !== -1) {
-                    break;
-                }
-            }
-        }
+        const lastChatIndex = chats.findIndex(
+            (chat) => chat.memo === lastSummaryMemo
+        );
 
         if (lastChatIndex !== -1) {
             startIdx = lastChatIndex + 1;
@@ -1294,6 +1271,7 @@ async function hypaMemoryV3Main(
     const randomMemoryRatio =
         1 - settings.recentMemoryRatio - settings.similarMemoryRatio;
     const selectedImportantSummaries: Summary[] = [];
+    await tokenizer.prefetch(data.summaries.map((summary) => summary.text + summarySeparator));
 
     // Select important summaries
     {
@@ -1760,7 +1738,8 @@ function sanitizeSummaryContent(content: string): string {
     return content.replace(inlayTokenRegex, "[Image]");
 }
 
-export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolean = false, signal?: AbortSignal): Promise<string> {
+/** A summary outside a send sets `nativeAux`. */
+export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolean = false, signal?: AbortSignal, nativeAux = false): Promise<string> {
     signal?.throwIfAborted();
     const db = getDatabase();
     const settings = getCurrentHypaV3Preset().settings;
@@ -1794,6 +1773,7 @@ export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolea
 
         const response = await requestChatData(
             {
+                nativeAux,
                 formated,
                 bias: {},
                 useStreaming: false,
@@ -1817,7 +1797,8 @@ export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolea
         }
 
         // Remove thoughts content for API
-        const result = replaceThoughtBlocks(response.result, () => "").trim();
+        const thoughtsRegex = /<Thoughts>[\s\S]*?<\/Thoughts>/g;
+        const result = response.result.replace(thoughtsRegex, "").trim();
 
         if (result.length === 0) {
             throw new Error("Empty summary after removing thoughts content");

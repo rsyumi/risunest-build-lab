@@ -1,3 +1,4 @@
+import { hasCbsSyntax } from '../parser/cbsSyntax'
 import type { Chat, Message, customscript } from '../storage/database.svelte'
 import type { ConversationMessageMetadata } from '../storage/persistentDataStore'
 import { getRegexExecutionPlan } from './regexExecutionPlan'
@@ -72,7 +73,7 @@ export function planSummaryAwarePromptMetadata(
 
 function parserInert(message: Message): boolean {
     return typeof message.data === 'string'
-        && !message.data.includes('{{')
+        && !hasCbsSyntax(message.data)
         && !message.data.includes('}}')
         && !message.data.includes('<Thoughts>')
         && !message.data.includes('</Thoughts>')
@@ -156,10 +157,10 @@ function planSummaryAwareMessages(
         return [chatMemos]
     })
     if (summaries.length === 0) return { route: 'complete', reason: 'no-valid-summary' }
-    // HypaV3 resumes after the latest summarized message that still exists.
-    const boundaryMemo = summaries.flat().findLast((memo) => memoSet.has(memo))
-    if (!boundaryMemo) return { route: 'complete', reason: 'unresolved-summary-boundary' }
+    const boundaryMemo = summaries.at(-1)?.at(-1)
+    if (!boundaryMemo) return { route: 'complete', reason: 'empty-summary-boundary' }
     const boundaryIndex = memos.indexOf(boundaryMemo)
+    if (boundaryIndex === -1) return { route: 'complete', reason: 'unresolved-summary-boundary' }
     return {
         route: 'summary-aware',
         plan: {

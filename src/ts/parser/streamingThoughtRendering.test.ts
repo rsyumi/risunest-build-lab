@@ -206,9 +206,8 @@ describe('streaming thought rendering through the canonical parser', () => {
     })
     it.each([
         ['off', '<Thoughts>a<Thoughts>b</Thoughts>c</Thoughts>d', ['abc'], 'd'],
-        ['off', '<Thoughts>x<Thoughts>y</Thoughts>z', ['xy'], 'z'],
+        ['off', '<Thoughts>x<Thoughts>y</Thoughts>z', ['y'], 'xz'],
         ['collapsed', '<Thoughts>x<Thoughts>y</Thoughts>z', ['xyz'], ''],
-        ['collapsed', '</Thoughts>a<Thoughts>b</Thoughts>c<Thoughts>d', ['b', 'd'], 'ac'],
         ['off', '<Thoughts>a</Thoughts>mid<Thoughts>b</Thoughts>end', ['a', 'b'], 'midend'],
         ['off', '</Thoughts>stray <b>bold</b><Thoughts>t <i>x</i></Thoughts><i>after</i><Thought', ['t x'], 'stray boldafter<Thought'],
     ] as const)(

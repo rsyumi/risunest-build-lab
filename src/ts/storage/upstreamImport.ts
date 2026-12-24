@@ -1,5 +1,4 @@
 import type { Database } from './database.svelte'
-import { RisuSaveDamagedError, type RestoreLosses } from './restoreLosses'
 
 export function importMessageNameSettings(value: Record<string, unknown>): void {
     for (const [upstream, local] of [
@@ -24,10 +23,8 @@ export function exportMessageNameSettings(value: Record<string, unknown>): Recor
 }
 
 /** Converts a detached upstream database before it enters the persistent store. */
-export function prepareExternalDatabaseImport(database: Database, losses?: RestoreLosses): Database {
-    if (!Array.isArray(database?.characters)) throw new RisuSaveDamagedError('The save does not hold a character list')
+export function prepareExternalDatabaseImport(database: Database): Database {
     const excluded = new Set<string>(['§temp'])
-    const held = database.characters.length
     database.characters = database.characters.filter(character => {
         const record = character as unknown as Record<string, unknown>
         if (record.type === 'group' || record.chaId === '§temp') {
@@ -36,11 +33,9 @@ export function prepareExternalDatabaseImport(database: Database, losses?: Resto
         }
         return true
     })
-    if (losses) losses.excludedCharacters += held - database.characters.length
     if (Array.isArray(database.characterOrder)) {
         database.characterOrder = database.characterOrder.filter(entry => {
             if (typeof entry === 'string') return !excluded.has(entry)
-            if (!Array.isArray(entry?.data)) return true
             entry.data = entry.data.filter(id => !excluded.has(id))
             return entry.data.length > 0
         })

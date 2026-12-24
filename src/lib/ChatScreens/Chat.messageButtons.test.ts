@@ -11,6 +11,7 @@ const live = vi.hoisted(() => ({
     popup: { openId: 0, children: null as unknown, mouseX: 0, mouseY: 0 },
     selection: { selId: 0 },
     resolvePosition: vi.fn(async (_characterId: string, _conversationId: string | null) => ({ characterIndex: 0, chatIndex: 0 })),
+    userIcon: '',
 }))
 
 vi.mock('./ChatBody.svelte', async () => ({
@@ -37,14 +38,14 @@ vi.mock('src/ts/globalApi.svelte', () => ({
     getFileSrc: vi.fn(async (source: string) => source),
     createChatCopyName: vi.fn(),
 }))
-vi.mock('src/ts/process/scripts', () => ({ risuChatParser: (value: string) => value }))
+vi.mock('src/ts/text/webParser', () => ({ risuChatParser: (value: string) => value }))
 vi.mock('src/ts/model/modellist', () => ({ getModelInfo: (model: string) => ({ shortName: model || 'model' }) }))
 vi.mock('src/ts/process/scriptings', () => ({ runLuaInteractionTrigger: vi.fn() }) satisfies Partial<typeof import('src/ts/process/scriptings')>)
 vi.mock('src/ts/process/triggers', () => ({ runTrigger: vi.fn() }))
 vi.mock('src/ts/process/tts', () => ({ sayTTS: vi.fn() }))
 vi.mock('src/ts/util', () => ({
     capitalize: (value: string) => value,
-    getUserIcon: () => '',
+    getUserIcon: () => live.userIcon,
     getUserName: () => 'Live User',
     sleep: () => Promise.resolve(),
 }))
@@ -58,6 +59,11 @@ vi.mock('src/ts/process/files/inlayRenderSource', () => ({
     DeferredInlayMarkerRegistry: class {}, withResolvedDeferredInlaySources: vi.fn(),
 }))
 vi.mock('src/ts/process/files/chatCopyInlays', () => ({ copyImageSourceToDataUrl: vi.fn() }))
+// The copied message passes through as it is shown.
+vi.mock('src/ts/parser/parser.svelte', async importOriginal => ({
+    ...await importOriginal<typeof import('src/ts/parser/parser.svelte')>(),
+    ParseMarkdown: async (value: string) => value,
+}))
 vi.mock('src/ts/plugins/pinnedConversationPosition', () => ({ resolvePinnedConversationPosition: live.resolvePosition }))
 vi.mock('../../ts/storage/persistentDataRuntime.svelte', () => ({
     acquireDestructiveReplacementFence: vi.fn(),
@@ -70,10 +76,11 @@ import Chat from './Chat.svelte'
 import PopupList from '../UI/PopupList.svelte'
 import { additionalMessageButtons, type MessageButtonDef } from 'src/ts/plugins/messageButtons.svelte'
 import { createMetadataOnlySelectedConversation } from 'src/ts/storage/selectedConversationLifecycle'
-import type { MessageActionSetting } from 'src/ts/messageActions'
 import { language } from 'src/lang'
 import { alertCheckboxConfirm } from '../../ts/alert'
 import { getLLMCache } from '../../ts/translator/translator'
+import { withResolvedDeferredInlaySources } from 'src/ts/process/files/inlayRenderSource'
+import { copyImageSourceToDataUrl } from 'src/ts/process/files/chatCopyInlays'
 
 const messages: Message[] = [
     { role: 'user', data: 'question', chatId: 'm-0' },
@@ -112,10 +119,6 @@ describe('plugin message buttons in the message action row', () => {
     }
     const pluginButtons = (root: ParentNode = target) =>
         [...root.querySelectorAll<HTMLButtonElement>('.button-icon-plugin')].map((element) => element.title)
-    /** The buttons a user sees, by name, in order. */
-    const actions = (root: ParentNode = target) => [...root.querySelectorAll('button')]
-        .filter((element) => !element.closest('.hidden'))
-        .flatMap((element) => element.className.match(/button-icon-([\w-]+)/)?.[1] ?? [])
     const menuButton = () => target.querySelector<HTMLButtonElement>('.button-icon-menu')!
     const openPopup = async () => {
         menuButton().click()
@@ -230,9 +233,11 @@ describe('plugin message buttons in the message action row', () => {
             Object.assign(live.db, { enableBookmark: true, translator: 'llm', translatorType: 'llm', translateBeforeHTMLFormatting: true }, options)
         }
         const greeting = { message: 'greeting', role: 'char', idx: -1, firstMessage: true, totalLength: 0 }
+        const actions = (root: ParentNode) => [...root.querySelectorAll('button')].flatMap((element) => element.className.match(/button-icon-[\w-]+/) ?? [])
+
         install({ useChatCopy: true })
         await mountChat(greeting)
-        expect(actions()).toEqual(['translate', 'copy'])
+        expect(actions(target)).toEqual(['button-icon-translate', 'button-icon-copy'])
 
         vi.mocked(getLLMCache).mockResolvedValue('Cached translation')
         target.querySelector<HTMLButtonElement>('.button-icon-translate')!.click()
@@ -246,14 +251,50 @@ describe('plugin message buttons in the message action row', () => {
         setWidth(400)
         target.replaceChildren()
         await mountChat(greeting)
-        expect(actions()).toEqual(['translate', 'menu'])
-        expect(actions(await openPopup())).toEqual(['copy'])
+        expect(actions(target)).toEqual(['button-icon-translate', 'button-icon-menu'])
+        expect(actions(await openPopup())).toEqual(['button-icon-copy'])
 
         install({ useChatCopy: false })
         const bare = document.createElement('div')
         document.body.append(bare)
         await mountChat(greeting, bare)
-        expect(actions(bare)).toEqual(['translate'])
+        expect(actions(bare)).toEqual(['button-icon-translate'])
+    })
+
+    test('copies the character and user icons as the shared image copy draws them', async () => {
+        const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+        const html: Blob[] = []
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+            write: vi.fn(async (items: { items: Record<string, Blob> }[]) => { html.push(...items.map((item) => item.items['text/html'])) }),
+            writeText: vi.fn(async () => {}),
+        } })
+        vi.stubGlobal('ClipboardItem', class { constructor(readonly items: Record<string, Blob>) {} })
+        vi.mocked(withResolvedDeferredInlaySources).mockImplementation(async (_root, _registry, run) => run())
+        vi.mocked(copyImageSourceToDataUrl).mockImplementation(async (url, quality) => `data:image/jpeg;base64,${btoa(`${url} ${quality}`)}`)
+        Object.assign(live.db, { useChatCopy: true })
+        live.db.characters[0].image = 'http://media.test/character.png'
+        live.userIcon = 'http://media.test/user.png'
+        try {
+            await mountChat({ message: 'answer', role: 'char', idx: 1, totalLength: 3 })
+            target.querySelector<HTMLButtonElement>('.button-icon-copy')!.click()
+            await vi.waitFor(() => expect(html).toHaveLength(1))
+            expect(await html[0].text()).toContain(`src="data:image/jpeg;base64,${btoa('http://media.test/character.png 0.9')}"`)
+
+            const userRow = document.createElement('div')
+            document.body.append(userRow)
+            await mountChat({ message: 'question', role: 'user', idx: 0, totalLength: 3 }, userRow)
+            userRow.querySelector<HTMLButtonElement>('.button-icon-copy')!.click()
+            await vi.waitFor(() => expect(html).toHaveLength(2))
+            expect(await html[1].text()).toContain(`src="data:image/jpeg;base64,${btoa('http://media.test/user.png 0.9')}"`)
+        }
+        finally {
+            if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+            else delete (navigator as { clipboard?: Clipboard }).clipboard
+            vi.unstubAllGlobals()
+            vi.mocked(withResolvedDeferredInlaySources).mockReset()
+            vi.mocked(copyImageSourceToDataUrl).mockReset()
+            live.userIcon = ''
+        }
     })
 
     test('moves the buttons between the row and the popup when the window is resized', async () => {
@@ -270,65 +311,6 @@ describe('plugin message buttons in the message action row', () => {
         window.dispatchEvent(new Event('resize'))
         await tick()
         expect(pluginButtons()).toEqual(['Button char-only', 'Button both'])
-    })
-
-    describe('with a saved button layout', () => {
-        const row = { message: 'answer', role: 'char', idx: 1, totalLength: 3 }
-        const allButtons = { useChatCopy: true, enableBookmark: true, translator: 'llm', translatorType: 'llm' }
-        const saveLayout = (messageActions?: MessageActionSetting[]) => {
-            Object.assign(live.db, allButtons, { messageActions })
-            live.db.characters[0].ttsMode = 'webspeech'
-        }
-
-        test('keeps the default layout without a saved one', async () => {
-            saveLayout()
-            await mountChat(row)
-            expect(actions()).toEqual(['translate', 'edit', 'copy', 'tts', 'remove', 'plugin', 'plugin', 'menu'])
-            expect(actions(await openPopup())).toEqual(['bookmark', 'branch', 'disable', 'disable-above'])
-
-            setWidth(400)
-            target.replaceChildren()
-            live.popup.children = null
-            await mountChat(row)
-            expect(actions()).toEqual(['translate', 'edit', 'menu'])
-            expect(actions(await openPopup())).toEqual(['copy', 'tts', 'remove', 'plugin', 'plugin', 'bookmark', 'branch', 'disable', 'disable-above'])
-        })
-
-        test('shows the buttons in the saved order and place and leaves the plugin buttons where they were', async () => {
-            saveLayout([
-                { id: 'branch', place: 'always' }, { id: 'remove', place: 'menu' }, { id: 'copy', place: 'wide' },
-                { id: 'translate', place: 'hidden' }, { id: 'edit', place: 'always' }, { id: 'tts', place: 'hidden' },
-                { id: 'bookmark', place: 'wide' }, { id: 'cut', place: 'hidden' },
-            ])
-            await mountChat(row)
-            expect(actions()).toEqual(['branch', 'edit', 'copy', 'bookmark', 'plugin', 'plugin', 'menu'])
-
-            setWidth(400)
-            window.dispatchEvent(new Event('resize'))
-            await tick()
-            expect(actions()).toEqual(['branch', 'edit', 'menu'])
-            expect(actions(await openPopup())).toEqual(['copy', 'bookmark', 'plugin', 'plugin', 'remove', 'disable'])
-        })
-
-        test('keeps the actions that hotkeys press within reach when they are hidden', async () => {
-            saveLayout((['translate', 'edit', 'copy', 'tts', 'remove', 'bookmark', 'branch', 'disable', 'cut'] as const).map((id) => ({ id, place: 'hidden' })))
-            live.db.risunestChatEditPopup = false
-            await mountChat(row)
-            expect(actions()).toEqual(['plugin', 'plugin'])
-            for (const id of ['translate', 'copy', 'remove']) expect(target.querySelectorAll(`.button-icon-${id}`)).toHaveLength(1)
-
-            target.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
-            await vi.waitFor(() => expect(target.querySelector<HTMLTextAreaElement>('textarea.message-edit-area')?.value).toBe('answer'))
-            // The edit in progress is saved with its button.
-            expect(actions()).toContain('edit')
-            expect(target.querySelectorAll('.button-icon-edit')).toHaveLength(1)
-        })
-
-        test('has no menu without anything to put in it', async () => {
-            saveLayout((['bookmark', 'branch', 'disable', 'cut'] as const).map((id) => ({ id, place: 'hidden' })))
-            await mountChat(row)
-            expect(actions()).toEqual(['translate', 'edit', 'copy', 'tts', 'remove', 'plugin', 'plugin'])
-        })
     })
 
     test('addresses a windowed row by its absolute index without reading the conversation body', async () => {
@@ -407,33 +389,6 @@ describe('plugin message buttons in the message action row', () => {
         })
         expect(target.querySelector('[data-chat-body-probe]')).not.toBeNull()
         expect(pluginButtons()).toEqual([])
-    })
-})
-
-describe('the cut-off notice of a message', () => {
-    test('follows the generation information of the mounted row', async () => {
-        installCharacter({ id: 'conversation-a', message: messages, isStreaming: false })
-        const target = document.createElement('div')
-        document.body.append(target)
-        const instance = mount(Chat, {
-            target,
-            props: {
-                name: 'Live Character', isLastMemory: false, message: 'answer', role: 'char', idx: 1, totalLength: 2,
-                messageGenerationInfo: { model: 'model', stopReason: 'length', truncated: true },
-            },
-        }) as unknown as { updatePresentation(presentation: object): void }
-        try {
-            await tick()
-            const notice = () => target.querySelector(`[title="${language.truncatedMessage}"]`)?.textContent?.trim()
-            expect(notice()).toBe(language.truncated)
-
-            instance.updatePresentation({ messageGenerationInfo: { model: 'model', stopReason: 'stop', truncated: false } })
-            await tick()
-            expect(notice()).toBeUndefined()
-        } finally {
-            await unmount(instance as never)
-            document.body.replaceChildren()
-        }
     })
 })
 

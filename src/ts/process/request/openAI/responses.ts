@@ -13,9 +13,7 @@ import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseCh
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters, isReasoningCapabilityParameter } from '../shared'
 
 import type { OpenAIChatExtra, ResponseFunctionCallItem, ResponseInputItem, ResponseItem, ResponseOutputItem } from './types'
-import { createEventDataReader } from '../eventStreamData'
 import { getLocalNetworkRequestOptions, type LocalNetworkRequestOptions } from './shared'
-import { addPromptCacheBreakpoint, getGPT56PromptCacheKey, isGPT56Model, responsesCacheableContentTypes } from './promptCache'
 
 function responseTextContentToString(content:any):string{
     if(typeof content === 'string'){
@@ -82,7 +80,6 @@ async function buildResponseInputItems(arg:RequestDataArgumentExtended):Promise<
     const items:ResponseItem[] = []
     const developerRole = arg.modelInfo.flags.includes(LLMFlags.DeveloperRole)
     const db = getDatabase()
-    const supportsExplicitPromptCaching = isGPT56Model(getResponsesRequestModel(arg))
 
     for(const content of arg.formated as OpenAIChatExtra[]){
         switch(content.role){
@@ -156,9 +153,6 @@ async function buildResponseInputItems(arg:RequestDataArgumentExtended):Promise<
                 }
 
                 if(item.content.length > 0){
-                    if(content.cachePoint && supportsExplicitPromptCaching){
-                        item.content = addPromptCacheBreakpoint(item.content, responsesCacheableContentTypes)
-                    }
                     items.push(item)
                 }
                 break
@@ -375,11 +369,6 @@ async function buildResponsesBody(arg:RequestDataArgumentExtended):Promise<Recor
         }
     }
 
-    const promptCacheKey = getGPT56PromptCacheKey(body.model, body.input, arg.chatSessionId)
-    if(promptCacheKey){
-        body.prompt_cache_key = promptCacheKey
-    }
-
     return body
 }
 
@@ -511,7 +500,7 @@ async function appendResponsesToolOutputs(body:any, calls:ResponseFunctionCallIt
                                 arg: toolCall.arguments
                             },
                             response: used
-                        }))
+                        }, arg.toolCallTarget))
                     }
                 }
             }
@@ -593,11 +582,10 @@ async function requestHTTPResponsesAPI(requestURL:string, body:any, headers:Reco
 function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream<Uint8Array, StreamResponseChunk>{
     const db = getDatabase()
     const decoder = new TextDecoder()
-    const readEventData = createEventDataReader()
+    let buffer = ''
     let text = ''
     let reasoning = ''
     let error = ''
-    let finishReason = ''
     const calls:Record<string, ResponseFunctionCallItem> = {}
 
     const appendReasoning = (incoming?:string) => {
@@ -624,9 +612,6 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
         const chunk:Record<string,string> = { "0": error || result }
         if(Object.keys(calls).length > 0){
             chunk["__tool_calls"] = JSON.stringify(calls)
-        }
-        if(finishReason){
-            chunk["__finish_reason"] = finishReason
         }
         controller.enqueue(chunk)
     }
@@ -667,9 +652,6 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
         else if(type === 'response.failed' || type === 'response.error' || type === 'error'){
             error = JSON.stringify(event.error ?? event)
         }
-        else if(type === 'response.incomplete'){
-            finishReason = event.response?.incomplete_details?.reason ?? ''
-        }
         else if(type === 'response.completed'){
             const finalText = extractResponsesText(event.response, arg)
             if(finalText){
@@ -684,9 +666,21 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
         }
     }
 
-    const processEvents = (controller:TransformStreamDefaultController<StreamResponseChunk>, text:string, final = false) => {
+    const processBufferedEvents = (controller:TransformStreamDefaultController<StreamResponseChunk>, final = false) => {
+        const events = buffer.split(/\r?\n\r?\n/)
+        buffer = events.pop() ?? ''
+        if(final && buffer.trim()){
+            events.push(buffer)
+            buffer = ''
+        }
+
         let emitted = false
-        for(const data of readEventData(text, final)){
+        for(const rawEvent of events){
+            const dataLines = rawEvent.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.replace(/^data:\s?/, ''))
+            if(dataLines.length === 0){
+                continue
+            }
+            const data = dataLines.join('\n')
             if(data === '[DONE]'){
                 emit(controller)
                 emitted = true
@@ -704,10 +698,12 @@ function getResponsesTranStream(arg:RequestDataArgumentExtended):TransformStream
 
     return new TransformStream<Uint8Array, StreamResponseChunk>({
         transform(chunk, controller) {
-            processEvents(controller, decoder.decode(chunk, { stream: true }))
+            buffer += decoder.decode(chunk, { stream: true })
+            processBufferedEvents(controller)
         },
         flush(controller) {
-            if(!processEvents(controller, decoder.decode(), true)){
+            buffer += decoder.decode()
+            if(!processBufferedEvents(controller, true)){
                 emit(controller)
             }
         }
@@ -726,12 +722,7 @@ function wrapResponsesToolStream(stream:ReadableStream<StreamResponseChunk>, bod
                 const { done, value } = await reader.read()
                 if(!done){
                     lastValue = value
-                    const chunk:StreamResponseChunk = { "0": (prefix ? prefix + '\n\n' : '') + (value?.["0"] ?? '') }
-                    // The answer that follows a tool call has a reason of its own.
-                    if(value?.["__finish_reason"] && !value["__tool_calls"]){
-                        chunk["__finish_reason"] = value["__finish_reason"]
-                    }
-                    controller.enqueue(chunk)
+                    controller.enqueue({ "0": (prefix ? prefix + '\n\n' : '') + (value?.["0"] ?? '') })
                     continue
                 }
 

@@ -404,7 +404,7 @@
 >
   {#snippet menuButtons()}
     <div class="flex shrink-0 gap-2 mt-2 text-white" class:mb-2={DBState.db.hamburgerButtonBottom}>
-      <button class="menu-toggle risu-sidebar-menu flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+      <button class="menu-toggle flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
         aria-label={language.menu} aria-expanded={menuMode === 1} onclick={() => {menuMode = 1 - menuMode}}>
         <ListIcon />
       </button>
@@ -414,7 +414,7 @@
           : QuickSettings.open ? { icon: Settings, label: language.hotkeyDesc.quickSettings }
           : devTool ? { icon: WrenchIcon, label: language.tools }
           : $botMakerMode ? { icon: User2Icon, label: language.character } : chat}
-        <button class="risu-sidebar-menu flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
+        <button class="flex h-8 w-14 cursor-pointer items-center justify-center rounded-md bg-textcolor2 transition-colors hover:bg-blue-500"
           aria-label={current.label} title={current.label} onclick={() => {detail = true}}>
           <current.icon size={20} />
         </button>
@@ -424,7 +424,7 @@
   {#snippet menuPopup(bottom: boolean)}
   <div class="w-full relative text-white border-selected {bottom ? 'border-t' : 'mt-2 border-b'}">
     {#if menuMode === 1}
-    <div class="menu-popup risu-sidebar-popout absolute w-20 max-h-[calc(100dvh-3rem)] overflow-y-auto flex border-selected bg-bgcolor flex-col items-center py-2 z-20 {bottom ? 'bottom-full border-t rounded-t-md' : 'border-b rounded-b-md'}"
+    <div class="menu-popup absolute w-20 max-h-[calc(100dvh-3rem)] overflow-y-auto flex border-selected bg-bgcolor flex-col items-center py-2 z-20 {bottom ? 'bottom-full border-t rounded-t-md' : 'border-b rounded-b-md'}"
       class:border-x={columns > 1} class:shadow-lg={columns > 1}>
         <BarIcon
         onClick={() => {
@@ -582,7 +582,7 @@
         {/if}
       {/each}
     </div>
-    <div class="risu-sidebar-add flex flex-col items-center gap-2 px-2" class:risu-round-icons={IconRounded}>
+    <div class="flex flex-col items-center gap-2 px-2">
       <BaseRoundedButton
         onClick={addFromSidebar}
         ><svg viewBox="0 0 24 24" width="1.2em" height="1.2em"
@@ -646,7 +646,7 @@
     {:else if DBState.db.characters[$selectedCharID]?.chaId === '§playground'}
       <SideChatList bind:chara={DBState.db.characters[$selectedCharID]} />
     {:else}
-      <div class="risu-sidebar-tabs w-full h-8 min-h-8 border-l border-b border-r border-selected relative bottom-6 rounded-b-md flex">
+      <div class="w-full h-8 min-h-8 border-l border-b border-r border-selected relative bottom-6 rounded-b-md flex">
         <button onclick={() => {
           devTool = false
           botMakerMode.set(false)
@@ -668,7 +668,10 @@
       {:else if devTool}
         <DevTool />
       {:else if $botMakerMode}
-        <SelectedConversationEditor active={!hidden}>
+        <SelectedConversationEditor
+          active={!hidden}
+          allowWindowed
+        >
           <CharConfig />
         </SelectedConversationEditor>
       {:else}
@@ -838,7 +841,6 @@
     from {
       width: 0rem;
       min-width: 0rem;
-      margin-inline: 0;
     }
     to {
       width: var(--sidebar-size);
@@ -854,7 +856,6 @@
     to {
       width: 0rem;
       min-width: 0rem;
-      margin-inline: 0;
       right:3rem;
     }
   }
@@ -880,7 +881,6 @@
       width: 0rem;
       min-width: 0rem;
       max-width: 0rem;
-      margin-inline: 0;
       right: 10rem;
     }
   }

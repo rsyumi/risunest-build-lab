@@ -12,8 +12,7 @@ let lastKeiSave = 0
 export async function saveDbKei(): Promise<void> {
     try {
         const liveAccount = getDatabase()?.account
-        // Kei knows only the legacy token, which a Sionyw login need not have.
-        if (!liveAccount?.kei || !liveAccount.token) {
+        if (!liveAccount?.kei) {
             return
         }
         if (Date.now() - lastKeiSave < 60000 * 5) {
