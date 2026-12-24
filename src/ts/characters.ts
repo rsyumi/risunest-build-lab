@@ -20,7 +20,7 @@ import { renderSafeMarkdown } from "./text/textService";
 import { parseMarkdownSafe } from "./text/webParser";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
-import { doingChat, isNavigationClosedByGeneration, isNavigationRefusedByGeneration, navigationReopened } from "./process/generationState";
+import { doingChat, isNavigationClosedByGeneration, isNavigationRefusedByGeneration, navigationReopened, watchForSend } from "./process/generationState";
 import { importCharacter } from "./characterCards";
 import { PngChunk } from "./pngChunk";
 import {
@@ -1204,7 +1204,7 @@ export async function addCharacter(arg:{
         const r = await alertAddCharacter()
         if(r === 'importFromRealm'){
             if (!await trackClosing(deactivateActiveWorkingSet())) {
-                if (isNavigationClosedByGeneration()) blockedByGeneration()
+                blockedByGeneration()
                 return
             }
             selectedCharID.set(-1)
@@ -1213,6 +1213,7 @@ export async function addCharacter(arg:{
             return
         }
         reseter();
+        const sendStarted = watchForSend()
         let addedCharacterId: string | null = null
         switch(r){
             case 'createfromScratch':
@@ -1228,7 +1229,7 @@ export async function addCharacter(arg:{
             const currentIndex = getDatabase().characters.findIndex(
                 (character) => character.chaId === addedCharacterId,
             )
-            await changeChar(currentIndex)
+            await changeChar(currentIndex, { sendStarted })
         }
     } catch (error) {
         alertError(error)
@@ -1253,8 +1254,11 @@ export async function changeChar(index: number, arg:{
     // change is saved with the activation. Selecting the character already
     // open skips it.
     normalize?:(character: character)=>character,
+    // Of an action that opens the character as its last step, from the beginning of that action.
+    sendStarted?:()=>boolean,
 } = {}): Promise<boolean> {
     const reseter = arg.reseter ?? (() => {})
+    const sendStarted = arg.sendStarted ?? watchForSend()
     const target = DBState.db.characters?.[index]
     const chaId = target?.chaId
     // Reactivating the open character would reload it and reset the chat view.
@@ -1268,7 +1272,7 @@ export async function changeChar(index: number, arg:{
         reseter()
         return true
     }
-    if (target && isArchivedCharacter(target) ? isNavigationClosedByGeneration() : isNavigationRefusedByGeneration()) {
+    if (sendStarted() || (target && isArchivedCharacter(target) ? isNavigationClosedByGeneration() : isNavigationRefusedByGeneration())) {
         blockedByGeneration()
         return false
     }
@@ -1280,7 +1284,7 @@ export async function changeChar(index: number, arg:{
     const restoreNavigationGeneration = fencePersistentNavigation()
     const activity = beginNavigationActivity('character')
     const isRestoreCurrent = () =>
-        activity.isCurrent() &&
+        activity.isCurrent() && !sendStarted() &&
         getPersistentNavigationGeneration() === restoreNavigationGeneration
     try {
         reseter()
@@ -1291,10 +1295,11 @@ export async function changeChar(index: number, arg:{
         }
         let ownNavigationGeneration = restoreNavigationGeneration
         const isActivationCurrent = () =>
-            activity.isCurrent() && getPersistentNavigationGeneration() === ownNavigationGeneration
+            activity.isCurrent() && !sendStarted() && getPersistentNavigationGeneration() === ownNavigationGeneration
         let exhausted = false
         const activationOptions = {
             onNavigation: (generation: number) => { ownNavigationGeneration = generation },
+            sendStarted,
             onRetryExhausted: () => { exhausted = true },
             normalize: (candidate: character) => {
                 const formatted = applyHypaV3AlwaysToggleOn(characterFormatUpdate(candidate, {
@@ -1344,7 +1349,8 @@ export async function editSelectedChatList(
         return current?.chaId === characterId ? current : null
     }
     if (!resolveCharacter() || blockedByGeneration()) return false
-    const windowed = await editWindowedSelectedChatList(characterId, reason, resolveCharacter, edit)
+    const sendStarted = watchForSend()
+    const windowed = await editWindowedSelectedChatList(characterId, reason, resolveCharacter, edit, sendStarted)
     if (windowed !== 'unsupported') return windowed
     if (blockedByGeneration()) return false
     const target = captureSelectedConversationTarget()
@@ -1379,7 +1385,7 @@ export async function editSelectedChatList(
                 throw error
             }
         }
-        return nextId === null ? true : await changeChatTo(nextId)
+        return nextId === null ? true : await changeChatTo(nextId, sendStarted)
     } finally {
         lease?.release()
     }
@@ -1390,6 +1396,7 @@ async function editWindowedSelectedChatList(
     reason: string,
     resolveCharacter: () => character | null,
     edit: (character: character) => string | null | false,
+    sendStarted: () => boolean,
 ): Promise<boolean | 'unsupported'> {
     const initial = captureSelectedConversationTarget()
     if (
@@ -1420,7 +1427,7 @@ async function editWindowedSelectedChatList(
     if (result.kind === 'unsupported') return 'unsupported'
     if (result.kind === 'refused') return false
     if (!(await flush())) return false
-    return result.nextId === null ? true : await changeChatTo(result.nextId)
+    return result.nextId === null ? true : await changeChatTo(result.nextId, sendStarted)
 }
 
 export async function addNewChat(character: character): Promise<boolean> {
@@ -1484,7 +1491,8 @@ export async function removeChat(character: character, chatId: string): Promise<
         // Leave the chat first so the removal never targets the selected conversation.
         const survivingId = chats.find((candidate) => candidate.id !== chatId)?.id
         if (!survivingId) return false
-        if (!(await changeChatTo(survivingId)) && !(await changeChatTo(survivingId))) return false
+        const sendStarted = watchForSend()
+        if (!(await changeChatTo(survivingId, sendStarted)) && !(await changeChatTo(survivingId, sendStarted))) return false
     }
     const removed = await editSelectedChatList(character.chaId, 'remove-chat', (current) => {
         const removeIndex = current.chats.findIndex((chat) => chat.id === chatId)

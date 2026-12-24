@@ -913,6 +913,22 @@ describe('runtime chat identity', () => {
         expect(events).toEqual(['commit', `activate:${characterId}`])
     })
 
+    it('adds a character without leaving the chat of a send that the app core claimed meanwhile', async () => {
+        let reservation: ReturnType<typeof reserveGeneration> = null
+        mocks.commitCharacterAddition.mockImplementation(async (request) => {
+            request.install()
+            reservation = reserveGeneration()
+            allowNativeGenerationNavigation(reservation!)
+        })
+        try {
+            await addCharacter()
+        } finally { reservation!.release() }
+
+        expect(mocks.database.characters).toHaveLength(1)
+        expect(mocks.activateCharacter).not.toHaveBeenCalled()
+        expect(mocks.alertToast).toHaveBeenCalledWith(language.navigationBlockedWhileGenerating)
+    })
+
     it.each([
         ['local', 'createfromScratch'],
     ])('settles a %s addition rejection and restores the mobile stack', async (_kind, choice) => {
@@ -977,11 +993,12 @@ describe('character activation retry', () => {
     it('keeps the current destination when Realm deactivation fails', async () => {
         mocks.alertAddCharacter.mockResolvedValue('importFromRealm')
         mocks.deactivateActiveWorkingSet.mockResolvedValueOnce(false)
-        doingChat.set(true)
+        const reservation = reserveGeneration()!
+        allowNativeGenerationNavigation(reservation)
         try {
             await addCharacter()
         } finally {
-            doingChat.set(false)
+            reservation.release()
         }
 
         expect(get(OpenRealmStore)).toBe(false)
@@ -1360,7 +1377,7 @@ describe('chat list operations', () => {
 
         await removeChat(character, 'chat-b')
 
-        expect(mocks.changeChatTo).toHaveBeenCalledWith('chat-a')
+        expect(mocks.changeChatTo.mock.lastCall?.[0]).toBe('chat-a')
         expect(character.chats.map((chat: any) => chat.id)).toEqual(['chat-a', 'chat-c'])
         expect(character.chatPage).toBe(0)
     })
@@ -1397,7 +1414,7 @@ describe('chat list operations', () => {
         expect(await removeChat(character, 'chat-b')).toBe(true)
 
         expect(mocks.changeChatTo).toHaveBeenCalledTimes(2)
-        expect(mocks.changeChatTo).toHaveBeenNthCalledWith(2, 'chat-a')
+        expect(mocks.changeChatTo.mock.lastCall?.[0]).toBe('chat-a')
         expect(character.chats.map((chat: any) => chat.id)).toEqual(['chat-a', 'chat-c'])
     })
 
@@ -1548,7 +1565,7 @@ describe('chat list operations', () => {
         expect(character.chats).toHaveLength(4)
         expect(character.chats[0].name).toBe('New Chat 4')
         expect(character.chats[0].id).toBeTruthy()
-        expect(mocks.changeChatTo).toHaveBeenCalledWith(character.chats[0].id)
+        expect(mocks.changeChatTo.mock.lastCall?.[0]).toBe(character.chats[0].id)
     })
 
     it('does not apply semantic format migrations to conversation summary stubs', () => {
@@ -1627,7 +1644,7 @@ describe('chat list operations', () => {
             message: [{ role: 'user', data: 'authoritative body' }],
         })
         expect(mocks.changeChatTo).toHaveBeenCalledTimes(1)
-        expect(mocks.changeChatTo).toHaveBeenCalledWith(character.chats[0].id)
+        expect(mocks.changeChatTo.mock.lastCall?.[0]).toBe(character.chats[0].id)
     })
 
     it('does not install a duplicate after the selected character changes', async () => {

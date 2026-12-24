@@ -29,7 +29,7 @@ import { createCapturedConversationBranch } from '../chatBranchUi'
 import { captureChatMessageTarget } from '../chatMessageUi'
 import { openGenerationOutputPhase } from '../process/generationOutputPhase'
 import { processMultiCommand } from '../process/command'
-import { doingChat } from '../process/generationState'
+import { allowNativeGenerationNavigation, doingChat, reserveGeneration, type GenerationReservation } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
 import {
     createPluginStorageStore,
@@ -3458,26 +3458,33 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     it.each([
-        [true, false, false], [false, false, false], [true, true, false], [false, true, false], [true, false, true], [false, false, true],
-    ])('opens the first remaining conversation when the open one is removed (windowed=%s, a reply ends while it is read=%s, unsaved row=%s)', async (windowed, interrupted, unsaved) => {
+        [true, 'nothing', false], [false, 'nothing', false], [true, 'a reply ends', false], [false, 'a reply ends', false],
+        [true, 'a send starts', false], [false, 'a send starts', false], [true, 'nothing', true], [false, 'nothing', true],
+    ] as const)('opens the first remaining conversation when the open one is removed (windowed=%s, %s while it is read, unsaved row=%s)', async (windowed, meanwhile, unsaved) => {
         const { store, runtime, receive, saveFailures, atProjection } = await receiveRuntime(windowed, 1, 1, ['b-chat-1', 'b-chat-2', 'b-chat-3'])
         const remaining = (await store.readConversation('char-b', 'b-chat-1'))!.value
         const row = unsaved ? await rowForOpenChat(runtime) : undefined
         const commit = vi.spyOn(store, 'commit')
         const method = (windowed ? 'readConversationMetadata' : 'readConversation') as 'readConversation'
         const read = store[method].bind(store)
-        if (interrupted) vi.spyOn(store, method).mockImplementationOnce(async (...args) => {
+        let send: GenerationReservation | null = null
+        if (meanwhile !== 'nothing') vi.spyOn(store, method).mockImplementationOnce(async (...args) => {
             const value = await read(...args)
-            doingChat.set(true)
+            if (meanwhile === 'a reply ends') doingChat.set(true)
+            else {
+                send = reserveGeneration()
+                allowNativeGenerationNavigation(send!)
+            }
             return value
         })
         await receive(['["exists","conversation","char-b","b-chat-2"]'], [], row)
 
         expect(atProjection[0]).toEqual({ selected: 1, character: 'char-b', conversation: 'b-chat-1' })
-        if (interrupted) {
+        if (meanwhile !== 'nothing') {
             await vi.waitFor(() => expect(get(doingChat)).toBe(true))
             await new Promise(resolve => setTimeout(resolve, 30))
             expect(runtime.captureSelectedConversationTarget()?.conversationId).not.toBe('b-chat-1')
+            send?.release()
             doingChat.set(false)
         }
         await vi.waitFor(() => {

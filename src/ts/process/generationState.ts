@@ -36,7 +36,7 @@ export interface GenerationBackground {
 }
 
 export interface GenerationReservation {
-    readonly origin?: 'plugin-v3'
+    readonly origin?: 'plugin-v3' | 'earlier-page'
     readonly regexScope?: RegexTimeoutScope
     readonly background?: GenerationBackground
     isCurrent(): boolean
@@ -64,6 +64,17 @@ export function allowNativeGenerationNavigation(reservation: GenerationReservati
         delete token.nativeNavigationOwner
         publishNativeNavigation()
     }
+}
+
+let startedSends = 0
+
+/**
+ * Whether a send has started since this call and still runs. It goes to the chat on the screen, so what was
+ * asked to open before ends without effect. A send of an earlier page takes no such chat.
+ */
+export function watchForSend(): () => boolean {
+    const before = startedSends
+    return () => startedSends !== before && get(doingChatState)
 }
 
 export const isNavigationClosedByGeneration = () => get(doingChatState) && !isNativeGenerationNavigationAllowed()
@@ -161,6 +172,7 @@ export function reserveGeneration(cancel?: () => void, origin?: GenerationReserv
     if (activeReservation || get(doingChat) || isLibraryFileOperationReserved()) return null
     const token: GenerationOwner = { regexScope: createRegexTimeoutScope() }
     activeReservation = token
+    if (origin !== 'earlier-page') startedSends++
     // Begins while the app is still on screen, before the input phase runs.
     const background = startBackground?.()
     let released = false

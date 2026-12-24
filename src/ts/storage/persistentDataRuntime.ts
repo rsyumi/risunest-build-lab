@@ -377,6 +377,8 @@ export interface PersistentDataRuntimeStateAdapter {
     getGeneratingConversations?(): readonly GeneratingConversation[]
     conversationViewportRowBudget?: number
     canActivateWorkingSet?(): boolean
+    /** Returns whether a send has started since the call. */
+    watchForSend?(): () => boolean
     canDeactivateWorkingSet?(): boolean
     canDeactivateCharacter?(id: string): boolean
     releaseInactiveCharacter?(id: string): void
@@ -538,7 +540,7 @@ export interface PersistentDataRuntime {
         id: string,
         options?: CharacterActivationOptions,
     ): Promise<boolean>
-    activateConversation(id: string): Promise<boolean>
+    activateConversation(id: string, options?: NavigationOptions): Promise<boolean>
     getActiveConversationSession(): ActiveConversationSession | null
     getSelectedConversationMode(): 'complete' | 'windowed' | null
     getActiveConversationViewportSource(): ConversationViewportSource | null
@@ -2046,16 +2048,19 @@ export function createPersistentDataRuntime(
         const normalize = options?.normalize
         const onRetryExhausted = options?.onRetryExhausted
         const onNavigation = options?.onNavigation
+        const sendStarted = options?.sendStarted
         if (!prepare) {
             return workingSet.activateCharacter(
                 id,
-                normalize || onRetryExhausted || onNavigation ? { normalize, onRetryExhausted, onNavigation } : undefined,
+                normalize || onRetryExhausted || onNavigation || sendStarted
+                    ? { normalize, onRetryExhausted, onNavigation, sendStarted } : undefined,
             )
         }
         return workingSet.activateCharacter(id, {
             normalize,
             onRetryExhausted,
             onNavigation,
+            sendStarted,
             async prepare() {
                 const prepared = await prepare()
                 if (!prepared) return null
@@ -2449,12 +2454,13 @@ export function createPersistentDataRuntime(
         const isClosed = () => dependencies.state.canActivateWorkingSet?.() === false &&
             dependencies.state.isConversationOperationActive?.() && dependencies.state.subscribeConversationOperationActive
         const open = () => {
-            // Activation flushes first. Yield past this save queue operation, and wait out the
-            // generation's navigation gate if it is closed or closes while the content is read.
+            // Activation flushes first. Yield past this save queue operation, and wait out the generation
+            // if its navigation gate is closed or if it starts while the content is read.
             void Promise.resolve().then(async () => {
                 if (workingSet.navigationGenerationToken !== generation || coordinator.storageAuthorityEpoch !== epoch) return
                 if (!isClosed()) {
-                    if (await activate({ onNavigation: own => { generation = own } }) || !isClosed()) return
+                    const sendStarted = dependencies.state.watchForSend?.() ?? (() => false)
+                    if (await activate({ onNavigation: own => { generation = own }, sendStarted }) || !isClosed() && !sendStarted()) return
                     if (workingSet.navigationGenerationToken !== generation) return
                 }
                 deferredConversationOpen = open
@@ -3703,7 +3709,7 @@ export function createPersistentDataRuntime(
         commitCharacterAddition: (request, reason) =>
             coordinator.commitCharacterAddition(request, reason),
         activateCharacter,
-        activateConversation: (id) => workingSet.activateConversation(id),
+        activateConversation: (id, options) => workingSet.activateConversation(id, options),
         getActiveConversationSession: () =>
             workingSet.activeConversationSession,
         getSelectedConversationMode: () => workingSet.selectedConversationMode,

@@ -113,6 +113,8 @@ export type WindowedChatListEditResult =
 export interface NavigationOptions {
     /** Called for every navigation the activation starts, so that its caller can tell a newer one apart. */
     onNavigation?(navigationGeneration: number): void
+    /** Ends the activation without effect once a send has started since it was asked for. */
+    sendStarted?(): boolean
 }
 
 export interface CharacterActivationOptions extends NavigationOptions {
@@ -376,6 +378,7 @@ export type ActiveConversationViewportSourceListener = (
 
 export class ActiveWorkingSet {
     private navigationGeneration = 0
+    private sendStarted: NavigationOptions['sendStarted']
     private activeIds = new Set<string>()
     private readonly conversationFlights = new Map<
         string,
@@ -1691,6 +1694,7 @@ export class ActiveWorkingSet {
         id: string,
         options: CharacterActivationOptions = {},
     ): Promise<boolean> {
+        this.sendStarted = options.sendStarted
         if (this.canDirectlyActivateWindowed(options)) {
             for (let attempt = 0; ; attempt++) {
                 const expectedFallbackGeneration = this.navigationGeneration + 1
@@ -1733,7 +1737,7 @@ export class ActiveWorkingSet {
         id: string,
         options: CharacterActivationOptions = {},
     ): Promise<boolean> {
-        if (this.dependencies.canActivateWorkingSet?.() === false) return false
+        if (!this.canActivate()) return false
         const generation = this.fenceNavigation()
         options.onNavigation?.(generation)
         const previousCharacterId = this.dependencies.getSelectedCharacterId()
@@ -1743,14 +1747,14 @@ export class ActiveWorkingSet {
         await this.dependencies.coordinator.flushPendingData('activate-character')
         if (
             generation !== this.navigationGeneration ||
-            this.dependencies.canActivateWorkingSet?.() === false
+            !this.canActivate()
         ) return false
         let mutationGeneration = this.dependencies.coordinator.mutationGeneration
         if (options.prepare) {
             const prepared = await options.prepare()
             if (
                 generation !== this.navigationGeneration ||
-                this.dependencies.canActivateWorkingSet?.() === false
+                !this.canActivate()
             ) return false
             if (!prepared) return false
             const outcome = await this.dependencies.coordinator.replacePersistentDatabase(
@@ -1760,7 +1764,7 @@ export class ActiveWorkingSet {
             if (
                 outcome.projection === 'refresh-required' ||
                 generation !== this.navigationGeneration ||
-                this.dependencies.canActivateWorkingSet?.() === false
+                !this.canActivate()
             ) return false
             mutationGeneration = this.dependencies.coordinator.mutationGeneration
         }
@@ -1770,7 +1774,7 @@ export class ActiveWorkingSet {
         const isOutdated = () => hydrated === 'retry' || hydrated && hydrated.chats.length === 0 && isFirstChatBeingStored(id, revision)
         for (let attempt = 0; isOutdated() && attempt < WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
             await this.dependencies.coordinator.flushPendingData('activate-character')
-            if (generation !== this.navigationGeneration || this.dependencies.canActivateWorkingSet?.() === false) return false
+            if (generation !== this.navigationGeneration || !this.canActivate()) return false
             revision = this.dependencies.coordinator.revision
             mutationGeneration = this.dependencies.coordinator.mutationGeneration
             hydrated = await this.hydrateCharacter(id, revision, mutationGeneration, generation)
@@ -1793,7 +1797,7 @@ export class ActiveWorkingSet {
         )) {
             return false
         }
-        if (this.dependencies.canActivateWorkingSet?.() === false) return false
+        if (!this.canActivate()) return false
         this.dependencies.publishCharacter(characterValue)
         const selectedConversation = characterValue.chats[characterValue.chatPage ?? 0]
         if (selectedConversation) {
@@ -1839,7 +1843,7 @@ export class ActiveWorkingSet {
         )
         if (
             generation !== this.navigationGeneration ||
-            this.dependencies.canActivateWorkingSet?.() === false
+            !this.canActivate()
         )
             return false
         if (!this.canDirectlyActivateWindowed(options))
@@ -1934,6 +1938,7 @@ export class ActiveWorkingSet {
     }
 
     activateConversation(id: string, options: NavigationOptions = {}): Promise<boolean> {
+        this.sendStarted = options.sendStarted
         const selectedState = this.selectedConversationState
         if (
             selectedState?.kind === 'windowed' &&
@@ -1971,7 +1976,7 @@ export class ActiveWorkingSet {
     }
 
     private startCompleteConversationActivation(id: string, options: NavigationOptions): Promise<boolean> {
-        if (this.dependencies.canActivateWorkingSet?.() === false) return Promise.resolve(false)
+        if (!this.canActivate()) return Promise.resolve(false)
         const characterId = this.dependencies.getSelectedCharacterId()
         if (!characterId) return Promise.reject(new Error('No character is selected'))
         const key = `${characterId}\u0000${id}`
@@ -2002,7 +2007,7 @@ export class ActiveWorkingSet {
     }
 
     private startWindowedConversationActivation(id: string, options: NavigationOptions): Promise<boolean> {
-        if (this.dependencies.canActivateWorkingSet?.() === false)
+        if (!this.canActivate())
             return Promise.resolve(false)
         const characterId = this.dependencies.getSelectedCharacterId()
         if (!characterId)
@@ -2052,7 +2057,7 @@ export class ActiveWorkingSet {
         if (
             generation !== this.navigationGeneration ||
             characterId !== this.dependencies.getSelectedCharacterId() ||
-            this.dependencies.canActivateWorkingSet?.() === false
+            !this.canActivate()
         ) return false
         const revision = this.dependencies.coordinator.revision
         const mutationGeneration = this.dependencies.coordinator.mutationGeneration
@@ -2276,13 +2281,17 @@ export class ActiveWorkingSet {
             this.dependencies.isConversationAwaitingReply?.(characterId, conversationId) === true
     }
 
+    private canActivate(): boolean {
+        return this.dependencies.canActivateWorkingSet?.() !== false && !this.sendStarted?.()
+    }
+
     private canDirectlyActivateWindowed(
         options: CharacterActivationOptions = {},
     ): boolean {
         return (
             options.prepare === undefined &&
             // A generation that needs the open chat whole closes navigation, so one that leaves it open reads its own history.
-            this.dependencies.canActivateWorkingSet?.() !== false &&
+            this.canActivate() &&
             this.dependencies.canUseWindowedSelectedConversation?.() === true &&
             this.dependencies.coordinator.runSelectedConversationTransition !==
                 undefined &&
@@ -2334,7 +2343,7 @@ export class ActiveWorkingSet {
         }
         if (
             generation !== this.navigationGeneration ||
-            this.dependencies.canActivateWorkingSet?.() === false
+            !this.canActivate()
         )
             return false
         return this.dependencies.coordinator.hasPendingPersistenceWork !== true &&
@@ -2354,7 +2363,7 @@ export class ActiveWorkingSet {
         return (
             generation === this.navigationGeneration &&
             this.canDirectlyActivateWindowed(options) &&
-            this.dependencies.canActivateWorkingSet?.() !== false &&
+            this.canActivate() &&
             (revision === undefined ||
                 revision === this.dependencies.coordinator.revision) &&
             (mutationGeneration === undefined ||
@@ -3167,7 +3176,7 @@ export class ActiveWorkingSet {
     ): boolean {
         return (
             generation === this.navigationGeneration &&
-            this.dependencies.canActivateWorkingSet?.() !== false &&
+            this.canActivate() &&
             revision === this.dependencies.coordinator.revision &&
             (
                 mutationGeneration === undefined ||

@@ -94,7 +94,7 @@ vi.mock('./process/chatPreview', () => ({ showChatPreview: vi.fn() } satisfies t
 vi.mock('./dragTypes', () => ({ RISU_SIDEBAR_DRAG_TYPE: 'character' }))
 
 import { hotkeyMatches, initHotkey, initMobileGesture } from './hotkey'
-import { doingChat } from './process/index.svelte'
+import { allowNativeGenerationNavigation, reserveGeneration } from './process/generationState'
 import { language } from 'src/lang'
 import { alertStore, settingsOpen } from './stores.svelte'
 
@@ -136,11 +136,12 @@ describe('character hotkeys', () => {
         expect(mocks.events).toEqual(['deactivate', 'select:-1'])
 
         mocks.deactivateActiveWorkingSet.mockResolvedValueOnce(false)
-        doingChat.set(true)
+        const reservation = reserveGeneration()!
+        allowNativeGenerationNavigation(reservation)
         try {
             await navigate('h')
         } finally {
-            doingChat.set(false)
+            reservation.release()
         }
         expect(mocks.alertToast).toHaveBeenCalledExactlyOnceWith(language.navigationBlockedWhileGenerating)
         listener.mockRestore()

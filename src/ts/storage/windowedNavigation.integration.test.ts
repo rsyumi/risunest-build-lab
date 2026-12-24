@@ -2783,6 +2783,8 @@ async function withProductionApp(
     const indexedDB = new IDBFactory()
     const previousGlobals = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange }
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // The app of an earlier test would speak on it as another open tab, whose notice covers the app's own.
+    vi.stubGlobal('BroadcastChannel', undefined)
     try {
         const app = await bootProductionApp(indexedDB, library)
         await run(app, new IndexedDbPersistentDataStore('risuai-persistent-data', indexedDB, IDBKeyRange), indexedDB)
@@ -2790,6 +2792,7 @@ async function withProductionApp(
             value instanceof Error ? `${value.name}: ${value.message}` : String(value).slice(0, 200)))).toEqual([])
     } finally {
         consoleError.mockRestore()
+        vi.unstubAllGlobals()
         Object.assign(globalThis, previousGlobals)
     }
 }
@@ -3034,16 +3037,18 @@ describe('pressing what is still open while something else opens', () => {
         return selected ? [selected.chaId, selected.chats[selected.chatPage].id] : null
     }
 
-    function holdNextRead(runtime: ProductionApp['runtime']) {
+    function holdNext(store: ProductionApp['runtime']['store'], method: 'readConversationMetadata' | 'commit') {
         let resume = () => {}
         const held = new Promise<void>((resolve) => { resume = resolve })
-        const read = runtime.store.readConversationMetadata.bind(runtime.store)
-        const reading = vi.spyOn(runtime.store, 'readConversationMetadata').mockImplementationOnce(async (...args) => {
+        const run = store[method].bind(store) as (...args: unknown[]) => Promise<never>
+        const calls = vi.spyOn(store, method).mockImplementationOnce(async (...args: unknown[]) => {
             await held
-            return read(...args)
+            return run(...args)
         })
-        return { resume, started: () => vi.waitFor(() => expect(reading).toHaveBeenCalled()) }
+        return { resume, started: () => vi.waitFor(() => expect(calls).toHaveBeenCalled()) }
     }
+
+    const holdNextRead = (runtime: ProductionApp['runtime']) => holdNext(runtime.store, 'readConversationMetadata')
 
     it.each<[Press, Press, 'at once' | 'while it reads', 'windowed' | 'complete']>([
         ['other character', 'open character', 'at once', 'windowed'],
@@ -3105,13 +3110,13 @@ describe('pressing what is still open while something else opens', () => {
         })
     })
 
-    it.each<[Press, Press, 'at once' | 'while it reads']>([
-        ['other character', 'open character', 'at once'],
-        ['other character', 'open character', 'while it reads'],
-        ['other chat', 'open chat', 'while it reads'],
-        ['home', 'open character', 'at once'],
-        ['home', 'open chat', 'at once'],
-    ])('stays on it after %s, then %s, pressed %s, without a notice while a reply that allows both is running', async (first, second, timing) => {
+    it.each<[Press, Press, 'at once' | 'while it reads', 'silent' | 'refused with a notice']>([
+        ['other character', 'open character', 'at once', 'silent'],
+        ['other character', 'open character', 'while it reads', 'silent'],
+        ['other chat', 'open chat', 'while it reads', 'silent'],
+        ['home', 'open character', 'at once', 'refused with a notice'],
+        ['home', 'open chat', 'at once', 'refused with a notice'],
+    ])('stays on it after %s, then %s, pressed %s, while the app core answers (%s)', async (first, second, timing, notice) => {
         await withProductionApp(twoChatLibrary(), async (app) => {
             const press = await openPresses(app)
             expect(await press['open character']()).toBe(true)
@@ -3127,7 +3132,7 @@ describe('pressing what is still open while something else opens', () => {
                 reading?.resume()
                 expect(await older).toBe(false)
                 expect(shown(app)).toEqual([ownerId, selectedId])
-                expect(notices).not.toContain('toast')
+                expect(notices.includes('toast')).toBe(notice !== 'silent')
             } finally {
                 stopNotices()
                 endNavigation()
@@ -3157,6 +3162,90 @@ describe('pressing what is still open while something else opens', () => {
                 expect(app.runtime.captureSelectedConversationTarget()).toEqual(target)
                 expect(shown(app)).toEqual([ownerId, selectedId])
             } finally { reservation.release() }
+        })
+    })
+
+    it.each([
+        ['other chat', 'at once'],
+        ['other chat', 'while it reads'],
+        ['other character', 'at once'],
+        ['other character', 'while it reads'],
+        ['new chat', 'while it saves'],
+        ['new chat', 'while it reads'],
+        ['removal of the open chat', 'at once'],
+        ['removal of the open chat', 'while it reads'],
+        ['playground', 'at once'],
+        ['playground', 'while it reads'],
+        ['gallery', 'at once'],
+        ['gallery', 'while it reads'],
+    ] as const)('leaves the chat of a send open when the send starts after %s (%s) and the app core has claimed it', async (action, timing) => {
+        await withProductionApp(twoChatLibrary(), async (app, reader) => {
+            const press = await openPresses(app)
+            const { activatePlaygroundCharacter } = await import('../../lib/workingSetNavigation')
+            const { jumpToGalleryLocation } = await import('../gallery/inlayGalleryNavigation')
+            expect(await press['open character']()).toBe(true)
+            await app.runtime.flushPendingData('settled')
+            const closeViewer = vi.fn()
+            const owner = () => app.stores.DBState.db.characters.find(value => value.chaId === ownerId)!
+            const start: Record<typeof action, () => Promise<boolean>> = {
+                'other chat': press['other chat'],
+                'other character': press['other character'],
+                'new chat': () => app.characters.addNewChat(owner()),
+                'removal of the open chat': () => app.characters.removeChat(owner(), selectedId),
+                playground: activatePlaygroundCharacter,
+                gallery: () => jumpToGalleryLocation({
+                    kind: 'conversation', characterId: 'second-character', conversationId: 'second-character-chat',
+                    archived: false, trashed: false,
+                }, closeViewer, true),
+            }
+            const held = timing === 'at once' ? null
+                : timing === 'while it saves' ? holdNext(app.runtime.store, 'commit') : holdNextRead(app.runtime)
+            const opening = start[action]()
+            await held?.started()
+            const reservation = app.generation.reserveGeneration()!
+            const target = app.runtime.captureSelectedConversationTarget()!
+            const endNavigation = app.generation.allowNativeGenerationNavigation(reservation)
+            try {
+                held?.resume()
+                expect(await opening).toBe(false)
+                expect(shown(app)).toEqual([ownerId, selectedId])
+                if (timing === 'at once') expect(closeViewer).not.toHaveBeenCalled()
+                // A new chat is saved meanwhile, so only the revision may move.
+                const { storeRevision: _, ...unchanged } = target
+                expect(app.runtime.captureSelectedConversationTarget()).toMatchObject(unchanged)
+            } finally {
+                endNavigation()
+                reservation.release()
+            }
+
+            app.getDatabase().username = 'Synthetic name after the send'
+            await app.runtime.flushPendingData('renamed')
+            expect(get(app.localSaveFailure)).toBeNull()
+            await reader.open()
+            expect((await reader.readRoot()).value.username).toBe('Synthetic name after the send')
+            expect(await press['other character']()).toBe(true)
+            expect(shown(app)).toEqual(['second-character', 'second-character-chat'])
+        })
+    })
+
+    it.each(['other chat', 'other character'] as const)('opens %s although the send of an earlier page is taken up while it reads', async (action) => {
+        await withProductionApp(twoChatLibrary(), async (app) => {
+            const { restoreGeneration } = await import('../process/restoredGeneration')
+            const press = await openPresses(app)
+            expect(await press['open character']()).toBe(true)
+            const reading = holdNextRead(app.runtime)
+            const opening = press[action]()
+            await reading.started()
+            const earlier = restoreGeneration(app.runtime.store, () => {})
+            earlier.follow({
+                ticket: { epoch: '7', sequence: '1' }, characterId: ownerId, conversationId: selectedId,
+                phase: 'running', dispatch: 'issued', pendingCommit: false, streaming: false, output: 'none',
+            })
+            try {
+                expect(app.generation.isGenerationReserved()).toBe(true)
+                reading.resume()
+                expect(await opening).toBe(true)
+            } finally { earlier.release() }
         })
     })
 

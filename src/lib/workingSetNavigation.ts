@@ -11,7 +11,8 @@ import {
 } from 'src/ts/storage/persistentDataRuntime.svelte'
 import { alertStore, DBState, selectedCharID } from 'src/ts/stores.svelte'
 import { findCharacterIndexbyId } from 'src/ts/util'
-import { isNavigationClosedByGeneration } from 'src/ts/process/generationState'
+import { get } from 'svelte/store'
+import { doingChat, isNavigationClosedByGeneration, watchForSend } from 'src/ts/process/generationState'
 import { language } from 'src/lang'
 import { backgroundErrorMessage } from 'src/ts/storage/backgroundErrorMessage'
 import { PLAYGROUND_CHARACTER_ID } from 'src/ts/playgroundCharacter'
@@ -21,8 +22,8 @@ import { trackClosing } from 'src/ts/ui/navigationActivity'
 // control that triggered it would otherwise look broken, so say why. The toast
 // is published through the store directly because importing src/ts/alert here
 // would pull the whole database module graph into every navigation entry point.
-function reportBlockedNavigation(): false {
-    if (isNavigationClosedByGeneration()) {
+function reportBlockedNavigation(blocked: boolean): false {
+    if (blocked) {
         alertStore.set({
             type: 'toast',
             msg: language.navigationBlockedWhileGenerating,
@@ -35,7 +36,7 @@ function reportBlockedNavigation(): false {
 export async function clearCharacterSelection(confirmed = false): Promise<boolean> {
     try {
         const close = deactivateActiveWorkingSet()
-        if (!await (confirmed ? close : trackClosing(close))) return reportBlockedNavigation()
+        if (!await (confirmed ? close : trackClosing(close))) return reportBlockedNavigation(get(doingChat))
         selectedCharID.set(-1)
         return true
     } catch (error) {
@@ -53,6 +54,7 @@ function applyPlaygroundFields(value: character): character {
 }
 
 export async function activatePlaygroundCharacter(): Promise<boolean> {
+    const sendStarted = watchForSend()
     let characterIndex = findCharacterIndexbyId(PLAYGROUND_CHARACTER_ID)
     if (characterIndex === -1) {
         const value = createBlankChar()
@@ -80,8 +82,8 @@ export async function activatePlaygroundCharacter(): Promise<boolean> {
         }
         characterIndex = findCharacterIndexbyId(PLAYGROUND_CHARACTER_ID)
     }
-    if (characterIndex === -1 || !await changeChar(characterIndex, { normalize: applyPlaygroundFields })) {
-        return reportBlockedNavigation()
+    if (characterIndex === -1 || !await changeChar(characterIndex, { normalize: applyPlaygroundFields, sendStarted })) {
+        return reportBlockedNavigation(isNavigationClosedByGeneration() || sendStarted())
     }
     return true
 }

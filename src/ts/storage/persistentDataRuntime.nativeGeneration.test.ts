@@ -2872,11 +2872,15 @@ describe('native generation guard in the save path', () => {
         const key = JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, 'toolCalls'])
         const tools = { rolled: { call: { id: 'rolled', name: 'rollDice', arg: { notation: '1d6' } }, response: [] } }
         const revision = await commitNativeRow(store, {
-            commit: input => store.commit({ ...input, unitMutations: [{ type: 'set', key, value: tools }] }),
+            commit: input => store.commit({ ...input, unitMutations: [{ type: 'set', key, value: tools }, { type: 'set', key: VARIABLES_KEY, value: {} }] }),
         })
-        native.proofs.set('1', proofAt(revision, 'completed', [MESSAGES_KEY, key]))
+        native.proofs.set('1', proofAt(revision, 'completed', [MESSAGES_KEY, key, VARIABLES_KEY]))
         await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
         expect(liveConversation('b-chat-2').toolCalls).toBeUndefined()
+        getDatabase().username = 'Edited after the reply'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('after-reply')
+        expect((await store.readRoot()).value.username).toBe('Edited after the reply')
         expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-2' })
         expect(await selectedRows(runtime)).toEqual([['n1', 'n1 row']])
         expect(await storedRows(store, 'b-chat-2')).toEqual([['n1', 'n1 row']])

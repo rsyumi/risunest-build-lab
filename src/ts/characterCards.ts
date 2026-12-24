@@ -15,6 +15,7 @@ import { DBState, SettingsMenuIndex, ShowRealmFrameStore, selectedCharID, settin
 import { hasher } from "./parser/parser.svelte"
 import { type CharacterCardV3, type LorebookEntry } from '@risuai/ccardlib'
 import { reencodeImage } from "./process/files/inlays"
+import { watchForSend } from "./process/generationState"
 import { PngChunk } from "./pngChunk"
 import type { OnnxModelFiles } from "./process/transformers"
 import { CharXImporter, CharXWriter } from "./process/processzip"
@@ -2403,6 +2404,7 @@ export async function downloadRisuHub(id:string, arg:{
     forceRedirect?: boolean
     creator?: string
 } = {}) {
+    const sendStarted = watchForSend()
     let background: MobileBackgroundTask | undefined
     try {
         let creator = arg.creator
@@ -2463,7 +2465,7 @@ export async function downloadRisuHub(id:string, arg:{
             db = getDatabase()
             if(characterId && (db.goCharacterOnImport || arg.forceRedirect)){
                 const index = db.characters.findIndex((character) => character.chaId === characterId)
-                await changeChar(index)
+                await changeChar(index, { sendStarted })
             }   
             return
         }
@@ -2479,7 +2481,7 @@ export async function downloadRisuHub(id:string, arg:{
         let db = getDatabase()
         if(characterId && (db.goCharacterOnImport || arg.forceRedirect)){
             const index = db.characters.findIndex((character) => character.chaId === characterId)
-            await changeChar(index)
+            await changeChar(index, { sendStarted })
             alertClear()
         }
     } catch (error) {

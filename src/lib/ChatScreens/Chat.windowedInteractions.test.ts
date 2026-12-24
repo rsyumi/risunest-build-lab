@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { readFile } from 'node:fs/promises'
-import { queryObjects } from 'node:v8'
+import { queryObjects, setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import type { CompleteConversationLease } from 'src/ts/storage/activeWorkingSet.svelte'
@@ -534,20 +535,24 @@ it('keeps and stores the text of an open bookmark editor when another message is
 it('lets go of every message a complete operation read once the chat is paged out again', async () => {
     // As in the app, where a row reads a chat held whole without keeping it whole.
     vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
-    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' } })
+    // Every message carries an object of a type that nothing else here uses, and a copy of a message carries one too.
+    // Counting that type counts the messages, whatever else the page or an earlier test still loads or drops.
+    const messages = Array.from({ length: 5000 }, (_, index) => ({
+        role: index % 2 ? 'char' as const : 'user' as const, data: `Synthetic interaction row ${index}`, chatId: `interaction-${index}`,
+        mark: new DataView(new ArrayBuffer(1)),
+    }))
+    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' }, messages })
     await waitForLatest()
     // Collects garbage first, so what it counts is still referenced somewhere. The spies, the row probe and the
     // simulated database keep a log.
     const { _databases: databases } = indexedDB as unknown as { _databases: Map<string, { transactions: { _state: string }[] }> }
-    const heldObjects = () => {
+    const heldMessages = () => {
         vi.clearAllMocks()
         for (const database of databases.values()) database.transactions = database.transactions.filter((entry) => entry._state !== 'finished')
         Object.assign(current.chatMountProbe, { mounts: [], unmounts: [], streamingUpdates: [], displayUpdates: [], viewportBindings: [] })
-        return queryObjects(Object, { format: 'count' })
+        return queryObjects(DataView, { format: 'count' })
     }
-    // Modules that an earlier test asked for would count as held as they arrive.
-    await vi.dynamicImportSettled()
-    const paged = heldObjects()
+    const paged = heldMessages()
 
     // The second time must add nothing to the first.
     for (let repetition = 0; repetition < 2; repetition++) {
@@ -559,13 +564,14 @@ it('lets go of every message a complete operation read once the chat is paged ou
         current.stores.settingsOpen.set(false)
         await vi.waitFor(() => expect(target.querySelector('[data-risu-chat-idx="0"]')).not.toBeNull())
         await waitForLatest()
-        expect(heldObjects() - paged).toBeGreaterThan(5000)
+        expect(heldMessages() - paged).toBeGreaterThan(4500)
 
         lease.release()
         lease = undefined
         await vi.waitFor(() => expect(current.runtime.getSelectedConversationMode()).toBe('windowed'))
-        // Counting blocks the page for about a second, so leave it time in between to finish drawing the rows.
-        await vi.waitFor(() => expect(heldObjects() - paged).toBeLessThan(2500), { timeout: 20_000, interval: 1000 })
+        // Counting blocks the page for about a second, so leave it time in between to finish drawing the rows, which
+        // keep their own messages.
+        await vi.waitFor(() => expect(heldMessages() - paged).toBeLessThan(500), { timeout: 20_000, interval: 1000 })
     }
 }, 60_000)
 
@@ -1042,6 +1048,8 @@ it.each([
     const preview = () => target.querySelector('[data-text-editor-preview]')?.textContent
     changeInput(popup.querySelector('textarea')!, 'Role: {{role}}{{previoususerchat}}')
     await current.svelte.tick()
+    // The popup loads its preview when it is first opened, which is not what the wait below is for.
+    await import('../Others/TextEditorPreview.svelte')
     action(language.preview).click()
     await vi.waitFor(() => expect(preview()).toBe('Role: null'))
     expect(current.fullReads).toEqual([])
@@ -1514,11 +1522,14 @@ function drawRowsNatively() {
     } }))
 }
 
+setFlagsFromString('--expose-gc')
+/** Counting objects collects several times over, which takes seconds on the heap that this file builds up. */
+const collectGarbage = runInNewContext('gc') as () => void
+
 function released(whole: WeakRef<object>, action?: string) {
     return vi.waitFor(() => {
         vi.clearAllMocks()
-        // Collects garbage first.
-        queryObjects(Object, { format: 'count' })
+        collectGarbage()
         expect(whole.deref() === undefined, action).toBe(true)
     }, { timeout: 5000, interval: 200 })
 }
