@@ -268,7 +268,6 @@ pub(super) fn marker_detail(character_id: &str, name: &str, character_type: &str
     })
 }
 
-#[cfg(test)]
 pub(super) fn is_marker_detail(detail: &Value) -> bool {
     detail
         .get("risuNestArchived")
@@ -1333,11 +1332,6 @@ pub(super) fn restore_staged_rows(
     is_cancelled: &dyn Fn() -> bool,
 ) -> StoreResult<()> {
     let detail = serde_json::to_string(&payload.detail)?;
-    let recent_at = payload
-        .detail
-        .get("lastInteraction")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
 
     ensure_not_cancelled(is_cancelled)?;
     // Row by row: a bulk copy into the triggered library tables would buffer every
@@ -1427,18 +1421,12 @@ pub(super) fn restore_staged_rows(
     )?;
     transaction.execute(
         "UPDATE characters
-         SET compact_detail = ?3, external_fields = ?4, archived_object = NULL,
-             conversation_count = ?5, recent_at = ?6
+         SET compact_detail = ?3, external_fields = ?4, archived_object = NULL
          WHERE generation = ?1 AND character_id = ?2",
-        params![
-            generation,
-            character_id,
-            record.compact,
-            record.external_fields,
-            payload.conversation_count,
-            recent_at,
-        ],
+        params![generation, character_id, record.compact, record.external_fields],
     )?;
+    // The row may show what was received for the archived character, or nothing.
+    super::commit::refresh_character_catalog(transaction, generation, character_id)?;
     transaction.execute_batch(
         "DROP TABLE archive_restore.archive_restore_messages;
          DROP TABLE archive_restore.archive_restore_conversations;",
@@ -1487,6 +1475,7 @@ pub(super) fn restore_character_with_cancellation_lww(
             |transaction, generation, ()| {
                 restore_staged_rows(transaction, generation, character_id, &payload, is_cancelled)?;
                 super::lww::record_archive_state(transaction,generation,character_id,context,true)?;
+                super::stale_owner_heads::release_restored(transaction, cas, generation, character_id)?;
                 Ok(())
             },
         )
