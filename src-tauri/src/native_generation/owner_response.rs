@@ -1615,6 +1615,15 @@ pub(super) fn withheld_text(prefix: Option<&Text>, value: &Value, limits: Limits
     bounded_text(&text, &budget, max_bytes, "output")
 }
 
+/// All that a stream received, as a reply without output scripts would store it.
+pub(super) fn received_text(snapshot: &PreparationSnapshot, value: &Value, limits: Limits, cancel: &Cancellation, max_bytes: usize) -> Result<String, Refusal> {
+    let prefix = if snapshot.mode.is_continue() {
+        let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
+        Some(continue_base(snapshot, &budget, "output")?)
+    } else { None };
+    withheld_text(prefix.as_ref(), value, limits, cancel, max_bytes)
+}
+
 fn continue_base(snapshot: &PreparationSnapshot, budget: &Budget, stage: &str) -> Result<Text, Refusal> {
     let row = snapshot.history.messages.last().ok_or_else(missing_output)?;
     let base = prepare::stored_scalar(&row["data"], budget).and_then(|value| value.stored_text(budget))

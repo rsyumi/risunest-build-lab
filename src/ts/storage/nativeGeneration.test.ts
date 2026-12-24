@@ -179,7 +179,9 @@ describe('native generation facade', () => {
 
             expect(await port.active()).toEqual([status])
             expect(await port.proof(ticket)).toBe(proof)
-            await port.cancel(ticket, 'user', true)
+            await port.cancel(ticket, 'user', { onScreen: false })
+            expect(mocks.invoke).toHaveBeenLastCalledWith('native_generation_cancel', { ticket, reason: 'user', onScreen: false })
+            await port.cancel(ticket, 'user', { beforeReply: true })
             expect(mocks.invoke).toHaveBeenLastCalledWith('native_generation_cancel', { ticket, reason: 'user', beforeReply: true })
             for (const reason of ['user', 'edit', 'plugin', 'authority', 'lifecycle'] as const) {
                 expect(await port.cancel(ticket, reason)).toMatchObject({ ticket, cancelDecision: reason })

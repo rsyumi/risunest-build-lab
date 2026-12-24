@@ -34,6 +34,8 @@ interface ReplyReader {
     display?: { sequence: NativeGenerationDecimal; appliedAt: number; acknowledged: boolean }
     place?: NativeLiveReplyPlace
     readBackoff: boolean
+    /** Whether the view has yet to show an update since the chat was left or hidden. */
+    away: boolean
 }
 
 const replies = new SvelteMap<string, NativeLiveReply>()
@@ -45,9 +47,16 @@ let stopVisibility: (() => void) | undefined
 
 const targetKey = (characterId: string, conversationId: string) => JSON.stringify([characterId, conversationId])
 const visible = () => typeof document !== 'undefined' && !isPageHidden()
+const onScreen = (key: string) => visible() && watchedTargets.has(key)
 
 export function getNativeLiveReply(characterId?: string, conversationId?: string): NativeLiveReply | undefined {
     if (characterId && conversationId) return replies.get(targetKey(characterId, conversationId))
+}
+
+/** Whether the view shows the reply as far as it is processed. A chat that comes back shows an older text at first. */
+export function isNativeLiveReplyOnScreen({ characterId, conversationId }: { characterId: string; conversationId: string }): boolean {
+    const key = targetKey(characterId, conversationId)
+    return onScreen(key) && !readers.get(key)?.away
 }
 
 /** The place the first shown text of the reply took, also after its conversation was left and opened again. */
@@ -60,7 +69,12 @@ export function placeNativeLiveReply({ characterId, conversationId, ticket }: Na
 function visibilityChanged(): void {
     visibilityGeneration++
     if (visible()) requestLatest()
-    else for (const reader of readers.values()) finishDisplay(reader)
+    else for (const reader of readers.values()) leave(reader)
+}
+
+function leave(reader: ReplyReader): void {
+    reader.away = true
+    finishDisplay(reader)
 }
 
 /** Called by a mounted chat view for its currently displayed conversation. */
@@ -79,7 +93,7 @@ export function watchNativeLiveReplyTarget(characterId?: string, conversationId?
         if (--scope.mounts === 0) {
             watchedTargets.delete(key)
             const reader = readers.get(key)
-            if (reader) finishDisplay(reader)
+            if (reader) leave(reader)
         }
         if (watchedTargets.size === 0) {
             stopVisibility?.()
@@ -99,7 +113,7 @@ export function startNativeLiveReply(
     const key = targetKey(characterId, conversationId)
     readers.get(key)?.release()
     const reader: ReplyReader = {
-        key, read, onEmotions, seenEmotions: 0, closed: false, readBackoff: false,
+        key, read, onEmotions, seenEmotions: 0, closed: false, readBackoff: false, away: !onScreen(key),
         reply: { ...status, text: '', mode, sequence: '0' },
         release() {
             if (readers.get(key) !== reader) return
@@ -163,6 +177,7 @@ async function readLatest(reader: ReplyReader, scope: { mounts: number }, visibi
             text: reader.reply.text.slice(0, update.keep) + update.append,
         }
         replies.set(reader.key, reader.reply)
+        reader.away = false
     } catch (error) {
         if (!isCurrent()) return
         if (error instanceof NativeGenerationUnknownTicketError) reader.closed = true

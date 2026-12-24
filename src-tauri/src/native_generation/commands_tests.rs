@@ -2948,7 +2948,7 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
         }
         "ban-change" => {
             // The pending replacer can still leave a banned reply and trigger another paid attempt.
-            let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap();
+            let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true, None).await.unwrap();
             assert_eq!(status.cancel_decision, Some(CancelReason::User));
         }
         _ => {
@@ -3104,7 +3104,7 @@ async fn assert_editoutput_outcome(outcome: &str) {
     assert_eq!((server.requests(), harness.status(&ticket).await.dispatch), (1, RouteDispatch::Issued), "{outcome}");
     assert_eq!(harness.messages(), before, "{outcome}: the reply was stored before its handlers ran");
     if watching {
-        let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap();
+        let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true, None).await.unwrap();
         assert_eq!((status.phase, status.cancel_decision), (Phase::Running, None), "{outcome}: accepted reply");
     }
     match outcome {
@@ -5575,7 +5575,7 @@ async fn canb_cancel_before_execute_sends_no_request() {
         let ticket = harness.reserve().await;
         if !stopped {
             let cancelled = if watching {
-                commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap()
+                commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true, None).await.unwrap()
             } else {
                 commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap()
             };

@@ -26,6 +26,7 @@ import { serveNativeMcpPage } from './mcp/nativeMcp'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { newInlayMetadata } from './files/inlays'
+import { isNativeLiveReplyOnScreen } from './nativeLiveReply.svelte'
 import { storeReplyImage } from './nativeReplyImage'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -325,6 +326,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let unwatchBans: (() => void) | undefined
     let preparationOnlyBans = false
     let cancelReason: 'user' | 'authority' | undefined
+    let stoppedOnScreen: boolean | undefined
     let serveBeforeRequest = false
     let serveAfterRequest = false
     let serveEditProcess = false
@@ -390,10 +392,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (cancellation && cancelReason === reason) return cancellation
         cancelReason = reason
         const ownedTicket = ticket
+        // A repeated attempt still tells where the chat was at the press.
+        stoppedOnScreen ??= isNativeLiveReplyOnScreen(target)
+        const send = () => nativeGenerationCancel(ownedTicket, reason, reason === 'user' ? { onScreen: stoppedOnScreen } : undefined)
         // The page can stop serving an image while the status read is still asleep.
-        cancellation = nativeGenerationCancel(ownedTicket, reason).catch(error => {
+        cancellation = send().catch(error => {
             if (cancelReason !== reason || isUnknownNativeGenerationTicket(error)) throw error
-            return nativeGenerationCancel(ownedTicket, reason)
+            return send()
         }).catch(error => {
             if (cancelReason === reason && !isUnknownNativeGenerationTicket(error)) cancellation = undefined
             throw error
@@ -436,7 +441,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const cancelBeforeReply = () => {
         stopWatchingBans()
         // Native may have accepted a reply already. Leave editing and an explicit Stop available.
-        if (ticket && !cancellation) void nativeGenerationCancel(ticket, 'user', true).catch(() => {})
+        if (ticket && !cancellation) void nativeGenerationCancel(ticket, 'user', { beforeReply: true }).catch(() => {})
     }
     let onBanEdit = cancelBeforeReply
     const onProviderStart = () => {

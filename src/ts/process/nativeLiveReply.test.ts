@@ -3,7 +3,9 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { NativeGenerationPort } from '../storage/nativeGenerationPort'
-import { acknowledgeNativeLiveReply, getNativeLiveReply, startNativeLiveReply, watchNativeLiveReplyTarget } from './nativeLiveReply.svelte'
+import {
+    acknowledgeNativeLiveReply, getNativeLiveReply, isNativeLiveReplyOnScreen, startNativeLiveReply, watchNativeLiveReplyTarget,
+} from './nativeLiveReply.svelte'
 
 afterEach(() => {
     vi.useRealTimers()
@@ -40,6 +42,62 @@ it.each(streams)('displays the texts of $id that the scripts of the page would g
             acknowledgeNativeLiveReply('character', 'conversation', ticket, sequence)
         }
         expect(displayed).toEqual(texts)
+    } finally {
+        release()
+        unwatch()
+    }
+})
+
+it('tells the reply on screen from one whose chat was left or hidden and shows no update since', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const show = (value: DocumentVisibilityState) => {
+        visibility.mockReturnValue(value)
+        document.dispatchEvent(new Event('visibilitychange'))
+    }
+    const target = { characterId: 'character', conversationId: 'conversation' }
+    const ticket = { epoch: '1', sequence: '2' }
+    const reads: ((text: string) => void)[] = []
+    const read: NativeGenerationPort['stream'] = () => new Promise(resolve => {
+        const sequence = String(reads.length + 1)
+        reads.push(append => resolve({ sequence, keep: 0, append, closed: false }))
+    })
+    const update = async (index: number, text: string) => {
+        await vi.waitFor(() => expect(reads).toHaveLength(index + 1))
+        reads[index](text)
+        await vi.waitFor(() => expect(getNativeLiveReply('character', 'conversation')?.text).toBe(text))
+        acknowledgeNativeLiveReply('character', 'conversation', ticket, String(index + 1))
+    }
+    const watch = () => watchNativeLiveReplyTarget('character', 'conversation')
+    expect(isNativeLiveReplyOnScreen(target)).toBe(false)
+    let unwatch = watch()
+    show('hidden')
+    expect(isNativeLiveReplyOnScreen(target)).toBe(false)
+    show('visible')
+    const release = startNativeLiveReply({ ...target, ticket, messageId: 'reply', deferDisplay: false, time: 0 }, 'off', read)
+    try {
+        expect(isNativeLiveReplyOnScreen(target)).toBe(true)
+        expect(isNativeLiveReplyOnScreen({ ...target, conversationId: 'other' })).toBe(false)
+        await update(0, 'one')
+        expect(isNativeLiveReplyOnScreen(target)).toBe(true)
+
+        // The read that the page started before it was hidden still waits, and its answer is not shown.
+        await vi.waitFor(() => expect(reads).toHaveLength(2))
+        show('hidden')
+        expect(isNativeLiveReplyOnScreen(target)).toBe(false)
+        show('visible')
+        expect(isNativeLiveReplyOnScreen(target)).toBe(false)
+        reads[1]('late')
+        await update(2, 'two')
+        expect(isNativeLiveReplyOnScreen(target)).toBe(true)
+
+        await vi.waitFor(() => expect(reads).toHaveLength(4))
+        unwatch()
+        expect(isNativeLiveReplyOnScreen(target)).toBe(false)
+        unwatch = watch()
+        expect(isNativeLiveReplyOnScreen(target)).toBe(false)
+        reads[3]('late')
+        await update(4, 'three')
+        expect(isNativeLiveReplyOnScreen(target)).toBe(true)
     } finally {
         release()
         unwatch()

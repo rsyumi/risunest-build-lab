@@ -335,7 +335,7 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
         assert!(!harness.status(&ticket).await.streaming);
         if outcome == "empty" {
             // The plugin has opened its stream, even though the page has yet to see a delta.
-            let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap();
+            let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true, None).await.unwrap();
             assert_eq!((status.phase, status.cancel_decision), (Phase::Running, None));
             // An empty stream skips per-frame scripts but still has a final row for the card's output trigger.
             install_lua(&harness, r#"
@@ -383,7 +383,7 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
                 assert!(matches!(send(2, true, json!({"kind":"delta","value":" unread"})).await.unwrap(), HostExchange::More));
                 let scope = with_store(harness.state(), |store| owner::scope(store)).unwrap();
                 owner::stream_output(&scope, &ticket).unwrap().wait_for_unread().await;
-                commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+                commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, false, Some(false)).await.unwrap();
             } else {
                 let terminal = if outcome == "end" {
                     assert!(matches!(send(2, true, json!({"kind":"delta","value":" second"})).await.unwrap(), HostExchange::More));

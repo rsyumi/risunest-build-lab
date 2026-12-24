@@ -916,39 +916,53 @@ async fn a_display_read_during_provider_silence_runs_the_handlers_on_the_pending
     assert_output_row(&harness, &ticket, &execution, "Synthetic reply. [edited]\n[visible]");
 }
 
-// The user leaves the chat after the first text, so no display reads what comes then, and stops the reply from elsewhere.
+// The view showed the first text. Pressed in that chat, Stop keeps what the view shows, also while handlers run on more.
+// Pressed elsewhere it keeps all that was received, which a listener that ends in time still edits.
 #[tokio::test]
-async fn a_stop_from_another_chat_stores_all_the_text_that_was_received() {
+async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_left() {
     use crate::{native_generation::commands, persistent_store::PersistentStoreState};
     use tauri::Manager;
 
     commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for (handler, paced, stored) in [
-        ("none", false, "One, two!"), ("none", true, "One, two!"),
-        ("lua", false, "One, two. (edited)"), ("lua", true, "One, two. (edited)"), ("stuck", false, "One, two."),
-        ("plugin", false, "One, two."), ("plugin", true, "One, two."),
-    ] {
-        let case = format!("{handler}, paced={paced}");
-        let second = Arc::new(Notify::new());
+    for (handler, at, on_screen, elsewhere) in [
+        ("none", "unread", "One,", "One, two!"),
+        ("lua", "unread", "One, (edited)", "One, two. (edited)"),
+        ("lua", "idle", "One, (edited)", "One, two. (edited)"),
+        ("slow", "running", "One, (edited)", "One, two. (edited)"),
+        ("slow", "last", "One, (edited)", "One, two. (edited)"),
+        ("late", "unread", "One, (edited)", "One, two."),
+        ("late", "last", "One, (edited)", "One, two."),
+        ("hides", "unread", "One,", "One,"),
+        ("hides", "returned", "One,", "One,"),
+        ("plugin", "unread", "One, (edited)", "One, two."),
+        ("plugin", "idle", "One, (edited)", "One, two."),
+        ("plugin", "running", "One, (edited)", "One, two."),
+        ("plugin", "last", "One, (edited)", "One, two."),
+    ] { for (shown, stored) in [(true, on_screen), (false, elsewhere)] {
+        let case = format!("{handler}, {at}, on screen={shown}");
+        let (second, last) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let server = serve(vec![Reply::Stream(vec![
             (stream_line(&json!({"message":{"content":"One,"},"done":false})), None),
             (stream_line(&json!({"message":{"content":" two."},"done":false})), Some(second.clone())),
-            (stream_line(&json!({"message":{"content":" Never sent."},"done":true})), Some(Arc::new(Notify::new()))),
+            (stream_line(&json!({"message":{"content":""},"done":true})), Some(last.clone())),
         ])]).await;
+        let plugin = handler == "plugin";
+        let wait = match handler { "slow" => 400, "late" => 3000, _ => 0 };
         let code = format!(r#"listenEdit("editOutput", function(id, value)
-            while {} and value ~= "One," do end
+            if "{handler}" == "hides" then return (string.gsub(value, " two.", "")) end
+            if {wait} > 0 and value ~= "One," then sleep(id, {wait}):await() end
             return value .. " (edited)"
-        end)"#, handler == "stuck");
-        let lua = matches!(handler, "lua" | "stuck");
+        end)"#);
         let harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},"character":{
             "customscript":if handler == "none" { json!([output_rule(r"two\.", "two!")]) } else { json!([]) },
-            "triggerscript":if lua { json!([{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]) } else { json!([]) },
+            "triggerscript":if plugin || handler == "none" { json!([]) }
+                else { json!([{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]) },
         }}));
-        let mut harness = if handler == "plugin" { sampled(harness, 1, 0) } else { harness };
+        let mut harness = if plugin { sampled(harness, 1, 0) } else { harness };
         let mut ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let port = Arc::<HostPort>::default();
-        if handler == "plugin" { ready.attach_host_port(|| Some(port.clone())); }
+        if plugin { ready.attach_host_port(|| Some(port.clone())); }
         let mut limits = OwnerLimits::production();
         limits.stream_checkpoint_interval = Duration::from_millis(10);
         let app = crate::test_app::mock_app();
@@ -956,34 +970,55 @@ async fn a_stop_from_another_chat_stores_all_the_text_that_was_received() {
         let owner = harness.execute_with(ready, limits);
         server.seen().await;
         let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-        let shown = { let live = live.clone(); tokio::spawn(async move { live.read(Some(0), Duration::from_secs(20), None).await }) };
+        let read = |have| { let live = live.clone(); tokio::spawn(async move { live.read(Some(have), Duration::from_secs(20), None).await }) };
+        let first = read(0);
         let consumer = uuid::Uuid::new_v4();
-        if handler == "plugin" {
+        if plugin {
             let (id, _) = next_call(&port, consumer, &mut None).await;
             answer(&port, consumer, id, r#"{"ok":true,"value":"One, (edited)"}"#).await;
         }
-        shown.await.unwrap();
+        first.await.unwrap();
         let (seen, _, _) = live.checkpoint_snapshot().unwrap();
         second.notify_one();
-        if paced {
+        if at == "running" { drop(read(1)); } else { live.wait_for_unread().await; }
+        if at == "last" { last.notify_one(); }
+        if matches!(at, "idle" | "returned") {
             // This is also what a restart finds, should the app die here.
-            let text = if handler == "none" { stored } else { "One, two." };
-            assert_eq!(unread_text(&live, seen).await, text, "{case}");
-            assert_eq!(wait_for_partial(&harness.store, &ticket, seen + 1).await, text, "{case}");
-        } else { live.wait_for_unread().await; }
-        let stop = tokio::spawn(commands::cancel(app.handle().clone(), ticket.clone(), CancelReason::User));
-        server.stream_closed().await;
-        if handler == "stuck" { assert!(!stop.is_finished(), "the provider is left before the listener ends"); }
+            assert_eq!(unread_text(&live, seen).await, "One, two.", "{case}");
+            assert_eq!(wait_for_partial(&harness.store, &ticket, seen + 1).await, "One, two.", "{case}");
+        }
+        match at {
+            // The listener answers for a chat that is on screen again, with the text that was there.
+            "returned" => {
+                read(1).await.unwrap();
+                assert_eq!(live.checkpoint_snapshot().unwrap().1.text.as_ref(), on_screen, "{case}");
+            }
+            "running" | "last" if plugin => { next_call(&port, consumer, &mut None).await; }
+            "running" | "last" => live.wait_for_kept().await,
+            _ => {}
+        }
+        let serving = (plugin && matches!(at, "unread" | "idle")).then(|| {
+            let port = port.clone();
+            tokio::spawn(async move { port.exchange(consumer, true, None, None, Duration::from_secs(1)).await.unwrap() })
+        });
+        let pressed = std::time::Instant::now();
+        let stop = tokio::spawn(commands::cancel_with_policy(app.handle().clone(), ticket.clone(), CancelReason::User, false, Some(shown)));
+        if at != "last" { server.stream_closed().await; }
+        if (handler, at, shown) == ("late", "unread", false) { assert!(!stop.is_finished(), "the provider is left before the listener ends"); }
         stop.await.unwrap().unwrap();
-        if handler == "plugin" {
-            let next = port.exchange(consumer, true, None, None, Duration::ZERO).await.unwrap();
+        if plugin {
+            assert!(pressed.elapsed() < owner::STREAM_STOP_LIMIT / 2, "{case}: a page that stopped serving its plugins is not waited for");
+            let next = match serving {
+                Some(serving) => serving.await.unwrap(),
+                None => port.exchange(consumer, true, None, None, Duration::ZERO).await.unwrap(),
+            };
             assert!(!matches!(next, HostExchange::Call { .. }), "{case}: {next:?}");
         }
         let execution = finish(owner).await;
         assert_eq!(phase(&execution), Phase::Cancelled, "{case}: {:?}", execution.diagnostic);
         assert_output_row(&harness, &ticket, &execution, stored);
         assert_eq!(harness.evidence(&ticket).cancel_decision, Some(CancelReason::User), "{case}");
-    }
+    } }
 }
 
 #[tokio::test]

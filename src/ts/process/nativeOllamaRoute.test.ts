@@ -232,7 +232,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const cancellationWaiters: (() => void)[] = []
     let executionFinished = false
     const options = { holdCancellation: false, unsupported: '', lostExecuteReply: false, proofFailure: false, rejectExecute: false, preparationFailure: false,
-        triggerStop: false, cancelBeforeExecution: false, rejectCancellations: 0, onCancel: undefined as (() => void) | undefined, failure: undefined as NativeGenerationFailure | undefined,
+        triggerStop: false, cancelBeforeExecution: false, rejectCancellations: 0, onCancel: undefined as ((args: Record<string, any>) => void) | undefined, failure: undefined as NativeGenerationFailure | undefined,
         errorInfo: undefined as NativeGenerationStatus['errorInfo'],
         // The record units the reservation names, which the send's triggers and Lua can write.
         outputRecordKeys: [] as string[],
@@ -521,7 +521,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 if (!outputCommitted && !continuing()) streamAnchor ??= (await currentContinueBase())?.chatId
                 return options.onStream(args.have, args.seenEmotions)
             case 'native_generation_cancel':
-                options.onCancel?.()
+                options.onCancel?.(args)
                 if (options.rejectCancellations > 0) {
                     options.rejectCancellations--
                     throw new Error('Synthetic cancel not delivered')
@@ -5135,6 +5135,37 @@ describe('ordinary native Send', () => {
         expect(await h.storedReply()).toBeUndefined()
         expect(events).toEqual([])
         expect(get(alerts).type).toBe('none')
+    })
+
+    it.each([false, true])('a Stop tells where its chat was at the press, also when it is sent again (left before=%s)', async left => {
+        const h = await fixture()
+        const { watchNativeLiveReplyTarget } = await import('./nativeLiveReply.svelte')
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+        const unwatch = watchNativeLiveReplyTarget(characterId, conversationId)
+        h.database.useStreaming = true
+        h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await h.pending()
+            h.options.rejectCancellations = 2
+            const sent: unknown[] = []
+            h.options.onCancel = ({ reason, onScreen }) => {
+                sent.push({ reason, onScreen })
+                unwatch()
+            }
+            if (left) unwatch()
+            controller.abort()
+            await vi.waitFor(() => expect(sent).toHaveLength(2))
+            h.refreshStatus()
+            await vi.waitFor(() => expect(sent).toHaveLength(3))
+            const press = { reason: 'user', onScreen: !left }
+            expect(sent).toEqual([press, press, press])
+        } finally {
+            unwatch()
+            h.refreshStatus()
+            await sending.catch(() => {})
+        }
     })
 
     it('closes a running native owner and clears its navigation allowance after settlement', async () => {

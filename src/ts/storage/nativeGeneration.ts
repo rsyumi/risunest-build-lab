@@ -8,7 +8,9 @@ import { rendererDocument } from './rendererDocument'
 import type { OpenAIChat } from '../process/index.svelte'
 import type { LLMModel } from '../model/types'
 import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
-import { NativeGenerationUnknownTicketError, type NativeGenerationPort, type NativeGenerationRouteStatus } from './nativeGenerationPort'
+import {
+    NativeGenerationUnknownTicketError, type NativeGenerationCancelOptions, type NativeGenerationPort, type NativeGenerationRouteStatus,
+} from './nativeGenerationPort'
 
 /** An unsigned 64-bit value as decimal text, so it never passes through a JS number. */
 export type NativeGenerationDecimal = string
@@ -540,10 +542,10 @@ export async function nativeGenerationEmotion(
 export async function nativeGenerationCancel(
     ticket: NativeGenerationTicket,
     reason: NativeGenerationCancelReason,
-    beforeReply?: true,
+    options?: NativeGenerationCancelOptions,
 ): Promise<NativeGenerationStatus> {
     requireTauri()
-    return invoke<NativeGenerationStatus>('native_generation_cancel', { ticket, reason, ...(beforeReply && { beforeReply }) })
+    return invoke<NativeGenerationStatus>('native_generation_cancel', { ticket, reason, ...options })
 }
 
 /** Cancels a send whose request has not left. One that has goes on, and the answer says `issued`. */
@@ -712,9 +714,9 @@ export function createNativeGenerationPort(
         stream: (ticket, have, waitMs, seenEmotions) => result(nativeGenerationStream(ticket, have, waitMs, seenEmotions)),
         proof: (ticket) => result(nativeGenerationProof(ticket)),
         finishReroll: (request) => result(nativeGenerationFinishReroll(request)),
-        async cancel(ticket, reason, beforeReply) {
-            const status = await result(nativeGenerationCancel(ticket, reason, beforeReply))
-            if (!beforeReply) remember(status)
+        async cancel(ticket, reason, options) {
+            const status = await result(nativeGenerationCancel(ticket, reason, options))
+            if (!options?.beforeReply) remember(status)
             return status
         },
     }

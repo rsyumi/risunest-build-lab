@@ -435,7 +435,7 @@ async fn graphmem_stream_plugin_patch_preserves_the_reply_and_records_on_complet
             // A periodic checkpoint may already have saved this preview before the tool ran.
             store.generation_save_stream_partial(&active, &lifecycle, sequence + 1, &output, Some(&graph)).unwrap();
             let saved = store.generation_stream_partial(&ticket).unwrap().unwrap();
-            assert_eq!(saved.1, call["text"]);
+            assert_eq!(saved.1, "Updating memory.");
             (store, active, lifecycle, sequence, output, graph, saved)
         });
         let plugin_graph = r#"[{"name":"plugin"}]"#;
@@ -462,8 +462,7 @@ async fn graphmem_stream_plugin_patch_preserves_the_reply_and_records_on_complet
         let status = terminal_status(&app, &ticket).await;
         assert_eq!(status.phase, if stop { Phase::Cancelled } else { Phase::Completed }, "{status:?}");
         let chat = harness.conversation();
-        // Nobody reads the reply. A Stop during its last handlers leaves all of it, too.
-        assert_eq!(chat["message"][harness.message_count]["data"], call["text"]);
+        assert_eq!(&chat["message"][harness.message_count]["data"], if stop { &call["transient"]["data"] } else { &call["text"] });
         if replace { assert_eq!(chat["scriptstate"]["$graphmem_graph"], plugin_graph); }
         else {
             assert_graph(&harness, None);

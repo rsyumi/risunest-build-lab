@@ -408,6 +408,7 @@ export interface PersistentDataRuntimeDependencies {
     /** The native generation commands, or null where the build has none. */
     getNativeGenerationPort?(): NativeGenerationPort | null
     startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream'], onEmotions?: NativeStreamEmotionHandler): () => void
+    isNativeLiveReplyOnScreen?(target: { characterId: string; conversationId: string }): boolean
     /** The page state of a send that outlived the page which started it; `stop` cancels it as Stop does. */
     restoreGeneration?(stop: () => void): RestoredGeneration
     /** Reads of native generation state before giving up, and the first backoff delay. */
@@ -1673,7 +1674,7 @@ export function createPersistentDataRuntime(
             record.stalled = { reached: new Promise(resolve => { report = () => resolve('stalled') }), report }
         }
         const page = newlyFollowed && port ? dependencies.restoreGeneration?.(() => {
-            void port.cancel(initial.ticket, 'user').catch(error => dependencies.onBackgroundError?.(error))
+            void port.cancel(initial.ticket, 'user', { onScreen: dependencies.isNativeLiveReplyOnScreen?.(record.target) }).catch(error => dependencies.onBackgroundError?.(error))
         }) : undefined
         if (page) record.page = page
         // Dispatch or settlement can commit between loading the working set and listing the tickets.
@@ -1694,7 +1695,7 @@ export function createPersistentDataRuntime(
         if (newlyFollowed && port && initial.banCharacterset?.length) {
             const cancelBuffered = () => {
                 stopWatchingBans()
-                void port.cancel(initial.ticket, 'user', true).catch(error => dependencies.onBackgroundError?.(error))
+                void port.cancel(initial.ticket, 'user', { beforeReply: true }).catch(error => dependencies.onBackgroundError?.(error))
             }
             let onBanEdit = cancelBuffered
             onProviderStart = () => {

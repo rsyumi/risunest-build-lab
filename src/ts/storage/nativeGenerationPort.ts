@@ -73,6 +73,12 @@ export function nativeGenerationPreparationGuardKeys(target: NativeGenerationGua
 
 /** A stored ticket can also name `edit` or `plugin`, which an earlier version sent. */
 export type NativeGenerationCancelReason = 'user' | 'authority' | 'lifecycle' | 'edit' | 'plugin'
+export interface NativeGenerationCancelOptions {
+    /** Leaves a send alone whose reply was accepted. */
+    beforeReply?: true
+    /** Whether a Stop was pressed in the chat of the reply. It keeps the text shown there, elsewhere all that was received. */
+    onScreen?: boolean
+}
 
 /** Buffered retries use the reservation's list, even when an edit predates this subscription. */
 export function watchNativeGenerationBans(bans: readonly string[], read: () => { banCharacterset?: readonly string[] } | null | undefined, stop: () => void) {
@@ -120,5 +126,5 @@ export interface NativeGenerationPort {
     /** Settle a tracked candidate or recover it after its renderer is gone. */
     finishReroll?(request: NativeGenerationFinishRerollRequest): Promise<NativeGenerationFinishRerollResult>
     /** `native_generation_cancel`. */
-    cancel(ticket: NativeGenerationGuardTicket, reason: NativeGenerationCancelReason, beforeReply?: true): Promise<unknown>
+    cancel(ticket: NativeGenerationGuardTicket, reason: NativeGenerationCancelReason, options?: NativeGenerationCancelOptions): Promise<unknown>
 }

@@ -12,7 +12,7 @@ vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.t
 import { ReloadChatPointer, selectedCharID } from '../stores.svelte'
 import { DisplayReadRecord, registerDisplayRow } from '../process/scriptVariableReads'
 import { doingChat, generationCancellation, reserveGeneration } from '../process/generationState'
-import { getNativeLiveReply, startNativeLiveReply } from '../process/nativeLiveReply.svelte'
+import { getNativeLiveReply, isNativeLiveReplyOnScreen, startNativeLiveReply, watchNativeLiveReplyTarget } from '../process/nativeLiveReply.svelte'
 import { restoreGeneration } from '../process/restoredGeneration'
 import type { Chat, Database, Message } from './database.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
@@ -99,8 +99,8 @@ function createNativePort(active: readonly NativeGenerationRouteStatus[]) {
             if (!proof) throw new Error('Synthetic lost proof response')
             return proof
         },
-        async cancel(value, reason, beforeReply) {
-            cancels.push(`${value.sequence}:${reason}${beforeReply ? ':beforeReply' : ''}`)
+        async cancel(value, reason, options) {
+            cancels.push(`${value.sequence}:${reason}${options?.beforeReply ? ':beforeReply' : ''}${options?.onScreen ? ':onScreen' : ''}`)
         },
     }
     return {
@@ -241,6 +241,7 @@ async function nativeRuntime(options: {
         onReceiveConflictChanged: value => { conflict = value },
         getNativeGenerationPort: () => native.port,
         startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
+        isNativeLiveReplyOnScreen,
         restoreGeneration: options.page ? (stop) => restoreGeneration(runtime.store, stop) : undefined,
         nativeGenerationRetry: { attempts: 2, delayMs: 0 },
         officialPublisher: options.officialPublisher,
@@ -2105,8 +2106,11 @@ describe('native generation guard in the save path', () => {
             expect(await runtime.activateCharacter(TARGET.characterId)).toBe(true)
 
             if (end === 'cancelled') {
+                vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+                const unwatch = watchNativeLiveReplyTarget(TARGET.characterId, TARGET.conversationId)
                 get(generationCancellation)!()
-                expect(native.cancels).toEqual(['1:user'])
+                unwatch()
+                expect(native.cancels).toEqual(['1:user:onScreen'])
                 expect(get(doingChat)).toBe(true)
             }
             const revision = await commitNativeRow(store)

@@ -55,11 +55,11 @@ pub(crate) async fn native_generation_emotion(webview: tauri::Webview, ticket: T
 
 #[tauri::command]
 pub(crate) async fn native_generation_cancel(app: AppHandle, ticket: Ticket, reason: CancelReason, before_reply: Option<bool>,
-    before_dispatch: Option<bool>) -> Result<RouteStatus, StoreError> {
+    before_dispatch: Option<bool>, on_screen: Option<bool>) -> Result<RouteStatus, StoreError> {
     let cancelled = if before_dispatch.unwrap_or(false) {
         Box::pin(cancel_unsent(app, ticket, reason)).await
     } else {
-        Box::pin(cancel_with_policy(app, ticket, reason, before_reply.unwrap_or(false))).await
+        Box::pin(cancel_with_policy(app, ticket, reason, before_reply.unwrap_or(false), on_screen)).await
     };
     logged("native_generation_cancel", cancelled)
 }

@@ -276,8 +276,10 @@ pub(super) struct StreamingOutput {
 
 enum StreamPass {
     Processed(String, Vec<String>),
-    /// The received text, which the scripts did not see.
+    /// The received text of a send whose scripts cannot run.
     Withheld(String),
+    /// The received text, for handlers that run once a read or Stop asks for it.
+    Kept(String),
 }
 
 impl StreamingOutput {
@@ -448,8 +450,9 @@ impl CheckpointSink {
         let stream = self.stream.as_mut().expect("stream pacing requires live output");
         let lua_edit_output = stream.lua_edit_output;
         let stopping = stream.latest.stopping();
+        let unread = stream.unread.swap(false, Ordering::Relaxed);
         // Stop has a Lua listener answer for the whole text. The page stops serving its plugins before Stop arrives here.
-        let kept = stream.unread.swap(false, Ordering::Relaxed) && handlers && (plugins || !stopping);
+        let kept = handlers && if stopping { plugins } else { unread };
         // A kept snapshot leaves a published write to the pass that follows it.
         let mut graph = if kept && stream.preview.is_some() { None } else { stream.graph_update(self.tool_calls.as_deref()) };
         let preview = stream.preview.take();
@@ -459,7 +462,7 @@ impl CheckpointSink {
             let response = self.response.as_ref().expect("stream owner retains its response context").clone();
             (response, self.access.clone(), self.owner.clone(), self.host_port.clone(), self.tool_calls.clone())
         });
-        let latest = (stopping && lua_edit_output).then(|| stream.latest.clone());
+        let latest = stream.latest.clone();
         let (preview, pass) = self.response_worker(move || {
             let mut preview = match setup {
                 Some((response, access, owner, port, records)) => {
@@ -480,10 +483,11 @@ impl CheckpointSink {
             let received = |preview: &StreamPreview| owner_response::withheld_text(preview.prefix(), &snapshot.value, limits, &cancel, maximum);
             if kept {
                 let text = received(&preview)?;
-                return Ok((Some(preview), Ok(StreamPass::Withheld(text))));
+                return Ok((Some(preview), Ok(StreamPass::Kept(text))));
             }
-            // What a listener that does not end in time leaves to Stop.
-            if let Some(latest) = latest { latest.withhold(received(&preview)?); }
+            // What handlers that do not end in time leave to Stop. It does not wait for plugins, which the page stopped serving.
+            if handlers { latest.keep(received(&preview)?, false); }
+            if plugins { latest.processed(); }
             let result = preview.process(&snapshot.value, maximum, previous.as_deref(), graph.as_deref());
             // A page that is gone costs the scripts, not the rest of the paid stream. The last pass reports it.
             if matches!(&result, Err(Refusal::Failed(failure)) if owner_response::lost_page(failure)) {
@@ -506,6 +510,7 @@ impl CheckpointSink {
                 stream.latest.publish_pass(text, names, &inlays)
             }
             StreamPass::Withheld(text) => stream.latest.withhold(text),
+            StreamPass::Kept(text) => stream.latest.keep(text, true),
         };
         if !open { return Err(Refusal::Cancelled); }
         stream.preview = preview;
@@ -657,14 +662,8 @@ impl OutputSink for CheckpointSink {
                 Err(error) => self.refuse(error),
             };
         }
-        if let Some(stream) = &self.stream {
-            if stream.latest.unread() && self.handlers() {
-                // The handlers can take long, and Stop would find only the text up to the last pass.
-                stream.unread.store(true, Ordering::Relaxed);
-                if let Err(error) = self.observe(snapshot.clone()).await { return self.refuse(error); }
-            }
-        }
-        if let Some(stream) = &self.stream { stream.latest.processed(); }
+        // The last text can arrive together with the end of its stream.
+        if let Some(stream) = &self.stream { stream.latest.arrived(); }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
         let multiline_role = snapshot.multiline_role;
         let escaped = if snapshot.buffered && multiline_role.is_none() {
@@ -719,7 +718,7 @@ impl OutputSink for CheckpointSink {
         });
         let (access, receive, owner, port) = (self.access.clone(), self.receive.clone(), self.owner.clone(), self.host_port.clone());
         let lifecycle_id = self.lifecycle_id.clone();
-        let streaming = stream_context.is_some();
+        let (streaming, plugins, limits) = (stream_context.is_some(), response.has_edit_output(), *self.budget.limits());
         let role = multiline_role.unwrap_or(ir::chat::MessageRole::Char);
         let (first, mut info) = (self.first_choice.clone(), self.info.clone());
         let (refused_reply, dispatched) = (self.refused_reply.clone(), self.dispatched);
@@ -737,6 +736,14 @@ impl OutputSink for CheckpointSink {
             let (records, graph) = tool_calls.as_ref().map(|records| records.effects()).unwrap_or_default();
             info.tool_calls = records;
             if let Some(graph) = &graph { tools::GraphMem::overlay(graph, &mut current); }
+            // The last handlers can take long as well.
+            let live = stream_context.as_ref().map(|(latest, ..)| latest.clone());
+            if let Some((latest, _, _, terminal_repeat)) = &stream_context {
+                if !terminal_repeat {
+                    if let Ok(text) = owner_response::received_text(&current, &snapshot.value, limits, &cancel, maximum) { latest.keep(text, false); }
+                }
+                if plugins || *terminal_repeat { latest.processed(); }
+            }
             // A held listener may replace the graph between the snapshot and the first write.
             let pending = std::cell::Cell::new(graph);
             let take_graph = || pending.take().filter(|graph| tool_calls.as_ref().is_some_and(|calls| !calls.retired_graph(graph)));
@@ -767,7 +774,9 @@ impl OutputSink for CheckpointSink {
                 let rows = CheckpointRows::FirstChoice { first: first_receipt(&first), role, variants: variants.clone() };
                 let receipt = offer_first_choice(&*access, &receive, &owner, &cancel, text, plan, &info, streaming, rows, &inlays.borrow(), &refused,
                     |store| save(store, Some(text)))?;
-                record_first(&first, receipt)
+                record_first(&first, receipt)?;
+                if let Some(live) = &live { live.processed(); }
+                Ok(())
             });
             let mut shown = None;
             let mut storage = if let Some((latest, previous, replay, terminal_repeat)) = stream_context {
@@ -804,6 +813,10 @@ impl OutputSink for CheckpointSink {
             }
             if let (Ok(storage), Some(graph)) = (&mut storage, take_graph()) {
                 tools::GraphMem::prepend(&graph, &mut storage.effects);
+            }
+            if let Some(live) = &live {
+                if let Some(text) = storage.as_ref().ok().and_then(|storage| storage.text.as_ref()) { live.keep(text.clone(), false); }
+                live.processed();
             }
             Ok((storage, shown, info, inlays.into_inner()))
         }).await;

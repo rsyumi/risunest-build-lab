@@ -305,7 +305,7 @@ async fn mancer_stream_stop_keeps_the_text_that_no_display_read() {
     assert_eq!(&*live_text(&live).await, "Partial answer.");
     socket.send(Message::text(r#"{"event":"text_stream","text":" The rest."}"#)).await.unwrap();
     live.wait_for_unread().await;
-    live.finish_unread(Duration::from_secs(20)).await;
+    live.stop(false, Duration::from_secs(20)).await;
     let end = tokio::time::timeout(owner::STREAM_STOP_LIMIT / 2, socket.next()).await.expect("the socket ends before the text is processed");
     assert!(!matches!(end, Some(Ok(_))), "{end:?}");
     service::cancel_generation(&mut harness.store, &ticket).unwrap();

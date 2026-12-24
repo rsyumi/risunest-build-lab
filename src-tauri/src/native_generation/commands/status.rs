@@ -4,28 +4,29 @@ use super::*;
 
 #[cfg(test)]
 pub(crate) async fn cancel<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason) -> StoreResult<RouteStatus> {
-    cancel_with_policy(app, ticket, reason, false).await
+    cancel_with_policy(app, ticket, reason, false, None).await
 }
 
 /// What leaves a send as it is instead of cancelling it.
 #[derive(Clone, Copy)]
 enum Unless { Replied, Dispatched }
 
-pub(in crate::native_generation) async fn cancel_with_policy<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, before_reply: bool)
-    -> StoreResult<RouteStatus> {
-    cancel_unless(app, ticket, reason, before_reply.then_some(Unless::Replied)).await
+pub(in crate::native_generation) async fn cancel_with_policy<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, before_reply: bool,
+    on_screen: Option<bool>) -> StoreResult<RouteStatus> {
+    cancel_unless(app, ticket, reason, before_reply.then_some(Unless::Replied), on_screen).await
 }
 
 /// Cancels a send whose request has not left. The status says `issued` for one that has, which goes on.
 pub(in crate::native_generation) async fn cancel_unsent<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason) -> StoreResult<RouteStatus> {
-    cancel_unless(app, ticket, reason, Some(Unless::Dispatched)).await
+    cancel_unless(app, ticket, reason, Some(Unless::Dispatched), None).await
 }
 
-async fn cancel_unless<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, unless: Option<Unless>) -> StoreResult<RouteStatus> {
-    if reason == CancelReason::User && unless.is_none() {
+async fn cancel_unless<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, unless: Option<Unless>, on_screen: Option<bool>)
+    -> StoreResult<RouteStatus> {
+    if let Some(on_screen) = on_screen.filter(|_| reason == CancelReason::User && unless.is_none()) {
         let requested = ticket.clone();
         let live = blocking(&app, move |store| Ok(owner::stream_output(&owner::scope(store)?, &requested))).await?;
-        if let Some(live) = live { live.finish_unread(owner::STREAM_STOP_LIMIT).await; }
+        if let Some(live) = live { live.stop(on_screen, owner::STREAM_STOP_LIMIT).await; }
     }
     let requested = ticket.clone();
     #[cfg(all(test, target_os = "windows"))]
