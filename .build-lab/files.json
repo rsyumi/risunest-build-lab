@@ -34005,14 +34005,14 @@
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 16865,
-      "sha256": "a5608fb80d0b9a967d064a2e27f4d5225d03dfe463e2ef89fc682a40af97a23f"
+      "bytes": 16872,
+      "sha256": "9b2846ce6e1efae7794439d067f007e298522aed7c9759b068f41bc44dad7b86"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 11315,
-      "sha256": "f3eab47685671d79dcd0243b23a26f5902d53a2dd09cb1912c18d04dfc789199"
+      "bytes": 11322,
+      "sha256": "c6a8ecc7065cac31ec817ec30a27e58d85e632d736204a568abdd3dfbfdb2ca2"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -34029,8 +34029,8 @@
     {
       "path": "tests/native/app-run/apple/observe.mjs",
       "mode": "100644",
-      "bytes": 3157,
-      "sha256": "26775b0d812a67ee40a8bc67b100bbb23367d798edaeb88139173f3cb320413a"
+      "bytes": 3500,
+      "sha256": "64c931c42cb0e31a489587e43c02d35fd77117b2a282d7073c7b46b677afee6d"
     },
     {
       "path": "tests/native/app-run/apple/phone.mjs",
@@ -34049,6 +34049,18 @@
       "mode": "100644",
       "bytes": 11703,
       "sha256": "938f0c08fe5f8d737c7d53c9bde68d087de2542b1ba77c6b6b99b8bc2984f4a3"
+    },
+    {
+      "path": "tests/native/app-run/linux/app.mjs",
+      "mode": "100644",
+      "bytes": 10207,
+      "sha256": "71c10bcf0b6737b261e8ab9e6857be8dac7260e2feef81191ccc2aec597a371f"
+    },
+    {
+      "path": "tests/native/app-run/linux/bridge.c",
+      "mode": "100644",
+      "bytes": 3646,
+      "sha256": "e527e46c62777a1ffa6ded3d3aab0e84c37ef88ba29451fb28546a7a3ea1ca3a"
     },
     {
       "path": "tests/native/app-run/localTools.mjs",
@@ -34071,8 +34083,8 @@
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 10883,
-      "sha256": "80071992d418373ed88a0b20bc50f5f5e7f8c78f2a4b3a44230c245956b59992"
+      "bytes": 10943,
+      "sha256": "99bd2eb670e207eb737a68cb6a6e4653d18cebb69b31c7037ef27bca9e591a42"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",
@@ -35726,8 +35738,8 @@
     {
       "path": "tests/README.md",
       "mode": "100644",
-      "bytes": 5914,
-      "sha256": "26e8c0096fb67d835955610291428018c013031a0e5109888978773082491b7e",
+      "bytes": 6647,
+      "sha256": "59767fb53fe9ffdacfc306251bb660c69c288d140818694759c33ac6f4d934f5",
       "reason": "explanatory-document"
     },
     {
