@@ -21,7 +21,7 @@ vi.mock('./modules', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./modules')>()),
     getModuleTriggers: () => [],
 }))
-vi.mock('../tokenizer', async () => (await import('./tests/scriptingsTestHarness')).tokenizerModule({ tokenize: vi.fn(async () => 0) }))
+vi.mock('../tokenizer', () => ({ tokenize: vi.fn(async () => 0) }))
 vi.mock('../parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
 vi.mock('./command', () => ({ processMultiCommand: vi.fn() }))
 vi.mock('./request/request', () => ({ requestChatData: vi.fn() }))
@@ -159,6 +159,7 @@ test.each(['success', 'streaming'] as const)(
                 generationId: 'generation-a',
                 generationInfo: {} as never,
                 promptInfo: {} as never,
+                isTruncatedFinishReason: () => false,
                 removeIncompleteResponse: () => false,
                 streamingDisplayOptimizationMode: () => 'off',
                 ttsAutoSpeech: () => false,
@@ -227,6 +228,7 @@ test('keeps the committed continuation as the selected multiline response candid
         generationId: 'generation-continue',
         generationInfo: {} as never,
         promptInfo: {} as never,
+        isTruncatedFinishReason: () => false,
         removeIncompleteResponse: () => false,
         streamingDisplayOptimizationMode: () => 'off',
         ttsAutoSpeech: () => false,

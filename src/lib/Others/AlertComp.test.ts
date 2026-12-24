@@ -38,7 +38,6 @@ vi.mock('./Help.svelte', async () => (await import('./AlertComp.testSupport')).c
 
 import { language } from 'src/lang'
 import { alertGenerationInfoStore } from '../../ts/alert'
-import { tokenize } from 'src/ts/tokenizer'
 import AlertComp from './AlertComp.svelte'
 import versionData from '../../../version.json'
 import { appVer } from 'src/ts/appVersion'
@@ -292,11 +291,44 @@ describe('AlertComp branch view', () => {
         expect(target.textContent).toContain('message-a')
         expect(target.textContent).toContain('speaker-a')
         // The token row counts the detached message, and the tokenizer stand-in counts characters.
-        const shown = () => target.textContent?.replace(/\s+/g, ' ')
-        expect(shown()).toContain(`Tokens ${message.length}`)
+        expect(target.textContent?.replace(/\s+/g, ' ')).toContain(`Tokens ${message.length}`)
+    })
 
-        vi.mocked(tokenize).mockRejectedValueOnce(new Error('unreadable'))
-        alertGenerationInfoStore.update(info => ({ ...info!, message: { ...info!.message, data: 'a text the tokenizer cannot read' } }))
-        await vi.waitFor(() => expect(shown()).toContain('Tokens ?'))
+    it('lists the sources of the input tokens when their row is pressed', async () => {
+        const show = async (tokenBreakdown?: Record<string, number>) => {
+            alertGenerationInfoStore.set({
+                idx: 1,
+                genInfo: { model: 'test-model', generationId: 'generation-a', inputTokens: 30, outputTokens: 5, maxContext: 100, tokenBreakdown },
+                message: { role: 'char', data: 'reply', chatId: 'message-a' },
+            })
+            alertStore.set({ type: 'requestdata', msg: 'generation-a' })
+            await tick()
+        }
+        const target = document.createElement('div')
+        document.body.appendChild(target)
+        await show({ chat: 12, prompt: 10, other: 8, memory: 0 })
+        mounted = mount(AlertComp, { target })
+        await tick()
+        const row = () => [...target.querySelectorAll('button')].find(button => button.textContent?.includes(language.inputTokens))
+        const cells = () => [...target.querySelectorAll('.grid > *')].map(cell => cell.textContent!.trim())
+        const total = [language.inputTokens, `30 ${language.tokens}`]
+        const rest = [language.outputTokens, `5 ${language.tokens}`, language.maxContextSize, `100 ${language.tokens}`]
+        expect(cells()).toEqual([...total, ...rest])
+
+        row()!.click()
+        await tick()
+        expect(row()!.getAttribute('aria-expanded')).toBe('true')
+        expect(cells()).toEqual([
+            ...total,
+            language.prompt, `10 ${language.tokens}`,
+            language.Chat, `12 ${language.tokens}`,
+            language.tokenBreakdownOther, `8 ${language.tokens}`,
+            ...rest,
+        ])
+
+        // A message from before the sources were recorded has only the total.
+        await show()
+        expect(row()).toBeUndefined()
+        expect(cells()).toEqual([...total, ...rest])
     })
 })

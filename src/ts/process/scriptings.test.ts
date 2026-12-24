@@ -1,11 +1,9 @@
 // @vitest-environment node
 
-import nativeValuesCases from '../../../tests/fixtures/lua/native-values-cases.json'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { beforeAll, expect, inject, test, onTestFinished, vi } from 'vitest'
-import { invoke } from '@tauri-apps/api/core'
 
 // Factory inspection and injected clocks apply only to the main-thread runtime.
 const localRuntimeTest = test.skipIf(inject('luaWorker') === true)
@@ -27,7 +25,6 @@ import { createConversationOperationContext } from './conversationOperationConte
 import type { Chat, character, loreBook } from '../storage/database.svelte'
 import { DBState, ScriptDisplayRefreshPointer } from '../stores.svelte'
 import { risuChatParser } from '../parser/parser.svelte'
-import { tokenCounter } from '../tokenizer'
 import type { LuaEngine } from 'wasmoon'
 import { appendDefaultChatInput } from '../../lib/ChatScreens/defaultChatInput'
 import {
@@ -36,7 +33,7 @@ import {
 } from '../conversationMutations'
 import { captureGenerationConversationOperation } from './generationConversationOperation'
 import { createChatParserDependencyStamp } from '../chatRenderIdentity'
-import { alertConfirm, alertNormal, alertToast } from '../alert'
+import { alertConfirm, alertInput, alertNormal, alertToast } from '../alert'
 import { alertStore } from '../alertQueue'
 import { LuaWorkerExecutor } from './luaWorkerExecutor'
 import outputLuaWasmUrl from './lua/worker.wasm?url'
@@ -65,12 +62,7 @@ vi.mock('../parser/parser.svelte', async () => (await import('./tests/scriptings
 vi.mock('../alert', async () => (await import('./tests/scriptingsTestHarness')).alertModule())
 
 vi.mock('../globalApi.svelte', () => ({ fetchNative: vi.fn(), readImage: vi.fn() }))
-vi.mock('@tauri-apps/api/core', async original => ({
-  ...await original<typeof import('@tauri-apps/api/core')>(),
-  invoke: (await import('../globalApi.testSupport')).tauriCoreModule().invoke,
-}))
-const scriptingPlatform = vi.hoisted(() => ({ runtime: 'tauri' as 'tauri' | 'web', os: 'android' as const }))
-vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => scriptingPlatform))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'android' }))
 vi.mock('../tokenizer', async () => (await import('./tests/scriptingsTestHarness')).tokenizerModule())
 vi.mock('../util', async () => (await import('./tests/scriptingsTestHarness')).utilModule())
 
@@ -175,25 +167,6 @@ beforeAll(async () => {
     : new Response(jsonLuaSource, { status: 200 })))
   const scriptings = await import('./scriptings')
   runScripted = scriptings.runScripted
-})
-
-test('rejects Python scripting on Tauri mobile before creating a Worker', async () => {
-  const worker = vi.fn()
-  const originalWorker = globalThis.Worker
-  vi.stubGlobal('Worker', worker)
-
-  try {
-  await expect(runScripted('print("blocked")', {
-    char: {} as never,
-    chat: { message: [] } as never,
-    mode: 'tauri-mobile-python-gate',
-    type: 'py',
-  })).rejects.toThrow(/Python scripting is unavailable on Tauri mobile/)
-
-  expect(worker).not.toHaveBeenCalled()
-  } finally {
-    vi.stubGlobal('Worker', originalWorker)
-  }
 })
 
 localRuntimeTest('captures field ownership before the Lua factory wait and rejects navigation', async () => {
@@ -859,6 +832,56 @@ test('records sparse arrays as a current-runtime handler error', async () => {
   }
 })
 
+test.each(['editRequest', 'editDisplay', 'editInput', 'editOutput'] as const)(
+  'does not enter Lua for %s when the script has no listener of that type',
+  async (mode) => {
+    const other = mode === 'editInput' ? 'editOutput' : 'editInput'
+    const data = mode === 'editRequest' ? [{ role: 'user' as const, content: 'hello' }] : 'hello'
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const result = await runScripted(`
+        listenEdit('${other}', function() return 'wrong listener' end)
+        json.decode = function() error('dispatched') end
+        json.encode = function() error('dispatched') end
+      `, { char: { chaId: 'lua-no-listener' } as never, chat: { message: [] } as never, data, mode })
+
+      expect(result).toMatchObject({ res: data, stopSending: false })
+      expect(errors).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  },
+)
+
+test('calls listeners that a script registers inside a function, after its top-level code has ended', async () => {
+  const options = {
+    char: { chaId: 'lua-late-listener' } as never,
+    chat: { message: [] } as never,
+    data: 'original',
+    mode: 'editDisplay',
+  }
+  const inside = await runScripted(`
+    local function setup()
+      listenEdit('editDisplay', function(id, value)
+        if value == 'original' then
+          listenEdit('editDisplay', function(id, value) return value .. ' nested' end)
+        end
+        return value .. ' edited'
+      end)
+    end
+    setup()
+  `, options)
+  expect(inside.res).toBe('original edited nested')
+
+  const late = `
+    async(function()
+      for i = 1, 5 do Promise.resolve(i):await() end
+      listenEdit('editDisplay', function(id, value) return value .. ' late' end)
+    end)()
+  `
+  await vi.waitFor(async () => expect((await runScripted(late, options)).res).toBe('original late'))
+})
+
 test.each(['editRequest', 'editInput', 'editOutput'] as const)(
   'records %s listener ordering',
   async (mode) => {
@@ -1044,6 +1067,70 @@ test('keeps repeated stored IDs through a full-chat round trip and drops only th
   expect(result.chat.message.map((message) => message.chatId)).toEqual(['repeated', 'repeated', 'single'])
   expect(result.chat.message.map((message) => (message as unknown as Record<string, unknown>).__plugin)).toEqual([
     undefined, undefined, 'c',
+  ])
+})
+
+test('setFullChat preserves message metadata on an identity round-trip', async () => {
+  const message = [
+    {
+      role: 'user',
+      data: 'hello',
+      chatId: 'id-user',
+      time: 100,
+      name: 'alice',
+      otherUser: true,
+    },
+    {
+      role: 'char',
+      data: 'hi',
+      chatId: 'id-char',
+      time: 200,
+      saying: 'char-a',
+      generationInfo: { generationId: 'gen-1', model: 'model-x' },
+      promptInfo: { promptText: [] },
+    },
+  ]
+
+  const result = await runScripted(`
+    function onStart(id)
+      setFullChat(id, getFullChat(id))
+    end
+  `, {
+    char: {} as never,
+    chat: { message: structuredClone(message) } as never,
+    mode: 'start',
+  })
+
+  expect(result.chat.message).toEqual(message)
+})
+
+test('setFullChat matches messages by chatId and only overwrites role and data', async () => {
+  const result = await runScripted(`
+    function onStart(id)
+      local chat = getFullChat(id)
+      chat[1].data = "edited"
+      chat[2].role = "user"
+      chat[2].time = 999
+      table.insert(chat, 1, { role = "char", data = "prepended" })
+      table.insert(chat, { role = "narrator" })
+      setFullChat(id, chat)
+    end
+  `, {
+    char: {} as never,
+    chat: {
+      message: [
+        { role: 'user', data: 'first', chatId: 'id-1', time: 1 },
+        { role: 'char', data: 'second', chatId: 'id-2', time: 2, generationInfo: { generationId: 'gen-2' } },
+      ],
+    } as never,
+    mode: 'start',
+  })
+
+  expect(result.chat.message).toEqual([
+    { role: 'char', data: 'prepended', chatId: expect.any(String) },
+    { role: 'user', data: 'edited', chatId: 'id-1', time: 1 },
+    { role: 'user', data: 'second', chatId: 'id-2', time: 2, generationInfo: { generationId: 'gen-2' } },
+    { role: 'char', data: '', chatId: expect.any(String) },
   ])
 })
 
@@ -1672,7 +1759,7 @@ test('records absolute and negative chat reads plus recent and length semantics'
       message: [
         { role: 'user', data: 'zero', time: 10 },
         { role: 'char', data: 'one' },
-        { role: 'user', data: 'two', time: 30 },
+        { role: 'user', data: 'two', time: 30, chatId: 'id-two' },
       ],
     } as never,
     mode: 'editInput',
@@ -1680,7 +1767,7 @@ test('records absolute and negative chat reads plus recent and length semantics'
 
   expect(result.res).toEqual({
     first: { role: 'user', data: 'zero', time: 10 },
-    last: { role: 'user', data: 'two', time: 30 },
+    last: { role: 'user', data: 'two', time: 30, chatId: 'id-two' },
     lastData: 'two',
     firstRole: 'user',
     missingChatIsNil: true,
@@ -1689,12 +1776,12 @@ test('records absolute and negative chat reads plus recent and length semantics'
     missingRole: '',
     recent: [
       { role: 'char', data: 'one', time: 0 },
-      { role: 'user', data: 'two', time: 30 },
+      { role: 'user', data: 'two', time: 30, chatId: 'id-two' },
     ],
     recentAll: [
       { role: 'user', data: 'zero', time: 10 },
       { role: 'char', data: 'one', time: 0 },
-      { role: 'user', data: 'two', time: 30 },
+      { role: 'user', data: 'two', time: 30, chatId: 'id-two' },
     ],
     recentZero: [],
     length: 3,
@@ -1731,7 +1818,6 @@ test('records the synthetic LLM Promise await result in a supported listener mod
   expect(requestChatData).toHaveBeenCalledWith({
     formated: [{ role: 'user', content: 'synthetic fixture' }],
     bias: {},
-    nativeAux: 'stream',
     useStreaming: false,
     forceStreaming: false,
     noMultiGen: true,
@@ -1765,8 +1851,10 @@ test.each([
 
 test.each([
   { options: "{ orientation = 'portrait' }", sent: { orientation: 'portrait' } },
-  { options: "{ orientation = 'square' }", sent: null },
-])('generates a Lua image with $options', async ({ options, sent }) => {
+  { options: "{ characters = {{ prompt = 'first', x = 0.5 }} }", sent: { characters: [{ prompt: 'first', x: 0.5 }] } },
+  { options: "{ orientation = 'square' }", error: 'Error: Image orientation must be landscape or portrait, received square' },
+  { options: "{ characters = { first = 'named' } }", error: 'Error: Image characters must be a list with no gaps or named keys' },
+])('generates a Lua image with $options', async ({ options, sent, error }) => {
   vi.mocked(generateAIImage).mockReset()
   vi.mocked(generateAIImage).mockResolvedValue(false)
   const operationCharacter = { chaId: `lua-image-orientation-${sent ? 'valid' : 'invalid'}` }
@@ -1783,8 +1871,93 @@ test.each([
     expect(result.res).toBe('Error: Image generation failed')
     expect(vi.mocked(generateAIImage).mock.calls).toEqual([['prompt', operationCharacter, 'negative', 'inlay', sent]])
   } else {
-    expect(result.res).toBe('Error: Image orientation must be landscape or portrait, received square')
+    expect(result.res).toBe(error)
     expect(generateAIImage).not.toHaveBeenCalled()
+  }
+})
+
+test('saves a generated image under the name a script gives and returns a failure as text', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const previousImage = globalThis.Image
+  globalThis.Image = class {} as never
+  vi.mocked(generateAIImage).mockReset().mockResolvedValue('data:image/png;base64,AA==')
+  vi.mocked(writeInlayImage).mockReset().mockResolvedValue('generated')
+  const generate = () => runScripted(`onStart = async(function(id)
+      return generateImage(id, 'prompt', 'negative', { name = 'portrait of a guest' }):await()
+    end)`, {
+    char: { chaId: 'lua-image-name' } as never,
+    chat: { message: [] } as never,
+    lowLevelAccess: true,
+    mode: 'start',
+  })
+
+  try {
+    expect((await generate()).res).toBe('{{inlay::generated}}')
+    expect(vi.mocked(writeInlayImage).mock.calls.map(([, options]) => options?.name)).toEqual(['portrait of a guest'])
+
+    vi.mocked(generateAIImage).mockRejectedValue(new Error('synthetic provider failure'))
+    expect((await generate()).res).toBe('Error: Image generation failed')
+  } finally {
+    globalThis.Image = previousImage
+    errors.mockRestore()
+    vi.mocked(generateAIImage).mockReset()
+    vi.mocked(writeInlayImage).mockReset()
+  }
+})
+
+test('fills alertInput with the default value a script gives', async () => {
+  vi.mocked(alertInput).mockImplementationOnce(async (_message, _datalist, defaultValue) => `${defaultValue}, edited`)
+
+  const result = await runScripted(`onStart = async(function(id)
+      return alertInput(id, 'question', 'draft'):await()
+    end)`, {
+    char: { chaId: 'lua-alert-input-default' } as never,
+    chat: { message: [] } as never,
+    mode: 'start',
+  })
+
+  expect(result.res).toBe('draft, edited')
+})
+
+test('getCharacterFirstMessage returns alternate greetings by index', async () => {
+  const previousDatabase = DBState.db
+  DBState.db = {
+    characters: [{ firstMessage: 'first', alternateGreetings: ['alt 0', 'alt 1'] }],
+  } as never
+
+  const run = async (call: string) =>
+    (await runScripted(`function onStart(id) return ${call} end`, {
+      char: {} as never,
+      chat: { message: [] } as never,
+      mode: 'start',
+    })).res
+
+  try {
+    expect(await run('getCharacterFirstMessage(id)')).toBe('first')
+    expect(await run('getCharacterFirstMessage(id, -1)')).toBe('first')
+    expect(await run('getCharacterFirstMessage(id, 1)')).toBe('alt 1')
+    expect(await run('getCharacterFirstMessage(id, 5)')).toBe('')
+  } finally {
+    DBState.db = previousDatabase
+  }
+})
+
+test('getCharacterLastMessage falls back to the greeting selected in the chat', async () => {
+  const previousDatabase = vi.mocked(getDatabase).getMockImplementation()!
+  vi.mocked(getDatabase).mockReturnValue({
+    characters: [{ firstMessage: 'first', alternateGreetings: ['alt 0', 'alt 1'] }],
+  } as never)
+
+  try {
+    const result = await runScripted('function onStart(id) return getCharacterLastMessage(id) end', {
+      char: {} as never,
+      chat: { message: [{ role: 'user', data: 'hi' }], fmIndex: 1 } as never,
+      mode: 'start',
+    })
+
+    expect(result.res).toBe('alt 1')
+  } finally {
+    vi.mocked(getDatabase).mockImplementation(previousDatabase)
   }
 })
 
@@ -2605,113 +2778,6 @@ test.each([
   }
 })
 
-test('Tauri Lua requests use the native transport only for valid keys and fail closed on IPC loss', async () => {
-  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-  vi.mocked(invoke).mockReset()
-    .mockResolvedValueOnce(JSON.stringify({ status: 201, data: 'synthetic reply' }))
-    .mockResolvedValueOnce(JSON.stringify({ status: 400, data: 'internal error' }))
-    .mockResolvedValueOnce(JSON.stringify({ status: 400, data: 'Only https requests are allowed' }))
-    .mockResolvedValueOnce(JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' }))
-    .mockRejectedValueOnce(new Error('synthetic IPC failure'))
-  vi.mocked(fetchNative).mockReset()
-  try {
-    const result = await runScripted(`onStart = async(function(id)
-      request('invalid-key', 'https://example.invalid/blocked'):await()
-      local success = request(id, 'https://example.invalid/native'):await()
-      local object = request(id, { url = 'https://example.invalid/table' }):await()
-      local invalid = request(id, 'invalid'):await()
-      local denied = request(id, 'https://example.invalid/denied'):await()
-      local failed = request(id, 'https://example.invalid/failed'):await()
-      return { success = success, object = object, invalid = invalid, denied = denied, failed = failed }
-    end)`, {
-      char: { chaId: 'lua-shared-quota' } as never,
-      chat: { message: [] } as never,
-      lowLevelAccess: true,
-      mode: 'start',
-    })
-    expect(result.res).toEqual({
-      success: JSON.stringify({ status: 201, data: 'synthetic reply' }),
-      object: JSON.stringify({ status: 400, data: 'internal error' }),
-      invalid: JSON.stringify({ status: 400, data: 'Only https requests are allowed' }),
-      denied: JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' }),
-      failed: JSON.stringify({ status: 400, data: 'internal error' }),
-    })
-    expect(vi.mocked(invoke).mock.calls).toEqual([
-      ['lua_request', { url: 'https://example.invalid/native' }],
-      ['lua_request', { url: null }],
-      ['lua_request', { url: 'invalid' }],
-      ['lua_request', { url: 'https://example.invalid/denied' }],
-      ['lua_request', { url: 'https://example.invalid/failed' }],
-    ])
-    expect(fetchNative).not.toHaveBeenCalled()
-    expect([...log.mock.calls, ...error.mock.calls].flat().map(String).join('\n'))
-      .not.toMatch(/example\.invalid|synthetic reply|synthetic IPC failure/)
-  } finally {
-    log.mockRestore()
-    error.mockRestore()
-    vi.mocked(invoke).mockReset()
-  }
-})
-
-test('Lua requests discard detached replies after the key expires', async () => {
-  let resolve!: (value: string) => void
-  vi.mocked(invoke).mockReset().mockReturnValueOnce(new Promise<string>(done => { resolve = done }))
-  const run = () => runScripted(`onStart = async(function(id)
-    if pending then return pending:await() or 'expired' end
-    pending = request(id, 'https://example.invalid/detached')
-    return 'started'
-  end)`, {
-    char: { chaId: 'lua-detached-reply' } as never,
-    chat: { message: [] } as never,
-    lowLevelAccess: true,
-    mode: 'start',
-  })
-  try {
-    expect((await run()).res).toBe('started')
-    expect(invoke).toHaveBeenCalledWith('lua_request', { url: 'https://example.invalid/detached' })
-    resolve(JSON.stringify({ status: 200, data: 'late response' }))
-    expect((await run()).res).toBe('expired')
-  } finally {
-    vi.mocked(invoke).mockReset()
-  }
-})
-
-test('web Lua requests keep validation and quota without logging', async () => {
-  scriptingPlatform.runtime = 'web'
-  vi.mocked(invoke).mockReset()
-  vi.mocked(fetchNative).mockReset()
-    .mockResolvedValueOnce(new Response('web reply', { status: 202 }))
-    .mockRejectedValueOnce(new Error('synthetic web failure'))
-  try {
-    const result = await runScripted(`onStart = async(function(id)
-      local success = request(id, 'https://example.invalid/web'):await()
-      local failed = request(id, 'https://example.invalid/error'):await()
-      local invalid
-      for i = 1, 4 do invalid = request(id, 'invalid'):await() end
-      local denied = request(id, 'https://example.invalid/denied'):await()
-      return { success = success, failed = failed, invalid = invalid, denied = denied }
-    end)`, {
-      char: { chaId: 'lua-web-quota' } as never,
-      chat: { message: [] } as never,
-      lowLevelAccess: true,
-      mode: 'start',
-    })
-    expect(result.res).toEqual({
-      success: JSON.stringify({ status: 202, data: 'web reply' }),
-      failed: JSON.stringify({ status: 400, data: 'internal error' }),
-      invalid: JSON.stringify({ status: 400, data: 'Only https requests are allowed' }),
-      denied: JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' }),
-    })
-    expect(fetchNative).toHaveBeenCalledWith('https://example.invalid/web', { method: 'GET', logFetch: false })
-    expect(fetchNative).toHaveBeenCalledTimes(2)
-    expect(invoke).not.toHaveBeenCalled()
-  } finally {
-    scriptingPlatform.runtime = 'tauri'
-    vi.mocked(fetchNative).mockReset()
-  }
-})
-
 test.each([
   ['LLM', `LLM(id, {{ role = 'user', content = 'wait' }})`],
   ['axLLM', `axLLM(id, {{ role = 'user', content = 'wait' }})`],
@@ -2749,9 +2815,9 @@ test.each([
     observeWait()
     return false
   })
-  if (api === 'request') vi.mocked(invoke).mockReset().mockImplementationOnce(async () => {
+  vi.mocked(fetchNative).mockReset().mockImplementation(async () => {
     observeWait()
-    return JSON.stringify({ status: 200, data: 'done' })
+    return new Response('done')
   })
   vi.mocked(HypaProcesser).mockReset().mockImplementation(function () {
     return {
@@ -2780,7 +2846,7 @@ test.each([
     timeout.mockRestore()
     vi.mocked(requestChatData).mockReset()
     vi.mocked(generateAIImage).mockReset()
-    if (api === 'request') vi.mocked(invoke).mockReset()
+    vi.mocked(fetchNative).mockReset()
     vi.mocked(HypaProcesser).mockReset()
     vi.mocked(loadLoreBookV3PromptFromCompatibilitySnapshot).mockReset()
     continuationRuntime.session = null
@@ -3530,115 +3596,6 @@ test('preserves synchronous writes and reads around an async LLM boundary', asyn
   })
   expect(result.res).toBe('1:2')
   expect(variables.get('counter')).toBe('2')
-})
-
-test.each(nativeValuesCases.cases)('native values paired product contract: $name', async (entry) => {
-  const variables = new Map<string, string>()
-  const result = await runScripted(`${entry.source}\nlistenEdit('editInput', function(id) return run(id) end)`, {
-    char: { chaId: `native-values-${entry.name}` } as never,
-    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
-    mode: 'editInput',
-    getVar: key => variables.get(key) ?? 'null',
-    setVar: (key, value) => {
-      const changed = variables.get(key) !== value
-      variables.set(key, value)
-      return changed
-    },
-  })
-  expect(result.res).toBe(entry.expected)
-  for (const [key, value] of Object.entries(entry.variables ?? {})) expect(variables.get(key)).toBe(value)
-  for (const key of entry.absentVariables ?? []) expect(variables.has(key)).toBe(false)
-})
-
-test.each(nativeValuesCases.recent)('native values paired recent coercion: $name', async (entry) => {
-  const call = entry.argument === '' ? 'getRecentChats(id)' : `getRecentChats(id,${entry.argument})`
-  const result = await runScripted(`listenEdit('editInput', function(id) return #${call} end)`, {
-    char: { chaId: `native-recent-${entry.name}` } as never,
-    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
-    mode: 'editInput',
-  })
-  expect(result.res).toBe(entry.expected)
-})
-
-// Main-thread only: the Worker runtime traps when a host call runs during another host call's argument conversion.
-localRuntimeTest('native values paired key conversion retains ordered state effects before a history error', async () => {
-  const variables = new Map<string, string>()
-  const result = await runScripted(`listenEdit('editInput', function(id)
-    local passes=0
-    local key=setmetatable({}, {__tostring=function() passes=passes+1; setState(id,'passes',passes); return 'x' end})
-    assert(#getRecentChats(id,{[key]=1})==4 and passes==2)
-    assert(not pcall(getRecentChats,id,{toString=false}))
-    return getState(id,'passes')
-  end)`, {
-    char: { chaId: 'native-values-key-effects' } as never,
-    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
-    mode: 'editInput', getVar: key => variables.get(key) ?? 'null',
-    setVar: (key, value) => { const changed = variables.get(key) !== value; variables.set(key, value); return changed },
-  })
-  expect(result.res).toBe(2)
-  expect(variables.get('__passes')).toBe('2')
-})
-
-// Runs loadLoreBooksMain with the given arguments after the id; the parser and the counter record each text in order.
-async function runLoreBudget(suffix: string, reserveArguments: string) {
-  const fixture = operationCharacterFixture(suffix)
-  installOperationCharacterFixture(fixture)
-  Object.assign(fixture.database, { maxContext: 12 })
-  const events: string[] = []
-  vi.mocked(risuChatParser).mockImplementation(value => {
-    events.push(`parse ${value}`)
-    return value
-  })
-  vi.mocked(loadLoreBookV3PromptFromCompatibilitySnapshot).mockResolvedValueOnce({ actives: [
-    { prompt: 'alpha', role: 'system' },
-    { prompt: '  ', role: 'user' },
-    { prompt: 'longer beta', role: 'assistant' },
-    { prompt: 'gamma', role: 'user' },
-  ] } as never)
-  vi.mocked(tokenCounter).mockReturnValueOnce({
-    prefetch: async (texts: string[]) => { events.push(`prefetch ${texts.join(' | ')}`) },
-    count: async (text: string) => {
-      events.push(`count ${text}`)
-      return text.length
-    },
-  } as never)
-
-  try {
-    const result = await runScripted(`
-      lore_budget = async(function(id)
-        return loadLoreBooksMain(id${reserveArguments}):await()
-      end)
-    `, {
-      char: fixture.char,
-      lowLevelAccess: true,
-      mode: 'lore_budget',
-    })
-    return { books: JSON.parse(result.res), events }
-  }
-  finally {
-    vi.mocked(risuChatParser).mockReset()
-  }
-}
-
-test('counts every active lorebook prompt ahead when no reserve leaves the budget unbounded', async () => {
-  const { books, events } = await runLoreBudget('lore-unbounded', '')
-
-  expect(books).toEqual([
-    { data: 'alpha', role: 'system' },
-    { data: 'longer beta', role: 'char' },
-    { data: 'gamma', role: 'user' },
-  ])
-  expect(events).toEqual([
-    'parse alpha', 'parse   ', 'parse longer beta', 'parse gamma',
-    'prefetch alpha | longer beta | gamma', 'count alpha', 'count longer beta', 'count gamma',
-  ])
-})
-
-test('parses no lorebook prompt past the budget a reserve sets', async () => {
-  const { books, events } = await runLoreBudget('lore-budget', ', 0')
-
-  expect(books).toEqual([{ data: 'alpha', role: 'system' }])
-  expect(events).toEqual(['parse alpha', 'count alpha', 'parse   ', 'parse longer beta', 'count longer beta'])
 })
 
 test('expands lorebook and persona text with the variables and messages written earlier in the Lua button handler', async () => {

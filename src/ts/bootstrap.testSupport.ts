@@ -192,10 +192,10 @@ export function workingSetResidencyModule() {
 
 export function persistentDataRuntimeModule() {
     type Runtime = ReturnType<typeof import('./storage/persistentDataRuntime.svelte')['getPersistentDataRuntime']>
+    const flushPendingDataLocally = vi.fn(async () => {})
     return {
-        getPersistentDataRuntime: vi.fn(() => stub<Runtime>({ store: {}, revision: 1, flushPendingData: vi.fn(), expirePersistentTrash: vi.fn(async () => {}),
-            closeNativeGenerations: vi.fn(async () => ({ released: [], fenced: [] })), flushPendingDataLocally: vi.fn(async () => {}),
-            capturePersistentMutationToken: vi.fn(async () => ({ revision: 5 })), acquireDestructiveReplacementFence: vi.fn(async () => ({ revision: 5 })) })),
+        getPersistentDataRuntime: () => stub<Runtime>({ store: {}, revision: 1, flushPendingData: vi.fn(), flushPendingDataLocally, expirePersistentTrash: vi.fn(async () => {}),
+            capturePersistentMutationToken: vi.fn(async () => ({ revision: 5 })), acquireDestructiveReplacementFence: vi.fn(async () => ({ revision: 5 })) }),
         initializeActiveWorkingSet: vi.fn(), configurePersistentDataRuntime: vi.fn(),
         hasPendingOfficialPublication: vi.fn(() => false), publishCurrentOfficialRevision: vi.fn(),
     } satisfies Partial<typeof import('./storage/persistentDataRuntime.svelte')>
@@ -235,6 +235,7 @@ export function officialAccountSnapshotModule() {
     return {
         OfficialAccountSnapshotAdapter: class {} as unknown as Snapshot['OfficialAccountSnapshotAdapter'],
         createOfficialAssociationMarkers: () => stub<ReturnType<Snapshot['createOfficialAssociationMarkers']>>({}),
+        officialRestoreWarnings: () => [],
     } satisfies Partial<Snapshot>
 }
 
@@ -264,7 +265,7 @@ export function nativeOfficialAccountFlowModule() {
     return {
         configureNativeOfficialAccountFlow: vi.fn(),
         restoreNativeOfficialAccountCandidate: vi.fn<Flow['restoreNativeOfficialAccountCandidate']>(),
-        createNativeOfficialAccountFlowService: () => stub<ReturnType<Flow['createNativeOfficialAccountFlowService']>>({ flow: {}, snapshotRequestReauthentication: {} }),
+        createNativeOfficialAccountFlowService: () => stub<ReturnType<Flow['createNativeOfficialAccountFlowService']>>({ flow: {}, sionywLogin: {}, snapshotRequestReauthentication: {} }),
         nativeOfficialAccountKeys: stub<Flow['nativeOfficialAccountKeys']>({ association: 'association', assetLedger: 'asset-ledger' }),
         normalizeNativeOfficialAccountCredential: (value: unknown) => value as ReturnType<Flow['normalizeNativeOfficialAccountCredential']>,
     } satisfies Partial<Flow>
@@ -355,13 +356,7 @@ export function nativeLocalUrlsModule() {
 }
 
 export function iosNativeModule() {
-    return {
-        initializeIOSNative: vi.fn(), installIOSKeepRunning: vi.fn(), installIOSLiveActivity: vi.fn(), installIOSPersistenceLifecycle: vi.fn(),
-        // What the module answers where background generation is off.
-        beginIOSGeneration: vi.fn(async (signal?: AbortSignal) => ({
-            signal, admitted: () => false, expired: () => false, progress: () => {}, dispose: async () => {},
-        })),
-    } satisfies Partial<typeof import('./iosNative')>
+    return { initializeIOSNative: vi.fn(), installIOSKeepRunning: vi.fn(), installIOSLiveActivity: vi.fn(), installIOSPersistenceLifecycle: vi.fn() } satisfies Partial<typeof import('./iosNative')>
 }
 
 export function externalStorageProductionModule(startup: BootstrapTestState) {

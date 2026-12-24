@@ -1,4 +1,5 @@
-import { imageAliases, selectedImageFormat, ImageFormatError } from '../../media/imageFormats';
+import { selectedImageFormat, ImageFormatError } from '../../media/imageFormats';
+import { attachableMediaExtensions } from './attachableMedia';
 import { DBState, selectedCharID } from 'src/ts/stores.svelte';
 import { get } from 'svelte/store';
 import { sendChat } from '../index.svelte';
@@ -14,16 +15,12 @@ import {
     acquireCompleteConversation,
     captureSelectedConversationTarget,
     getActiveConversationSession,
-    getPersistentNavigationGeneration,
-    getPersistentStorageAuthorityEpoch,
 } from 'src/ts/storage/persistentDataRuntime.svelte';
-import type { ActiveConversationPin } from 'src/ts/storage/activeConversationSession';
 import type { CompleteConversationLease } from 'src/ts/storage/activeWorkingSet.svelte';
 import {
     appendConversationMessage,
     captureConversationMutationTarget,
     isConversationMutationTargetCurrent,
-    rebindConversationMutationTarget,
     refreshConversationMutationTarget,
 } from 'src/ts/conversationMutations';
 
@@ -38,17 +35,10 @@ async function sendPofile(arg:sendFileArg){
     const reservation = attempt instanceof Promise ? await attempt : attempt
     if (!reservation) return
     let completeLease: CompleteConversationLease | null = null
-    let replacementPin: ActiveConversationPin | undefined
     let saveTarget: PoSaveTarget | null = null
     try {
-    const navigation = getPersistentNavigationGeneration()
-    const authority = getPersistentStorageAuthorityEpoch()
-    const ownerIsCurrent = () => reservation.isCurrent() &&
-        getPersistentNavigationGeneration() === navigation &&
-        getPersistentStorageAuthorityEpoch() === authority
     const target = captureSelectedConversationTarget()
     if (target) completeLease = await acquireCompleteConversation('po-multisend', target)
-    if (controller.signal.aborted || !ownerIsCurrent()) return
     let result = ''
     let msgId = ''
     let note = ''
@@ -75,17 +65,14 @@ async function sendPofile(arg:sendFileArg){
             getActiveConversationSession(),
         )
     }
-    const owner = { characterId: currentCharacter.chaId, conversationId: currentConversation.id }
-    const refreshMutationTarget = (afterSend = false) => {
+    const refreshMutationTarget = () => {
         const character = DBState.db.characters[get(selectedCharID)]
         const refreshedTarget = refreshConversationMutationTarget(
             mutationTarget,
             character,
             character?.chats[character.chatPage],
             getActiveConversationSession(),
-        ) ?? (afterSend && rebindConversationMutationTarget(
-            owner, character, character?.chats[character.chatPage], getActiveConversationSession(),
-        ))
+        )
         if (!refreshedTarget) return false
         mutationTarget = refreshedTarget
         return true
@@ -109,20 +96,15 @@ async function sendPofile(arg:sendFileArg){
             if(note !== ''){
                 text = `Note: ${note}\n${text}`
             }
-            if (controller.signal.aborted || !ownerIsCurrent() || !mutationTargetIsCurrent()) return
+            if (controller.signal.aborted || !mutationTargetIsCurrent()) return
             appendConversationMessage(mutationTarget, {
                 role: 'user',
                 data: text
             })
             if (!refreshMutationTarget()) return
-            const previousSession = mutationTarget.session
-            const completed = await sendChat({ signal: controller.signal, nativeIntent: 'ordinary' }, reservation)
-            if (!completed || controller.signal.aborted || !ownerIsCurrent() || !refreshMutationTarget(true)) return
-            if (mutationTarget.session !== previousSession) {
-                replacementPin?.release()
-                replacementPin = mutationTarget.session?.acquirePin('compatibility')
-            }
-            const res = mutationTarget.messages.at(-1)
+            const completed = await sendChat({ signal: controller.signal }, reservation);
+            if (!completed || controller.signal.aborted || !refreshMutationTarget()) return
+            const res = currentConversation.message[currentConversation.message.length-1]
             if (res?.role !== 'char') return
             const msgStr = res.data.split('\n').filter((a) => {
                 return a !== ''
@@ -179,12 +161,9 @@ async function sendPofile(arg:sendFileArg){
         }
 
     }
-    if (!controller.signal.aborted && ownerIsCurrent()) {
-        await saveTarget.finish(result)
-        if(linesDone) alertNormal(language.fileMessages.poLinesTranslated(linesDone, arg.file.trimEnd().split('\n').length))
-    }
+    await saveTarget.finish(result)
+    if(linesDone) alertNormal(language.fileMessages.poLinesTranslated(linesDone, arg.file.trimEnd().split('\n').length))
     } finally {
-        replacementPin?.release()
         completeLease?.release()
         reservation.release()
         await saveTarget?.close()
@@ -282,18 +261,7 @@ export async function postChatFile(query:string|{
 }):Promise<postFileResult[]>{
     const failures: string[] = []
     const files = typeof(query) === 'string' ? (await selectMultipleFile([
-        //image format
-        ...imageAliases,
-
-        //audio format
-        'wav',
-        'mp3',
-        'ogg',
-        'flac',
-
-        //video format
-        'mp4',
-        'webm',
+        ...attachableMediaExtensions,
         'mpeg',
         'avi',
 

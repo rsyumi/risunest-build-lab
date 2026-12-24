@@ -3,15 +3,14 @@
     import { XIcon, DownloadIcon, PlusIcon, SearchIcon } from '@lucide/svelte'
     import { language } from 'src/lang'
     import { DBState } from 'src/ts/stores.svelte'
-    import { getFileImageSource } from 'src/ts/globalApi.svelte'
+    import { saveAsset, getFileImageSource } from 'src/ts/globalApi.svelte'
     import { isTauri } from 'src/ts/platform'
     import { gallerySize } from 'src/ts/gallery/preferences'
-    import { selectStoredAssets } from 'src/ts/storage/nativeAssetSelection'
-    import { imageAliases } from 'src/ts/media/imageFormats'
+    import { selectMultipleFile, selectSingleFile } from 'src/ts/util'
+    import { imageAliases, selectedImageFormat, stripImageExtension } from 'src/ts/media/imageFormats'
     import { selectCharImg } from 'src/ts/characters'
     import { alertActionConfirm, alertError, alertToast } from 'src/ts/alert'
-    import { commitPreparedUnitIntent, mutateCharacterDetailFields, readPersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
-    import { captureStorageAuthority } from 'src/ts/storage/storageAuthorityCheck'
+    import { commitPreparedUnitIntent, mutatePersistentCharacterDetail, readPersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
     import type { ScopedRevisionLease } from 'src/ts/storage/storeSelectors'
     import { releasePersistentRevisionLease } from 'src/ts/storage/persistentRecordIterator'
     import { getPersistentDataStore } from 'src/ts/storage/persistentDataStoreFactory'
@@ -22,7 +21,7 @@
     import { nativeFileOperation } from 'src/ts/storage/nativeFileJobManager'
     import { contentExportBusyMessage } from 'src/ts/storage/fileOperationErrorPresentation'
     import {
-        prepareGalleryModuleMutation, readPinnedAssetOwner, assetGalleryItems, assetGalleryPage, assetSectionCount, assertAssetSnapshots, addGalleryAssets,
+        prepareGalleryModuleMutation, readPinnedAssetOwner, assetGalleryItems, assetGalleryPage, assetSectionCount, assetExtension, assertAssetSnapshots, addGalleryAssets,
         deleteGalleryAssets, selectionAfterAssetDelete, renameGalleryAsset, replaceGalleryAsset, setGalleryCharacterIcon,
         setGalleryPromptExcluded, validateAssetName, AssetNameError, StaleAssetSelectionError,
         type AssetOwner, type AssetOwnerData, type AssetSection, type AssetGalleryItem,
@@ -193,14 +192,14 @@
     }
     async function report(error: unknown) {
         if (error instanceof StaleAssetSelectionError) { clear(); if (owner.kind === 'character') await readPersistentCharacterDetail(owner.id, 'gallery-stale-selection'); alertToast(text.staleAsset) }
-        else alertError(contentExportBusyMessage(error) ?? (error instanceof Error ? error : String(error)))
+        else alertError(contentExportBusyMessage(error) ?? String(error))
     }
-    async function mutate(action: string, change: (value: AssetOwnerData) => void, targetOwner = owner) {
-        if (targetOwner.kind === 'character') {
-            const found = await mutateCharacterDetailFields(targetOwner.id, `gallery-${action}`, ({ character }) => change(character))
+    async function mutate(action: string, change: (value: AssetOwnerData) => void) {
+        if (owner.kind === 'character') {
+            const found = await mutatePersistentCharacterDetail(owner.id, `gallery-${action}`, ({ character }) => change(character))
             if (!found) throw new StaleAssetSelectionError()
         } else {
-            await commitPreparedUnitIntent(`gallery-${action}`, reader => prepareGalleryModuleMutation(reader, targetOwner.id, change))
+            await commitPreparedUnitIntent(`gallery-${action}`, reader => prepareGalleryModuleMutation(reader, owner.id, change))
         }
     }
     async function action(operation: () => Promise<void>) {
@@ -208,47 +207,47 @@
         busy = true
         try { await operation() } catch (error) { await report(error) } finally { busy = false }
     }
-    function selectGalleryAssets(targetSection: AssetSection, multiple: boolean) {
-        const image = targetSection !== 'assets'
-        return selectStoredAssets(image ? imageAliases : allExtensions, { gallery: true, image, multiple })
+    // An identified image is stored and declared under its canonical extension, like the other asset selectors.
+    async function storeFile(file: { name: string; data: Uint8Array }) {
+        const format = selectedImageFormat(file.data, file.name)
+        const ext = format?.ext ?? assetExtension(file.name)
+        return { key: await saveAsset(file.data, '', format ? `${stripImageExtension(file.name)}.${ext}` : file.name), ext }
     }
     async function add() {
         const targetSection = section
-        const targetOwner = owner
-        const checkAuthority = captureStorageAuthority()
         await action(async () => {
-            const prepared = await selectGalleryAssets(targetSection, true)
-            if (!prepared.length) return
-            checkAuthority()
-            await mutate('add-assets', value => addGalleryAssets(targetOwner, value, targetSection, prepared), targetOwner)
+            const files = targetSection === 'assets' ? await selectMultipleFile(allExtensions)
+                : await selectMultipleFile(imageAliases, { image: true })
+            if (!files?.length) return
+            const prepared: { name: string; key: string; ext: string }[] = []
+            for (const file of files) prepared.push({ name: file.name, ...await storeFile(file) })
+            await mutate('add-assets', value => addGalleryAssets(owner, value, targetSection, prepared))
         })
     }
     async function remove(entries: AssetGalleryItem[]) {
         const removable = entries.filter(entry => !entry.portrait)
         if (!removable.length) return
-        const targetOwner = owner
         await action(async () => {
             if (!await alertActionConfirm({ title: text.deleteAssetsTitle, description: galleryFormat(text.deleteAssets, removable.length), cancelLabel: text.cancel, actionLabel: text.remove })) return
             const previousSelection = [...selections.values()]
-            await mutate('delete-assets', value => deleteGalleryAssets(targetOwner, value, removable), targetOwner)
+            await mutate('delete-assets', value => deleteGalleryAssets(owner, value, removable))
             selections = selectionAfterAssetDelete(owner, data, previousSelection, removable)
             lastSelectedIndex = -1
         })
     }
     async function replace(target: AssetGalleryItem) {
-        const targetOwner = owner
-        const checkAuthority = captureStorageAuthority()
         await action(async () => {
             if (target.portrait) {
                 assertAssetSnapshots(owner, data, [target])
-                const index = DBState.db.characters.findIndex(value => value.chaId === targetOwner.id)
-                if (index >= 0) await selectCharImg(index, value => assertAssetSnapshots(targetOwner, value, [target]))
+                const index = DBState.db.characters.findIndex(value => value.chaId === owner.id)
+                if (index >= 0) await selectCharImg(index, value => assertAssetSnapshots(owner, value, [target]))
                 return
             }
-            const [file] = await selectGalleryAssets(target.section, false)
+            const file = target.section === 'assets' ? await selectSingleFile(allExtensions)
+                : await selectSingleFile(imageAliases, { image: true })
             if (!file) return
-            checkAuthority()
-            await mutate('replace-asset', value => replaceGalleryAsset(targetOwner, value, target, file.key, file.ext), targetOwner)
+            const { key, ext } = await storeFile(file)
+            await mutate('replace-asset', value => replaceGalleryAsset(owner, value, target, key, ext))
         })
     }
     function startRename(target: AssetGalleryItem) { renameTarget = target; renameValue = target.name; renameError = '' }
@@ -258,7 +257,7 @@
         try { validateAssetName(owner, data, target.section, renameValue, target.position) }
         catch (error) { if (error instanceof AssetNameError) renameError = error.reason === 'empty' ? text.nameEmpty : text.nameDuplicate; return }
         busy = true
-        try { await mutate('rename-asset', value => renameGalleryAsset(target.owner, value, target, renameValue), target.owner); renameTarget = null }
+        try { await mutate('rename-asset', value => renameGalleryAsset(owner, value, target, renameValue)); renameTarget = null }
         catch (error) { if (error instanceof AssetNameError) renameError = error.reason === 'empty' ? text.nameEmpty : text.nameDuplicate; else { renameTarget = null; await report(error) } }
         finally { busy = false }
     }
@@ -292,8 +291,8 @@
     }
 </script>
 
-<div class="asset-overlay" role="dialog" aria-modal="true" aria-label={galleryFormat(text.assetTitle, ownerName)} tabindex="-1" use:modalNavigation={{ close: onclose }}>
-    <div class="asset-panel">
+<div class="risunest-ui asset-overlay" role="dialog" aria-modal="true" aria-label={galleryFormat(text.assetTitle, ownerName)} tabindex="-1" use:modalNavigation={{ close: onclose }}>
+    <div class="asset-panel risunest-dialog risunest-dialog-full">
         <header class="asset-header"><h2>{galleryFormat(text.assetTitle, ownerName)}{#if owner.kind === 'module'}<small>{text.assets} {listing.counts.assets}</small>{/if}</h2><button class="asset-close" aria-label={text.close} onclick={onclose}><XIcon size={20} /></button></header>
         {#if owner.kind === 'character'}
             <div class="asset-tabs"><nav bind:this={tabNavigation} class="g-tabs" aria-label={text.gallery}>{#each sections as value}<button class:active={section === value} aria-current={section === value ? 'page' : undefined} onclick={() => changeSection(value)}>{text[value]} <span class="count">{listing.counts[value]}</span></button>{/each}</nav></div>
@@ -332,10 +331,10 @@
                 {#if viewerMetadata.width && viewerMetadata.height}<dt>{text.resolution}</dt><dd>{viewerMetadata.width} × {viewerMetadata.height}</dd>{/if}
                 {#if viewerMetadata.size !== undefined}<dt>{text.size}</dt><dd>{galleryBytes(viewerMetadata.size)}</dd>{/if}
             </dl>
-            {#if owner.kind === 'character' && target.section === 'assets' && data.prebuiltAssetCommand}<label class="asset-exclude"><input type="checkbox" disabled={busy} checked={data.prebuiltAssetExclude?.includes(target.key) ?? false} onchange={(event) => { const checked = event.currentTarget.checked; void action(() => mutate('exclude-asset', value => setGalleryPromptExcluded(target.owner, value, target, checked), target.owner)) }}/>{text.promptExclude}</label>{/if}
+            {#if owner.kind === 'character' && target.section === 'assets' && data.prebuiltAssetCommand}<label class="asset-exclude"><input type="checkbox" disabled={busy} checked={data.prebuiltAssetExclude?.includes(target.key) ?? false} onchange={(event) => { const checked = event.currentTarget.checked; void action(() => mutate('exclude-asset', value => setGalleryPromptExcluded(owner, value, target, checked))) }}/>{text.promptExclude}</label>{/if}
         {/snippet}
         {#snippet actions()}
-            {#if target.section === 'icons' && !target.portrait}<button class="g-button small" disabled={busy} onclick={() => action(() => mutate('set-icon', value => setGalleryCharacterIcon(target.owner, value, target), target.owner))}>{text.setIcon}</button>{/if}
+            {#if target.section === 'icons' && !target.portrait}<button class="g-button small" disabled={busy} onclick={() => action(() => mutate('set-icon', value => setGalleryCharacterIcon(owner, value, target)))}>{text.setIcon}</button>{/if}
             <button class="g-button small" disabled={busy} onclick={() => replace(target)}>{text.replace}</button>
             <button class="g-button small" disabled={busy} onclick={() => download([target], false)}>{text.download}</button>
             {#if !target.portrait}<button class="g-button small danger" disabled={busy} onclick={() => remove([target])}>{text.remove}</button>{/if}
@@ -344,7 +343,7 @@
 {/if}
 {#if renameTarget}
     <div class="rename-overlay" role="dialog" aria-modal="true" aria-labelledby="asset-rename-title" tabindex="-1" use:modalNavigation={{ close: () => renameTarget = null }}>
-        <form class="rename-dialog" onsubmit={(event) => { event.preventDefault(); void rename() }}>
+        <form class="rename-dialog risunest-dialog" onsubmit={(event) => { event.preventDefault(); void rename() }}>
             <h3 id="asset-rename-title">{text.rename}</h3>
             <div class="rename-field"><label for="asset-rename-value">{text.name}</label>
             <input id="asset-rename-value" value={renameValue} oninput={(event) => { renameValue = event.currentTarget.value; renameError = '' }} aria-invalid={!!renameError} aria-describedby="asset-rename-help asset-rename-error"/>
@@ -357,11 +356,11 @@
 
 <style>
     .asset-overlay { position:fixed; inset:0; z-index:130; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; padding:1.25rem; color:var(--risu-theme-textcolor); }
-    .asset-panel { width:min(72rem,100%); height:90dvh; display:flex; flex-direction:column; overflow:hidden; background:var(--risu-theme-bgcolor); border:1px solid var(--risu-theme-darkborderc); border-radius:.75rem; }
+    .asset-panel { width:min(72rem,100%); height:90dvh; display:flex; flex-direction:column; overflow:hidden; background:var(--risu-theme-bgcolor); border:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-xl); }
     .asset-header { display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding:.875rem .75rem 0; flex:none; }
     .asset-header h2 { flex:1; min-width:0; font-size:1.125rem; font-weight:700; margin:0; overflow-wrap:anywhere; }
     .asset-header small { margin-left:.375rem; color:var(--risu-theme-textcolor2); font-size:13px; font-weight:400; }
-    .asset-close { display:inline-flex; width:2.25rem; height:2.25rem; align-items:center; justify-content:center; border:0; border-radius:.375rem; background:transparent; color:var(--risu-theme-textcolor2); }
+    .asset-close { display:inline-flex; width:2.25rem; height:2.25rem; align-items:center; justify-content:center; border:0; border-radius:var(--radius-md); background:transparent; color:var(--risu-theme-textcolor2); }
     .asset-close:hover { color:var(--risu-theme-textcolor); background:var(--risu-theme-selected); }
     .asset-close:focus-visible { outline:2px solid var(--risu-theme-borderc); outline-offset:2px; }
     .asset-tabs { padding:0 .75rem; border-bottom:1px solid var(--risu-theme-darkborderc); }
@@ -375,10 +374,10 @@
     .asset-info dd .g-button.quiet { margin-left:-.625rem; }
     .asset-exclude { display:flex; align-items:center; gap:.5rem; margin-top:1rem; font-size:.85rem; }
     .rename-overlay { position:fixed; inset:0; z-index:170; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; padding:1rem; color:var(--risu-theme-textcolor); }
-    .rename-dialog { width:100%; max-width:32rem; max-height:100%; overflow-y:auto; display:flex; flex-direction:column; gap:1rem; padding:1rem; border:0; border-radius:.375rem; background:var(--risu-theme-darkbg); }
+    .rename-dialog { width:100%; max-width:32rem; max-height:100%; overflow-y:auto; display:flex; flex-direction:column; gap:1rem; padding:1rem; border:0; border-radius:var(--radius-md); background:var(--risu-theme-darkbg); }
     .rename-dialog h3 { font-size:1.25rem; font-weight:700; line-height:1.4; white-space:pre-wrap; margin:0; }
     .rename-field { display:grid; gap:.35rem; font-size:.875rem; }
-    .rename-dialog input { width:100%; min-width:0; padding:.5rem 1rem; background:transparent; color:var(--risu-theme-textcolor); border:1px solid var(--risu-theme-darkborderc); border-radius:.375rem; font:inherit; }
+    .rename-dialog input { width:100%; min-width:0; padding:.5rem 1rem; background:transparent; color:var(--risu-theme-textcolor); border:1px solid var(--risu-theme-darkborderc); border-radius:var(--radius-md); font:inherit; }
     .rename-dialog input[aria-invalid='true'] { border-color:color-mix(in srgb,var(--risu-theme-danger-400) 70%,transparent); }
     .rename-dialog p { font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--risu-theme-textcolor2); margin:0; }
     .rename-error { font-size:13px; color:var(--risu-theme-danger-400); }

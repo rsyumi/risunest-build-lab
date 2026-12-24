@@ -16,18 +16,20 @@ import { setDatabase, getDatabase, type Database } from "./storage/database.svel
 import { getStartupExclusions, loadDeviceSettings } from "./storage/deviceSettings";
 import { recordNativeLogError, setNativeLogFileEnabled } from "./nativeLog";
 import { generationDiagnostics, type StoreOperationTrace } from './generationDiagnostics'
-import { createNativeGenerationPort } from './storage/nativeGeneration'
 import { registerRuntimeErrorHandlers } from "./runtimeErrors";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, LoadingStatusState, bootFailure } from "./stores.svelte";
 import { afterPluginsStarted, keepPluginsOffForThisStart, loadPlugins, loadPluginsAfterAuthoritativeRestore } from "./plugins/plugins.svelte";
 import { setPluginStartupSyncExcluded } from './plugins/pluginStartupGate';
-import { alertActionConfirm, alertConfirm, alertError, alertInput, alertLogin, alertMd, alertNormal, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
+import { alertActionConfirm, alertConfirm, alertError, alertInput, alertMd, alertNormal, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
 import { backgroundErrorMessage } from "./storage/backgroundErrorMessage";
 import { applyHubSelection, characterURLImport, downloadRisuHub, hubURL, registerOpenedFileImports } from "./characterCards";
 import { initializeNativeLocalUrls } from "./nativeLocalUrls";
 import { loadRisuAccountData } from "./drive/accounter";
+import { clearSionywCredentials, configureSionywLoginStore, isSionywActive } from "./sionyw";
+import { SionywLoginRequiredError, askHeldSionywRelogin, holdSionywRelogin } from "./storage/accountRequest";
 import { updateAnimationSpeed } from "./gui/animation";
+import { updateRadiusScale } from "./gui/radius";
 import { updateColorScheme, updateTextThemeAndCSS } from "./gui/colorscheme";
 import { changeLanguage, language } from "src/lang";
 import { startObserveDom } from "./observer.svelte";
@@ -53,7 +55,7 @@ import {
 import { isTauri, isTauriAndroid, isTauriDesktop, isTauriIOS } from "./platform";
 import { mobileDeferredHoldsSettled } from "./mobileBackgroundTask";
 import { installAndroidKeepRunning } from "./androidGenerationKeepAlive";
-import { nativeGenerationReleased, setGenerationBackground } from "./process/generationState";
+import { setGenerationBackground } from "./process/generationState";
 import { beginGenerationBackground } from "./process/generationBackground";
 import { registerModelDynamic } from "./model/modellist";
 import {
@@ -88,7 +90,7 @@ import { resolveBlobStore } from "./storage/platformBlobStore";
 import {
     OfficialAccountSnapshotAdapter,
     createOfficialAssociationMarkers,
-    type OfficialRestoreOmissions,
+    officialRestoreWarnings,
 } from "./storage/sync/officialAccountSnapshot";
 import { createNativeOfficialAccountAssets } from "./storage/sync/nativeOfficialAccountAssets";
 import { getSyncConflictBackupStore } from "./storage/sync/syncConflictBackup";
@@ -144,10 +146,7 @@ import {
     nativeOfficialAccountKeys,
     normalizeNativeOfficialAccountCredential,
 } from "./storage/sync/nativeOfficialAccountFlow";
-import {
-    NativeFileJobError,
-    runNativeOfficialAccountSnapshotRestore,
-} from "./storage/nativeFileJobs";
+import { runNativeOfficialAccountSnapshotRestore } from "./storage/nativeFileJobs";
 import { createNativeOfficialAssetPublisher, createNativeOfficialPublicationJobPublisher } from "./storage/sync/nativeOfficialPublicationJob";
 import {
     createNativeOfficialPublicationRecovery,
@@ -169,8 +168,6 @@ import {
     type RetainableReplacementFence,
 } from './storage/retainableReplacementFence'
 
-const NATIVE_GENERATION_EXIT_CLOSE_MILLIS = 1_500
-const NATIVE_GENERATION_EXIT_END_MILLIS = 5_000
 const appWindow = isTauri ? getCurrentWebviewWindow() : null
 let disposeLifecycleCommitListeners: (() => void) | undefined
 let disposeMacosLifecycle: (() => void) | undefined
@@ -209,12 +206,37 @@ function registerAndroidScreenshotPublicationRecovery() {
     )))
 }
 
+/** Asks the account login question the start put off, then continues what needed the login. */
+async function askHeldAccountLogin(accountSyncWaits: boolean): Promise<void> {
+    try {
+        const outcome = await askHeldSionywRelogin()
+        if (!outcome) return
+        if (!accountSyncWaits) {
+            if (outcome === 'declined') return
+            await loadRisuAccountData({ automatic: true })
+                .catch(error => console.error('Account data could not be loaded', error))
+        } else if (outcome === 'declined') {
+            alertError(language.risuNest.account.sionywRequired)
+        } else if (await alertConfirm(language.risuNest.account.sionywReload)) {
+            // Account sync is set up only during a start.
+            await yieldToUi()
+            await getPersistentDataRuntime().flushPendingDataLocally('account-login')
+            location.reload()
+        }
+    } catch (error) {
+        console.error('Account login after the start failed', error)
+        alertError(backgroundErrorMessage(error))
+    }
+}
+
 /**
  * Loads the application data.
  */
 export async function loadData() {
     if (get(loadedStore)) return
     generationDiagnostics.startDocument()
+    let interactive = false
+    let accountSyncNeedsLogin = false
     let stage: BootStage = 'startup'
     LoadingStatusState.startedAt = performance.now()
     bootFailure.set(null)
@@ -306,16 +328,6 @@ export async function loadData() {
         if (recoveredNativeFileJobs.libraryRestoreCommitted) holdServerSyncAfterRestore()
         const recoveredNativeRestoreJobs =
             recoveredNativeFileJobs.pendingRestoreAcknowledgements
-        // Loading the working set can take over a generation native still runs, which needs the hold too.
-        if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
-        configurePersistentDataRuntime({
-            nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal, onProviderStart) => {
-                const { serveNativeMcpPage } = await import('./process/mcp/nativeMcp')
-                if (!signal.aborted) serveNativeMcpPage()
-                const { handoffNativePluginHost } = await import('./process/nativePluginHost')
-                await handoffNativePluginHost(ticket, signal, onProviderStart)
-            }, alertError) : null,
-        })
         const runtime = getPersistentDataRuntime()
         const { flush: flushLifecycle, flushForLifecycle } = createLifecycleFlush({
             runtime,
@@ -475,14 +487,6 @@ export async function loadData() {
                 },
             })
             : undefined
-        const pluginOmissionWarnings = (omissions?: OfficialRestoreOmissions) => [
-            ...(omissions?.pluginStorage
-                ? [language.portableBackup.omittedRestoreData.pluginStorage(omissions.pluginStorage)]
-                : []),
-            ...(omissions?.oversizedPluginStorage
-                ? [language.portableBackup.omittedRestoreData.oversizedPluginStorage(omissions.oversizedPluginStorage)]
-                : []),
-        ]
         const officialAdapter = new OfficialAccountSnapshotAdapter({
             store: runtime.store,
             resolveBlobs: resolveBlobStore,
@@ -493,14 +497,14 @@ export async function loadData() {
                 ? undefined
                 : (omissions) => alertActionConfirm({
                     title: language.loadDataFromAccount,
-                    description: pluginOmissionWarnings(omissions).join('\n\n'),
+                    description: [...officialRestoreWarnings(omissions), language.risuNest.account.omittedAccountData].join('\n\n'),
                     actionLabel: language.confirm,
                     cancelLabel: language.cancel,
                 }),
             restoreCandidate: isTauri
                 ? (candidate, expectedRevision, signal, omissions) => restoreNativeOfficialAccountCandidate(
                     runtime, candidate, expectedRevision, signal,
-                    [language.risuNest.backup.officialRestoreInlayWarning, ...pluginOmissionWarnings(omissions)],
+                    [language.risuNest.backup.officialRestoreInlayWarning, ...officialRestoreWarnings(omissions)],
                 )
                 : undefined,
             markPublished: () => undefined,
@@ -552,6 +556,7 @@ export async function loadData() {
         })
         let officialReconcilePublish = false
         if (!excluded('account')) await transition('account-bootstrap', language.risuNest.startup.account)
+        if (!isTauri) holdSionywRelogin()
         // Account startup initializes the working set, so a start without it must do so itself.
         if (excluded('account')) await initializeActiveWorkingSet(local.database)
         const accountBootstrap = excluded('account') ? { officialEnabled: false } : await initializeOfficialAccountBootstrap({
@@ -597,7 +602,9 @@ export async function loadData() {
             },
             onRemoteError: (error) => {
                 console.error(error)
-                alertError(backgroundErrorMessage(error))
+                // The question follows once the app is ready.
+                if (error instanceof SionywLoginRequiredError) accountSyncNeedsLogin = true
+                else alertError(backgroundErrorMessage(error))
             },
             onPullSkipped: ({ conflict }) => {
                 officialReconcilePublish = true
@@ -616,6 +623,8 @@ export async function loadData() {
             const completeRestoreAssets = restoredAssets.complete
             const service = createNativeOfficialAccountFlowService({
                 credentialVault: nativeCredentialVault,
+                sionywVault: createNativeAccountCredentialVault('sionyw'),
+                endSionywLogin: clearSionywCredentials,
                 adapter: officialAdapter,
                 initialCredential: nativeCredential,
                 flushPendingData: (reason) => runtime.flushPendingData(reason),
@@ -637,46 +646,26 @@ export async function loadData() {
                 stopRestoreAssets: restoredAssets.stop,
                 completeRestoreAssets,
                 clearRestoreAssets: restoredAssets.cancelPreparation,
-                nativeRestore: async (initialCredential, options) => {
-                    let credential = initialCredential
-                    for (let attempt = 0; attempt < 3; attempt += 1) {
-                        try {
-                            const result = await runNativeOfficialAccountSnapshotRestore(
-                                runtime,
-                                {
-                                    baseUrl: hubURL,
-                                    credential: {
-                                        kind: 'risu-auth',
-                                        token: credential.token,
-                                    },
-                                },
-                                { ...options, afterRefresh: loadPluginsAfterAuthoritativeRestore },
-                            )
-                            if (result.kind !== 'activated') return result
-                            officialAdapter.rememberNativeActivation(
-                                credential.id,
-                                result.revision,
-                                result.sourceSha256,
-                            )
-                            return { kind: 'activated', revision: result.revision }
-                        } catch (error) {
-                            if (
-                                !(error instanceof NativeFileJobError)
-                                || error.code !== 'reauthentication-needed'
-                                || attempt >= 2
-                            ) throw error
-                            if (!snapshotRequestReauthentication) {
-                                throw new Error('Native snapshot reauthentication is not configured')
-                            }
-                            credential = await snapshotRequestReauthentication.reauthenticate(
-                                await alertLogin(),
-                            )
-                        }
-                    }
-                    throw new Error('Native official account restore did not complete')
-                },
+                nativeRestore: (account, options) => accountStorage.restoreSnapshotFromNative(
+                    async ({ credential, renewCredential }) => {
+                        const result = await runNativeOfficialAccountSnapshotRestore(
+                            runtime,
+                            { baseUrl: hubURL, credential },
+                            { ...options, renewCredential, afterRefresh: loadPluginsAfterAuthoritativeRestore },
+                        )
+                        if (result.kind !== 'activated') return result
+                        officialAdapter.rememberNativeActivation(
+                            account.id,
+                            result.revision,
+                            result.sourceSha256,
+                        )
+                        return { kind: 'activated', revision: result.revision }
+                    },
+                    { signal: options.signal },
+                ),
             })
             nativeOfficialFlow = service.flow
+            configureSionywLoginStore(service.sionywLogin)
             snapshotRequestReauthentication = service.snapshotRequestReauthentication
             configureNativeOfficialAccountFlow(service.flow)
             nativePublicationRecovery = createNativeOfficialPublicationRecovery(
@@ -738,13 +727,8 @@ export async function loadData() {
         let heldExitRevision: number | undefined
         let heldExitFence: RetainableReplacementFence | undefined
         let selectedExitDrain: SyncExitDrainAdapter | null = null
-        const closeNativeGenerationsForExit = () =>
-            runtime.closeNativeGenerations(NATIVE_GENERATION_EXIT_CLOSE_MILLIS)
         const syncExitCoordinator = createSyncExitCoordinator({
             async acquireEditFence() {
-                await closeNativeGenerationsForExit()
-                // The page still takes in the end of a closed send, and the fence is refused until then.
-                await nativeGenerationReleased(NATIVE_GENERATION_EXIT_END_MILLIS)
                 const token = await runtime.capturePersistentMutationToken(
                     'normal-exit-fence',
                     { publishOfficial: false },
@@ -756,10 +740,7 @@ export async function loadData() {
                 heldExitFence = fence
                 return fence
             },
-            flushLocal: async () => {
-                await closeNativeGenerationsForExit()
-                await runtime.flushPendingDataLocally('normal-exit')
-            },
+            flushLocal: () => runtime.flushPendingDataLocally('normal-exit'),
             checkpointLocal: async () => {
                 if (!isTauri) return
                 const { checkpointNativePersistentStore } = await import(
@@ -930,10 +911,10 @@ export async function loadData() {
         try { if (!excluded('plugins')) await loadPlugins() }
         catch (error) { console.error(error) }
         performance.mark('boot:plugins-ready')
-        if (!isTauri && !excluded('account') && getDatabase().account) {
+        if (!isTauri && !excluded('account') && (getDatabase().account || isSionywActive())) {
             await transition('account-data', language.risuNest.startup.account)
             try {
-                await loadRisuAccountData()
+                await loadRisuAccountData({ automatic: true })
             } catch (error) {
                 console.error(error)
             }
@@ -950,6 +931,7 @@ export async function loadData() {
         updateColorScheme()
         if (!excluded('theme')) updateTextThemeAndCSS()
         updateAnimationSpeed()
+        updateRadiusScale()
         updateHeightMode()
         updateErrorHandling()
         updateGuisize()
@@ -970,6 +952,7 @@ export async function loadData() {
         registerAndroidScreenshotPublicationRecovery()
         LoadingStatusState.startedAt = null
         loadedStore.set(true)
+        interactive = true
         if (isTauri && !excluded('account') && nativeOfficialFlow) {
             void import('./storage/sync/nativeOfficialAccountOperations').then(module => module.recoverNativeOfficialAccountAssets())
                 .catch(error => console.error('Official asset recovery could not start', error))
@@ -1007,6 +990,7 @@ export async function loadData() {
             alertNormal(language.risuNest.backup.restoreInterrupted)
             await waitAlert()
         }
+        if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
         if (isTauri) {
           schedulePeriodicNativeSnapshot();
           installIOSPersistenceLifecycle((reason) => flushLifecycle(reason, true), {
@@ -1047,6 +1031,7 @@ export async function loadData() {
         if (failure.kind === 'unknown' && failure.stage !== 'native-setup') alertError(error)
     } finally {
         LoadingStatusState.startedAt = null
+        if (interactive) void askHeldAccountLogin(accountSyncNeedsLogin)
     }
 }
 

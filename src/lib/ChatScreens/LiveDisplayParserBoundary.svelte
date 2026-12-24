@@ -88,7 +88,7 @@
         let lease: { release(): void } | null = null
         // Retain the published DOM while a refresh is admitted, but never carry
         // another conversation's markup or styles across navigation.
-        if (!preservePendingContent || readyOwner !== requestedOwner)
+        if (!untrack(() => preservePendingContent) || readyOwner !== requestedOwner)
             readySignal = null
         failed = false
         void untrack(() =>
@@ -146,7 +146,7 @@
     >
         <span>{language.chatDataLoadFailed}</span>
         <button
-            class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
+            class="risu-btn risu-btn-outlined rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
             onclick={() => (retry += 1)}
         >
             {language.hypaV3Modal.retry}

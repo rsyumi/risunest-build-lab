@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
-import { mount, tick, unmount } from 'svelte'
+import { flushSync, mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { waitForDisplayRendersIdle } from 'src/ts/process/displayRenderActivity'
+import { hiddenImageDataUri, hiddenImageSrc } from 'src/ts/parser/hideImages'
+import type { TrimMarkdownRenderContext } from 'src/ts/parser/parser.svelte'
 
 const f = vi.hoisted(() => ({
     fetch: vi.fn(),
     parse: vi.fn(async (value: string) => value),
+    trim: vi.fn((value: string, _context?: TrimMarkdownRenderContext) => value),
 }))
 
 vi.mock('../../ts/globalApi.svelte', async (importOriginal) => ({
@@ -19,7 +22,7 @@ vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/
     ParseMarkdown: f.parse,
     addMetadataToElement: (value: string) => value,
     postTranslationParse: (value: string) => value,
-    trimMarkdown: (value: string) => value,
+    trimMarkdown: f.trim,
     getDistance: () => 0,
 }))
 
@@ -80,6 +83,7 @@ describe('live row translation around a generation', () => {
             { ok: true, data: { translations: [{ text: `KO(${init.body.text[0]})` }] } }
         ))
         f.parse.mockReset().mockImplementation(async (value: string) => value)
+        f.trim.mockReset().mockImplementation((value: string) => value)
         target = document.createElement('div')
         document.body.append(target)
     })
@@ -95,8 +99,7 @@ describe('live row translation around a generation', () => {
         expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
     })
 
-    function mountLiveRow(message: string, settings: Partial<ReturnType<typeof liveDatabase>> = {},
-        live?: { streamingThoughtMode: 'recent', rawStreamingText: string }) {
+    function mountLiveRow(message: string, settings: Partial<ReturnType<typeof liveDatabase>> = {}) {
         const database = { ...liveDatabase(), ...settings }
         DBState.db = database as unknown as typeof DBState.db
         const props = $state({
@@ -109,36 +112,71 @@ describe('live row translation around a generation', () => {
             translating: false,
             retranslate: false,
             modelShortName: '',
+            isStreaming: false,
             parserProjection: liveProjection(database) as never,
-            ...live,
         })
         mounted = mount(ChatBody, { target, props })
         return props
     }
 
-    // A native reply streams in its own live body, which the stored row replaces before the generation ends. Each
-    // route streams its own text, since a live row shows a translation made earlier this session.
-    test.each(['TypeScript', 'native'] as const)('translates a streamed %s reply once, after the generation ends', async (route) => {
+    test('translates a streamed reply once, after the generation ends', async () => {
         doingChat.set(true)
-        const native = route === 'native'
-        const final = `A ${route} reply that streams`
-        const row = mountLiveRow('A', {}, native ? { streamingThoughtMode: 'recent', rawStreamingText: 'A' } : undefined)
+        const row = mountLiveRow('A')
         await vi.waitFor(() => expect(target.textContent).toBe('A'))
-        for (const snapshot of [`A ${route} reply`, final]) {
+        for (const snapshot of ['A reply', 'A reply that streams']) {
             row.msgDisplay = snapshot
-            if (native) row.rawStreamingText = snapshot
             await vi.waitFor(() => expect(target.textContent).toBe(snapshot))
         }
         expect(f.fetch).not.toHaveBeenCalled()
-        if (native) {
-            await unmount(mounted!)
-            mountLiveRow(final)
-            await vi.waitFor(() => expect(target.textContent).toBe(final))
-            expect(f.fetch).not.toHaveBeenCalled()
-        }
 
         doingChat.set(false)
-        await vi.waitFor(() => expect(target.textContent).toBe(`KO(${final})`))
+        await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that streams)'))
+        expect(f.fetch).toHaveBeenCalledOnce()
+    })
+
+    test('translates a row once, after its stream ends, although the end changes its text again', async () => {
+        const row = mountLiveRow('A')
+        row.isStreaming = true
+        await vi.waitFor(() => expect(target.textContent).toBe('A'))
+        for (const snapshot of ['A reply', 'A reply that streams']) {
+            row.msgDisplay = snapshot
+            await vi.waitFor(() => expect(target.textContent).toBe(snapshot))
+        }
+        expect(f.fetch).not.toHaveBeenCalled()
+
+        row.isStreaming = false
+        await tick()
+        row.msgDisplay = 'A reply that streamed'
+        await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that streamed)'))
+        expect(f.fetch).toHaveBeenCalledOnce()
+    })
+
+    test('keeps a streamed reply as the user set it during the stream', async () => {
+        const row = mountLiveRow('A reply')
+        row.isStreaming = true
+        await vi.waitFor(() => expect(target.textContent).toBe('A reply'))
+        row.translated = true
+        flushSync()
+        row.translated = false
+        flushSync()
+
+        row.isStreaming = false
+        row.msgDisplay = 'A reply that streamed'
+        await vi.waitFor(() => expect(target.textContent).toBe('A reply that streamed'))
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
+        expect(row.translated).toBe(false)
+        expect(f.fetch).not.toHaveBeenCalled()
+    })
+
+    test('translates a row whose text changes before its first parse applies the automatic translation', async () => {
+        const row = mountLiveRow('A reply')
+        flushSync()
+        // The first parse makes its choice after one task and applies it a few milliseconds later.
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(row.translated).toBe(false)
+        row.msgDisplay = 'A reply that changed'
+        flushSync()
+        await vi.waitFor(() => expect(target.textContent).toBe('KO(A reply that changed)'))
         expect(f.fetch).toHaveBeenCalledOnce()
     })
 
@@ -146,16 +184,6 @@ describe('live row translation around a generation', () => {
         mountLiveRow('reply shown translated')
         expect(await waitForDisplayRendersIdle({ timeoutMs: 5_000 })).toBe(true)
         expect(target.textContent).toBe('KO(reply shown translated)')
-    })
-
-    test('translates the cached display result without regenerating its key', async () => {
-        const { setLLMCache } = await import('src/ts/translator/translator')
-        await setLLMCache('first display', 'matching translation')
-        await setLLMCache('second display', 'different translation')
-        f.parse.mockResolvedValueOnce('first display')
-        mountLiveRow('second display', { translatorType: 'llm', autoTranslateCachedOnly: true })
-        expect(await waitForDisplayRendersIdle({ timeoutMs: 5_000 })).toBe(true)
-        expect(target.textContent).toBe('matching translation')
     })
 
     test('keeps a translated row as it is when a generation it did not render in ends', async () => {
@@ -173,33 +201,10 @@ describe('live row translation around a generation', () => {
         expect(f.fetch).toHaveBeenCalledOnce()
     })
 
-    test('retries capture parsing before translation but reports a failed translation without sending again', async () => {
-        const database = liveDatabase()
-        DBState.db = database as unknown as typeof DBState.db
-        const character = database.characters[0]
-        const captureContext = { ...liveProjection(database).context, settings: database, character }
-        const failure = new Error('translation reply lost')
-        f.parse.mockRejectedValueOnce(new Error('temporary parse failure'))
-        f.fetch.mockRejectedValue(failure)
-        const onCaptureError = vi.fn()
-        const onCaptureSettled = vi.fn()
-        mounted = mount(ChatBody, {
-            target,
-            props: {
-                msgDisplay: 'captured reply', translated: true, translating: false, retranslate: false,
-                character: character as never, idx: 0, role: 'char', modelShortName: '',
-                captureContext: captureContext as never, onCaptureError, onCaptureSettled,
-            },
-        })
-        await vi.waitFor(() => expect(onCaptureError).toHaveBeenCalledWith(expect.any(Number), failure))
-        expect(onCaptureSettled).not.toHaveBeenCalled()
-        expect(f.fetch).toHaveBeenCalledTimes(1)
-    })
-
     test('shows a row untranslated when its translation request fails', async () => {
         const translationRequests = vi.fn(async (_url: string | URL) => { throw new TypeError('Load failed') })
         vi.stubGlobal('fetch', translationRequests)
-        f.parse.mockImplementationOnce(async (value: string) => `rendered ${value}`)
+        f.parse.mockImplementation(async (value: string) => `rendered ${value}`)
         mountLiveRow('reply the translator cannot reach', { translatorType: 'google' })
 
         await vi.waitFor(() => expect(target.textContent).toBe('rendered reply the translator cannot reach'))
@@ -208,5 +213,27 @@ describe('live row translation around a generation', () => {
         const urls = translationRequests.mock.calls.map(([url]) => String(url))
         expect(urls).not.toHaveLength(0)
         expect(new Set(urls).size).toBe(urls.length)
+    })
+
+    test('follows the color scheme with its hidden images only', async () => {
+        f.trim.mockImplementation((value, context) => value.replace(hiddenImageSrc, hiddenImageDataUri(context?.hiddenImageColors)))
+        mountLiveRow(`<img src="${hiddenImageSrc}">`, { autoTranslate: false })
+        const settings = DBState.db as unknown as { hideAllImages: boolean, colorScheme: { darkbg: string } }
+        const recolor = async (darkbg: string) => {
+            settings.colorScheme = { darkbg }
+            await tick()
+            expect(await waitForDisplayRendersIdle({ timeoutMs: 5_000 })).toBe(true)
+        }
+        const shown = () => target.querySelector('img')!.getAttribute('src')
+        await recolor('#111111')
+        const parses = f.parse.mock.calls.length
+        await recolor('#222222')
+        expect(f.parse).toHaveBeenCalledTimes(parses)
+
+        settings.hideAllImages = true
+        await recolor('#333333')
+        expect(shown()).toBe(hiddenImageDataUri({ darkbg: '#333333' }))
+        await recolor('#444444')
+        expect(shown()).toBe(hiddenImageDataUri({ darkbg: '#444444' }))
     })
 })
