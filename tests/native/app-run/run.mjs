@@ -125,12 +125,8 @@ function judge(session, exit, directory) {
     // A call belongs to a check until it is answered.
     const refused = app.ipc.filter(({ answer, at, ms = 0 }) => answer === 'error' && !expected(at) && !expected(at + ms))
     // A read of a revision that a commit has replaced: the page asks again for the current one.
-    // A write beside the end of a reply is refused in the same way, and the page writes the same again.
     // The HTTP plugin also cancels a body that it has read to its end, and drops the answer.
-    const written = ({ args }) => JSON.stringify({ ...args?.commit, expectedRevision: null })
-    const raced = ({ at, command, result, args }) => (command === 'pds_acquire_revision' && result?.code === 'revision-conflict')
-        || (command === 'pds_commit' && result?.code === 'revision-conflict'
-            && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.at > at && written(call) === written({ args })))
+    const raced = ({ command, result }) => (command === 'pds_acquire_revision' && result?.code === 'revision-conflict')
         || (command === 'plugin:http|fetch_cancel_body' && /resource id \d+ is invalid/.test(String(result)))
     // On iOS the output of the app goes to the system log, so there only the app's own log tells of a panic.
     const logs = [...logFiles(directory), ...logFiles(join(app.data, '..'))]

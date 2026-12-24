@@ -1109,15 +1109,9 @@ fn with_store_admission<T>(
             crate::generation_diagnostics::root_bytes_observed(store.logical_root_bytes());
         };
         if admit(store)? {
-            let (result, checkpoint) = store.leaving_checkpoint(operation);
+            let result = operation(store);
             observe(store);
-            drop(guard);
-            // Others wait for the store, and this can take the disk a while. The permit keeps the file in place.
-            let checkpointed = checkpoint.map_or(Ok(()), |database| {
-                super::checkpoint_beside_store(&database)?;
-                with_store_mutex_admitted(state, operation_guard, PersistentStore::empty_copied_log)
-            });
-            return result.and_then(|value| checkpointed.map(|()| value));
+            return result;
         }
         observe(store);
         // Other commands can use the store while this one waits for the commit to end.
@@ -5116,67 +5110,6 @@ mod tests {
         assert!(written > 0);
         open("600-next").unwrap();
         assert_eq!(fs::metadata(&wal_path).unwrap().len(), written);
-    }
-
-    #[test]
-    fn a_released_lease_leaves_the_store_to_others_while_its_log_is_checkpointed() {
-        let directory = tempdir().unwrap();
-        let app = crate::test_app::mock_app();
-        app.manage(PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap()));
-        let [lease, longer] = [(); 2].map(|()| pds_acquire_revision(app.state(), 0, None).unwrap().lease);
-        with_store_mutex(&app.state(), |store| {
-            store.connection.execute_batch("PRAGMA wal_autocheckpoint = 0; INSERT INTO app_kv VALUES ('wal', '1');").unwrap();
-            Ok(())
-        }).unwrap();
-        let log = || fs::metadata(directory.path().join("persistent/persistent.sqlite-wal")).unwrap().len();
-        let free = std::rc::Rc::new(std::cell::Cell::new(None));
-        let (seen, handle) = (free.clone(), app.handle().clone());
-        super::super::BESIDE_STORE.set(Some(Box::new(move || {
-            seen.set(Some(handle.state::<PersistentStoreState>().store.try_lock().is_ok()));
-        })));
-        pds_release_revision(app.state(), lease).unwrap();
-        assert_eq!(free.get(), Some(true));
-
-        // The other lease still reads its revision, and the log goes with it.
-        assert!(log() > 0);
-        with_store_mutex(&app.state(), |store| {
-            let written: i64 = store.revision_leases[&longer].connection.query_row("SELECT count(*) FROM app_kv WHERE key = 'wal'", [], |row| row.get(0))?;
-            assert_eq!(written, 0);
-            Ok(())
-        }).unwrap();
-        pds_release_revision(app.state(), longer).unwrap();
-        assert_eq!(log(), 0);
-    }
-
-    #[test]
-    fn a_process_that_ends_while_a_released_lease_is_checkpointed_keeps_every_commit() {
-        let commit = |app: &tauri::App<tauri::test::MockRuntime>, key: &str| with_store_mutex(&app.state(), |store| {
-            store.connection.execute("INSERT INTO app_kv VALUES (?1, hex(randomblob(50000)))", [key])?;
-            Ok(())
-        }).unwrap();
-        crate::test_process::kill_after_each_commit(
-            concat!(module_path!(), "::a_process_that_ends_while_a_released_lease_is_checkpointed_keeps_every_commit"),
-            |root| drop(PersistentStore::open(root).unwrap()),
-            |root| {
-                let app = crate::test_app::mock_app();
-                app.manage(PersistentStoreState::with_test_store(PersistentStore::open(root).unwrap()));
-                for key in ["first", "second"] {
-                    let lease = pds_acquire_revision(app.state(), 0, None).unwrap().lease;
-                    commit(&app, key);
-                    fs::write(root.join(key), "").unwrap();
-                    pds_release_revision(app.state(), lease).unwrap();
-                }
-            },
-            |root, _| {
-                let store = PersistentStore::open(root).unwrap();
-                let whole: String = store.connection.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
-                assert_eq!(whole, "ok");
-                for key in ["first", "second"].into_iter().filter(|key| root.join(key).exists()) {
-                    let length: i64 = store.connection.query_row("SELECT length(value) FROM app_kv WHERE key = ?1", [key], |row| row.get(0)).unwrap();
-                    assert_eq!(length, 100_000, "{key}");
-                }
-            },
-        );
     }
 
     fn reset_started(reset: StoreResult<RendererReset>) -> DeviceMaintenanceGuard {

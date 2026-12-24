@@ -140,16 +140,6 @@ static void perform(NSString *action, NSDictionary *input, void (^done)(id value
         done(@YES, nil);
         return;
     }
-    // An input method gives a syllable that grows until it is accepted.
-    if ([action isEqualToString:@"compose"]) {
-        id<NSTextInputClient> client = (id<NSTextInputClient>)view;
-        NSString *text = input[@"text"];
-        NSRange here = NSMakeRange(NSNotFound, 0);
-        if ([input[@"accepted"] boolValue]) [client insertText:text replacementRange:here];
-        else [client setMarkedText:text selectedRange:NSMakeRange(text.length, 0) replacementRange:here];
-        done(@YES, nil);
-        return;
-    }
     // A quit waits in a loop of its own, which must not run inside a block of the main queue.
     NSArray *modes = @[ NSRunLoopCommonModes ];
     if ([action isEqualToString:@"quit"]) { [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0 inModes:modes]; done(@YES, nil); return; }
