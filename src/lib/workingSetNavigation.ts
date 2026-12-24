@@ -11,7 +11,8 @@ import {
 } from 'src/ts/storage/persistentDataRuntime.svelte'
 import { alertStore, DBState, selectedCharID } from 'src/ts/stores.svelte'
 import { findCharacterIndexbyId } from 'src/ts/util'
-import { isNavigationClosedByGeneration } from 'src/ts/process/generationState'
+import { get } from 'svelte/store'
+import { doingChat } from 'src/ts/process/generationState'
 import { language } from 'src/lang'
 import { backgroundErrorMessage } from 'src/ts/storage/backgroundErrorMessage'
 import { PLAYGROUND_CHARACTER_ID } from 'src/ts/playgroundCharacter'
@@ -22,7 +23,7 @@ import { trackClosing } from 'src/ts/ui/navigationActivity'
 // is published through the store directly because importing src/ts/alert here
 // would pull the whole database module graph into every navigation entry point.
 function reportBlockedNavigation(): false {
-    if (isNavigationClosedByGeneration()) {
+    if (get(doingChat)) {
         alertStore.set({
             type: 'toast',
             msg: language.navigationBlockedWhileGenerating,

@@ -184,6 +184,7 @@ fn prepare_restore_candidate(
         }
         let transaction = connection.transaction()?;
         super::message_pages::accept_copied_database(&transaction)?;
+        super::lww::repair_character_summaries(&transaction, &active_generation(&transaction)?)?;
         transaction.commit()?;
         let generation = active_generation(&connection)?;
         let reader = open_generation_reader(&candidate, &generation)?;
@@ -2113,6 +2114,8 @@ impl super::PersistentStore {
         let tx = self.connection.transaction()?;
         tx.execute("UPDATE snapshot_restore_stages SET state='committed',revision=?2 WHERE stage_id=?1",rusqlite::params![stage_id,result.revision])?;
         super::lww::clear_replacement_source(&tx,stage_id,None)?;
+        // The files of the restored library arrive after this, and its owner manifests with them.
+        super::stale_owner_heads::check_all_at_next_open(&tx)?;
         tx.commit()?;
         Ok(result)
     }
