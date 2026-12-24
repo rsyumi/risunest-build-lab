@@ -10,23 +10,16 @@ fn setup_requests(provider: &loopback::Server, streaming: bool, privileged: bool
     harness
 }
 
-fn request_view(harness: &Harness, label: &str) -> tauri::Webview<MockRuntime> {
-    let window = tauri::WebviewWindowBuilder::new(&harness.handle(), label, Default::default()).build().unwrap();
-    let view: &tauri::Webview<_> = window.as_ref();
-    view.clone()
-}
-
-async fn legacy_request(view: &tauri::Webview<MockRuntime>, url: Option<&str>) -> Value {
-    let reply = bounded(crate::lua_request(view.clone(), url.map(str::to_owned))).await.unwrap();
+async fn other_request(harness: &Harness, url: Option<&str>) -> Value {
+    let reply = bounded(lua_request::request(&harness.handle(), url.map(str::to_owned))).await;
     serde_json::from_str(&reply).unwrap()
 }
 
 async fn assert_remaining_attempts(harness: &Harness, remaining: usize) {
-    let view = request_view(harness, "main");
     for attempt in 1..=remaining {
-        assert_eq!(legacy_request(&view, None).await, json!({"status":400,"data":"internal error"}), "attempt {attempt}");
+        assert_eq!(other_request(harness, None).await, json!({"status":400,"data":"internal error"}), "attempt {attempt}");
     }
-    assert_eq!(legacy_request(&view, None).await["status"], 429);
+    assert_eq!(other_request(harness, None).await["status"], 429);
 }
 
 fn response(state: &Value, key: &str) -> Value {
@@ -34,7 +27,7 @@ fn response(state: &Value, key: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lua_request_shares_six_attempts_across_start_output_and_the_legacy_bridge() {
+async fn lua_request_shares_six_attempts_across_start_output_and_a_script_outside_the_send() {
     let code = r#"
         local url = "https://example.invalid/info?q=1"
         onStart = async(function(id)
@@ -68,11 +61,7 @@ async fn lua_request_shares_six_attempts_across_start_output_and_the_legacy_brid
             format!("{origin}/info?q=1")
         });
         let url = Some("https://example.invalid/info?q=1");
-        let other = request_view(&harness, "other");
-        assert!(bounded(crate::lua_request(other, url.map(str::to_owned))).await.is_err());
-        assert_eq!(api.requests(), 0);
-        let view = request_view(&harness, "main");
-        assert_eq!(legacy_request(&view, url).await, json!({"status":422,"data":"Rejected \"사과\".\n"}));
+        assert_eq!(other_request(&harness, url).await, json!({"status":422,"data":"Rejected \"사과\".\n"}));
         assert_eq!(api.requests(), 1);
         let reservation = harness.reservation().await;
         let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
@@ -94,7 +83,7 @@ async fn lua_request_shares_six_attempts_across_start_output_and_the_legacy_brid
             assert_eq!(response(state, key), json!({"status":422,"data":"Rejected \"사과\".\n"}), "{key}");
         }
         assert_eq!(response(state, "$seventh"), json!({"status":429,"data":"Too many requests. you can request 5 times per minute"}));
-        assert_eq!(legacy_request(&view, url).await, response(state, "$seventh"));
+        assert_eq!(other_request(&harness, url).await, response(state, "$seventh"));
         assert_eq!(api.requests(), 3);
     }
 }

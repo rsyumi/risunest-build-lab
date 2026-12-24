@@ -14,12 +14,13 @@
     import { CharConfigSubMenu, MobileGUI, ShowRealmFrameStore, selectedCharID, hypaV3ModalOpen } from "../../ts/stores.svelte";
     import { PlusIcon, SmileIcon, TrashIcon, UserIcon, ActivityIcon, BookIcon, Braces, Volume2Icon, DownloadIcon, HardDriveUploadIcon, Share2Icon, ImageIcon, ImageOffIcon, ArrowUp, ArrowDown } from '@lucide/svelte'
     import Check from "../UI/GUI/CheckInput.svelte";
-    import { addCharEmotion, addingEmotion, getCharImage, rmCharEmotion, selectCharImg, removeChar, changeCharImage } from "../../ts/characters";
+    import { addCharEmotion, addingEmotion, rmCharEmotion, selectCharImg, removeChar, changeCharImage } from "../../ts/characters";
     import { archiveCharacterWithConfirmation, archiveIsAvailable } from "../../ts/storage/characterArchive";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
     import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
     import { backgroundErrorMessage } from "../../ts/storage/backgroundErrorMessage";
     import BarIcon from "./BarIcon.svelte";
+    import CharImage from "../UI/CharImage.svelte";
     import { selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
     import { exportChar, importCharacter } from "src/ts/characterCards";
@@ -270,18 +271,15 @@
                             iconRemoveMode = false
                         }
                     }}>
-                        {#await getCharImage(DBState.db.characters[$selectedCharID].image, (DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css')}
-                            <div
-                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
-                                class:ring-red-500={iconRemoveMode}
-    ></div>
-                        {:then im}
+                        <CharImage image={DBState.db.characters[$selectedCharID].image} type={(DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css'}>
+                            {#snippet children(im)}
                             <div
                                 class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
                                 class:ring-red-500={iconRemoveMode}
                                 style={im}
     ></div>     
-                        {/await}
+                            {/snippet}
+                        </CharImage>
                     </button>
                 {/if}
                 {#if (DBState.db.characters[$selectedCharID] as character).ccAssets}
@@ -295,17 +293,14 @@
                                 iconRemoveMode = false
                             }
                         }}>
-                            {#await getCharImage(assets.uri, (DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css')}
-                                <div
-                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
-                                    class:ring-red-500={iconRemoveMode} class:ring-3={iconRemoveMode}
-    ></div>
-                            {:then im}
+                            <CharImage image={assets.uri} type={(DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css'}>
+                                {#snippet children(im)}
                                 <div
                                     class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
                                     style={im} class:ring-red-500={iconRemoveMode} class:ring-3={iconRemoveMode}
     ></div>     
-                            {/await}
+                                {/snippet}
+                            </CharImage>
                         </button>
                     {/each}
                 {/if}
@@ -368,11 +363,13 @@
                     {:else}
                         {#each emos as emo, i}
                             <tr>
-                                {#await getCharImage(emo[1], 'plain')}
-                                    <td class="font-medium truncate w-1/3"></td>
-                                {:then im}
-                                    <td class="font-medium truncate w-1/3"><img src={im} alt="img" class="w-full"></td>                        
-                                {/await}
+                                <td class="font-medium truncate w-1/3">
+                                    <CharImage image={emo[1]} type="plain">
+                                        {#snippet children(im)}
+                                            {#if im}<img src={im} alt="img" class="w-full">{/if}
+                                        {/snippet}
+                                    </CharImage>
+                                </td>
                                 <td class="font-medium truncate w-1/2">
                                     <TextInput marginBottom size='lg' bind:value={DBState.db.characters[$selectedCharID].emotionImages[i][0]} />
                                 </td>

@@ -131,7 +131,6 @@ pub struct TextTotals {
 
 impl TextTotals {
     pub fn new(counter: Counter) -> Self { Self { counter, texts: VecDeque::new(), totals: Vec::new(), waiting: None } }
-    pub fn into_counter(self) -> Counter { self.counter }
 
     pub fn start(&mut self, texts: Vec<(Text, usize)>, buckets: usize, budget: &Budget) -> Result<Step<Vec<u32>>, StageError> {
         if self.waiting.is_some() || !self.texts.is_empty() { return Err(StageError::Invalid(Cow::Borrowed("text-totals-busy"))); }

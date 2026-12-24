@@ -325,7 +325,6 @@ pub(crate) enum StoreError {
         actual: i64,
     },
     SnapshotReleased,
-    SnapshotPinned { lease: String, reason: String },
     RawBodyUnavailable,
     CommitBusy,
     /// A capture or another snapshot operation keeps asset GC from reading the asset
@@ -363,7 +362,6 @@ impl std::fmt::Display for StoreError {
             Self::SnapshotReleased => {
                 formatter.write_str("persistent revision snapshot has been released")
             }
-            Self::SnapshotPinned { lease, reason } => write!(formatter, "persistent revision snapshot {lease} is pinned by {reason}"),
             Self::RawBodyUnavailable => formatter.write_str("raw commit body unavailable"),
             Self::CommitBusy => formatter.write_str("previous commit is still finishing"),
             Self::AssetInventoryBusy => formatter.write_str("asset inventory is held by another library operation"),
@@ -380,7 +378,6 @@ impl crate::native_log::CommandFailure for StoreError {
         match self {
             Self::RevisionConflict { .. } => "revision-conflict",
             Self::SnapshotReleased => "snapshot-released",
-            Self::SnapshotPinned { .. } => "snapshot-pinned",
             Self::RawBodyUnavailable => "raw-body-unavailable",
             Self::CommitBusy => "commit-busy",
             Self::AssetInventoryBusy => "library-operation-busy",
@@ -399,7 +396,7 @@ impl crate::native_log::CommandFailure for StoreError {
     fn expected(&self) -> bool {
         match self {
             Self::RevisionConflict { .. } | Self::CommitBusy | Self::AssetInventoryBusy | Self::SnapshotReleased
-            | Self::SnapshotPinned { .. } | Self::UpgradePending => true,
+            | Self::UpgradePending => true,
             Self::Validation { message } => {
                 message == crate::data_health::CANCELLED
                     || message == archive::ARCHIVE_CANCELLED_MESSAGE
@@ -1252,7 +1249,6 @@ pub(crate) struct PersistentStore {
     gc_instance: String,
     gallery: gallery::GallerySession,
     revision_leases: HashMap<String, snapshot::RevisionReadLease>,
-    copy_continuations: conflict_copy::continuation::ContinuationState,
     active_readers: Arc<snapshot::ActiveReaderRegistry>,
     connection: Connection,
     repository_root: PathBuf,
@@ -2047,7 +2043,6 @@ impl PersistentStore {
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
-            copy_continuations: conflict_copy::continuation::ContinuationState::default(),
             active_readers,
             connection,
             repository_root: app_data_dir.to_owned(),
@@ -2178,7 +2173,6 @@ impl PersistentStore {
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
-            copy_continuations: conflict_copy::continuation::ContinuationState::default(),
             active_readers: Arc::clone(&self.active_readers),
             connection,
             repository_root: self.repository_root.clone(),
@@ -2631,7 +2625,6 @@ impl PersistentStore {
         self.commit_holding_inner(commit, None, None, hold)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn commit_holding_checked<G>(
         &mut self,
         commit: &WorkingSetCommit,
@@ -2968,15 +2961,7 @@ impl PersistentStore {
         Ok(LeaseResult { lease })
     }
 
-    fn ensure_revision_lease_unpinned(&self, lease: &str) -> StoreResult<()> {
-        if self.copy_continuations.pins(lease) {
-            return Err(StoreError::SnapshotPinned { lease: lease.into(), reason: "copy-continuation".into() });
-        }
-        Ok(())
-    }
-
     pub(crate) fn release_revision(&mut self, lease: &str) -> StoreResult<()> {
-        self.ensure_revision_lease_unpinned(lease)?;
         if !lease.starts_with("snapshot-") {
             return Err(StoreError::Validation {
                 message: "revision lease must be a snapshot lease".to_owned(),
@@ -2996,8 +2981,6 @@ impl PersistentStore {
     }
 
     pub(crate) fn release_all_revision_leases(&mut self) -> StoreResult<()> {
-        // Renderer teardown ends ownership of ephemeral recovery state, including unknown outcomes.
-        self.copy_continuations.clear();
         self.release_revision_leases_where(|_| true)
     }
 
@@ -3115,7 +3098,6 @@ impl PersistentStore {
         &mut self,
         lease: &str,
     ) -> StoreResult<PreparedRisuSaveExport> {
-        self.ensure_revision_lease_unpinned(lease)?;
         if !lease.starts_with("snapshot-") {
             return Err(StoreError::Validation {
                 message: "revision lease must be a snapshot lease".to_owned(),
@@ -3160,7 +3142,6 @@ impl PersistentStore {
         lease: &str,
         expected_revision: i64,
     ) -> StoreResult<PreparedOfficialPublication> {
-        self.ensure_revision_lease_unpinned(lease)?;
         if !lease.starts_with("snapshot-") {
             return Err(StoreError::Validation {
                 message: "revision lease must be a snapshot lease".to_owned(),
@@ -3202,7 +3183,6 @@ impl PersistentStore {
             CasJobKind, CasObjectRole, CasReleaseOutcome, DurableCasJob,
         };
 
-        self.ensure_revision_lease_unpinned(lease)?;
         if !lease.starts_with("snapshot-") {
             return Err(StoreError::Validation {
                 message: "revision lease must be a snapshot lease".to_owned(),
@@ -3304,7 +3284,6 @@ impl PersistentStore {
         token: &str,
         account: &Value,
     ) -> StoreResult<kei::PreparedKeiUpload> {
-        self.ensure_revision_lease_unpinned(lease)?;
         let reader = self
             .revision_leases
             .remove(lease)
@@ -3336,7 +3315,6 @@ impl PersistentStore {
         token: &str,
         account: &Value,
     ) -> StoreResult<kei::PreparedKeiUpload> {
-        self.ensure_revision_lease_unpinned(lease)?;
         let reader = self
             .revision_leases
             .remove(lease)
