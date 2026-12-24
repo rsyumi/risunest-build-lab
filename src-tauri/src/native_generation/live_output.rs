@@ -1,5 +1,5 @@
 use super::preparation_effects::PreparedVariablePlan;
-use super::{scripts::EMOTION_HISTORY, tool_driver::ToolCallRecords};
+use super::{ollama_decode::Cancellation, owner::STREAM_STOP_LIMIT, scripts::EMOTION_HISTORY, tool_driver::ToolCallRecords};
 use crate::persistent_store::generation::{ClosingOutput, OutputInfo, StreamClosing};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde::Serialize;
@@ -20,13 +20,16 @@ pub(crate) struct StreamUpdate {
     keep: usize,
     append: String,
     closed: bool,
+    /// More has arrived than this text covers, and the read did not wait for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    behind: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_emotions: Option<StreamEmotions>,
 }
 
 impl StreamUpdate {
     pub(super) fn closed() -> Self {
-        Self { sequence: 0.into(), keep: 0, append: String::new(), closed: true, stream_emotions: None }
+        Self { sequence: 0.into(), keep: 0, append: String::new(), closed: true, behind: false, stream_emotions: None }
     }
 }
 
@@ -35,6 +38,7 @@ struct Read {
     previous: Option<Arc<str>>,
     text: Option<Arc<str>>,
     closed: bool,
+    behind: bool,
     stream_emotions: Option<StreamEmotions>,
 }
 
@@ -49,7 +53,7 @@ impl From<Read> for StreamUpdate {
             keep += after.len_utf16();
         }
         Self { sequence: read.sequence.into(), keep, append: text[bytes..].to_owned(), closed: read.closed,
-            stream_emotions: read.stream_emotions }
+            behind: read.behind, stream_emotions: read.stream_emotions }
     }
 }
 
@@ -67,6 +71,8 @@ pub(super) struct LiveState {
     idle: bool,
     /// Whether the chat was on screen when the user stopped the reply.
     stopped_on_screen: Option<bool>,
+    // Whether the cancel of that Stop is still to come.
+    cancelling: bool,
     /// Counts the changes of the stored text that move no reader.
     held_passes: u64,
     prepared_inlays: Option<Arc<[String]>>,
@@ -89,6 +95,8 @@ impl LiveState {
         let kept = self.stopped_on_screen.map_or(self.idle, |on_screen| !on_screen);
         self.kept.clone().filter(|_| kept).or_else(|| self.withheld.clone()).or_else(|| self.text.clone())
     }
+
+    fn behind(&self) -> bool { self.unprocessed && !self.frozen }
 
     fn received_sequence(&self) -> u64 { self.sequence + self.held_passes }
 
@@ -120,7 +128,7 @@ impl LiveState {
         let previous = if matches { self.delivered.1.clone() } else { None };
         let text = self.shown.clone().or_else(|| self.text.clone());
         self.delivered = (self.sequence, text.clone());
-        Some(Read { sequence: self.sequence, previous, text, closed: self.frozen, stream_emotions: stream_emotions.cloned() })
+        Some(Read { sequence: self.sequence, previous, text, closed: self.frozen, behind: self.behind(), stream_emotions: stream_emotions.cloned() })
     }
 }
 
@@ -289,11 +297,14 @@ impl LiveOutput {
             let mut result = None;
             self.state.send_if_modified(|state| {
                 result = if state.reader == reader {
-                    state.read(have, expired, seen_emotions)
+                    let read = state.read(have, expired, seen_emotions);
+                    // What a pass published while this waited is as new as a reader can have it.
+                    if expired { read } else { read.map(|read| Read { behind: false, ..read }) }
                 } else {
                     // The new reader owns delivery. Preserve the superseded reader's cursor and text.
                     Some(Read { sequence: have.expect("a waiter has a matching cursor"), previous: baseline.clone(),
-                        text: baseline.clone(), closed: state.frozen, stream_emotions: None })
+                        text: baseline.clone(), closed: state.frozen, behind: state.behind(),
+                        stream_emotions: None })
                 };
                 false
             });
@@ -309,7 +320,7 @@ impl LiveOutput {
         self.state.send_if_modified(|state| {
             if state.frozen { return false; }
             wait = !on_screen && state.unprocessed;
-            state.stopping |= wait;
+            (state.stopping, state.cancelling) = (state.stopping | wait, true);
             state.hold(|state| { state.stopped_on_screen.get_or_insert(on_screen); }) || wait
         });
         if !wait { return; }
@@ -318,6 +329,20 @@ impl LiveOutput {
     }
 
     pub(super) fn stopping(&self) -> bool { self.state.borrow().stopping }
+
+    /// Holds a reply that the user has stopped until its cancel is here, so that nothing more of it starts. Without a
+    /// cancel in time the reply goes on, and this does not hold it again.
+    pub(super) async fn hold_for_cancel(&self, cancel: &Cancellation) {
+        if !self.state.borrow().cancelling { return; }
+        if tokio::time::timeout(STREAM_STOP_LIMIT, cancel.cancelled()).await.is_err() {
+            self.state.send_modify(|state| state.cancelling = false);
+        }
+    }
+
+    /// The same for the thread that runs the scripts of a reply.
+    pub(super) fn hold_worker(&self, cancel: &Cancellation) {
+        tokio::runtime::Handle::current().block_on(self.hold_for_cancel(cancel));
+    }
 
     /// Text has arrived that no pass has processed.
     pub(super) fn arrived(&self) {
@@ -475,6 +500,22 @@ mod tests {
             let update = output.read(Some(seen), Duration::from_secs(20), None).await;
             assert!(update.sequence.0 > seen && update.append.is_empty(), "the page learns of the answer");
         }
+    }
+
+    // The page counts a chat that was left as on screen again from the first answer that is not behind.
+    #[tokio::test]
+    async fn a_read_tells_whether_more_has_arrived_than_its_text_covers() {
+        let output = live_output();
+        let behind = |update: StreamUpdate| serde_json::to_value(update).unwrap()["behind"] == true;
+        output.publish("One".into());
+        assert!(!behind(output.read(None, Duration::ZERO, None).await));
+        output.arrived();
+        assert!(behind(output.read(None, Duration::from_secs(20), None).await), "answered at once");
+        assert!(behind(output.read(Some(1), Duration::from_millis(1), None).await), "nothing came in time");
+        let (update, _) = tokio::join!(output.read(Some(1), Duration::from_secs(20), None), async { output.publish("One, two".into()) });
+        assert_eq!((update.append.clone(), behind(update)), (", two".into(), false), "it waited for the pass");
+        output.processed();
+        assert!(!behind(output.read(Some(2), Duration::from_millis(1), None).await), "nothing more has arrived");
     }
 
     // Until the idle time a pending snapshot is due only while a read waits, so a read that ends before the paced time leaves it.

@@ -775,7 +775,11 @@ impl OutputSink for CheckpointSink {
                 let receipt = offer_first_choice(&*access, &receive, &owner, &cancel, text, plan, &info, streaming, rows, &inlays.borrow(), &refused,
                     |store| save(store, Some(text)))?;
                 record_first(&first, receipt)?;
-                if let Some(live) = &live { live.processed(); }
+                if let Some(live) = &live {
+                    live.processed();
+                    // An image in the reply is requested next, and a Stop that waited for this text cancels only now.
+                    live.hold_worker(&cancel);
+                }
                 Ok(())
             });
             let mut shown = None;
@@ -833,6 +837,7 @@ impl OutputSink for CheckpointSink {
         self.emotions = storage.emotions;
         self.emotion_view = storage.emotion_view;
         self.failure_message = storage.message;
+        if let Some(stream) = &self.stream { stream.latest.hold_for_cancel(&self.cancel).await; }
         if streaming && self.cancel.is_cancelled() {
             return OfferResult::Rejected(ConsumerStop::Cancelled);
         }

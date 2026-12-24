@@ -27,8 +27,23 @@ type CommitListener<'a> = dyn FnMut(&PreparedVariablePlan, Option<&str>) -> Resu
 struct StreamPass<'a> {
     previous: &'a str,
     replay: Option<StreamReplay>,
-    latest: &'a LiveOutput,
+    latest: &'a Arc<LiveOutput>,
     terminal_repeat: bool,
+}
+
+/// Runs before the output triggers of a stream. The scripts of the reply are done, so a Stop no longer waits for them, and
+/// after a Stop that did wait nothing more may start.
+fn trigger_gate(latest: Arc<LiveOutput>, cancel: Cancellation, id: String, max_bytes: usize) -> super::triggers::OutputGate {
+    Box::new(move |conversation, budget| {
+        let rows = conversation.get(b"message", budget)?.and_then(Value::array).unwrap_or_default();
+        let owned = |row: &&Value| matches!(row.get(b"chatId", budget), Ok(Some(Value::Text(value))) if value.as_unicode() == Some(id.as_str()));
+        if let Some(Value::Text(data)) = rows.iter().rev().find(owned).map(|row| row.get(b"data", budget)).transpose()?.flatten() {
+            if let Ok(text) = bounded_text(data, budget, max_bytes, "output") { latest.keep(text, false); }
+        }
+        latest.processed();
+        latest.hold_worker(&cancel);
+        Ok(budget.check()?)
+    })
 }
 
 struct FirstChoice<'a> {
@@ -599,7 +614,7 @@ impl Response {
         shown: &mut Option<Vec<u16>>, progress: &RefCell<Option<ReplyProgress>>,
         replay: Option<StreamReplay>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
-        latest: &LiveOutput, terminal_repeat: bool) -> Result<StorageText, Refusal> {
+        latest: &Arc<LiveOutput>, terminal_repeat: bool) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot);
         let reply = match value {
             Value::Text(reply) => Reply::Streamed {
@@ -676,12 +691,20 @@ impl Response {
         let calls = if has_output_trigger { super::output_hosts::OutputHosts::capture(snapshot, evaluation.output_trigger_calls,
             self.lua_cache.clone(), &runtime.cut).map_err(stage_error)? } else { None };
         let (mut trigger_hosts, trigger_search) = calls.map_or((None, None), |(hosts, search)| (Some(hosts), search));
+        let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
+        let expected_id = if stream.is_some() && snapshot.mode.is_continue() {
+            snapshot.history.messages[output_at]["chatId"].as_str().ok_or_else(missing_output)?
+        } else { self.message_id.as_str() };
         let mut trigger_seed = (has_output_trigger && output_lua).then(|| Arc::new(OnceLock::new()));
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
                 evaluation.output_calls, trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens,
                 self.redraw.clone().map(super::redraw::from_triggers), Some(self.output_limits.clone()), budget).map_err(stage_error)?;
             let trigger = if trigger_hosts.is_some() { trigger.with_calls(trigger_search) } else { trigger };
+            let trigger = match (&stream, hosts) {
+                (Some(pass), Some((_, cancel))) => trigger.with_gate(trigger_gate(pass.latest.clone(), cancel.clone(), expected_id.to_owned(), max_bytes)),
+                _ => trigger,
+            };
             Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>)
         } else { None };
         let module_lua = evaluation.module_lua;
@@ -718,10 +741,6 @@ impl Response {
             triggers,
             clock: Box::new(Fixed(message_time as f64)),
         });
-        let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
-        let expected_id = if stream.is_some() && snapshot.mode.is_continue() {
-            snapshot.history.messages[output_at]["chatId"].as_str().ok_or_else(missing_output)?
-        } else { self.message_id.as_str() };
         let read_row = |row: &Value, with_variants: bool| {
             let get = |field: &[u8]| row.get(field, budget).map_err(|error| compat(error, "output"));
             if !matches!(get(b"chatId")?, Some(Value::Text(id)) if id.as_unicode() == Some(expected_id)) {
