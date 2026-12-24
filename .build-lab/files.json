@@ -28563,14 +28563,14 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts",
       "mode": "100644",
-      "bytes": 236344,
-      "sha256": "28f74f0da6895db95dfd6d5af3adc5c18c3b430b1f0f2c914dfbe52d3988be96"
+      "bytes": 244569,
+      "sha256": "fe666243eec30a0b4a242f7debb3a310a6303c808760891b5f88bf0f41569adb"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 384960,
-      "sha256": "f921f2de0825bdcb5bca34fb6fc3e05f3ad8600280a5b55278fa2ea938d970d5"
+      "bytes": 387849,
+      "sha256": "52311de7ba55822d49064663832eee5ee55c96a0e387054e6a04d3664e56053f"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
@@ -28587,8 +28587,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 244981,
-      "sha256": "91bfd16ba4d9582e31ab1d2f9806a0498bdf525d7a88fdb67bd428ad80b6ebc1"
+      "bytes": 245440,
+      "sha256": "2fc865ae35440feb82a7b7d31f2da0a3e19ec13fc206f279eb1c4a149142d9e0"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
@@ -30213,8 +30213,8 @@
     {
       "path": "src/ts/storage/windowedNavigation.integration.test.ts",
       "mode": "100644",
-      "bytes": 200017,
-      "sha256": "2cca72e508067ca8510a6cba7aa4bc0132e776aa77225fa8e9a1a067ae4beb7e"
+      "bytes": 201609,
+      "sha256": "ad9f2633ed5c4f18fdfdc7a7fe57324053c5d175bd53080d3807bb96af0f3da3"
     },
     {
       "path": "src/ts/storage/workingSetCatalog.test.ts",

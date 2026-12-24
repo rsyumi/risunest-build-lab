@@ -3096,6 +3096,105 @@ describe('native generation guard in the save path', () => {
     })
 })
 
+describe('the save after a take-over', () => {
+    type Fields = Record<string, unknown>
+    const lore = { key: 'a', secondkey: '', insertorder: 100, comment: 'a', content: 'Synthetic', mode: 'normal', alwaysActive: false, selective: false }
+    const TEXT = [undefined, '', 'text'], LIST = [undefined, [], ['x']], MAP = [undefined, {}, { a: '1' }], FLAG = [undefined, false, true]
+    // Each field as it is missing, empty and filled. A chat never loses its tool calls.
+    const SHAPES: Record<'chat' | 'character' | 'root', Record<string, unknown[]>> = {
+        chat: {
+            note: TEXT, folderId: TEXT, lastMemory: TEXT, supaMemoryData: TEXT, bindedPersona: TEXT, promptPresetId: TEXT, lastDate: [undefined, 0, 5],
+            useLocallySetGlobalVariables: FLAG, modules: LIST, bookmarks: LIST, suggestMessages: LIST, localLore: [undefined, [], [lore]],
+            scriptstate: [undefined, {}, { $a: '1' }], toolCalls: [{}, {}, { one: toolRecord('one', '1d6') }],
+            bookmarkNames: MAP, GLGlobalVariables: MAP, savedToggleValues: MAP, hypaV3Data: [undefined, { summaries: [] }, { summaries: [{ text: 's', chatMemos: ['m1'], isImportant: false }] }],
+        },
+        character: {
+            desc: TEXT, notes: TEXT, additionalText: TEXT, backgroundHTML: TEXT, largePortrait: FLAG, tags: LIST, alternateGreetings: LIST,
+            globalLore: [undefined, [], [lore]], customscript: [undefined, [], [{ comment: 'c', in: 'a', out: 'b', type: 'editdisplay' }]], extentions: MAP,
+        },
+        root: {
+            openAIKey: TEXT, customBackground: TEXT, autoTranslate: FLAG, hotkeys: [undefined, [], []], translatorPresetId: [undefined, 0, 1],
+            chatLoadInitialPages: [undefined, 0, 7], risunestInlayFormat: [undefined, '', 'png'],
+        },
+    }
+    const shape = (kind: keyof typeof SHAPES, index: number): Fields =>
+        Object.fromEntries(Object.entries(SHAPES[kind]).filter(([, values]) => values[index] !== undefined).map(([field, values]) => [field, structuredClone(values[index])]))
+    const ROUTES = ['a send', 'a script', 'a staged receive', 'a stored receive'] as const
+    const CHATS = { 'is open': 'b-chat-1', 'was left': 'b-chat-1', 'was never opened': 'b-chat-2', 'is of another character': 'a-chat' }
+    const PLACES = [['is open', false], ['is open', true], ['was left', false], ['was left', true], ['was never opened', true], ['is of another character', true]] as const
+
+    it.each(ROUTES.flatMap(route => PLACES.flatMap(([place, windowed]) => ([[0, 1], [1, 2], [2, 1], [2, 0]] as const).map(([from, to]) => [route, place, windowed, from, to] as const))))(
+        'writes nothing back and stores the next edit after %s reached a chat that %s (windowed=%s, shape %s to %s)', async (route, place, windowed, from, to) => {
+            const target = { characterId: place === 'is of another character' ? 'char-a' : 'char-b', conversationId: CHATS[place] }
+            const initial = { ...normalizeDatabaseDefaults({} as Database), ...shape('root', from) } as Database
+            initial.botPresets[0].id = 'preset'
+            initial.personas[0].id = 'persona'
+            const character = (chaId: string, chats: Chat[]) => ({ type: 'character', chaId, name: chaId, chatPage: 0, chatFolders: [], globalLore: [], chats })
+            initial.characters = [character('char-a', [chat('a-chat', [row('a1')])]),
+                character('char-b', [chat('b-chat-1', [row('m1'), row('m2')]), chat('b-chat-2', [row('n1')])])] as unknown as Database['characters']
+            const owner = initial.characters.find(value => value.chaId === target.characterId)!
+            Object.assign(owner, shape('character', from))
+            Object.assign(owner.chats.find(value => value.id === target.conversationId)!, shape('chat', from))
+            const store = new IndexedDbPersistentDataStore(`take-over-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
+            await store.open()
+            await store.replaceFromDatabase(initial)
+            const { runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ store, windowed })
+            store.lwwBindingState = async () => ({ targetAuthority: '1' })
+            const save = async () => {
+                runtime.markPersistentDataDirty(1)
+                await runtime.flushPendingDataLocally('take-over')
+            }
+            if (route === 'a send') runtime.installNativeGenerationGuard(ticket(), target)
+            if (place === 'was left') expect(await runtime.activateConversation('b-chat-2')).toBe(true)
+            await save()
+
+            const units = (Object.keys(SHAPES) as (keyof typeof SHAPES)[]).flatMap(kind => {
+                const prefix = kind === 'root' ? ['root'] : kind === 'character' ? ['character', target.characterId] : ['conversation', target.characterId, target.conversationId]
+                const after = shape(kind, to)
+                return Object.keys(SHAPES[kind]).map(field => ({ key: JSON.stringify([...prefix, field]),
+                    ...(Object.hasOwn(after, field) ? { type: 'set' as const, value: after[field] } : { type: 'delete' as const }) }))
+            })
+            const affectedKeys = [...units.map(unit => unit.key), JSON.stringify(['messages', target.characterId, target.conversationId])]
+            const write = async () => {
+                const start = (await store.readConversationMetadata(target.characterId, target.conversationId))!.value.totalMessages
+                return store.commit({ expectedRevision: (await store.readRoot()).revision, unitMutations: units,
+                    conversations: [{ type: 'replace-range', ...target, start, deleteCount: 0, messages: [NATIVE_ROW] }] })
+            }
+            const receive = async () => ({ ...await write(), affectedKeys, heldKeys: [], deferredKeys: [] })
+            if (route === 'a send') {
+                const { revision } = await write()
+                native.proofs.set('1', proofAt(revision, 'completed', affectedKeys))
+                expect(await runtime.settleNativeGeneration({ ...routeStatus('completed', 'committed', revision), ...target })).toBe('released')
+            } else if (route === 'a script') {
+                const { adoption } = await runNativeScriptCommand(runtime, target,
+                    async () => ({ kind: 'committed' as const, revision: (await write()).revision, affectedUnitKeys: affectedKeys }))
+                expect(adoption).toMatchObject({ kind: 'adopted' })
+            } else if (route === 'a staged receive') {
+                Object.assign(store, { lwwStageReceive: async () => undefined, lwwFinishReceive: async () => undefined, lwwApplyReceive: receive })
+                await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: 'take-over', changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
+            } else {
+                vi.stubGlobal('__TAURI_INTERNALS__', { invoke: nativeReceiveIpc({ revision: async () => (await store.readRoot()).revision, apply: receive }) })
+                Object.assign(store, { nativeReceive: new SqlitePersistentDataStore().nativeReceive })
+                store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
+                try { await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'take-over', incomingKeys: affectedKeys }) }
+                finally { vi.unstubAllGlobals() }
+            }
+
+            const taken = await store.readRoot()
+            await save()
+            expect(await store.readRoot()).toEqual(taken)
+            if (place === 'is open') {
+                const stored = (await store.readConversationMetadata(target.characterId, target.conversationId))!.value.conversation
+                // The page shows an empty list for lore that is missing.
+                expect({ localLore: [], ...liveConversation() }).toMatchObject({ localLore: [], ...stored })
+            }
+            getDatabase().customCSS = 'edited after it'
+            await save()
+            expect((await store.readRoot()).value.customCSS).toBe('edited after it')
+            expect([...saveFailures, ...backgroundErrors]).toEqual([])
+        })
+})
+
 describe('native script commit adoption', () => {
     const SCRIPT_ROW: Message = { role: 'user', data: 'script input', chatId: 'script-in' }
     const SCRIPT_ROWS = [['m1', 'm1 row'], ['m2', 'm2 row'], ['script-in', 'script input']]
