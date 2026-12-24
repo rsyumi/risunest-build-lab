@@ -28,6 +28,9 @@ pub(crate) use binding_stage::{BindingUnitStage, StagingObserver, StagingProgres
 pub(super) use binding_stage::{binding_source_rows, source_digest_rows, catalog_digest, catalog_digest_observed, seed_binding_holds, validate_binding_source, validate_binding_source_rows, BINDING_STAGE_SCHEMA};
 #[path = "lww_listed_fields.rs"]
 mod listed_fields;
+#[path = "lww_character_summary.rs"]
+mod character_summary;
+pub(super) use character_summary::{newest_unit, repair_character_summaries};
 #[path = "lww_intent_rows.rs"]
 pub(super) mod intent_rows;
 pub(super) use intent_rows::FrozenRows;
@@ -893,6 +896,7 @@ pub(super) fn project_replacement_units(
     changes: &FrozenRows,
 ) -> StoreResult<()> {
     changes.db.execute_batch("CREATE TABLE IF NOT EXISTS detail_changes(id TEXT PRIMARY KEY,value TEXT NOT NULL); DELETE FROM detail_changes;")?;
+    let mut summarized = BTreeSet::new();
     changes.visit(true, |key, _, value, source_override| {
         if read_unit(tx, &key)? != Some((stamp.clone(), value.clone())) { return Ok(()); }
         let p = key.components();
@@ -901,6 +905,7 @@ pub(super) fn project_replacement_units(
             "retired" if !hard_delete => return Ok(()),
             "held" => {
                 tx.execute("INSERT INTO lww_receive_rows VALUES(?1,?2,?3,?4,'held')", params![header.request_id,key.as_str(),serde_json::to_string(stamp)?,serde_json::to_string(&value)?])?;
+                summarized.extend(character_summary::summarized_character(&key));
                 return Ok(());
             }
             _ => {}
@@ -915,7 +920,7 @@ pub(super) fn project_replacement_units(
             if p[0] == "order" && p[1] == "conversations" {
                 let saved: Option<String> = changes.db.query_row("SELECT value FROM detail_changes WHERE id=?1", [&p[2]], |row| row.get(0)).optional()?;
                 if let Some(saved) = saved {
-                    commit::put_character_detail(tx, generation, &serde_json::from_str(&saved)?)?;
+                    put_patched_detail(tx, generation, &p[2], &saved)?;
                     changes.db.execute("DELETE FROM detail_changes WHERE id=?1", [&p[2]])?;
                 }
             }
@@ -923,12 +928,20 @@ pub(super) fn project_replacement_units(
         }
         Ok(())
     })?;
-    let mut details = changes.db.prepare("SELECT value FROM detail_changes ORDER BY id")?;
+    let mut details = changes.db.prepare("SELECT id,value FROM detail_changes ORDER BY id")?;
     let mut rows = details.query([])?;
     while let Some(row) = rows.next()? {
-        commit::put_character_detail(tx, generation, &serde_json::from_str(&row.get::<_,String>(0)?)?)?;
+        put_patched_detail(tx, generation, &row.get::<_,String>(0)?, &row.get::<_,String>(1)?)?;
+    }
+    for id in summarized {
+        character_summary::show_received(tx, generation, &id)?;
     }
     Ok(())
+}
+fn put_patched_detail(tx: &Transaction<'_>, generation: &str, id: &str, detail: &str) -> StoreResult<()> {
+    let owners = super::stale_owner_heads::AffectedOwners::of_character(tx, generation, id)?;
+    commit::put_character_detail(tx, generation, &serde_json::from_str(detail)?)?;
+    owners.release_changed(tx, generation)
 }
 /// An owner deletion removes its child units directly, without a tombstone for each child.
 fn mark_removed_units(db: &Connection, condition: &str, parameters: impl rusqlite::Params) -> StoreResult<()> {
@@ -2795,6 +2808,7 @@ impl PersistentStore {
                 revision
             };
             let mut worked = false;
+            let mut summarized = BTreeSet::new();
             let affected_before = result.affected_keys.len();
             for (id, change, previous_status) in changes {
                 let c = change.key.components();
@@ -2870,10 +2884,16 @@ impl PersistentStore {
                     )?;
                 }
                 if status == "held" {
+                    summarized.extend(character_summary::summarized_character(&change.key));
                     result.held_keys.push(change.key);
                 } else if status == "deferred" {
                     result.deferred_keys.push(change.key);
                 }
+            }
+            for id in summarized {
+                let shown = character_summary::show_received(&tx, &generation, &id)?;
+                worked |= !shown.is_empty();
+                result.affected_keys.extend(shown);
             }
             // Rows that stay held or deferred change nothing, so the revision stays.
             if !worked {
@@ -3666,8 +3686,8 @@ impl PersistentStore {
     }
 }
 
-/// The character whose archive decides whether a replacement carries this key.
-fn archived_character(key: &UnitKey) -> Option<String> {
+/// The character whose archive holds what this key names while it is archived.
+pub(super) fn archived_character(key: &UnitKey) -> Option<String> {
     let mut p = key.components();
     match p[0].as_str() {
         "character" | "conversation" | "messages" => Some(p.swap_remove(1)),
@@ -4192,6 +4212,7 @@ pub(super) fn record_archive_state(
     };
     if restore {
         projection::reproject_archived_children(tx, generation, char_id)?;
+        character_summary::apply_waiting(tx, generation, char_id)?;
     }
     let value = if let Some(incoming) = context.incoming {
         incoming.value.clone()
