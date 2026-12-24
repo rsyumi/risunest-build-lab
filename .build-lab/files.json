@@ -34047,14 +34047,14 @@
     {
       "path": "tests/native/app-run/apple/phone.mjs",
       "mode": "100644",
-      "bytes": 7314,
-      "sha256": "b6965fa842a1cab4a88b0d6c753b86e0444b323e61de04756f0b3ad95006ad0b"
+      "bytes": 7476,
+      "sha256": "caec8983391769022d872eb3b4718bae31e726403a147f6110e7d2a918ab293e"
     },
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 96804,
-      "sha256": "9e7a8eee35d1bd25d015cb64e63af997fd7abbb054752613fcae194ec4a370c2"
+      "bytes": 97678,
+      "sha256": "1aa93df32911271b89a331a603f206fee853d5acfa8a1e3c5ec1d4d9b9cc13be"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",
@@ -34089,8 +34089,8 @@
     {
       "path": "tests/native/app-run/page.mjs",
       "mode": "100644",
-      "bytes": 8366,
-      "sha256": "01fe7cf4e4bcc909e4d1f37cb1f0ce33e4c325b5f1c62ce074640ad9974a8356"
+      "bytes": 9160,
+      "sha256": "d28ad397212df827d2ce40d5144e29865d93e6a75c9b47ed39de2ce305eb1a21"
     },
     {
       "path": "tests/native/app-run/provider.mjs",
@@ -34113,8 +34113,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 14458,
-      "sha256": "9bea84ce1b600fecde572421248171731d18959ba3874281acb569d9cf3ae1c5"
+      "bytes": 14389,
+      "sha256": "2aa51326e023a3f3cd9fdd23f7af0895e65a20cf2cd32ec1b366238455030ac9"
     },
     {
       "path": "tests/native/appLockFrames.ps1",

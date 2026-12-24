@@ -110,9 +110,9 @@ export class Session {
         return Date.now() - from
     }
 
-    /** Whether the message is on the screen. The rows of a chat that opens are made behind its loading screen. */
+    /** Whether the message is on the screen and no loading screen covers it. */
     shows({ chatId }) {
-        return this.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0 && !document.querySelector('[data-chat-initial-loading]'), chatId)
+        return this.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0 && !__appRun.loading(), chatId)
     }
 
     /** Opens a chat unless its last message is on the screen already. */
