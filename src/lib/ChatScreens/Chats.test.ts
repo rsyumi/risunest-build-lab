@@ -1063,6 +1063,7 @@ describe('Chats imperative mount lifecycle', () => {
                 place(anchor, () => 100 - (growing.dataset.chatHeightPending ? 0 : size) - scrollParent.scrollTop, () => 400)
                 const engine = { top: 0, smooth: 0 }
                 scrollParent.scrollBy = vi.fn().mockImplementation(({ top = 0, behavior }: ScrollToOptions) => {
+                    if (top === 0) return
                     engine.top = Math.min(0, engine.top + top)
                     if (behavior !== 'smooth') scrollParent.scrollTop = Math.min(0, scrollParent.scrollTop + top)
                     else {
@@ -1086,22 +1087,25 @@ describe('Chats imperative mount lifecycle', () => {
                 turn(120)
                 turn(120, false)
                 settleGrowing()
+                // A sideways step of the same turn.
+                turn(0, false)
                 expect(scrollParent.scrollTop).toBe(engine.top - 120)
                 await vi.advanceTimersByTimeAsync(1_000)
                 expect(engine.top).toBe(-60 - growth)
                 expect(scrollParent.scrollTop).toBe(engine.top)
             })
 
-            test('keeps the place of the reader when nothing was hidden', async () => {
+            test.each([0, 0.4])('keeps the place of the reader when less than a pixel was hidden (%d px)', async hidden => {
                 const { anchor, engine, onScrollMove, scrollParent, settleGrowing, turn } = await mountBesideEngine('macos')
                 turn(-300)
                 turn(120)
+                turn(hidden, false)
                 settleGrowing()
                 const offset = anchor.getBoundingClientRect().top
                 onScrollMove.mockClear()
                 await vi.advanceTimersByTimeAsync(1_000)
                 expect(engine.smooth).toBe(1)
-                expect(anchor.getBoundingClientRect().top).toBe(offset)
+                expect(anchor.getBoundingClientRect().top).toBeCloseTo(offset - hidden)
                 expect(scrollParent.scrollTop).toBe(engine.top)
                 expect(onScrollMove).not.toHaveBeenCalled()
             })

@@ -2950,7 +2950,7 @@
             lastWheelAt = userScrollIntentAt
             const wheel = event as WheelEvent
             wheelDeltaSinceScroll += wheel.deltaMode === 0 ? wheel.deltaY : Number.NaN
-            lastWheelStep = Math.sign(wheel.deltaY)
+            lastWheelStep = Math.sign(wheel.deltaY) || lastWheelStep
             if (wheelRestTimer) waitForWheelRest()
         } else cancelWheelRest()
         finishViewportLayoutChange?.()

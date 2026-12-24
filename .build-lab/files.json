@@ -10821,14 +10821,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 161669,
-      "sha256": "5bb5240aa7c4b6375155bf5f2e47a37b787e8985bba9ea8bb3f9fb1ea287effe"
+      "bytes": 161686,
+      "sha256": "e46c57fccf7c01c1561324904857e0db83d3266c04a5eef0f607ecd2e5f863eb"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 239126,
-      "sha256": "c5515d423b538588157dd42b771eff2dea22c179bf632a87d0672f8168008799"
+      "bytes": 239341,
+      "sha256": "2cdcfa56c3e8f00eb4fbcbb0777f8d7536f796645f8eeedfa5438070163237a2"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
