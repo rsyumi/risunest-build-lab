@@ -17,6 +17,7 @@ const { values } = parseArgs({ options: {
     binary: { type: 'string' }, bridge: { type: 'string' }, output: { type: 'string' }, device: { type: 'string' },
     profile: { type: 'string', default: 'agent-measure' }, route: { type: 'string', default: 'native' }, sends: { type: 'string', default: '10' },
     chat: { type: 'string', default: 'long' }, pause: { type: 'string', default: '500' }, rest: { type: 'string', default: '50' },
+    limit: { type: 'string', default: '4000' },
 } })
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
@@ -27,6 +28,7 @@ const [character, chat] = { long: ['long', 'long-a'], scripted: ['scripted', 'sc
 const result = { route: values.route, chat: values.chat, sendAt: [], sendMs: [], requested: [], settledMs: [], each: [], pages: [], samples: [] }
 /** A page that was ended has another process afterwards, and its last sample says how large it was. The app itself may be too busy to name the process. */
 let asked = false
+let highest = 0
 const sample = () => {
     if (!asked) {
         asked = true
@@ -36,13 +38,20 @@ const sample = () => {
     }
     const page = result.pages.at(-1)?.page
     if (!page) return
-    try { result.samples.push([Date.now(), page, Math.round(memoryOf([page])[page].now / 1e6)]) } catch { result.samples.push([Date.now(), page, 0]) }
+    let size = 0
+    try { size = Math.round(memoryOf([page])[page].now / 1e6) } catch {}
+    result.samples.push([Date.now(), page, size])
+    if (size < highest + 200) return
+    highest = size
+    console.log(`page ${size} MB after ${result.sendAt.length} sends, ${Math.round((Date.now() - (result.sendAt.at(-1) ?? result.samples[0][0])) / 1_000)} s`)
+    // A page of this size makes the machine too slow to say more.
+    if (size > Number(values.limit) && !result.tooLarge) { result.tooLarge = size; app.kill() }
 }
 /** A page that fills the memory of the machine answers late. This measures it all the same. */
 const patient = async attempt => {
     const limit = Date.now() + 300_000
     for (;;) try { return await attempt() } catch (error) {
-        if (Date.now() > limit || !String(error).includes('timeout') || result.pages.at(-1)?.page !== result.pages[0].page) throw error
+        if (result.tooLarge || Date.now() > limit || !String(error).includes('timeout') || result.pages.at(-1)?.page !== result.pages[0].page) throw error
         result.waits = (result.waits ?? 0) + 1
     }
 }
@@ -96,6 +105,7 @@ try {
         result.settledMs.push(Date.now() - ended)
         await delay(Number(values.pause))
         result.each.push(await app.memory())
+        console.log(`send ${index + 1}: page ${result.each.at(-1).page?.mb} MB, request at ${result.requested.at(-1)} MB after ${result.sendMs.at(-1)} ms`)
     }
     result.sent = await memory()
     await delay(Number(values.rest) * 1_000)
@@ -115,5 +125,5 @@ result.files = app.files
 app.kill()
 await s.provider?.close()
 writeFileSync(join(output, 'measure.json'), JSON.stringify(result, null, 1))
-console.log(JSON.stringify({ ...result, samples: result.samples.length }))
+console.log(JSON.stringify({ ...result, samples: result.samples.length, highest: Math.max(0, ...result.samples.map(([, , size]) => size)) }))
 process.exit()

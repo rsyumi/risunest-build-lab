@@ -34089,8 +34089,8 @@
     {
       "path": "tests/native/app-run/apple/measure.mjs",
       "mode": "100644",
-      "bytes": 6302,
-      "sha256": "4689130fb79f9b6afdd2ae4e9aff1f590e7898dcec7d51d8976a17cab1d79f2e"
+      "bytes": 6975,
+      "sha256": "78ba19823977d246d0db6458600574aec126df9690b5285e32412afd06b029bc"
     },
     {
       "path": "tests/native/app-run/apple/observe.mjs",
