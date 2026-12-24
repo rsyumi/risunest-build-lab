@@ -10659,8 +10659,8 @@
     {
       "path": "src/lib/ChatScreens/Chat.windowedInteractions.test.ts",
       "mode": "100644",
-      "bytes": 47879,
-      "sha256": "30cc9c1e4a2918fb15cfab076bc6321dddced0e6567a2dc3b4ceb356dcb374c1"
+      "bytes": 48075,
+      "sha256": "bc2601743e0520300fa4f513ad500ee8a42abdfdbbad02f0122d94f4e9a6cc38"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.inlayLifecycle.test.ts",
@@ -11193,8 +11193,8 @@
     {
       "path": "src/lib/Others/BookmarkList.svelte",
       "mode": "100644",
-      "bytes": 13138,
-      "sha256": "40cf86f6ee5ad184cae3f0f4a9007b79306e66ec5a232770a3f78d9df9c0716d"
+      "bytes": 13131,
+      "sha256": "75a10a0b42cb13f1832ac3750a2c43db2a5e38b686368f3774c8fb26c7e4a5cc"
     },
     {
       "path": "src/lib/Others/BootFailurePanel.svelte",
