@@ -1,5 +1,5 @@
 use super::paid_memory::PaidMemory;
-use super::ollama_decode::{self as decode, CancelOrigin, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline};
+use super::ollama_decode::{CancelOrigin, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline};
 use bytes::Bytes;
 use reqwest::{header::{self, HeaderMap, HeaderValue}, Method, Response};
 use risunest_ir::{Budget, Charge, Text};
@@ -174,7 +174,9 @@ impl Buffer {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn bytes(&self) -> &[u8] { &self.data }
+    #[cfg(test)]
     pub fn capacity(&self) -> usize { self.data.capacity() }
     pub fn into_parts(self) -> (Vec<u8>, Charge, Option<Charge>, Operation) {
         (self.data, self.charge, self.extra, self.operation)

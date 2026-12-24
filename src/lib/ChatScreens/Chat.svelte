@@ -494,12 +494,7 @@
     ): Promise<AcquiredChatMessageTarget | null> {
         if (target?.kind !== 'persistent' || !selectedConversationOperations) return target ? { target, release() {} } : null
         try {
-            const acquired = await selectedConversationOperations.acquireCompleteMessageTarget(target.absoluteIndex, reason, target.message)
-            // A copied chat holds the same messages, and the popup editor stays open over a switch to it.
-            if (acquired?.target.character.chaId === target.character.chaId &&
-                acquired.target.conversation.id === target.conversation.id) return acquired
-            acquired?.release()
-            return null
+            return await selectedConversationOperations.acquireCompleteMessageTarget(target.absoluteIndex, reason, target.message)
         } catch (error) {
             if (error instanceof SelectedConversationPromotionStaleError) return null
             throw error
@@ -933,7 +928,7 @@
         } catch (error) {
             // The history was prepared for the text and place this row had before. Its refresh brings the one for these.
             const source = parserProjection?.messages[parserProjection.projectedChatID]
-            const outdated = (viewportRow || (captureMessage && !captureContext)) && (parserProjection?.chatID !== idx || source?.data !== message)
+            const outdated = viewportRow && (parserProjection?.chatID !== idx || source?.data !== message)
             if (!outdated || !(error instanceof CbsHistoryAccessError)) throw error
             return
         }
