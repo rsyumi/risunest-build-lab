@@ -231,7 +231,8 @@ export function createSelectedConversationOperations(
                 void preparation.catch(() => { controller = null })
                 const location = () => {
                     if (!references) return null
-                    if (!controller) {
+                    // A switch that did not leave the chat ends the preparation, not the place of the message.
+                    if (!controller || controller.isOwnerCurrent?.() === false) {
                         // A compound editor may promote only while its captured row key still holds.
                         const live = dependencies.getCurrentViewportSource()?.snapshot()
                         return live?.sourceToken === input.sourceToken && live.keyAt(input.absoluteIndex) === input.rowKey
@@ -281,16 +282,14 @@ export function createSelectedConversationOperations(
                 throw new SelectedConversationPromotionStaleError()
             }
             const editor = intent.windowedEditor
-            const prepare = () => dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
-            let owned = !editor
-            const controller = await (editor ? editor.controller.catch(() => {
-                // A preparation that failed when the editor opened must not refuse every later save.
-                if (editor.location() !== intent.absoluteIndex) return null
-                owned = true
-                return prepare()
-            }) : prepare())
+            // A preparation that failed when the editor opened must not refuse every later save.
+            const opened = await editor?.controller.catch(() => undefined)
+            // A reply stored since the editor opened replaces the window it was opened in. The evidence still has to match.
+            const owned = !!editor && opened !== undefined && opened?.isOwnerCurrent?.() !== false
+            const controller = owned ? opened : editor && opened === undefined && editor.location() !== intent.absoluteIndex ? null :
+                await dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
             if (controller) {
-                const release = () => { if (owned) controller.release() }
+                const release = () => { if (!owned) controller.release() }
                 const current = dependencies.captureCurrent()
                 if (current && controller.isCurrent()) {
                     const row = controller.editorRow?.() ?? { absoluteIndex: intent.absoluteIndex, message: controller.chat.message[0] }

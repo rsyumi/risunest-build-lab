@@ -1,28 +1,30 @@
 <script lang="ts">
-    import { imageAliases, selectedImageFormat } from "src/ts/media/imageFormats"
-    import { mapSelectedFiles } from "src/ts/util"
+    import { getPersonaPrompt } from "src/ts/util"
+    import { editorAssetExtensions, selectStoredAssets } from "src/ts/storage/nativeAssetSelection"
     import AssetGallery from "src/lib/Gallery/AssetGallery.svelte";
     import { galleryText } from "src/ts/gallery/strings";
     import type { AssetSection } from "src/ts/gallery/assetGallery";
     let galleryOwner = $state<{ id: string; section: AssetSection } | null>(null)
     import { language } from "../../lang";
-    import { forgetStrongBan, tokenizeAccurate } from "../../ts/tokenizer";
+    import { forgetStrongBan, tokenizeAccurateList } from "../../ts/tokenizer";
+    import { hasCbsSyntax } from "../../ts/parser/cbsSyntax";
     import { getCurrentCharacter, type character } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { untrack } from 'svelte';
     import { CharConfigSubMenu, MobileGUI, ShowRealmFrameStore, selectedCharID, hypaV3ModalOpen } from "../../ts/stores.svelte";
     import { PlusIcon, SmileIcon, TrashIcon, UserIcon, ActivityIcon, BookIcon, Braces, Volume2Icon, DownloadIcon, HardDriveUploadIcon, Share2Icon, ImageIcon, ImageOffIcon, ArrowUp, ArrowDown } from '@lucide/svelte'
     import Check from "../UI/GUI/CheckInput.svelte";
-    import { addCharEmotion, addingEmotion, getCharImage, rmCharEmotion, selectCharImg, removeChar, changeCharImage } from "../../ts/characters";
+    import { addCharEmotion, addingEmotion, rmCharEmotion, selectCharImg, removeChar, changeCharImage } from "../../ts/characters";
     import { archiveCharacterWithConfirmation, archiveIsAvailable } from "../../ts/storage/characterArchive";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
     import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
     import { backgroundErrorMessage } from "../../ts/storage/backgroundErrorMessage";
     import BarIcon from "./BarIcon.svelte";
-    import { selectMultipleFile, selectSingleFile } from "../../ts/util";
+    import CharImage from "../UI/CharImage.svelte";
+    import { selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
     import { exportChar, importCharacter } from "src/ts/characterCards";
-    import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices } from "src/ts/process/tts";
+    import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices, getFishSpeechModels } from "src/ts/process/tts";
     import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
 
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -37,6 +39,8 @@
     import CheckInput from "../UI/GUI/CheckInput.svelte";
     import { updateInlayScreen } from "src/ts/process/inlayScreen";
     import { registerOnnxModel } from "src/ts/process/transformers";
+    import { isTauri } from "src/ts/platform";
+    import { importNativeVitsModelFromPicker } from "src/ts/storage/nativeVitsModelImport";
     import MultiLangInput from "../UI/GUI/MultiLangInput.svelte";
     import { applyModule } from "src/ts/process/modules";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
@@ -46,45 +50,49 @@
     import OnboardingEditor from "./OnboardingEditor.svelte";
     import AuthorNoteInput from "./AuthorNoteInput.svelte";
     import { effectiveAuthorNote } from "src/ts/authorNotePresets";
-    import { mutatePersistentCharacterDetail } from "src/ts/storage/persistentDataRuntime.svelte";
+    import { mutateCharacterDetailFields } from "src/ts/storage/persistentDataRuntime.svelte";
+    import { captureStorageAuthority } from "src/ts/storage/storageAuthorityCheck";
+    import { missingCharacterTtsConfig } from "src/ts/storage/characterTtsConfig";
+    import { characterTtsConfigReady, windowedEditorHistory } from "./characterEditor";
+    import { createEditorHistory } from "./editorHistory.svelte";
+    import type { CbsHistoryAccess } from "src/ts/cbsHistoryAccess";
 
     let iconRemoveMode = $state(false)
     let viewSubMenu = $state(0)
     let emos:[string, string][] = $state([])
     let iconButtonSize = window.innerWidth > 360 ? 24 as const : 20 as const
-    let tokens = $state({
-        desc: 0,
-        firstMsg: 0,
-        localNote: 0,
-        charaNote: 0
-    })
+    const tokenFields = ['desc', 'firstMsg', 'localNote'] as const
+    // Null while it is counted, and '?' for a text the tokenizer cannot read.
+    type TokenCount = { text: string, count: number | '?' | null }
+    let tokens = $state<Partial<Record<typeof tokenFields[number], TokenCount>>>({})
+    let tokenChatId: string | undefined
 
-    let lasttokens = {
-        desc: '',
-        firstMsg: '',
-        localNote: '',
-        charaNote: ''
+    async function loadTokenize(chatId: string | undefined, texts: readonly string[], history: CbsHistoryAccess | undefined) {
+        const pending: TokenCount[] = []
+        const inputs: string[] = []
+        untrack(() => {
+            if (tokenChatId !== chatId) {
+                tokenChatId = chatId
+                tokens = {}
+            }
+            tokenFields.forEach((field, index) => {
+                const text = texts[index] ?? ''
+                const cached = tokens[field]
+                if (cached && cached.text === text && !hasCbsSyntax(text)) return
+                const initiallyEmpty = !cached && !text
+                tokens[field] = { text, count: initiallyEmpty ? 0 : null }
+                if (!initiallyEmpty) {
+                    inputs.push(text)
+                    pending.push(tokens[field])
+                }
+            })
+        })
+        if (!pending.length) return
+        // CBS expands synchronously, so the effect tracks the fields and messages it reads.
+        const counts = await tokenizeAccurateList(inputs, undefined, undefined, history).catch(() => null)
+        // Each result belongs to its original entry, even if an edit or promotion replaced it.
+        pending.forEach((entry, index) => entry.count = counts ? counts[index] : '?')
     }
-
-    async function loadTokenize(
-        desc: string | null,
-        firstMsg: string | null,
-        localNote: string
-    ) {
-        if (desc !== null && lasttokens.desc !== desc) {
-            lasttokens.desc = desc
-            tokens.desc = await tokenizeAccurate(desc)
-        }
-        if (firstMsg !== null && lasttokens.firstMsg !== firstMsg) {
-            lasttokens.firstMsg = firstMsg
-            tokens.firstMsg = await tokenizeAccurate(firstMsg)
-        }
-        if (lasttokens.localNote !== localNote) {
-            lasttokens.localNote = localNote
-            tokens.localNote = await tokenizeAccurate(localNote)
-        }
-    }
-
 
     let assetFileExtensions:string[] = $state([])
     let assetFilePath:string[] = $state([])
@@ -94,15 +102,26 @@
         emos = DBState.db.characters[$selectedCharID].emotionImages
     });
 
-    $effect.pre(() => {
+    const tokenTexts = $derived.by(() => {
         const chara = DBState.db.characters[$selectedCharID]
         const desc = (chara as character).desc
         const firstMsg = chara.firstMessage
         const localNote = effectiveAuthorNote(DBState.db.authorNotePresets, chara.chats[chara.chatPage])
+        return [desc, firstMsg, localNote] as const
+    })
+    const tokenHistory = createEditorHistory(
+        () => windowedEditorHistory(DBState.db, $selectedCharID, tokenTexts, getPersonaPrompt, 'editor-count'),
+        () => $CharConfigSubMenu === 0,
+    )
 
-        untrack(() => {
-            loadTokenize(desc, firstMsg, localNote)
-        })
+    $effect.pre(() => {
+        if (tokenHistory.pending) {
+            tokens = {}
+            return
+        }
+        const chara = DBState.db.characters[$selectedCharID]
+        const chat = chara.chats[chara.chatPage]
+        void loadTokenize(chat?.id, tokenTexts, tokenHistory.access)
     });
 
     $effect(() => {
@@ -126,112 +145,15 @@
         licensed = (DBState.db.characters[$selectedCharID] as character).license
     });
     $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'novelai' && (DBState.db.characters[$selectedCharID] as character).naittsConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).naittsConfig = {
-                customvoice: false,
-                voice: 'Aini',
-                version: 'v2'
-            };
-        }
-    });
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'gptsovits' && (DBState.db.characters[$selectedCharID] as character).gptSoVitsConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).gptSoVitsConfig = {
-                url: '',
-                use_auto_path: false,
-                ref_audio_path: '',
-                use_long_audio: false,
-                ref_audio_data: {
-                    fileName: '',
-                    assetId: ''  
-                },
-                volume: 1.0,
-                text_lang: 'auto',
-                text: 'en',
-                use_prompt: false,
-                prompt_lang: 'en',
-                top_p: 1,
-                temperature: 0.7,
-                speed: 1,
-                top_k: 5,
-                text_split_method: 'cut0',
-            };
-        }
-    });
-
-    let fishSpeechModels:{
-        _id:string,
-        title:string,
-        description:string
-    }[] = $state([])
-
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'fishspeech' && (DBState.db.characters[$selectedCharID] as character).fishSpeechConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).fishSpeechConfig = {
-                model: {
-                    _id: '',
-                    title: '',
-                    description: ''
-                },
-                chunk_length: 200,
-                normalize: false,
-            };
-        }
-    });
-
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'openai' && (DBState.db.characters[$selectedCharID] as character).oaiTTSConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).oaiTTSConfig = {
-                enabled: false,
-                format: 'mp3',
-            };
-        }
-    });
-
-    $effect.pre(() => {
-
-
+        const chara = DBState.db.characters[$selectedCharID]
+        const config = missingCharacterTtsConfig(chara)
+        if (config) Object.assign(chara, { [config.field]: config.value })
     });
 
     // The forms bind directly to these configs, and blocks can update before
-    // $effect.pre runs, so hold a form back until the effects above have created its config.
-    const ttsConfigReady = $derived.by(() => {
-        const chara = DBState.db.characters[$selectedCharID] as character
-        switch (chara.ttsMode) {
-            case 'novelai': return chara.naittsConfig !== undefined
-            case 'gptsovits': return chara.gptSoVitsConfig !== undefined
-            case 'fishspeech': return chara.fishSpeechConfig !== undefined
-            case 'openai': return chara.oaiTTSConfig !== undefined
-            default: return true
-        }
-    })
+    // $effect.pre runs, so hold a form back until the effect above has created its config.
+    const ttsConfigReady = $derived(characterTtsConfigReady(DBState.db.characters[$selectedCharID]))
 
-    async function getFishSpeechModels() {
-        try {
-            const res = await fetch(`https://api.fish.audio/model?self=true`, {
-                headers: {
-                    'Authorization': `Bearer ${DBState.db.fishSpeechKey}`
-                }
-            });
-            const data = await res.json();
-            console.log(data.items);
-            console.log(DBState.db.characters[$selectedCharID])
-            
-            if (Array.isArray(data.items)) {
-                fishSpeechModels = data.items.map((item) => ({
-                    _id: item._id || '',
-                    title: item.title || '',
-                    description: item.description || ''
-                }));
-            } else {
-                console.error('Expected an array of items, but received:', data.items);
-                fishSpeechModels = [];
-            }
-        } catch (error) {
-            console.error('Error fetching fish speech models:', error);
-            fishSpeechModels = [];
-        }
-    }
 
     function moveAlternateGreetingUp(index: number) {
         if(index === 0) return
@@ -252,6 +174,10 @@
     }
 
 </script>
+
+{#snippet tokenCount(count: TokenCount["count"] | undefined)}
+    <span class="text-textcolor2 mb-6 text-sm min-h-[1lh]">{#if count != null}{count} {language.tokens}{/if}</span>
+{/snippet}
 
 {#if licensed !== 'private' && !$MobileGUI}
     <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
@@ -285,14 +211,14 @@
         <TextInput size="xl" marginBottom placeholder={language.editorText.charName} bind:value={DBState.db.characters[$selectedCharID].name} />
         <span class="text-textcolor">{language.description} <Help key="charDesc"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={(DBState.db.characters[$selectedCharID] as character).desc}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.desc} {language.tokens}</span>
+        {@render tokenCount(tokens.desc?.count)}
         <span class="text-textcolor">{language.firstMessage} <Help key="charFirstMessage"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={DBState.db.characters[$selectedCharID].firstMessage}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.firstMsg} {language.tokens}</span>
+        {@render tokenCount(tokens.firstMsg?.count)}
     {/if}
     <span class="text-textcolor">{language.authorNote} <Help key="chatNote"/></span>
     <AuthorNoteInput />
-    <span class="text-textcolor2 mb-6 text-sm">{tokens.localNote} {language.tokens}</span>
+    {@render tokenCount(tokens.localNote?.count)}
 
     {#if !$MobileGUI}
         <Toggles bind:chara={DBState.db.characters[$selectedCharID]} noContainer />
@@ -345,18 +271,15 @@
                             iconRemoveMode = false
                         }
                     }}>
-                        {#await getCharImage(DBState.db.characters[$selectedCharID].image, (DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css')}
-                            <div
-                                class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
-                                class:ring-red-500={iconRemoveMode}
-    ></div>
-                        {:then im}
+                        <CharImage image={DBState.db.characters[$selectedCharID].image} type={(DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css'}>
+                            {#snippet children(im)}
                             <div
                                 class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
                                 class:ring-red-500={iconRemoveMode}
                                 style={im}
     ></div>     
-                        {/await}
+                            {/snippet}
+                        </CharImage>
                     </button>
                 {/if}
                 {#if (DBState.db.characters[$selectedCharID] as character).ccAssets}
@@ -370,17 +293,14 @@
                                 iconRemoveMode = false
                             }
                         }}>
-                            {#await getCharImage(assets.uri, (DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css')}
-                                <div
-                                    class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
-                                    class:ring-red-500={iconRemoveMode} class:ring-3={iconRemoveMode}
-    ></div>
-                            {:then im}
+                            <CharImage image={assets.uri} type={(DBState.db.characters[$selectedCharID] as character).largePortrait ? 'lgcss' : 'css'}>
+                                {#snippet children(im)}
                                 <div
                                     class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
                                     style={im} class:ring-red-500={iconRemoveMode} class:ring-3={iconRemoveMode}
     ></div>     
-                            {/await}
+                                {/snippet}
+                            </CharImage>
                         </button>
                     {/each}
                 {/if}
@@ -443,11 +363,13 @@
                     {:else}
                         {#each emos as emo, i}
                             <tr>
-                                {#await getCharImage(emo[1], 'plain')}
-                                    <td class="font-medium truncate w-1/3"></td>
-                                {:then im}
-                                    <td class="font-medium truncate w-1/3"><img src={im} alt="img" class="w-full"></td>                        
-                                {/await}
+                                <td class="font-medium truncate w-1/3">
+                                    <CharImage image={emo[1]} type="plain">
+                                        {#snippet children(im)}
+                                            {#if im}<img src={im} alt="img" class="w-full">{/if}
+                                        {/snippet}
+                                    </CharImage>
+                                </td>
                                 <td class="font-medium truncate w-1/2">
                                     <TextInput marginBottom size='lg' bind:value={DBState.db.characters[$selectedCharID].emotionImages[i][0]} />
                                 </td>
@@ -484,7 +406,7 @@
                 {
                     if((DBState.db.characters[$selectedCharID] as character).inlayViewScreen && (DBState.db.characters[$selectedCharID] as character).additionalAssets === undefined){
                         (DBState.db.characters[$selectedCharID] as character).additionalAssets = []
-                    }else if(!(DBState.db.characters[$selectedCharID] as character).inlayViewScreen && (DBState.db.characters[$selectedCharID] as character).additionalAssets.length === 0){
+                    }else if(!(DBState.db.characters[$selectedCharID] as character).inlayViewScreen && (DBState.db.characters[$selectedCharID] as character).additionalAssets?.length === 0){
                         (DBState.db.characters[$selectedCharID] as character).additionalAssets = undefined
                     }
                     
@@ -528,24 +450,17 @@
                         <th class="font-medium cursor-pointer w-10">
                             <button class="hover:text-green-500" onclick={async () => {
                                 const characterId = DBState.db.characters[$selectedCharID].chaId
-                                {
-                                    const failures: string[] = []
-                                    const da = await selectMultipleFile([...imageAliases, 'mp4', 'mp3', 'ttf', 'otf', 'css', 'webm', 'woff', 'woff2', 'svg'], { failures })
-                                    if(!da?.length){
-                                        return
-                                    }
-                                    const assets: [string, string, string][] = []
-                                    await mapSelectedFiles(da, async f => {
-                                        const img = f.data
-                                        const name = f.name
-                                        const extension = selectedImageFormat(img, name)?.ext ?? name.split('.').pop().toLowerCase()
-                                        const imgp = await saveAsset(img,'', extension)
-                                        assets.push([name, imgp, extension])
-                                    }, failures)
+                                const checkAuthority = captureStorageAuthority()
+                                try {
+                                    const assets = await selectStoredAssets(editorAssetExtensions)
                                     if (!assets.length) return
-                                    await mutatePersistentCharacterDetail(characterId, 'add-character-assets', ({ character }) => {
-                                        (character.additionalAssets ??= []).push(...assets)
+                                    checkAuthority()
+                                    await mutateCharacterDetailFields(characterId, 'add-character-assets', ({ character }) => {
+                                        character.additionalAssets ??= []
+                                        for (const { name, key, ext } of assets) character.additionalAssets.push([name, key, ext])
                                     })
+                                } catch (error) {
+                                    alertError(error instanceof Error ? error : String(error))
                                 }
                             }}>
                                 <PlusIcon />
@@ -642,9 +557,13 @@
             }}><DownloadIcon /></button>
             <button class="font-medium cursor-pointer hover:text-green-500" onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
+                const checkAuthority = captureStorageAuthority()
                 const scripts = await importRegex()
-                if (scripts.length) await mutatePersistentCharacterDetail(characterId, 'import-character-regex', ({ character }) => {
-                    character.customscript.push(...scripts)
+                if (!scripts.length) return
+                checkAuthority()
+                await mutateCharacterDetailFields(characterId, 'import-character-regex', ({ character }) => {
+                    character.customscript ??= []
+                    for (const script of scripts) character.customscript.push(script)
                 })
             }}><HardDriveUploadIcon /></button>
         </div>
@@ -869,8 +788,15 @@
             {/if}
             <Button onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
+                if (isTauri) {
+                    await importNativeVitsModelFromPicker(characterId).catch(alertError)
+                    return
+                }
+                const checkAuthority = captureStorageAuthority()
                 const model = await registerOnnxModel()
-                if (model) await mutatePersistentCharacterDetail(characterId, 'select-character-voice-model', ({ character }) => {
+                if (!model) return
+                checkAuthority()
+                await mutateCharacterDetailFields(characterId, 'select-character-voice-model', ({ character }) => {
                     character.vits = model
                 })
             }}>{language.selectModel}</Button>
@@ -894,6 +820,7 @@
             <span class="text-textcolor">{language.editorText.reference}</span>
             <Button onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
+                const checkAuthority = captureStorageAuthority()
                 const audio = await selectSingleFile([
                     'wav',
                     'ogg',
@@ -904,7 +831,8 @@
                     return null
                 }
                 const saveId = await saveAsset(audio.data)
-                await mutatePersistentCharacterDetail(characterId, 'select-character-voice-reference', ({ character }) => {
+                checkAuthority()
+                await mutateCharacterDetailFields(characterId, 'select-character-voice-reference', ({ character }) => {
                     if (character.gptSoVitsConfig) {
                         character.gptSoVitsConfig.ref_audio_data = { fileName: audio.name, assetId: saveId }
                     }
@@ -982,7 +910,7 @@
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'fishspeech' && ttsConfigReady}
             {#await getFishSpeechModels()}
                 <span class="text-textcolor">{language.loading}</span>
-            {:then}
+            {:then fishSpeechModels}
                 <span class="text-textcolor">{language.model}</span>
                 <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].fishSpeechConfig.model._id}>
                     <OptionInput value="">{language.editorText.unselected}</OptionInput>
