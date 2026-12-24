@@ -4,7 +4,6 @@
     import { isCompositionKey } from 'src/ts/hotkeyModifier';
     import { DBState } from 'src/ts/stores.svelte';
     import { language } from 'src/lang';
-    import { messageEditor } from 'src/ts/gui/messageEditor';
     import { modalNavigation } from 'src/ts/ui/modalNavigation';
     import ChatWindowLayer from './ChatWindowLayer.svelte';
     import { 
@@ -494,11 +493,6 @@
         }
     }
 
-    function typed(text: string) {
-        editText = text;
-        adjustHeight();
-    }
-
     // Auto-adjust textarea height
     function adjustHeight() {
         if (textareaRef) {
@@ -867,9 +861,10 @@
             </div>
             <textarea
                 bind:this={textareaRef}
-                value={editText}
+                bind:value={editText}
                 class="partial-edit-textarea"
-                {@attach messageEditor(typed, handleKeydown)}
+                onkeydown={handleKeydown}
+                oninput={adjustHeight}
                 style:font-size="{0.875 * (DBState.db.zoomsize / 100)}rem"
                 style:line-height="{(DBState.db.lineHeight ?? 1.25) * (DBState.db.zoomsize / 100)}rem"
             ></textarea>

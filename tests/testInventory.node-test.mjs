@@ -17,6 +17,7 @@ test('classifies ordinary, extended, harness, Node and independent entries', () 
     ['scripts/example.spec.mjs', 'app'],
     ['src-tauri/src/newRegression.test.ts', 'app'],
     ['benchmarks/tokenizer/nativeTokenizerBenchmark.test.ts', 'harness'],
+    ['src/ts/process/regexSafePlan.profile.test.ts', 'harness'],
     ['tests/release/contract.node-test.mjs', 'node'],
     ['benchmarks/sync-server/transfer-comparison.test.mjs', 'harness-node'],
     ['benchmarks/startup/startup.node-test.mjs', 'harness-node'],

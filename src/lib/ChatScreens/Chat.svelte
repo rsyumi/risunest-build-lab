@@ -34,7 +34,6 @@
     import { selectedCharID } from "../../ts/stores.svelte"
     import { HideIconStore, ReloadGUIPointer, selIdState } from "../../ts/stores.svelte"
     import AutoresizeArea from "../UI/GUI/TextAreaResizable.svelte"
-    import { messageEditor } from 'src/ts/gui/messageEditor'
     import ChatBody from './ChatBody.svelte'
     import { getStreamingThoughtPreview } from '../../ts/parser/streamingThoughtPreview'
     import { reportFailedBookmarkOperation } from '../Others/bookmarkOperation'
@@ -104,7 +103,7 @@
         name?: string
         largePortrait?: boolean
         isLastMemory: boolean
-        img?: string
+        img?: string | Promise<string>
         idx?: number
         messageGenerationInfo?: MessageGenerationInfo | null
         rerollIcon?: boolean | 'dynamic'
@@ -485,26 +484,8 @@
                 throw error
             }
         }
-        return acquireCapturedMessage(captureCurrentMessage(), reason)
-    }
-
-    /** A message read from storage, such as a bookmark, is changed in the whole chat. */
-    async function acquireCapturedMessage(
-        target: CapturedChatMessageTarget | null,
-        reason: string,
-    ): Promise<AcquiredChatMessageTarget | null> {
-        if (target?.kind !== 'persistent' || !selectedConversationOperations) return target ? { target, release() {} } : null
-        try {
-            const acquired = await selectedConversationOperations.acquireCompleteMessageTarget(target.absoluteIndex, reason, target.message)
-            // A copied chat holds the same messages, and the popup editor stays open over a switch to it.
-            if (acquired?.target.character.chaId === target.character.chaId &&
-                acquired.target.conversation.id === target.conversation.id) return acquired
-            acquired?.release()
-            return null
-        } catch (error) {
-            if (error instanceof SelectedConversationPromotionStaleError) return null
-            throw error
-        }
+        const target = captureCurrentMessage()
+        return target ? { target, release() {} } : null
     }
 
     function captureViewportEditIntent(): SelectedConversationMessageEditIntent | null {
@@ -534,7 +515,7 @@
                 throw error
             }
         }
-        return acquireCapturedMessage(target, reason)
+        return target ? { target, release() {} } : null
     }
 
     function captureEditTarget(): boolean {
@@ -610,7 +591,7 @@
         try {
             if (mutationBlocked()) return false
             if (!editMode || editIntent?.messageEvidence !== retainedIntent?.messageEvidence || editTarget !== retainedTarget || editDraft !== retainedDraft) return reportRowActionRefused()
-            const live = acquired.target === retainedTarget ? resolveChatMessageTarget(retainedTarget, chatMessageContext) : acquired.target
+            const live = retainedTarget && resolveChatMessageTarget(retainedTarget, chatMessageContext)
             if (retainedTarget && !(live && holdsShownText(live.message, retainedEvidence!))) return reportRowActionRefused()
             const result = saveCapturedChatMessage(acquired.target, chatMessageContext, retainedDraft)
             if (result.saved) {
@@ -934,7 +915,7 @@
         } catch (error) {
             // The history was prepared for the text and place this row had before. Its refresh brings the one for these.
             const source = parserProjection?.messages[parserProjection.projectedChatID]
-            const outdated = (viewportRow || (captureMessage && !captureContext)) && (parserProjection?.chatID !== idx || source?.data !== message)
+            const outdated = viewportRow && (parserProjection?.chatID !== idx || source?.data !== message)
             if (!outdated || !(error instanceof CbsHistoryAccessError)) throw error
             return
         }
@@ -965,7 +946,7 @@
             character,
             conversationId: conversation?.id,
             messageIndex: idx,
-            message: presentedMessage ?? conversation?.message?.[idx],
+            message: viewportRow?.message ?? conversation?.message?.[idx],
         })
     }
     let displayMessage = $derived(isOptimizedStreamingMessage ? rawStreamingText : message)
@@ -1780,13 +1761,19 @@
                     <UserIcon />
                 {/if}
             </div>
-        {:else if largePortrait && (!options?.rounded)}
-            <div class="shadow-lg bg-textcolor2" style={img + (options?.styleFix ?? `height:${captureIconSize * 3.5 / 100 / 0.75}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`)}
-            class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
         {:else}
-            <!-- Not an await block, which keeps the values of the update that drew it, such as a chat loaded whole, for as long as the row lives. -->
-            <div class="shadow-lg bg-textcolor2" style={img + (options?.styleFix ?? `height:${captureIconSize * 3.5 / 100}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`)}
-            class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
+            {#await img}
+                <div class="shadow-lg bg-textcolor2" style={options?.styleFix ??`height:${captureIconSize * 3.5 / 100}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`}
+                class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
+            {:then m}
+                {#if largePortrait && (!options?.rounded)}
+                    <div class="shadow-lg bg-textcolor2" style={m + (options?.styleFix ?? `height:${captureIconSize * 3.5 / 100 / 0.75}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`)}
+                    class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
+                {:else}
+                    <div class="shadow-lg bg-textcolor2" style={m + (options?.styleFix ?? `height:${captureIconSize * 3.5 / 100}rem;width:${captureIconSize * 3.5 / 100}rem;min-width:${captureIconSize * 3.5 / 100}rem`)}
+                    class:rounded-md={!options?.rounded} class:rounded-full={options?.rounded}></div>
+                {/if}
+            {/await}
         {/if}
     {/if}
 {/snippet}
@@ -1982,7 +1969,7 @@
 
                         </div>
                         {#if inlineEditMode}
-                            <textarea class="grow h-138 sm:h-96 overflow-y-auto bg-transparent text-black p-2 mb-2 resize-none message-edit-area" value={editDraft} {@attach messageEditor(text => editDraft = text)}></textarea>
+                            <textarea class="grow h-138 sm:h-96 overflow-y-auto bg-transparent text-black p-2 mb-2 resize-none message-edit-area" bind:value={editDraft}></textarea>
                         {:else}
                             <div class="grow h-138 sm:h-96 overflow-y-auto p-2 mb-2 sm:mb-0">
                                 {@render textBox()}
@@ -2001,11 +1988,13 @@
             <span class="flex flex-col ml-4 w-full max-w-full min-w-0 text-black">
                 <div class="flexium items-center chat-width">
                     {#if !liveReplyMessage && (captureCharacter?.chaId ?? DBState.db.characters[selIdState.selId]?.chaId) === "§playground" && !blankMessage && (
-                        presentedMessage || captureContext
-                            ? presentedMessage
-                            : DBState.db.characters[selIdState.selId]
-                                ?.chats?.[DBState.db.characters[selIdState.selId]?.chatPage]
-                                ?.message?.[idx]
+                        captureContext
+                            ? captureMessage
+                            : viewportRow
+                                ? viewportRow.message
+                                : DBState.db.characters[selIdState.selId]
+                                    ?.chats?.[DBState.db.characters[selIdState.selId]?.chatPage]
+                                    ?.message?.[idx]
                     )}
                         <span class="chat-width text-xl border-darkborderc flex items-center text-textcolor">
                             <span>{presentedRole === 'char' ? 'Assistant' : 'User'}</span>

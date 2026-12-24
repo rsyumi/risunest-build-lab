@@ -122,6 +122,15 @@ impl Assigned {
     }
 }
 
+fn prepare_live<T>(live:&mut Option<OwnedVec<(Text,Option<T>)>>,key:&str,budget:Budget)->Result<usize,String> {
+    if live.is_none(){*live=Some(OwnedVec::new(&budget).map_err(ir_error)?);}
+    let live=live.as_mut().ok_or("variable live map")?;
+    if let Some(index)=live.as_slice().iter().position(|(name,_)|name.as_unicode()==Some(key)){return Ok(index);}
+    let index=live.as_slice().len();
+    live.push((Text::from_str(key,&budget).map_err(ir_error)?,None)).map_err(ir_error)?;
+    Ok(index)
+}
+
 struct VariableFrame { value:Value,key:Option<Text> }
 struct VariableBuilder<'a> {budget:&'a Budget,frames:Vec<VariableFrame>,frames_charge:Option<Charge>,root:Option<Value>}
 
@@ -291,6 +300,9 @@ pub(super) trait Conversation {
     /// `appendMessage`'s `message.push(message)`, which opens the message edits unless an operation is open.
     fn append(&self, message: Json) -> Result<(), String>;
     /// `setFullChatMain`'s assignment after its `chatId` merge; returns the rows.
+    fn replace(&self, messages: Vec<FullMessage>) -> Result<Vec<Json>, String> {
+        self.replace_prepared(messages, &mut |_| Ok(()))
+    }
     /// Reserves the complete merged rows before publishing the replacement.
     fn replace_prepared(&self, messages: Vec<FullMessage>, prepare: &mut dyn FnMut(&[Json]) -> Result<(), String>) -> Result<Vec<Json>, String>;
 }
@@ -341,11 +353,33 @@ fn given(value: &Value) -> Option<Scalar> {
     }
 }
 
+/// `String(value)`.
+fn string_of(value: &Value, budget: &Budget) -> Result<Option<Scalar>, String> {
+    Ok(value.to_text(budget).map_err(ir_error)?.as_unicode().map(|text| Scalar::String(text.to_owned())))
+}
+
 fn upsert(variables: &mut Vec<(String, Value)>, key: String, value: Value) {
     match variables.iter_mut().find(|(name, _)| *name == key) {
         Some(entry) => entry.1 = value,
         None => variables.push((key, value)),
     }
+}
+
+/// `parseKeyValue(char.defaultVariables)` then `templateDefaultVariables`; the first key wins.
+fn defaults(character: &Json, root: &Json) -> Vec<(String, String)> {
+    let mut defaults: Vec<(String, String)> = Vec::new();
+    for source in [character.get("defaultVariables"), root.get("templateDefaultVariables")] {
+        let Some(source) = source.and_then(Json::as_str) else { continue };
+        for line in source.split('\n') {
+            let mut parts = line.split('=');
+            if let (Some(key), Some(value)) = (parts.next(), parts.next()) {
+                if !key.is_empty() && !value.is_empty() && !defaults.iter().any(|(existing, _)| existing == key) {
+                    defaults.push((key.to_owned(), value.to_owned()));
+                }
+            }
+        }
+    }
+    defaults
 }
 
 #[derive(Clone)]
@@ -372,6 +406,7 @@ struct State {
     raw: Option<RawVariables>,
     chat_fields: Vec<(String, Value)>,
     character_fields: Vec<(String, Value)>,
+    live: Option<OwnedVec<(Text,Option<Assigned>)>>,
     /// The persona prompt a trigger stored in the root and the selected persona (`v2SetPersonaDesc`).
     persona: Option<Value>,
     /// The root's `globalChatVariables` once another writer changed them.
@@ -507,7 +542,6 @@ impl Overlay {
         Ok(overlay)
     }
 
-    #[cfg(test)]
     pub(super) fn with_binding_policy(self, policy: BindingPolicy) -> Result<Self, String> {
         {
             let mut state = self.state.borrow_mut();

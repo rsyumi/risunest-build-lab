@@ -82,6 +82,8 @@ const STATUS = 'native_script_interaction_status'
 const ATTEMPTS = 8
 
 const turns = new Map<string, Promise<void>>()
+/** The conversations in which the scripts of a composer send run. */
+const inputs = new Set<string>()
 
 const selectionKey = (selection: Selection) =>
     JSON.stringify([selection.characterId, selection.conversationId, selection.navigationGeneration])
@@ -93,6 +95,13 @@ async function inTurn<T>(key: string, run: () => Promise<T>): Promise<T> {
     turns.set(key, settled)
     try { return await turn }
     finally { if (turns.get(key) === settled) turns.delete(key) }
+}
+
+/** Runs the scripts of a composer send at once, since they may wait for what a press writes. */
+async function besidePresses<T>(key: string, run: () => Promise<T>): Promise<T> {
+    inputs.add(key)
+    try { return await run() }
+    finally { inputs.delete(key) }
 }
 
 function isSelected(runtime: PersistentDataRuntime, selection: Selection): boolean {
@@ -250,7 +259,7 @@ async function sendLeft(runtime: PersistentDataRuntime, selection: Selection, se
     }
 }
 
-interface InteractionOptions { readonly generation?: Generation }
+interface InteractionOptions { readonly reserved?: boolean; readonly generation?: Generation }
 
 /** Runs `interaction` natively in the selected conversation, or `declined` in its place where the native engine does not run it. */
 async function perform<T>(interaction: ChatInteraction | InputInteraction, options: InteractionOptions,
@@ -259,8 +268,10 @@ async function perform<T>(interaction: ChatInteraction | InputInteraction, optio
     const selection = runtime.captureSelectedConversationTarget()
     if (!selection) return declined('unavailable')
     const key = selectionKey(selection)
-    if (usesTypeScript()) return declined('unavailable')
-    const run = async (): Promise<Ended | { readonly kind: 'declined'; readonly value: T }> => {
+    // The reservation of a send whose scripts run natively is no TypeScript send.
+    if (usesTypeScript(runtime, selection, !!options.reserved || inputs.has(key))) return declined('unavailable')
+    const order = interaction.kind === 'input' ? besidePresses : inTurn
+    const result = await order<Ended | { readonly kind: 'declined'; readonly value: T }>(key, async () => {
         const decline = async (name: string) => ({ kind: 'declined' as const, value: await declined(name) })
         for (let attempt = 1; ; attempt++) {
             if (!isSelected(runtime, selection)) throw new ConversationSessionInactiveError()
@@ -275,9 +286,7 @@ async function perform<T>(interaction: ChatInteraction | InputInteraction, optio
             if (outcome.reason === 'missing-character' || outcome.reason === 'missing-conversation') throw new ConversationSessionInactiveError()
             if (attempt === ATTEMPTS) throw new Error(language.chatConversationActionFailed, { cause: outcome.reason })
         }
-    }
-    // The scripts of a composer send run at once, since they may wait for what a press writes.
-    const result = await (interaction.kind === 'input' ? run() : inTurn(key, run))
+    })
     if (result.kind === 'declined') return result.value
     // The triggers of these sends take their own turn.
     if (result.end.sends?.length) await sendLeft(runtime, selection, result.end.sends, options.generation)
@@ -313,7 +322,7 @@ export async function runTriggerCommand(name: string, generation: CommandGenerat
         if (isTauri || !generation?.withCompleteConversation) return run()
         if (await generation.withCompleteConversation(run) === null) throw new ConversationSessionInactiveError()
         return true
-    }, { generation })
+    }, { reserved: true, generation })
 }
 
 /** The text the scripts of a composer send leave, or `declined` when nothing ran. */
@@ -321,6 +330,6 @@ export type InputInteractionOutcome = { readonly kind: 'ended'; readonly text: s
 
 /** Runs the input trigger and the `editInput` listeners of a composer send, which holds the generation reservation, and sends what they ask for. */
 export function runInputInteraction(text: string, generation: Generation | undefined): Promise<InputInteractionOutcome> {
-    return perform<InputInteractionOutcome>({ kind: 'input', text }, { generation },
+    return perform<InputInteractionOutcome>({ kind: 'input', text }, { reserved: true, generation },
         end => ({ kind: 'ended', text: end.text ?? text }), async name => ({ kind: 'declined', name }))
 }

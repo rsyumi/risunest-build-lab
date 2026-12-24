@@ -750,6 +750,8 @@ export type NativeConflictCopyResult =
     | { status: 'conflict'; kind: 'identity' | 'source-history' | 'range' | 'asset-binding' | 'target-collision' | 'unsupported-field' | 'cancelled' }
 
 export interface LwwApplyResult {
+    currentStateRecoveryRequired?: boolean
+    nativeDevicePluginFence?: NativeReceiveDevicePluginFence
     hasBodyReferences?: boolean
     pluginStorageChangedKeys?: string[]
     revision: DataRevision
@@ -785,6 +787,7 @@ export interface LwwStageReceive extends LwwReceiveHeader {
 }
 
 export interface LwwApplyReceive extends LwwReceiveHeader {
+    nativeBaseline?: NativeReceiveEvidence
     generating: GeneratingConversation[]
 }
 

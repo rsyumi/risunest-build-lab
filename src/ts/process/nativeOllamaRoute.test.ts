@@ -6982,15 +6982,14 @@ describe('ordinary native Send', () => {
             // Without the send's release only a click on what is open can end.
             if (newer?.startsWith('open')) await expect(replacing).resolves.toBe(true)
             released.resolve()
-            // The waiting chat belongs to the open character.
-            await expect(switching).resolves.toBe(!newer || newer === 'open character')
+            await expect(switching).resolves.toBe(!newer)
             if (newer) await expect(replacing).resolves.toBe(true)
         } finally {
             read.resolve()
             released.resolve()
             await expect(sending).resolves.toBe(true)
         }
-        const shown = newer && newer !== 'open character' ? newer : `other ${kind === 'character' ? 'character' : 'chat'}`
+        const shown = newer ?? `other ${kind === 'character' ? 'character' : 'chat'}`
         expect(h.runtime.captureSelectedConversationTarget()).toMatchObject(shown === 'other character'
             ? { characterId: otherCharacter } : { characterId, conversationId: shown === 'other chat' ? otherConversation : conversationId })
     })

@@ -920,7 +920,7 @@ export const hasPendingOfficialPublication = (): boolean =>
 export const getPersistentRevision = (): DataRevision => getPersistentDataRuntime().revision
 export const adoptObservedRevision = (revision: DataRevision) => getPersistentDataRuntime().adoptObservedRevision(revision)
 export const applyPersistentLwwReceive: PersistentDataRuntime['applyLwwReceive'] = (request, signal) => getPersistentDataRuntime().applyLwwReceive(request, signal)
-export const applyPersistentStoredLwwReceive: PersistentDataRuntime['applyStoredLwwReceive'] = (request, signal) => getPersistentDataRuntime().applyStoredLwwReceive(request, signal)
+export const applyPersistentStoredLwwReceive: PersistentDataRuntime['applyStoredLwwReceive'] = (request, apply, signal) => getPersistentDataRuntime().applyStoredLwwReceive(request, apply, signal)
 export const commitPersistentUnitIntent: PersistentDataRuntime['commitPersistentUnitIntent'] = (reason, mutations, conversations, wholeMessages, projectionObserver, check) =>
     getPersistentDataRuntime().commitPersistentUnitIntent(reason, mutations, conversations, wholeMessages, projectionObserver, check)
 export const commitPreparedUnitIntent: PersistentDataRuntime['commitPreparedUnitIntent'] = (reason, prepare, applyToLive, lifecycle) =>

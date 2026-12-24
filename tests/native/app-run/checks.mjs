@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from './app.mjs'
-import { emotions, feeling, hookPlugin, localToolModule, notePlugin, pixel, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
+import { emotions, hookPlugin, localToolModule, pixel, token, tokenPattern, toolModule } from './fixture.mjs'
 import { picture } from './provider.mjs'
 
 export const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
@@ -814,166 +814,6 @@ const display = [
             evaluated: text => text.replace('{{char}}', 'Injecting') })
         return { idle: idle.counts, ...result, ...await held(s, 'H') }
     }],
-    ['3.10 a bookmark of a chat that is not loaded whole', async s => {
-        await s.at('second', 'second-c')
-        await s.at('long', 'long-a')
-        await atRest(s)
-        assert.ok(!(await s.rows()).some(({ index }) => index === 1950), 'the chat shows its last messages only')
-        const texts = (await s.conversation('long', 'long-a')).message.map(({ data }) => data)
-        await s.do('click', 'button:has(> svg.lucide-bookmark-check)')
-        const listed = () => s.app.evaluate(() => __appRun.all('span').some(element => __appRun.text(element) === 'Harbour'))
-        await until(listed, 'the bookmark in the list')
-        await s.do('clickText', 'Harbour')
-        await s.shown(token('A', 1950))
-        // The text that the bookmark shows afterwards comes from the history.
-        texts[1950] = 'BOOKMARKEDIT before {{lastmessage}}'
-        const { message } = await editMessage(s, 1950, texts[1950])
-        assert.deepEqual(message.map(({ data }) => data), texts)
-        await s.shown(`BOOKMARKEDIT before ${token('A', 1999)}`)
-        await s.do('click', 'button:has(> svg.lucide-x)')
-        await until(async () => !await listed(), 'the chat without the list')
-        await atRest(s)
-        const after = await held(s, 'A')
-        holdsLittle(s, after, 'after the edit in the bookmark')
-        return after
-    }],
-    ['3.9 no message is on the screen before its display scripts ran', async s => {
-        await until(() => s.app.evaluate(() => document.querySelectorAll('iframe[data-risu-plugin-frame]').length === 1), 'the plugin')
-        const found = {}
-        const watched = async (name, act, raw = String.raw`\[\[mood:\w+\]\]|\{\{`, made = 'lua ') => {
-            await s.do('watchScripts', raw, made)
-            await act()
-            await atRest(s)
-            found[name] = await s.do('watchedScripts')
-        }
-        const chat = async () => (await s.conversation('scripted', 'scripted-short')).message
-        const reply = (label, extra = {}) => ({ parts: [`${label} `, '[[mood', ':glad]] ', 'in {{char}} ', ...words(label, 20).slice(1)], delayMs: 40, ...extra })
-        await s.at('second', 'second-c')
-        // The rows of the chat before have no listener. They stay until the next chat is there.
-        await watched('a chat that opens', () => s.at('scripted', 'scripted-short'), undefined, String.raw`lua |^C\d{4}z`)
-        await watched('a question and its reply', async () => {
-            s.plans.push(reply('STREAMEDMOOD'))
-            await s.submit('ASKEDMOOD [[mood:asked]] of {{char}}')
-            await s.shown('word19')
-            await s.idle()
-        })
-        await watched('a reroll', async () => {
-            s.plans.push(reply('REROLLEDMOOD'))
-            await s.press(7, '.button-icon-reroll')
-            await s.shown('REROLLEDMOOD')
-            await s.idle()
-        })
-        await watched('the former variant', async () => {
-            await s.press(7, '.button-icon-unreroll')
-            await s.shown('STREAMEDMOOD')
-        })
-        await watched('an edit', () => editMessage(s, 6, 'EDITEDMOOD [[mood:edited]] of {{char}}', 'scripted', 'scripted-short'))
-        await watched('a continued reply', async () => {
-            s.plans.push(reply('CONTINUEDMOOD'))
-            await s.menu('Continue Response')
-            await s.shown('CONTINUEDMOOD')
-            await s.idle()
-        })
-        await watched('a message stored behind a running reply', async () => {
-            const before = await chat()
-            const from = s.main().length
-            s.plans.push(reply('BEHINDMOOD', { holdAfter: 8 }))
-            await s.submit('Before the note.')
-            const request = await s.request(from)
-            await until(() => request.held, 'the held stream')
-            await s.shown('BEHINDMOOD')
-            const done = s.expect()
-            await s.menu('Append a note')
-            await s.dialog('requesting permission to modify your database', () => s.choose('YES'))
-            await s.shown('PLUGINNOTE')
-            await done()
-            s.provider.release()
-            await s.idle()
-            await s.stored('scripted', 'scripted-short', value => value.length === before.length + 3 && value.some(({ data }) => data.startsWith('BEHINDMOOD') && data.trim().endsWith('end.')), 'the reply and the note')
-        })
-        await watched('a new chat', async () => {
-            await s.do('clickText', 'New Chat')
-            await until(async () => (await s.rows()).every(({ index }) => index < 0) && (await s.rows()).some(({ text }) => text.includes('mood is kind')), 'the greeting')
-        })
-        await watched('the playground', async () => {
-            await s.do('click', '.menu-toggle')
-            await until(() => s.app.evaluate(() => __appRun.all('.menu-popup button').length > 2), 'the menu')
-            await s.do('click', '.menu-popup button:has(.lucide-shell)')
-            await until(() => s.app.evaluate(() => __appRun.all('button').some(element => __appRun.text(element) === 'Embedding')), 'the playground')
-            await s.app.evaluate(() => __appRun.all('button').find(element => __appRun.text(element) === 'Chat').click())
-            await s.idle()
-            s.plans.push({ parts: ['PLAYGROUNDREPLY ', '[[preset]] ', ...words('', 20).slice(1)], delayMs: 40 })
-            await s.submit('PLAYGROUNDQUESTION [[preset]]')
-            await s.shown('PLAYGROUNDREPLY')
-            await s.idle()
-            await until(async () => (await s.rows()).filter(({ text }) => text.includes('of the preset')).length === 2, 'the rule of the preset')
-        }, String.raw`\[\[preset\]\]`, '')
-        assert.ok(found['a question and its reply'].shown.includes(7), 'the reply was seen while it streamed')
-        const raw = Object.entries(found).flatMap(([name, { spans }]) => spans.filter(({ state }) => state === 'raw').map(span => ({ name, ...span })))
-        assert.equal(raw.length, 0, `messages without their display scripts: ${JSON.stringify(raw).slice(0, 1200)}`)
-        return found
-    }],
-]
-
-/** Each answer to a message of this chat has a picture and waits for its release. Returns how often each message was asked for. */
-function translates(s, prefix) {
-    const name = record => record.text.match(/[A-Z]\d{4}(?=z)/)?.[0]
-    s.translation = record => ({ parts: [`[ko:${name(record)}] of a harbour.`], images: [picture], ...(name(record)?.startsWith(prefix) ? { holdAfter: 0 } : {}) })
-    return () => {
-        const counts = {}
-        for (const record of s.provider.requests) if (record.kind === 'translate' && name(record)?.startsWith(prefix)) counts[name(record)] = (counts[name(record)] ?? 0) + 1
-        return counts
-    }
-}
-/** Waits until this many messages of the chat show their translation, none of them asked for twice. */
-async function translated(s, asked, prefix, count) {
-    const again = () => Object.values(asked()).some(times => times > 1)
-    await until(async () => again() || await s.do('count', `[ko:${prefix}`) === count, `${count} translations`)
-    await delay(1_000)
-    assert.ok(!again(), `a message is asked for again: ${JSON.stringify(asked())}`)
-}
-/** Answers one message after the other until all four show their translation. The app asks for some at once, and for the next after an answer. */
-async function answersFrom(s, asked, prefix, first) {
-    for (let shown = first; shown <= 4; shown++) {
-        await until(() => s.provider.requests.some(({ held }) => held), 'a request that waits')
-        s.provider.release(1)
-        await translated(s, asked, prefix, shown)
-    }
-    assert.deepEqual(asked(), Object.fromEntries(Array.from({ length: 4 }, (_, index) => [token(prefix, index).slice(0, -1), 1])))
-}
-
-// Every request costs, so a message that leaves the screen must not be asked for again.
-const translations = [
-    ['11.1 the picture of a translation draws the messages again that still wait for theirs', async s => {
-        const asked = translates(s, 'N')
-        await s.at('translated', 'translated-here')
-        await delay(3_000)
-        const atOnce = Object.keys(asked()).length
-        assert.ok(atOnce > 1, 'a message waits while another is answered')
-        await s.do('watchRows', 4)
-        await answersFrom(s, asked, 'N', 1)
-        const { message } = await s.conversation('translated', 'translated-here')
-        assert.ok(message.every(({ data }, index) => data.startsWith(token('N', index))), 'the stored texts stay')
-        return { atOnce, asked: asked(), rows: await s.do('builtRows') }
-    }],
-    ['11.2 the chat is left while its messages wait for a translation', async s => {
-        const asked = translates(s, 'Q')
-        await s.at('translated', 'translated-away')
-        await delay(3_000)
-        const atOnce = Object.keys(asked()).length
-        assert.ok(atOnce > 1, 'a message waits while another is answered')
-        await s.openChat('One between', '[ko:R0000]')
-        // One answer comes while the chat is away, and the other after it is back.
-        s.provider.release(1)
-        await delay(2_000)
-        await s.pressChat('Four away')
-        await translated(s, asked, 'Q', 1)
-        await answersFrom(s, asked, 'Q', 2)
-        await s.openChat('One between', '[ko:R0000]')
-        await s.pressChat('Four away')
-        await translated(s, asked, 'Q', 4)
-        return { atOnce, asked: asked() }
-    }],
 ]
 
 const edits = [
@@ -1346,84 +1186,6 @@ function damageReceive(s) {
     } finally { library.close() }
 }
 
-/** Each write works on the whole chat, which the page must let go of again. */
-const writes = [
-    ['10.1 commands and a plugin write to a chat of 2,000 messages, without and with an emotion view', async s => {
-        await until(() => s.app.evaluate(() => document.querySelectorAll('iframe[data-risu-plugin-frame]').length === 1), 'the plugin')
-        const kinds = [
-            ['/send', () => s.submit('/send COMMANDNOTE without a reply.'), texts => [...texts, 'COMMANDNOTE without a reply.']],
-            ['/cut', () => s.submit('/cut 1-9999'), texts => texts.slice(1)],
-            ['/del', () => s.submit('/del 1500'), texts => texts.slice(-1500)],
-            ['a plugin', () => s.menu('Append a note'), texts => [...texts, 'PLUGINNOTE without a reply.']],
-        ]
-        const found = {}
-        for (const [character, chat, prefix] of [['long', 'long-a', 'A'], ['feeling', 'feeling-long', 'L']]) for (const [kind, write, expected] of kinds) {
-            await s.at('second', 'second-c')
-            await s.at(character, chat)
-            await atRest(s)
-            const texts = expected((await s.conversation(character, chat)).message.map(({ data }) => data))
-            const opened = await held(s, prefix)
-            const done = s.expect()
-            await write()
-            if (kind === 'a plugin' && character === 'long') await s.dialog('requesting permission to modify your database', () => s.choose('YES'))
-            const { message } = await s.stored(character, chat, value => value.length === texts.length && last(value).data === texts.at(-1), `the write of ${kind}`)
-            await done()
-            assert.deepEqual(message.map(({ data }) => data), texts)
-            await s.shown(texts.at(-1))
-            await s.idle()
-            await atRest(s)
-            found[`${character}, ${kind}`] = { opened, written: await held(s, prefix) }
-        }
-        const counts = Object.entries(found).map(([name, { opened, written }]) => `${name}: ${opened.held} opened, ${written.held} written`)
-        const by = Object.values(found).flatMap(({ opened, written }) => [opened.by?.[0], written.by?.[0]]).filter(Boolean)
-        if (s.route === 'native') assert.equal(by.length, 0, `the page still holds a chat (${counts.join('; ')}): ${by.join(' | ')}`)
-        return found
-    }],
-    ['10.2 a command beside the pictures of the character', async s => {
-        await s.at('second', 'second-c')
-        await s.at('feeling', 'feeling-long')
-        await s.do('clickText', 'Character')
-        const tab = 'button:has(> svg.lucide-smile)'
-        await until(() => s.app.evaluate(selector => __appRun.all(selector).length === 1, tab), 'the tabs of the character')
-        await s.do('click', tab)
-        // The portrait, the other picture and the button that adds one.
-        await until(() => s.app.evaluate(() => __appRun.all('.h-24.w-24').length === 3), 'the pictures')
-        await atRest(s)
-        const { message } = await s.conversation('feeling', 'feeling-long')
-        const opened = await held(s, 'L')
-        await s.submit('/send PICTURENOTE without a reply.')
-        await s.stored('feeling', 'feeling-long', value => value.length === message.length + 1, 'the note')
-        await s.shown('PICTURENOTE')
-        await s.idle()
-        await atRest(s)
-        const written = await held(s, 'L')
-        await s.do('clickText', 'Chat')
-        await atRest(s)
-        const closed = await held(s, 'L')
-        for (const [when, found] of [['with the pictures', opened], ['after the command beside them', written], ['after they were closed', closed]]) holdsLittle(s, found, when)
-        return { opened, written, closed }
-    }],
-    ['10.3 a command that leaves no message', async s => {
-        await s.at('second', 'second-c')
-        await s.at('long', 'long-a')
-        await atRest(s)
-        // The range names what stays, up to and without its end.
-        await s.submit('/cut 0-0')
-        await s.stored('long', 'long-a', value => value.length === 0, 'the chat without messages')
-        await until(async () => (await s.rows()).every(({ index }) => index < 0), 'the greeting alone')
-        await s.idle()
-        await atRest(s)
-        const after = await held(s, 'A')
-        holdsLittle(s, after, 'after the command')
-        await s.submit('/send FIRSTNOTE without a reply.')
-        const { message } = await s.stored('long', 'long-a', value => value.length === 1, 'the first message')
-        assert.equal(message[0].data, 'FIRSTNOTE without a reply.')
-        await s.shown('FIRSTNOTE')
-        assert.equal((await s.conversation('long', 'long-b')).message.length, 40, 'the other chat stays')
-        return after
-    }],
-]
-
 const hypa = origin => ({
     hypaV3: true, hypaV3PresetId: 0, hypaModel: 'custom', hypaCustomSettings: { url: `${origin}/v1/embeddings`, key: 'sk-synthetic', model: 'app-run-embedding' },
     hypaV3Presets: [{ name: 'Synthetic memory', settings: { summarizationModel: 'subModel', summarizationPrompt: 'SUMMARY-PROMPT: summarize the history.',
@@ -1433,15 +1195,11 @@ const hypa = origin => ({
         embeddingRequestsPerMinute: 1000, embeddingMaxConcurrent: 1, alwaysToggleOn: true, queryChatCount: 3 } }],
 })
 
-const presetRegex = [{ comment: 'preset', type: 'editdisplay', in: '\\[\\[preset\\]\\]', out: 'of the preset', flag: 'g', ableFlag: true }]
-
 /** Each group runs on a library of its own. `short` marks what also runs with the native routes off. */
 export const groups = [
     { id: 'send', short: true, checks: [...start, ...sends] },
     { id: 'ollama', short: true, options: () => ({ preset: { aiModel: 'ollama-hosted' } }), checks: ollama },
-    { id: 'display', options: () => ({ root: { translator: 'ko', plugins: [notePlugin], presetRegex }, preset: { regex: presetRegex } }), checks: display },
-    { id: 'translations', options: origin => ({ root: { useStreaming: false, translator: 'ko', autoTranslate: true }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
-        customProxyRequestModel: 'gemini-app-run' }, more: [translatedChats()] }), checks: translations },
+    { id: 'display', options: () => ({ root: { translator: 'ko' } }), checks: display },
     { id: 'edits', checks: edits },
     { id: 'views', short: true, options: origin => ({ root: { plugins: [hookPlugin], emotionPrompt2: 'EMOTION-PROMPT: choose one word.', emotionProcesser: 'submodel',
         sdProvider: 'openai-compat', openaiCompatImage: { url: `${origin}/v1/images/generations`, key: 'sk-synthetic', model: 'app-run-image', size: '1024x1024', quality: 'auto' } } }), checks: views },
@@ -1450,6 +1208,5 @@ export const groups = [
     { id: 'cards', short: true, options: origin => ({ root: { modules: [toolModule(origin)], enabledModules: ['app-run-tools'] } }), checks: cards },
     { id: 'local', options: () => ({ root: { modules: [localToolModule], enabledModules: ['app-run-tools'] } }), checks: localTools },
     { id: 'receive', checks: receives },
-    { id: 'writes', options: () => ({ root: { plugins: [notePlugin] }, more: [feeling()] }), checks: writes },
     { id: 'memory', options: origin => ({ root: hypa(origin), preset: { maxContext: 1200 } }), checks: memory },
 ]

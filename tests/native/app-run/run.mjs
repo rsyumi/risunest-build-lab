@@ -128,7 +128,7 @@ function judge(session, exit, directory) {
     // The HTTP plugin also cancels a body that it has read to its end, and drops the answer.
     const raced = ({ command, result }) => (command === 'pds_acquire_revision' && result?.code === 'revision-conflict')
         || (command === 'plugin:http|fetch_cancel_body' && /resource id \d+ is invalid/.test(String(result)))
-    // On iOS the output of the app goes to the system log, so there only the app's own log tells of a panic.
+    // On iOS Tauri takes over the output of the app, so there only the app's own log tells of a panic.
     const logs = [...logFiles(directory), ...logFiles(join(app.data, '..'))]
     const own = logs.filter(file => basename(file) === 'risunest.log')
     const found = {

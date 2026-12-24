@@ -20,7 +20,7 @@ export type GenerationLifecycleEvent =
     | 'exit' | 'expiry' | 'memory-warning' | 'trim-memory' | 'online' | 'offline'
 export type GenerationDiagnosticFallback =
     | 'none' | 'compatibility' | 'missing-capture' | 'unsupported' | 'unknown'
-    | 'native-preset-unavailable'
+    | 'native-send-mode' | 'native-preset-unavailable'
     | 'selected-conversation-unavailable' | 'standard-hypa-v3-disabled'
     | 'selected-conversation-not-windowed' | 'custom-or-remote-tokenizer'
     | 'experimental-hypa-v3' | 'plugin-editprocess' | 'plugin-editoutput'

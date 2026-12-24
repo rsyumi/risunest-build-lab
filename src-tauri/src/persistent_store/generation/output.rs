@@ -45,14 +45,12 @@ impl PersistentStore {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn generation_checkpoint(&mut self, owner: &Owner, checkpoint: &Checkpoint) -> StoreResult<Status> {
         self.generation_checkpoint_with(owner, checkpoint, None)
     }
 
     // The first output row carries the send's generation metadata. A definite revision conflict that left the
     // target unchanged retries with a new frozen request, as the TS save path resends its commit.
-    #[cfg(test)]
     pub(crate) fn generation_checkpoint_with(&mut self, owner: &Owner, checkpoint: &Checkpoint, info: Option<&OutputInfo>) -> StoreResult<Status> {
         self.generation_write_checkpoint(owner, checkpoint, None, info)
     }
@@ -284,7 +282,6 @@ impl PersistentStore {
         self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), rows, write)
     }
 
-    #[cfg(test)]
     pub(super) fn generation_write_checkpoint(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>) -> StoreResult<Status> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
@@ -649,6 +646,7 @@ impl PersistentStore {
 
 impl PersistentStore {
     // Accepted only for the exact offered sequence and hash with its retained receipt; uncommitted only once nothing is pending.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_resolve_output(&mut self, owner: &Owner, sequence: u64, output_hash: &str) -> StoreResult<OutputResolution> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;

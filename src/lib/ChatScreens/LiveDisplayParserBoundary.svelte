@@ -14,7 +14,6 @@
     import LoadingIndicator from '../UI/GUI/LoadingIndicator.svelte'
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
     import { beginDisplayRender } from 'src/ts/process/displayRenderActivity'
-    import { supersededReason } from 'src/ts/abortSignals'
 
     let {
         source,
@@ -51,7 +50,7 @@
             selectionRevision++
             if (preparing && identity === selectionIdentity) return
             historyRevision = revision ?? ''
-            if (identity !== selectionIdentity) activeController?.abort(supersededReason)
+            if (identity !== selectionIdentity) activeController?.abort()
             else if (failed) retry++
             selectionIdentity = identity
         }, () => projection?.context.parserContext.historyAccess?.dependencies),
@@ -89,7 +88,7 @@
         let lease: { release(): void } | null = null
         // Retain the published DOM while a refresh is admitted, but never carry
         // another conversation's markup or styles across navigation.
-        if (!untrack(() => preservePendingContent) || readyOwner !== requestedOwner)
+        if (!preservePendingContent || readyOwner !== requestedOwner)
             readySignal = null
         failed = false
         void untrack(() =>
@@ -101,7 +100,7 @@
                 parseFirst,
                 // Abort first so the stale render is discarded rather than shown as failed.
                 onStale: () => {
-                    controller.abort(supersededReason)
+                    controller.abort()
                     retry++
                 },
             }),
@@ -127,7 +126,7 @@
                 endRender()
             })
         return () => {
-            controller.abort(supersededReason)
+            controller.abort()
             if (activeController === controller) activeController = null
             lease?.release()
             endRender()

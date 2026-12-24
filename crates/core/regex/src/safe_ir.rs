@@ -1,6 +1,7 @@
 //! The safe Rust IR planner.
 //!
-//! A pattern qualifies when its flags are `g`, `u` or both, its source is ASCII,
+//! Ports the lowering of `src/ts/process/regexSafePlan.ts` from pattern source and the compile step of
+//! `src-tauri/src/regex_shadow.rs`. A pattern qualifies when its flags are `g`, `u` or both, its source is ASCII,
 //! and it uses only literals (raw or escaped punctuation), positive ASCII classes, non-capturing groups, unnamed
 //! captures outside quantifiers and greedy repeats bounded by 64, with no nullable alternative. Such a pattern is
 //! valid JavaScript with or without `u`, never matches empty, and the `regex` crate's leftmost-first search returns
@@ -134,7 +135,7 @@ fn nullable(atom: &Atom) -> bool {
     }
 }
 
-/// The checks of the lowering: nesting depth, captures under a quantifier, nested quantifiers and
+/// The lowering checks of `regexSafePlan.ts`: nesting depth, captures under a quantifier, nested quantifiers and
 /// nullable groups.
 fn validate(alternatives: &[Vec<Atom>], inside_quantifier: bool, depth: usize) -> bool {
     alternatives.iter().flatten().all(|atom| validate_atom(atom, inside_quantifier, depth))

@@ -155,7 +155,6 @@ impl OpenAiConfig {
 
     pub(super) fn is_responses(&self) -> bool { self.projected.model.format == LlmFormat::OpenAIResponseAPI }
 
-    #[cfg(test)]
     fn is_openrouter(&self) -> bool { self.projected.ai_model.equals_ascii(b"openrouter") }
 
     pub(super) fn is_free_openrouter(&self) -> bool { self.free_openrouter }
@@ -170,15 +169,12 @@ impl OpenAiConfig {
         Ok(())
     }
 
-    #[cfg(test)]
     fn is_nanogpt(&self) -> bool { self.projected.model.format == LlmFormat::NanoGPT }
 
-    #[cfg(test)]
     fn is_deepseek(&self) -> bool {
         self.projected.ai_model.as_unicode().is_some_and(risunest_providers::catalog::is_direct_deepseek)
     }
 
-    #[cfg(test)]
     fn is_deepinfra(&self) -> bool {
         self.projected.ai_model.as_unicode().is_some_and(risunest_providers::catalog::is_direct_deepinfra)
     }
@@ -297,7 +293,6 @@ fn format_messages(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: 
     Ok((messages, prompt))
 }
 
-#[cfg(test)]
 pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, Failure> {
     let (messages, prompt) = format_messages(messages, config, budget)?;
     build_formatted(messages, config, prompt, budget).map_err(|error| build_failure(error, config, budget))
@@ -509,7 +504,6 @@ impl FollowUpSend<ChatToolLoop> for ChatFollowUp<'_> {
     }
 }
 
-#[cfg(test)]
 pub(super) async fn generate(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> Outcome {
     generate_with_tools(messages, config, None, limits, context, sink).await
@@ -825,7 +819,6 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
     result.map(|_| ())
 }
 
-#[cfg(test)]
 pub(super) async fn generate_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool) {
     generate_streamed_with_tools(messages, config, None, limits, context, sink).await

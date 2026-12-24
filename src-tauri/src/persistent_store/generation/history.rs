@@ -292,7 +292,6 @@ impl PersistentStore {
         Ok(messages)
     }
 
-    #[cfg(test)]
     pub(crate) fn generation_preparation_snapshot(&mut self, intent: &OllamaIntent) -> StoreResult<PreparationSnapshot> {
         self.generation_on_reservation_lease(intent, |store, lease, root, preset|
             store.generation_preparation_with_records(intent, lease, HistoryRead::Complete, MAX_HISTORY_BYTES, root, preset))
@@ -530,7 +529,6 @@ impl PersistentStore {
         Ok(Some(memos))
     }
 
-    #[cfg(test)]
     pub(super) fn generation_preparation_at_lease(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<PreparationSnapshot> {
         self.generation_preparation_with_fence(intent, lease, HistoryRead::Complete, MAX_HISTORY_BYTES).map(|(snapshot, _)| snapshot)
     }

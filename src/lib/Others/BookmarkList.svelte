@@ -15,13 +15,11 @@
         getPersistentDataRuntime,
     } from "src/ts/storage/persistentDataRuntime.svelte";
     import {
-        captureChatMessageTargetById,
         queryChatMessageTargetsByIdsWithStatus,
         removeCapturedBookmark,
         renameCapturedBookmark,
         type CapturedChatMessageTarget,
     } from "src/ts/chatMessageUi";
-    import { createSelectedConversationOperations } from "src/ts/selectedConversationOperations";
     import {
         renameBookmarkWithFeedback,
         reportFailedBookmarkOperation,
@@ -32,15 +30,6 @@
     const selectedCharacterId = $derived(chara?.chaId ?? "");
     const selectedConversationId = $derived(chara?.chats[chara.chatPage]?.id ?? "");
     const simpleChar = $derived(createSimpleCharacter(chara));
-
-    let userImage = $state("");
-    let characterImage = $state("");
-    $effect(() => {
-        let current = true;
-        void getCharImage(getUserIcon(), "css").then(image => { if (current) userImage = image ?? ""; });
-        void getCharImage(chara?.image ?? "", "css").then(image => { if (current) characterImage = image ?? ""; });
-        return () => { current = false; };
-    });
 
     function captureCurrentChat() {
         const character = DBState.db.characters[$selectedCharID];
@@ -57,10 +46,6 @@
             getPersistentDataRuntime().store.acquireRevision(revision),
         acquireCompleteConversation,
     };
-    const selectedConversationOperations = createSelectedConversationOperations({
-        ...chatMessageContext,
-        getCurrentViewportSource: () => null,
-    });
 
     let bookmarkedMessages = $state<any[]>([]);
     let bookmarkQueryGeneration = 0;
@@ -107,8 +92,6 @@
 
     let expandedBookmarks = $state(new Set<string>());
     let expandAll = $state(false);
-    // These stay on the screen while their new text is prepared.
-    let editedBookmarks = $state<string[]>([]);
 
     onMount(() => {
         const handleKeydown = (event: KeyboardEvent) => {
@@ -249,23 +232,17 @@
                                         source={msg.data}
                                         character={chara}
                                         chatID={msg.originalIndex}
-                                        preservePendingContent={editedBookmarks.includes(msg.chatId)}
                                     >
                                         {#snippet children(signal, projection)}
                                             <Chat
                                                     parserAbortSignal={signal}
                                                     parserProjection={projection}
-                                                    captureMessage={msg.target.message}
-                                                    captureViewportTarget={() => getActiveConversationSession()
-                                                        ? captureChatMessageTargetById(chatMessageContext, msg.chatId, "last")
-                                                        : msg.target}
-                                                    {selectedConversationOperations}
-                                                    onEditorOpen={() => editedBookmarks.push(msg.chatId)}
-                                                    bookmarked
                                                     idx={msg.originalIndex}
                                                     message={msg.data}
                                                     name={msg.role === "user" ? getUserName() : chara.name}
-                                                    img={msg.role === "user" ? userImage : characterImage}
+                                                    img={msg.role === "user"
+                                                        ? getCharImage(getUserIcon(), "css")
+                                                        : getCharImage(chara.image, "css")}
                                                     role={msg.role}
                                                     messageGenerationInfo={msg.generationInfo}
                                                     rerollIcon={false}

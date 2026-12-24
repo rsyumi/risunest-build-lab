@@ -274,8 +274,8 @@ impl PersistentStore {
         let device = self.device_store()?;
         readable &= observe_text_rows(
             device.connection(),
-            "SELECT value FROM device_settings WHERE key NOT IN (?1, ?2)",
-            [PUBLICATION_LEDGER_SETTING, super::generation::JOURNAL_KEY],
+            "SELECT value FROM device_settings WHERE key NOT IN (?1, ?2, ?3)",
+            [PUBLICATION_LEDGER_SETTING, super::generation::JOURNAL_KEY, super::lww::NATIVE_RECEIVE_RECEIPT_SETTING],
             false,
             matcher,
         )?;

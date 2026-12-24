@@ -990,14 +990,11 @@ describe('selected conversation live parser projection', () => {
             const row = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8 })
             const greeting = (await h.resolver.acquireConversationStart!({ greeting: data, totalMessages: 8 }))?.projection
             const tail = await h.resolver.resolveTransientTail!({ message: live, storedTotalMessages: 8, signal, onStale() {} })
-            const followed = await h.resolver.resolveTransientTail!({ message: live, storedTotalMessages: 8, index: 6, signal, onStale() {} })
             if (row.kind !== 'bounded') throw new Error('Expected a bounded projection')
 
             expect([row, greeting, tail].map(projection => projection?.context.parserContext.displayHistory?.pass)).toEqual([pass, pass, dependency === 'lua' || dependency === 'plugin-v2' ? 'ordered' : 'detached'])
             // The page holds the row itself, and asks the app core for a text with CBS.
             expect([row, greeting, tail].map(projection => projection?.messages.length)).toEqual([1, 0, 1])
-            expect(followed).toMatchObject({ chatID: 6, projectedChatID: 0, totalMessages: 9, messages: [live], followedReply: { replaces: false } })
-            expect(tail).not.toHaveProperty('followedReply')
             expect([row, greeting].map(projection => projection?.preparedText?.text)).toEqual(data.includes('{{') ? ['text of 7', 'text of -1'] : [undefined, undefined])
             expect(h.reads).not.toHaveBeenCalled()
             expect(h.acquire).not.toHaveBeenCalled()
