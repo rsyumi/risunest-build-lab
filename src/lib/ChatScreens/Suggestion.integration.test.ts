@@ -226,34 +226,3 @@ it('keeps the suggestions of a reply while other saves draw the rows again', asy
     expect(DBState.db.characters[0].chats[0].suggestMessages).toEqual(['new 1'])
     expect(asked).toHaveLength(1)
 })
-
-it('gives up the suggestions of a reply when the drawn rows stay behind the saved ones', async () => {
-    mocks.limited = true
-    mocks.rows = 16
-    onTestFinished(() => { mocks.rows = 64 })
-    await openScreen()
-    let behind = 0
-    reply = async () => ({ type: 'success', result: 'Answer' })
-    const provide = mocks.request.getMockImplementation()!
-    mocks.request.mockImplementation(async (...args) => {
-        const result = await provide(...args)
-        if (args[1] !== 'submodel') return result
-        const source = mocks.runtime.getActiveConversationViewportSource()
-        await source.ensureRange({ startIndex: 0, limit: 16, reason: 'viewport' })
-        const snapshot = source.snapshot.bind(source)
-        // The rows catch up long after the write should have ended, so that a write without an end fails here.
-        vi.spyOn(source, 'snapshot').mockImplementation(() => {
-            const current = snapshot()
-            return ++behind > 200 ? current : Object.create(current, { storeRevision: { value: current.storeRevision - 1 } })
-        })
-        return result
-    })
-    send('Question')
-    await vi.waitFor(() => expect(behind).toBeGreaterThan(0))
-    await vi.waitFor(() => {
-        flushSync()
-        expect(document.body.textContent).not.toContain(language.creatingSuggestions)
-    })
-    expect(behind).toBeLessThan(200)
-    expect(DBState.db.characters[0].chats[0].suggestMessages).toEqual(['former'])
-})

@@ -192,9 +192,6 @@
 
     function noteGenerationTranslation(job: ChatBodyParseJob) {
         if (!captureContext && get(doingChat) && isExpTranslator(DBState.db)) job.translatedDuringGeneration = true
-        // A row that was still being prepared when the generation ended keeps its original on the screen. Its request
-        // holds up no other row, as for the rows that were ready.
-        else if (displayedParseJob?.translatedDuringGeneration && !job.controller.signal.aborted) job.onDisplaySettled?.()
     }
 
     function parserChara(): string | CharacterRecord {
