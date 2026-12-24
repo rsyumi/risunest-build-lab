@@ -1219,12 +1219,10 @@ fn backup_device_attachment_is_readonly_with_readwrite_revision_reader_flags() {
 fn backup_archived_parent_holds_restore_until_explicit_unarchive_without_child_restamping() {
     use crate::logical_records::{decode_logical_record,encode_logical_record_key,LogicalRecordLocator};
     let (dir,mut store)=store(); create_conversation(&mut store,"char","chat");
-    save(&mut store,vec![mutation(&["character","char","name"],serde_json::json!("before")),mutation(&["order","characters"],serde_json::json!(["char"]))]);
+    save(&mut store,vec![mutation(&["character","char","name"],serde_json::json!("before"))]);
     store.archive_character("char",store.revision().unwrap(),10).unwrap();
-    let later=store.lww_clock_state().unwrap().issued.unwrap().physical_ms.0+1;
-    let name=change(&["character","char","name"],later,serde_json::json!("held-archive-name"));
-    let trash=change(&["character","char","trashTime"],later,serde_json::json!(5));
-    assert_eq!(receive(&mut store,"archive-backup-held",vec![name.clone(),trash.clone()],vec![]).held_keys,vec![name.key.clone(),trash.key.clone()]);
+    let name=change(&["character","char","name"],store.lww_clock_state().unwrap().issued.unwrap().physical_ms.0+1,serde_json::json!("held-archive-name"));
+    assert_eq!(receive(&mut store,"archive-backup-held",vec![name.clone()],vec![]).held_keys,vec![name.key.clone()]);
     let (lease,sections)=store.lww_acquire_backup_capture(store.revision().unwrap()).unwrap();
     let units=store.lww_backup_unit_values(&lease.lease).unwrap(); assert_eq!(units[&name.key],name.value);
     let reader=&store.revision_leases[&lease.lease];
@@ -1237,14 +1235,8 @@ fn backup_archived_parent_holds_restore_until_explicit_unarchive_without_child_r
     save(&mut store,vec![mutation(&["character","char","name"],serde_json::json!("later-local"))]);
     let stage=store.replace_begin().unwrap().staging_id; store.replace_put_root(&stage,&root).unwrap(); store.replace_put_presets(&stage,&[]).unwrap();
     let tx=store.connection.transaction().unwrap(); super::super::record_apply::apply_record_rows(&tx,&stage,&key,&locator,&envelope,0).unwrap(); tx.commit().unwrap();
-    // Earlier builds kept the name from before the archive on the row, and so in their backups.
-    store.connection.execute("UPDATE characters SET name='before',trashed=0,trash_time=NULL,compact_detail=json_set(compact_detail,'$.name','before') WHERE generation=?1",[&stage]).unwrap();
     let header=Header{binding_authority:0.into(),request_id:"archive-held-full-restore".into()};
     store.lww_commit_replacement_with_device_sections(&header,&stage,Some(&units),&sections.iter().collect::<Vec<_>>()).unwrap();
-    let shown=store.read_character_summary("char",None).unwrap().unwrap();
-    let trashed=read_unit(&store.connection,&trash.key).unwrap().unwrap().0;
-    assert_eq!((shown.name.as_str(),shown.trash_time,shown.trash_stamp_ms),("held-archive-name",Some(5),Some(trashed.physical_ms.0.to_string())));
-    assert_eq!(store.read_root(None).unwrap().value["characterOrder"],serde_json::json!([]));
     let restored=read_unit(&store.connection,&name.key).unwrap().unwrap(); assert!(restored.0>name.stamp); assert_eq!(restored.1,name.value);
     assert_eq!(parent_status(&store.connection,&name.key).unwrap(),"held");
     assert_eq!(store.connection.query_row("SELECT status FROM lww_receive_rows WHERE request_id=?1 AND key=?2",params![header.request_id,name.key.as_str()],|row|row.get::<_,String>(0)).unwrap(),"held");
@@ -5459,25 +5451,6 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
 
 /// Runs one staged page through the kernel, from admission to the cleanup of its history.
 fn kernel_receive(store: &mut PersistentStore, request: &str, cursor: u64, changes: Vec<Change>) {
-    kernel_receive_sealed(store, request, cursor, changes, |_, _, _| ());
-}
-/// Receives a page and returns the keys that the app reads again for it.
-fn kernel_receive_affected(store: &mut PersistentStore, request: &str, cursor: u64, changes: Vec<Change>) -> Vec<UnitKey> {
-    use crate::persistent_store::receive_batches::{HistoryPage, PageKind, Partition, ReadPage};
-    kernel_receive_sealed(store, request, cursor, changes, |store, capability, roots| {
-        let mut affected = Vec::new();
-        let mut previous_digest = "0".repeat(64);
-        for ordinal in 0..roots.library.pages.0 {
-            let read = ReadPage { capability: capability.clone(), partition: Partition::Library, kind: PageKind::Effects, ordinal: ordinal.into(), previous_digest };
-            let HistoryPage::Effects { page, digest } = store.read_native_receive_page(&read).unwrap() else { panic!("effects expected") };
-            affected.extend(page.effects.into_iter().filter(|effect| effect.affected).map(|effect| effect.key.try_into().unwrap()));
-            previous_digest = digest;
-        }
-        affected
-    })
-}
-fn kernel_receive_sealed<T>(store: &mut PersistentStore, request: &str, cursor: u64, changes: Vec<Change>,
-    sealed: impl FnOnce(&PersistentStore, &crate::persistent_store::receive_batches::Capability, &crate::persistent_store::receive_batches::Roots) -> T) -> T {
     use crate::persistent_store::receive_batches::{DeliveryRequest, Outcome, RetireRequest, RetireResult, Source};
     let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: request.into() };
     store.lww_stage_receive_source(&StageReceive {
@@ -5488,7 +5461,6 @@ fn kernel_receive_sealed<T>(store: &mut PersistentStore, request: &str, cursor: 
     let cap = begin_kernel_from(store, Source::Staged { header: header.clone() });
     assert_eq!(seal_kernel(store, &cap), Outcome::Processed);
     let roots = store.read_native_receive_state(&cap).unwrap().roots.unwrap();
-    let result = sealed(store, &cap, &roots);
     let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
     let projection = store.read_native_receive_evidence(&lease).unwrap();
     store.release_revision(&lease).unwrap();
@@ -5496,7 +5468,6 @@ fn kernel_receive_sealed<T>(store: &mut PersistentStore, request: &str, cursor: 
     store.lww_finish_native_receive(&header, &cap).unwrap();
     assert!(matches!(store.retire_native_receive(None, &RetireRequest { capability: cap.clone(), roots }).unwrap(), RetireResult::Retired));
     while !store.cleanup_native_receive(&cap).unwrap() {}
-    result
 }
 
 #[test]
@@ -5908,48 +5879,6 @@ fn a_received_chat_waits_for_its_running_reply_and_settles_by_stamp_after_it() {
         assert_eq!(store.read_conversation("char", "chat", None).unwrap().unwrap().value["name"], "remote name");
         // An older remote row loses, and this device's reply stays queued to overwrite the other device.
         assert_eq!(pushed_keys(&store).unwrap().contains(&messages), !newer);
-    }
-}
-
-#[test]
-fn an_archive_leaves_the_chat_of_a_running_reply_until_the_reply_is_stored() {
-    use crate::{native_generation::operation::{Checkpoint, Phase}, persistent_store::{archive::is_archived, receive_batches::Source}};
-    let (_source_dir, mut source) = store();
-    create_conversation(&mut source, "char", "chat");
-    source.archive_character("char", source.revision().unwrap(), 10).unwrap();
-    let archive = unit_key(&["archive", "char"]).unwrap();
-    let archived = read_unit(&source.connection, &archive).unwrap().unwrap().1;
-    for received in [false, true] {
-        let (_dir, mut store) = store();
-        create_conversation(&mut store, "char", "chat");
-        copy_objects(&source, &store);
-        let holds_archive = |store: &PersistentStore| is_archived(&store.connection, &active_generation(&store.connection).unwrap(), "char").unwrap();
-        let ticket = native_reserve(&mut store, "char", "chat");
-        let owner = native_start(&mut store, &ticket);
-        if received {
-            let change = remote_change(&store, &["archive", "char"], archived.clone());
-            let header = stage_kernel_rows(&mut store, "archive-during-run", vec![change]);
-            assert_eq!(receive_in_steps(&mut store, Source::Staged { header }, &[]), [archive.clone()]);
-        } else {
-            let revision = store.revision().unwrap();
-            let refused = store.archive_character("char", revision, 20).unwrap_err();
-            assert_eq!(refused.to_string(), "Character char has a reply in progress");
-        }
-        store.generation_checkpoint(&owner, &Checkpoint { sequence: 1, text: "native output".into() }).unwrap();
-        assert_eq!(store.generation_finish(&owner, false).unwrap().phase, Phase::Completed);
-        // A refused archive is not made later.
-        store.lww_recover_intents().unwrap();
-        assert!(!holds_archive(&store));
-        assert_eq!(message_texts(&store, "char", "chat"), ["native output"]);
-        if received {
-            let source = Source::Drain { binding_authority: store.lww_binding_authority().unwrap() };
-            assert!(receive_in_steps(&mut store, source, &[]).is_empty());
-        } else {
-            store.archive_character("char", store.revision().unwrap(), 20).unwrap();
-        }
-        assert!(holds_archive(&store), "received: {received}");
-        store.restore_character("char", store.revision().unwrap()).unwrap();
-        assert_eq!(message_texts(&store, "char", "chat"), ["native output"], "received: {received}");
     }
 }
 

@@ -850,7 +850,8 @@ const display = [
         const reply = (label, extra = {}) => ({ parts: [`${label} `, '[[mood', ':glad]] ', 'in {{char}} ', ...words(label, 20).slice(1)], delayMs: 40, ...extra })
         await s.at('second', 'second-c')
         // The rows of the chat before have no listener. They stay until the next chat is there.
-        await watched('a chat that opens', () => s.at('scripted', 'scripted-short'), undefined, String.raw`lua |^C\d{4}z`)
+        // The character can show its other chat for a moment, where a rule quotes the text of a message as it is stored.
+        await watched('a chat that opens', () => s.at('scripted', 'scripted-short'), String.raw`(?<!last is \w+ )\[\[mood:\w+\]\]|\{\{`, String.raw`lua |^C\d{4}z`)
         await watched('a question and its reply', async () => {
             s.plans.push(reply('STREAMEDMOOD'))
             await s.submit('ASKEDMOOD [[mood:asked]] of {{char}}')
