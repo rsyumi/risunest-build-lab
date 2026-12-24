@@ -948,7 +948,7 @@
         const nextConversationIdentity = currentConversationHandoffIdentity()
         const previousSnapshot = currentSourceSnapshot()
         const nextSnapshot = source?.snapshot() ?? null
-        const previousAnchor = captureDomAnchor()
+        const previousAnchor = readingAnchor()
         const preserveHandoff = (
             source !== null &&
             activeViewportSource !== null &&
@@ -1147,6 +1147,16 @@
             : viewportAnchor
     }
 
+    /** The place to keep. At its end a list that became too short shows its rows lower than the reader had them. */
+    function readingAnchor(): ChatViewportAnchor | null {
+        const row = viewportAnchor && scrollContainer && scrollContainer.scrollTop > -1 ? drawnRow(viewportAnchor.key) : undefined
+        if (row?.isConnected && rowOffset(row) - viewportAnchor!.relativeOffset >= 1) return viewportAnchor
+        const anchor = captureDomAnchor()
+        // A scroll whose event is still to come. A correction would take over its position, and the event would tell nothing.
+        if (scrollContainer && scrollContainer.scrollTop !== lastScrollTop) viewportAnchor = anchor
+        return anchor
+    }
+
     function drawnRow(key: string): HTMLElement | undefined {
         const element = mountedElements.get(key)
         return element && liveCover?.stored === element ? liveCover.live : element
@@ -1254,6 +1264,7 @@
         // A growing live row moves the view without a scroll event, so the last anchor is old.
         const liveAnchor = liveRowElement() ? captureDomAnchor() : null
         const keepLivePlace = options.jumpTarget === undefined ? holdLivePlace() : null
+        if (scrollContainer && scrollContainer.scrollTop !== lastScrollTop) readingAnchor()
         const preservedAnchor =
             initialLatestFollow || jump
                 ? null
@@ -1404,17 +1415,19 @@
             return
         }
         // Windowed adoption rotates every key. Keep a drawn row, with its edit intent, only
-        // when the same message is still at its position on the same source.
+        // when the same message is still at its position on the same source. The row of another
+        // message there first takes the same height, so that the rows above it stay in place.
+        const replacedHeights = new Map<number, number>()
         if (sourceSnapshot && sourceSnapshot.sourceToken === renderedSourceToken) {
-            for (const key of [...mountedElements.keys()]) {
+            for (const [key, element] of [...mountedElements]) {
                 if (sourceSnapshot.indexOfKey(key as ConversationViewportKey) >= 0) continue
-                const index = Number(mountedElements.get(key)?.dataset.chatIndex)
+                const index = Number(element.dataset.chatIndex)
                 const nextKey = sourceSnapshot.keyAt(index)
                 const messageId = renderedMessageIds.get(key)
-                if (nextKey !== undefined && nextKey !== key && !mountedElements.has(nextKey) &&
-                    messageId && sourceSnapshot.rowAt(index)?.message.chatId === messageId) {
+                if (nextKey === undefined || nextKey === key || mountedElements.has(nextKey)) continue
+                if (messageId && sourceSnapshot.rowAt(index)?.message.chatId === messageId) {
                     remapMountedSourceRows(sourceSnapshot, key)
-                }
+                } else replacedHeights.set(index, element.getBoundingClientRect().height)
             }
         }
         renderedSourceToken = sourceSnapshot?.sourceToken
@@ -1571,7 +1584,7 @@
                     sourceSnapshot,
                 )
                 if (!parserProjectionState.projection) {
-                    markRowMountPending(key, element)
+                    markRowMountPending(key, element, replacedHeights.get(index))
                     orderedElements.push(element)
                     continue
                 }
@@ -1643,7 +1656,7 @@
                 const displayRequestOrder = queuedMount && queuedMount.parserProjectionState === parserProjectionState
                     ? queuedMount.displayRequestOrder
                     : takeRowDisplayRequestOrder(parserProjectionState)
-                markRowMountPending(key, element)
+                markRowMountPending(key, element, replacedHeights.get(index))
                 pendingRowMounts.set(key, {
                     key,
                     element,
@@ -1909,10 +1922,10 @@
         })
     }
 
-    function markRowMountPending(key: string, element: HTMLElement): void {
+    function markRowMountPending(key: string, element: HTMLElement, replacedHeight?: number): void {
         element.dataset.chatMountPending = 'true'
         if (!mountInstances.has(key)) {
-            const height = measuredHeights.get(key) ?? ESTIMATED_MESSAGE_HEIGHT
+            const height = measuredHeights.get(key) ?? (replacedHeight || parseFloat(element.style.minHeight) || ESTIMATED_MESSAGE_HEIGHT)
             element.dataset.chatHeightPending = 'true'
             // Lays out content-visibility: auto content until the settled row is measured.
             element.dataset.chatMeasuringContent = 'true'
@@ -1968,7 +1981,7 @@
 
     function releaseRowReservations(elements: HTMLElement[], watch = true): void {
         if (elements.length === 0) return
-        const anchor = initialLatestFollow || currentPendingJump() ? null : captureDomAnchor()
+        const anchor = initialLatestFollow || currentPendingJump() ? null : readingAnchor()
         const keepLivePlace = holdLivePlace()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
@@ -2313,6 +2326,7 @@
         }
         for (const { previousKey, nextKey } of remapped) {
             if (previousKey === nextKey) continue
+            settleRowMountWaiters(previousKey, false)
             moveKeyedEntry(mountedElements, previousKey, nextKey)
             moveKeyedEntry(mountInstances, previousKey, nextKey)
             moveKeyedEntry(renderSignatures, previousKey, nextKey)
@@ -2632,7 +2646,7 @@
             chatScreenState.remove({ characterId: renderedOwnerId, conversationId: renderedConversationId })
             return
         }
-        const anchor = captureDomAnchor()
+        const anchor = readingAnchor()
         if (!anchor) return
         chatScreenState.writeAnchor({ characterId: renderedOwnerId, conversationId: renderedConversationId }, {
             index: Math.max(0, anchor.indexHint - renderedStartOffset),
@@ -3157,7 +3171,7 @@
             })
             if (next.messageRows.length !== viewportResult.messageRows.length ||
                 next.messageRows.some((row, index) => row.key !== viewportResult!.messageRows[index]?.key)) {
-                reconcileViewport({ anchor: initialLatestFollow ? null : captureDomAnchor() })
+                reconcileViewport({ anchor: initialLatestFollow ? null : readingAnchor() })
                 return
             }
         }
@@ -3467,6 +3481,17 @@
         )
     }
 
+    /** A commit gave the rows new keys while the jump waited. The next round makes sure that its message is still there. */
+    function followsCommit(jump: NonNullable<typeof pendingJump>, latest = false): boolean {
+        const snapshot = currentSourceSnapshot()
+        if (currentPendingJump() !== jump || isPendingJumpSourceCurrent(jump) ||
+            snapshot?.sourceToken !== jump.sourceSnapshot?.sourceToken ||
+            snapshot?.totalMessages !== jump.sourceSnapshot?.totalMessages) return false
+        jump.sourceSnapshot = null
+        if (latest) jump.message = null
+        return true
+    }
+
     export async function jumpTo(
         index: number,
         options: ChatViewportJumpOptions = {},
@@ -3560,17 +3585,11 @@
                 })
                 if (!result?.jumpAccepted) return false
                 const rowMounted = await waitForRowMount(key, generation)
+                if (rowMounted && currentPendingJump() === jump) await waitForLayout()
                 if (currentPendingJump() === jump && generation !== jump.generation)
                     continue
+                if (followsCommit(jump, options.latest)) continue
                 if (!rowMounted || currentPendingJump() !== jump || generation !== navigationGeneration || scope !== currentChatScope()) return false
-                await waitForLayout()
-                if (currentPendingJump() === jump && generation !== jump.generation)
-                    continue
-                if (
-                    generation !== navigationGeneration ||
-                    scope !== currentChatScope()
-                )
-                    return false
                 if (!isPendingJumpSourceCurrent(jump)) return false
                 if (
                     jump.message &&
@@ -3618,7 +3637,7 @@
         endRowReleaseHold()
         const totalMessages = currentMessageCount()
         if (totalMessages > 0) {
-            await jumpTo(totalMessages - 1)
+            await jumpTo(totalMessages - 1, { latest: true })
             return
         }
         const scope = currentChatScope()
@@ -3687,7 +3706,7 @@
         hasNewUnreadMessage = false
         const totalMessages = currentMessageCount()
         const placed = totalMessages > 0
-            ? await jumpTo(totalMessages - 1)
+            ? await jumpTo(totalMessages - 1, { latest: true })
             : await jumpToConversationStartRow()
         if (!placed || !scrollContainer) return placed
         suppressScroll = true
