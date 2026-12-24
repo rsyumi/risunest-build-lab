@@ -107,6 +107,7 @@ afterEach(async () => {
     vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.doUnmock('src/ts/translator/translator')
     document.body.replaceChildren()
     startedEdits.length = 0
     editWaiters = []
@@ -181,6 +182,107 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
         expect(current.fullReads).toEqual([])
         expect(rows().length).toBeLessThanOrEqual(64)
     } finally { unsubscribe() }
+}, 60_000)
+
+/** Opens the bookmark list and the bookmarked message in it. */
+async function openBookmark(current: NonNullable<typeof app>, text: string) {
+    const find = <T extends HTMLElement>(selector: string) => target.querySelector<T>(`[data-interaction-bookmarks] ${selector}`)
+    current.stores.bookmarkListOpen.set(true)
+    await vi.waitFor(() => expect(find('[role="button"]')).not.toBeNull())
+    find('[role="button"]')!.click()
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe(text), { timeout: 5000 })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    return find
+}
+
+it('shows a bookmarked message of a chat that is not loaded whole, and stores its edit', async () => {
+    const current = await mountSurface('bookmark', { realChat: true, root: { risunestChatEditPopup: false } })
+    await vi.waitFor(() => expect(target.querySelector('[data-chat-id="interaction-4999"]')).not.toBeNull(), { timeout: 5000 })
+    const find = await openBookmark(current, 'Synthetic interaction row 123')
+
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
+    const editor = find<HTMLTextAreaElement>('.message-edit-area')!
+    editor.value = 'Edited in the bookmark'
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(async () => {
+        await current.runtime.flushPendingData('bookmark-edit')
+        const stored = (await current.raw.readConversationWindow({
+            characterId: interactionCharacterId, conversationId: interactionConversationId, startIndex: 122, limit: 3,
+        }))!.value.messages
+        expect(stored.map((message) => message.data)).toEqual(['Synthetic interaction row 122', 'Edited in the bookmark', 'Synthetic interaction row 124'])
+    }, { timeout: 5000 })
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Edited in the bookmark'), { timeout: 5000 })
+}, 60_000)
+
+/** A short chat whose sixth message is bookmarked. */
+async function mountBookmarkedChat(popup: boolean) {
+    const messages: Message[] = Array.from({ length: 10 }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', data: `open ${index}`, chatId: `interaction-${118 + index}`,
+    }))
+    const current = await mountSurface('bookmark', { realChat: true, messages, root: { risunestChatEditPopup: popup, askRemoval: false } })
+    const removeButton = (chatId: string) => target.querySelector<HTMLElement>(`.default-chat-screen [data-chat-id="${chatId}"] .button-icon-remove`)
+    await vi.waitFor(() => expect(removeButton('interaction-120')).not.toBeNull(), { timeout: 5000 })
+    return {
+        current, removeButton, texts: messages.map((message) => message.data),
+        async stored(conversationId = interactionConversationId) {
+            await current.runtime.flushPendingData('bookmark-edit')
+            return (await current.raw.readConversation(interactionCharacterId, conversationId))!.value.message.map((message) => message.data)
+        },
+        async type(find: Awaited<ReturnType<typeof openBookmark>>, text: string) {
+            find('.button-icon-edit')!.click()
+            await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
+            const editor = find<HTMLTextAreaElement>('.message-edit-area')!
+            editor.value = text
+            editor.dispatchEvent(new Event('input', { bubbles: true }))
+        },
+    }
+}
+
+it('refuses to store the popup editor of a bookmark in a copy of its chat', async () => {
+    const { current, texts, stored } = await mountBookmarkedChat(true)
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const { textEditorPopup } = await import('src/ts/gui/textEditorPopup.svelte')
+    const { language } = await import('src/lang')
+    expect(await current.characters.duplicateChat(interactionCharacterId, interactionConversationId)).toBe(true)
+    const copyId = current.selected().chats.find((chat) => chat.id !== interactionConversationId)!.id!
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    const find = await openBookmark(current, 'open 5')
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(textEditorPopup.request).not.toBeNull())
+    const popup = textEditorPopup.request!
+
+    expect(await changeChatTo(copyId)).toBe(true)
+    expect(await popup.save('typed text')).toBe(false)
+
+    expect(get(current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed })
+    expect(await stored(copyId)).toEqual(texts)
+    expect(await stored()).toEqual(texts)
+}, 60_000)
+
+it('shows the edited text of a bookmark that reads another message', async () => {
+    const { current, texts, stored, type } = await mountBookmarkedChat(false)
+    const find = await openBookmark(current, 'open 5')
+    await type(find, 'then {{lastmessage}}')
+    find('.button-icon-edit')!.click()
+
+    await vi.waitFor(async () => expect(await stored()).toEqual(texts.with(5, 'then {{lastmessage}}')), { timeout: 5000 })
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('then open 9'), { timeout: 5000 })
+}, 60_000)
+
+it('keeps and stores the text of an open bookmark editor when another message is deleted', async () => {
+    const { current, removeButton, texts, stored, type } = await mountBookmarkedChat(false)
+    const find = await openBookmark(current, 'open 5')
+    await type(find, 'typed text')
+
+    removeButton('interaction-120')!.click()
+    const kept = texts.filter((text) => text !== 'open 2')
+    await vi.waitFor(async () => expect(await stored()).toEqual(kept), { timeout: 5000 })
+    expect(find<HTMLTextAreaElement>('.message-edit-area')?.value).toBe('typed text')
+    find('.button-icon-edit')!.click()
+
+    await vi.waitFor(async () => expect(await stored()).toEqual(kept.with(4, 'typed text')), { timeout: 5000 })
 }, 60_000)
 
 it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat list without a full-history lease', async (surface) => {
@@ -536,6 +638,57 @@ async function mountMovingChat(withoutId?: number) {
     }
 }
 
+it('draws a row of a whole chat again when a command gives its place to another message, and only then', async () => {
+    const translations: string[] = []
+    vi.doMock('src/ts/translator/translator', async (original) => ({
+        ...await original<typeof import('src/ts/translator/translator')>(),
+        translateHTML: async (html: string) => {
+            translations.push(html.replace(/<[^>]*>/g, '').trim())
+            return html
+        },
+    }))
+    const { runtime, rowAt, storesMessages, messages } = await mountMovingChat()
+    const { processMultiCommand } = await import('src/ts/process/command')
+    const { DBState } = await import('src/ts/stores.svelte')
+    const { getActiveConversationSession } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    const texts = messages.map((message) => message.data)
+    const buttons = (stored: readonly string[]) => stored.map((_, index) => rowAt(index)?.querySelector('.button-icon-edit'))
+    const settled = async (stored: readonly string[]) => {
+        await vi.waitFor(() => expect(stored.map((_, index) => rowAt(index)?.querySelector('.chattext')?.textContent?.trim())).toEqual(stored), { timeout: 5000 })
+        expect(rowAt(stored.length)).toBeUndefined()
+        return buttons(stored)
+    }
+    Object.assign(DBState.db, { translator: 'ko', translatorType: 'llm' })
+    const windowed = await settled(texts)
+    const lease = await runtime.acquireCompleteConversation('synthetic-command')
+    releaseComplete = () => lease.release()
+    // The rows are drawn once more when the whole chat arrives.
+    await vi.waitFor(() => expect(buttons(texts).filter((button) => !button || windowed.includes(button))).toEqual([]), { timeout: 5000 })
+    const before = await settled(texts)
+    // Places that still hold a message after the command.
+    for (const index of [0, 6, 7]) rowAt(index)!.querySelector<HTMLElement>('.button-icon-translate')!.click()
+    await vi.waitFor(() => {
+        expect(new Set(translations)).toEqual(new Set(['open 0', 'open 6', 'open 7']))
+        expect(target.querySelector('.default-chat-screen .translating')).toBeNull()
+    }, { timeout: 5000 })
+
+    // The same messages, written again under other IDs.
+    getActiveConversationSession()!.transaction((transaction) => transaction.replaceTail(transaction.positionAt(0),
+        messages.map((message, index) => ({ ...message, chatId: `again-${index}` }))))
+    await vi.waitFor(() => expect(target.querySelectorAll('.default-chat-screen [data-chat-id^="again-"]')).toHaveLength(10), { timeout: 5000 })
+    expect((await settled(texts)).map((button) => before.indexOf(button))).toEqual(texts.map((_, index) => index))
+
+    // The command keeps the last eight messages, and each takes the place of one with the same role.
+    await processMultiCommand('/del 8')
+    await storesMessages(texts.slice(2))
+    const after = await settled(texts.slice(2))
+
+    expect(after.map((button) => before.indexOf(button))).toEqual(after.map(() => -1))
+    expect(target.querySelector('.default-chat-screen .button-icon-translate.text-blue-400')).toBeNull()
+    // A message that nobody translated would be a paid request.
+    expect(new Set(translations)).toEqual(new Set(['open 0', 'open 6', 'open 7']))
+}, 60_000)
+
 it('deletes the pressed message when a received message is added above it', async () => {
     const { row, receive, messages, storesMessages } = await mountMovingChat()
 
@@ -562,6 +715,63 @@ it.each([['with an ID', undefined], ['without an ID', 5]] as const)('stores the 
     rowAt(4)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
 
     await storesMessages(texts.map((data) => data === 'open 5' ? 'typed text' : data))
+}, 60_000)
+
+it.each(['another chat opens', 'its character closes'] as const)('keeps the place in a chat that is pressed again while %s, also once the whole chat is loaded', async (leaving) => {
+    const current = await mountSurface('bookmark', { sibling: [{ role: 'user', data: 'Synthetic sibling row', chatId: 'sibling-0' }] })
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const { clearCharacterSelection } = await import('../workingSetNavigation')
+    await waitForLatest()
+    current.stores.bookmarkListOpen.set(true)
+    const navigationButton = () => target.querySelector<HTMLButtonElement>('[data-interaction-bookmarks] [role="button"] button[title]')
+    await vi.waitFor(() => expect(navigationButton()).not.toBeNull())
+    navigationButton()!.click()
+    await vi.waitFor(() => expect(chatRow(123)?.getAttribute('data-message')).toBe('Synthetic interaction row 123'), { timeout: 5000 })
+    await vi.waitFor(() => expect(chatRow(4990)).toBeNull())
+
+    const older = leaving === 'another chat opens' ? changeChatTo(interactionSiblingId) : clearCharacterSelection()
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    expect(await older).toBe(false)
+    expect(chatRow(123)).not.toBeNull()
+
+    const source = current.runtime.getActiveConversationViewportSource()
+    const lease = await current.runtime.acquireCompleteConversation('synthetic-panel')
+    releaseComplete = () => lease.release()
+    expect(current.runtime.getActiveConversationViewportSource()).not.toBe(source)
+    await current.svelte.tick()
+    expect(chatRow(123)).not.toBeNull()
+    expect(chatRow(4990)).toBeNull()
+}, 60_000)
+
+it.each([
+    ['with an ID', 'as it is'], ['with an ID', 'after the whole chat was loaded'], ['with an ID', 'after the screen was left and shown again'],
+    ['without an ID', 'as it is'], ['without an ID', 'after the whole chat was loaded'], ['without an ID', 'after the screen was left and shown again'],
+] as const)('stores the text of an open editor of a message %s once its chat was pressed again while another chat opened, %s', async (id, saved) => {
+    const { runtime, rowAt, messages, storesMessages } = await mountMovingChat(id === 'without an ID' ? 5 : undefined)
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const preparations = vi.spyOn(runtime, 'captureWindowedMessageMutation')
+    const editor = () => rowAt(5)?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    editor()!.value = 'typed text'
+    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(await preparations.mock.results[0].value).not.toBeNull()
+
+    const other = changeChatTo(interactionSiblingId)
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    expect(await other).toBe(false)
+
+    if (saved === 'after the whole chat was loaded') {
+        const lease = await runtime.acquireCompleteConversation('synthetic-panel')
+        releaseComplete = () => lease.release()
+    } else if (saved === 'after the screen was left and shown again') {
+        mounted!.showChat(false)
+        await vi.waitFor(() => expect(rowAt(5)).toBeUndefined())
+        mounted!.showChat(true)
+    }
+    await vi.waitFor(() => expect(editor()?.value).toBe('typed text'), { timeout: 5000 })
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await storesMessages(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
 }, 60_000)
 
 it.each([

@@ -152,6 +152,8 @@
     let chatBody: HTMLDivElement
     let renderKeys = new Set<string>()
     let mountInstances = new Map<string, ChatInstance>()
+    /** The message that a row belongs to. What was opened, translated or typed in the row is of this message. */
+    const mountedMessages = new WeakMap<ChatInstance, { id: string | undefined; text: string; position: string | undefined }>()
     let mountedElements = new Map<string, HTMLElement>()
     let renderSignatures = new Map<string, ChatRenderSignature>()
     let measuredHeights = new Map<string, number>()
@@ -759,7 +761,11 @@
     }
 
     function activateViewportSource(source: ConversationViewportSource | null): void {
-        if (source === activeViewportSource) return
+        if (source === activeViewportSource) {
+            // A switch that did not leave the conversation keeps its rows and their place.
+            activeViewportNavigationGeneration = viewportNavigationGeneration
+            return
+        }
         const nextConversationIdentity = currentConversationHandoffIdentity()
         const previousSnapshot = currentSourceSnapshot()
         const nextSnapshot = source?.snapshot() ?? null
@@ -1185,6 +1191,18 @@
                     preserveDisplay: true,
                 }))
             }
+            // A whole chat keeps the keys of places when it replaces several messages at once. A message can also
+            // get another ID where it is, alone or written again together with others.
+            const position = sourceSnapshot?.positionKeyAt?.(index)
+            const mountedRow = mountInstances.get(key)
+            const mountedMessage = mountedRow && mountedMessages.get(mountedRow)
+            const showsOtherMessage =
+                !!mountedMessage &&
+                mountedMessage.position !== position &&
+                (!message.chatId || mountedMessage.id !== message.chatId) &&
+                mountedMessage.text !== message.data
+            if (mountedMessage && !showsOtherMessage)
+                Object.assign(mountedMessage, { id: message.chatId, text: message.data, position })
             let parserProjection: BoundedLiveChatParserProjection | undefined
             let parserProjectionState: RowParserProjectionState | undefined
             if (sourceSnapshot && viewportRow && activeViewportSource && parserProjectionResolver) {
@@ -1225,6 +1243,7 @@
             const sourceHandoff = sourceHandoffRuntimeKeys.has(key)
             const requiresRemount =
                 sourceHandoff ||
+                showsOtherMessage ||
                 parserProjectionState?.needsRemount === true ||
                 !areChatRenderSignaturesEqual(previousSignature, renderSignature)
             const settlingThoughtPreview =
@@ -1234,6 +1253,7 @@
                     true
             const refreshMountedDisplay =
                 !sourceHandoff &&
+                !showsOtherMessage &&
                 canRefreshChatRenderInPlace(
                     settlingThoughtPreview
                         ? { ...previousSignature, content: renderSignature.content }
@@ -1398,6 +1418,7 @@
                             },
                         })
                         mountInstances.set(key, instance)
+                        mountedMessages.set(instance, { id: message.chatId, text: message.data, position })
                         if (restoredEditor) holdRestoredEditor(key, element, restoredEditor)
                         else if (pendingConversationDrafts().some((draft) => draft.index === index)) queueProjectionReconcile()
                         renderSignatures.set(key, renderSignature)
