@@ -321,6 +321,8 @@ export interface NativeGenerationStreamUpdate {
     keep: number
     append: string
     closed: boolean
+    /** More has arrived than this text covers, and the read did not wait for it. */
+    behind?: boolean
 }
 
 export interface NativeGenerationLease {

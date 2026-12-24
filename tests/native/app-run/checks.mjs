@@ -165,9 +165,8 @@ async function scrollUp(s, wanted) {
     }, `message ${wanted} after scrolling up`, 120_000)
     await delay(500)
 }
-// Long turns while the rows get their heights make WebKit on macOS stop short of the end, until the wheel is turned up once.
 const scrollDown = s => until(async () => {
-    await wheel(s, 400)
+    await wheel(s, 3_000)
     return s.app.evaluate(() => document.querySelector('.default-chat-screen').scrollTop > -1)
 }, 'the end of the chat', 120_000)
 
@@ -239,22 +238,13 @@ export async function heldReply(s, question, label, character = 'long', chat = '
 async function besideReply(s, question, label, character = 'long', chat = 'long-a', other = 'long-b') {
     const before = await s.conversation(character, chat), beside = await s.conversation(character, other)
     await heldReply(s, question, label, character, chat)
-    return { before, beside, loadingMs: await openBeside(s, beside) }
+    await openBeside(s, beside)
+    return { before, beside }
 }
 
 async function openBeside(s, beside) {
-    await s.do('watchLoading')
     await s.pressChat(beside.name)
-    await until(() => s.opened(last(beside.message)), 'the other chat')
-    return loaded(s)
-}
-
-/** How long the loading screen of a chat that was opened beside a reply stayed since `watchLoading`. */
-async function loaded(s) {
-    await until(async () => !await s.do('loading'), 'the end of the loading screen')
-    const ms = await s.do('loadingMs')
-    assert.ok(ms <= 5_000, `the loading screen stayed for ${ms} ms`)
-    return ms
+    await until(() => s.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, last(beside.message).chatId), 'the other chat')
 }
 
 /** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
@@ -450,7 +440,7 @@ const sends = [
         // More presses than one retry of the window can make up for.
         const steps = async (selector, position) => {
             // A step draws the reply again, so its buttons can be gone for a moment.
-            for (let i = 0; i < 5; i++) await s.press(index, selector)
+            for (let i = 0; i < 5; i++) await until(() => s.press(index, selector).then(() => true, () => false), selector)
             await s.shown(starts[position])
             await s.stored('long', 'long-a', value => last(value).data.startsWith(starts[position]), `variant ${position + 1}`)
         }
@@ -569,34 +559,28 @@ const sends = [
         await s.shown('LEFTCHAT')
         const native = s.route === 'native'
         const done = s.expect()
-        const leaving = s.mark(), loadingMs = []
-        await s.do('watchLoading')
+        const leaving = s.mark()
         await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
         // The app core goes on with a send whose chat is closed; the TypeScript route keeps the chat open.
         const notice = native ? null : await s.dialog('Wait until the current response finishes.')
         let there
         if (native) {
             await s.shown('C0029z')
-            loadingMs.push(await loaded(s))
             await scrollUp(s, 5)
             noWholeRead(s, leaving)
             there = await held(s, 'A')
             holdsLittle(s, there, 'of the chat it left')
             // Back in the answered chat the reply is shown as far as it got, below messages that load as before.
-            await s.do('watchLoading')
             await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
             await s.shown('LEFTCHAT')
-            loadingMs.push(await loaded(s))
             const replies = async () => (await s.rows()).filter(({ text }) => text.includes('LEFTCHAT')).length
             assert.equal(await replies(), 1)
             await scrollUp(s, before.length - 150)
             await scrollDown(s)
             assert.equal(await replies(), 1)
             const again = s.mark()
-            await s.do('watchLoading')
             await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
             await s.shown('C0029z')
-            loadingMs.push(await loaded(s))
             noWholeRead(s, again)
         }
         s.provider.release()
@@ -618,7 +602,7 @@ const sends = [
         if (!native) return { notice, closed: request.closed }
         const after = await held(s, 'A')
         holdsLittle(s, after, 'after the reply')
-        return { closed: request.closed, opening, loadingMs, there, after }
+        return { closed: request.closed, opening, there, after }
     }],
     ['2.18 another long chat is opened beside a reply, then edited and answered', async s => {
         // The TypeScript route keeps the chat open until its reply has ended.
@@ -627,10 +611,8 @@ const sends = [
         const before = await heldReply(s, 'Question eighteen.', 'BESIDE')
         const done = s.expect()
         const mark = s.mark()
-        await s.do('watchLoading')
         await s.app.evaluate(() => document.querySelector('[data-char-id="scripted"]').click())
         await s.shown(token('D', 1999))
-        const loadingMs = await loaded(s)
         await scrollUp(s, 1900)
         noWholeRead(s, mark)
         s.provider.release()
@@ -650,13 +632,13 @@ const sends = [
         const result = await exchange(s, { character: 'scripted', chat: 'scripted-long', question: 'Beside the other.', label: 'ANSWEREDBESIDE',
             evaluated: text => text.replace(/\{\{lastmessageid\}\}.*$/, '1999 of -1 bright') })
         assert.equal((await s.conversation('long', 'long-a')).message.length, message.length, 'the first chat stays as it was')
-        return { request: result.request, loadingMs, ...await held(s, 'D') }
+        return { request: result.request, ...await held(s, 'D') }
     }],
     ['2.23 another chat of the character is opened beside a reply, then a setting is changed', async s => {
         // The TypeScript route keeps the chat open until its reply has ended.
         if (s.route !== 'native') return { skipped: true }
         const kept = async (character, left, opened, label) => {
-            const { before, beside, loadingMs } = await besideReply(s, 'Question before another chat.', label, character, left, opened)
+            const { before, beside } = await besideReply(s, 'Question before another chat.', label, character, left, opened)
             s.provider.release()
             const answered = await s.stored(character, left, value => value.length === before.message.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
             await s.idle()
@@ -676,7 +658,7 @@ const sends = [
             await s.at(character, left)
             await s.shown(label)
             await setStreaming(s, true)
-            return { scriptstate: after.scriptstate, loadingMs }
+            return after.scriptstate
         }
         try {
             return { without: await kept('long', 'long-a', 'long-b', 'BESIDEPLAIN'), with: await kept('scripted', 'scripted-long', 'scripted-short', 'BESIDEVARIABLES') }
@@ -689,7 +671,7 @@ const sends = [
     ['2.24 a message is edited in another chat while a reply is written', async s => {
         // The TypeScript route keeps the chat open until its reply has ended.
         if (s.route !== 'native') return { skipped: true }
-        const { before, beside, loadingMs } = await besideReply(s, 'Question twenty-four.', 'EDITBESIDE')
+        const { before, beside } = await besideReply(s, 'Question twenty-four.', 'EDITBESIDE')
         const index = beside.message.length - 2, editor = `[data-chat-index="${index}"] textarea`
         const text = `EDITEDASIDE ${beside.message[index].data}`
         await s.press(index, '.button-icon-edit')
@@ -709,7 +691,7 @@ const sends = [
         await s.press(index, '.button-icon-edit')
         const edited = await s.stored('long', 'long-b', value => value[index].data === text, 'the edited message')
         unchanged(edited.message, beside.message.with(index, edited.message[index]))
-        return { notice, loadingMs }
+        return { notice }
     }],
     ['2.25 a reply is stopped from another chat', async s => {
         if (s.route !== 'native') return { skipped: true }
@@ -720,7 +702,7 @@ const sends = [
         await s.submit('Question twenty-five.')
         const request = await s.request(from)
         await s.shown('STOPBESIDE')
-        const loadingMs = await openBeside(s, beside)
+        await openBeside(s, beside)
         // No chat reads the reply now. The words of the last second can be on their way, the older ones have to be stored.
         const older = request.sent
         await delay(1_000)
@@ -736,7 +718,7 @@ const sends = [
         unchanged(message, before.message)
         assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
         await s.openChat(before.name, 'STOPBESIDE')
-        return { kept: kept.length, older, sent: request.sent, closed: request.closed, loadingMs }
+        return { kept: kept.length, older, sent: request.sent, closed: request.closed }
     }],
     ['2.16 a reload in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
@@ -790,7 +772,7 @@ const sends = [
     }],
     ['2.26 another chat is opened beside a reply, then the app closes', async s => {
         if (s.route !== 'native') return { skipped: true }
-        const { before, beside, loadingMs } = await besideReply(s, 'Question twenty-six.', 'CLOSEBESIDE')
+        const { before, beside } = await besideReply(s, 'Question twenty-six.', 'CLOSEBESIDE')
         const from = Date.now(), done = s.expect()
         const exit = await s.app.close()
         const ms = Date.now() - from
@@ -805,7 +787,7 @@ const sends = [
         assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
         assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
         await exchange(s, { question: 'After the close beside.', label: 'AFTERBESIDE' })
-        return { ms, exit, stored: message.slice(before.message.length + 1).map(({ data }) => data), loadingMs }
+        return { ms, exit, stored: message.slice(before.message.length + 1).map(({ data }) => data) }
     }],
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')

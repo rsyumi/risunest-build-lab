@@ -14,8 +14,6 @@ export class PhoneSession extends Session {
 
     async openSidebar() {
         if (await this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0)) return
-        // A finger beside a text field closes the keyboard, a click from a script does not.
-        await this.app.evaluate(() => { document.activeElement?.blur() })
         await this.do('click', menu)
         await until(() => this.app.evaluate(() => __appRun.all('[data-char-id]').length > 0), 'the character list', 60_000)
         await delay(500)
@@ -24,9 +22,10 @@ export class PhoneSession extends Session {
     async closeSidebar() {
         if (!await this.app.evaluate(selector => __appRun.all(selector).length > 0, backdrop)) return
         await this.do('click', backdrop)
-        // The page can stay enlarged after a small text field, so the composer need not be in view.
-        await until(() => this.app.evaluate(() => __appRun.all('.sidebar-dark-animation, .sidebar-dark-close-animation, [data-char-id]').length === 0
-            && __appRun.all('textarea.text-input-area').length === 1), 'the closed sidebar')
+        await until(() => this.app.evaluate(() => {
+            const box = document.querySelector('textarea.text-input-area')?.getBoundingClientRect()
+            return !!box && document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.matches('textarea.text-input-area')
+        }), 'the composer beside the closed sidebar')
     }
 
     async ready() {
@@ -55,7 +54,7 @@ export class PhoneSession extends Session {
 
     async at(characterId, chatId) {
         const { message } = await this.conversation(characterId, chatId)
-        if (await this.opened(message.at(-1))) return
+        if (await this.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, message.at(-1).chatId)) return
         await this.openSidebar()
         await super.at(characterId, chatId)
         await this.closeSidebar()

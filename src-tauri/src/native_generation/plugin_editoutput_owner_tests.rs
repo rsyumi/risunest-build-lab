@@ -930,6 +930,7 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         ("lua", "idle", "One, (edited)", "One, two. (edited)"),
         ("slow", "running", "One, (edited)", "One, two. (edited)"),
         ("slow", "last", "One, (edited)", "One, two. (edited)"),
+        ("slow", "ended", "One, (edited)", "One, two. (edited)"),
         ("late", "unread", "One, (edited)", "One, two."),
         ("late", "last", "One, (edited)", "One, two."),
         ("hides", "unread", "One,", "One,"),
@@ -982,7 +983,7 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         second.notify_one();
         if at == "running" { drop(read(1)); } else { live.wait_for_unread().await; }
         if at == "last" { last.notify_one(); }
-        if matches!(at, "idle" | "returned") {
+        if matches!(at, "idle" | "returned" | "ended") {
             // This is also what a restart finds, should the app die here.
             assert_eq!(unread_text(&live, seen).await, "One, two.", "{case}");
             assert_eq!(wait_for_partial(&harness.store, &ticket, seen + 1).await, "One, two.", "{case}");
@@ -992,6 +993,11 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
             "returned" => {
                 read(1).await.unwrap();
                 assert_eq!(live.checkpoint_snapshot().unwrap().1.text.as_ref(), on_screen, "{case}");
+            }
+            // The end repeats the text that no read came for, and the listener has yet to see it.
+            "ended" => {
+                last.notify_one();
+                tokio::time::sleep(Duration::from_millis(150)).await;
             }
             "running" | "last" if plugin => { next_call(&port, consumer, &mut None).await; }
             "running" | "last" => live.wait_for_kept().await,
@@ -1003,7 +1009,7 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         });
         let pressed = std::time::Instant::now();
         let stop = tokio::spawn(commands::cancel_with_policy(app.handle().clone(), ticket.clone(), CancelReason::User, false, Some(shown)));
-        if at != "last" { server.stream_closed().await; }
+        if !matches!(at, "last" | "ended") { server.stream_closed().await; }
         if (handler, at, shown) == ("late", "unread", false) { assert!(!stop.is_finished(), "the provider is left before the listener ends"); }
         stop.await.unwrap().unwrap();
         if plugin {
@@ -1019,6 +1025,75 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         assert_output_row(&harness, &ticket, &execution, stored);
         assert_eq!(harness.evidence(&ticket).cancel_decision, Some(CancelReason::User), "{case}");
     } }
+}
+
+// Stop waited for the last pass and cancels next. No output trigger starts in between, and neither do an image or the
+// request after a reply, which cost money. A cancel that never comes holds the reply for a bounded time only. In the middle
+// of a stream ("early") Stop has given up the request, so the reply ends without the cancel as well.
+#[tokio::test]
+async fn nothing_starts_between_the_last_pass_and_the_cancel_of_the_stop_that_waited_for_it() {
+    use crate::{native_generation::commands, persistent_store::PersistentStoreState};
+    use tauri::Manager;
+
+    commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    for (next, cancelled) in [("trigger", true), ("igp", true), ("image", true), ("trigger", false), ("igp", false),
+        ("early", false), ("running", true)] {
+        let case = format!("{next}, cancelled={cancelled}");
+        let end = if next == "image" { r#" two <ImgGen="rain">."# } else { " two." };
+        let last = Arc::new(Notify::new());
+        let server = serve(vec![Reply::Stream(vec![
+            (stream_line(&json!({"message":{"content":"One,"},"done":false})), None),
+            (stream_line(&json!({"message":{"content":end},"done":next != "early"})), Some(last.clone())),
+            (Vec::new(), (next == "early").then(Arc::default)),
+        ]), if next == "running" { Reply::HoldHeaders } else { reply(r#"" More.""#, None) }]).await;
+        let edit = r#"listenEdit("editOutput", function(id, value)
+            if value ~= "One," then sleep(id, 200):await() end
+            return value .. " (edited)"
+        end)"#;
+        let mut root = json!({"useStreaming":true,"subModel":"ollama-hosted"});
+        let mut triggers = json!([{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":edit}]}]);
+        if next == "igp" { root["igpPrompt"] = json!("<|im_start|>user\nDescribe {{lastmessage}}<|im_end|>"); } else if next != "image" {
+            triggers.as_array_mut().unwrap().push(json!({"type":"output","comment":"","conditions":[],"effect":[
+                {"type":"v2SetVar","operator":"=","var":"started","valueType":"value","value":"yes","indent":0},
+                {"type":"v2RunLLM","model":"submodel","value":"Describe","valueType":"value","outputVar":"answer","indent":0}]}));
+        }
+        let mut harness = output_harness(&server.origin, &json!({"root":root,"character":{"lowLevelAccess":true,"customscript":[],
+            "viewScreen":if next == "image" { "imggen" } else { "none" },"inlayViewScreen":next == "image","triggerscript":triggers}}));
+        harness.intent.host.as_mut().unwrap().page_calls = next == "image";
+        let mut ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let port = Arc::<HostPort>::default();
+        ready.attach_host_port(|| (next == "image").then(|| port.clone()));
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState::with_test_store(PersistentStore::open(harness.directory.path()).unwrap()));
+        let owner = harness.execute(ready);
+        server.seen().await;
+        let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+        live.read(Some(0), Duration::from_secs(20), None).await;
+        last.notify_one();
+        let started = || harness.conversation()["scriptstate"]["$started"] == "yes";
+        if next == "running" {
+            while server.requests().len() < 2 { server.seen().await; }
+        } else {
+            live.wait_for_kept().await;
+            let pressed = std::time::Instant::now();
+            live.stop(false, owner::STREAM_STOP_LIMIT).await;
+            assert!(pressed.elapsed() < owner::STREAM_STOP_LIMIT, "{case}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!((server.requests().len(), started(), owner.is_finished()), (1, false, false), "{case}");
+            assert!(matches!(port.exchange(uuid::Uuid::new_v4(), true, None, None, Duration::ZERO).await.unwrap(), HostExchange::Idle), "{case}");
+        }
+        if cancelled {
+            commands::cancel_with_policy(app.handle().clone(), ticket.clone(), CancelReason::User, false, Some(false)).await.unwrap();
+        }
+        let execution = finish(owner).await;
+        let ended = cancelled || next == "early";
+        assert_eq!(phase(&execution), if ended { Phase::Cancelled } else { Phase::Completed }, "{case}: {:?}", execution.diagnostic);
+        let more = !ended || next == "running";
+        assert_eq!((server.requests().len(), started()), (if more { 2 } else { 1 }, more && next != "igp"), "{case}");
+        let text = harness.messages().last().unwrap()["data"].clone();
+        assert_eq!(text, format!("One,{end} (edited){}", if more && next == "igp" { " More." } else { "" }), "{case}");
+    }
 }
 
 #[tokio::test]

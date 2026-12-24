@@ -379,6 +379,8 @@ async fn graphmem_stream_listener_sees_the_write_before_eof() {
     let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
     live.read(Some(0), Duration::ZERO, None).await;
     assert_eq!(live.newest().as_deref(), Some("Updating memory. []"));
+    // Without a read the write waits for the listener with the text.
+    live.wait_for_kept().await;
     live.read(Some(1), Duration::from_secs(20), None).await;
     let preview = live.newest().unwrap();
     assert_graph_value(&json!(preview.as_ref()), None);
@@ -394,6 +396,40 @@ async fn graphmem_stream_listener_sees_the_write_before_eof() {
     assert_eq!(state["$observed"], state["$graphmem_graph"]);
     assert_eq!(state["$parsed"], state["$graphmem_graph"]);
     assert_graph_writes(&harness);
+}
+
+#[tokio::test]
+async fn no_tool_starts_between_the_last_pass_of_its_round_and_the_cancel_of_the_stop_that_waited_for_it() {
+    use std::time::Duration;
+
+    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let server = serve(vec![graphmem_stream(), graphmem_done()]).await;
+    let mut db = graphmem_database(&server.origin);
+    db["useStreaming"] = json!(true);
+    let card = &mut db["characters"][0];
+    card["chats"][0]["scriptstate"]["$graphmem_graph"] = json!("[]");
+    card["triggerscript"] = json!([{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":r#"
+        listenEdit("editOutput", function(id, value)
+            sleep(id, 200):await()
+            return value .. " (edited)"
+        end)"#}]}]);
+    let mut harness = setup_database(db);
+    let ready = prepare(&mut harness, &server.origin).await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    server.seen().await;
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    live.wait_for_kept().await;
+    live.stop(false, owner::STREAM_STOP_LIMIT).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((server.requests().len(), task.is_finished()), (1, false));
+    service::cancel_generation(&mut harness.store, &ticket).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+    assert_eq!(server.requests().len(), 1);
+    let chat = harness.conversation();
+    assert_eq!(chat["message"][harness.message_count]["data"], "Updating memory. (edited)");
+    assert_eq!((&chat["scriptstate"]["$graphmem_graph"], chat.get("toolCalls")), (&json!("[]"), None));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
