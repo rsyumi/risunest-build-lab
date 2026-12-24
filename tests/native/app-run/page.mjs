@@ -21,7 +21,11 @@ export function installPageTools() {
     new MutationObserver(scan).observe(document, { subtree: true, childList: true, characterData: true })
     const failure = (kind, reason) => failures.push({ at: Date.now(), kind,
         text: String(reason?.stack ?? reason?.message ?? reason).slice(0, 1500) })
-    addEventListener('error', event => { if (event instanceof ErrorEvent) failure('error', event.error ?? event.message) }, true)
+    // The app leaves these two notices of a browser out as well, by the same rule.
+    const notices = ['ResizeObserver loop completed with undelivered notifications.', 'ResizeObserver loop limit exceeded']
+    addEventListener('error', event => {
+        if (event instanceof ErrorEvent) failure(event.error == null && notices.includes(event.message) ? 'resize notice' : 'error', event.error ?? event.message)
+    }, true)
     addEventListener('unhandledrejection', event => failure('unhandledrejection', event.reason), true)
 
     const press = element => { element.scrollIntoView({ block: 'nearest' }); element.click() }

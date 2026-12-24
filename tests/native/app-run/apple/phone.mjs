@@ -55,7 +55,7 @@ export class PhoneSession extends Session {
 
     async at(characterId, chatId) {
         const { message } = await this.conversation(characterId, chatId)
-        if (await this.shows(message.at(-1))) return
+        if (await this.opened(message.at(-1))) return
         await this.openSidebar()
         await super.at(characterId, chatId)
         await this.closeSidebar()

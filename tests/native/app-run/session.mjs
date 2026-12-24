@@ -110,15 +110,15 @@ export class Session {
         return Date.now() - from
     }
 
-    /** Whether the message is on the screen and no loading screen covers it. */
-    shows({ chatId }) {
-        return this.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0 && !__appRun.loading(), chatId)
+    /** Whether the chat of this message is open. A loading screen can still cover its rows, also until a translation comes. */
+    opened({ chatId }) {
+        return this.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, chatId)
     }
 
     /** Opens a chat unless its last message is on the screen already. */
     async at(characterId, chatId) {
         const { name, message } = await this.conversation(characterId, chatId)
-        const there = () => this.shows(message.at(-1))
+        const there = () => this.opened(message.at(-1))
         if (await there()) return
         await this.app.evaluate(id => document.querySelector(`[data-char-id="${id}"]`).click(), characterId)
         await this.pressChat(name)

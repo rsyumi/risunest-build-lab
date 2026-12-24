@@ -244,7 +244,7 @@ async function besideReply(s, question, label, character = 'long', chat = 'long-
 async function openBeside(s, beside) {
     await s.do('watchLoading')
     await s.pressChat(beside.name)
-    await until(() => s.shows(last(beside.message)), 'the other chat')
+    await until(() => s.opened(last(beside.message)), 'the other chat')
     return loaded(s)
 }
 
