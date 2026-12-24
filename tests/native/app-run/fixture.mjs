@@ -135,7 +135,11 @@ await Risuai.registerButton({ name: 'Append a note', icon: '', iconType: 'none',
 }
 /** A character with an emotion view beside a chat of 2,000 messages. */
 export const feeling = () => character('feeling', 'Feeling', [chat('feeling-long', 'Feeling long', longChat('L', 2000))],
-    { viewScreen: 'emotion', emotionImages: Object.entries(emotions) })
+    { viewScreen: 'emotion', emotionImages: Object.entries(emotions), image: 'app-run-portrait.png', ccAssets: [{ type: 'icon', uri: 'app-run-other.png', name: 'other', ext: 'png' }] })
+/** Short chats for the automatic translation, without a greeting that would be translated as well. */
+export const translatedChats = () => character('translated', 'Translated', [
+    chat('translated-here', 'Four here', longChat('N', 4)), chat('translated-away', 'Four away', longChat('Q', 4)), chat('translated-between', 'One between', longChat('R', 1)),
+], { firstMessage: '' })
 
 /** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters. */
 export function library(origin, { root = {}, preset = {}, more = [] } = {}) {

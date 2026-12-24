@@ -33993,8 +33993,8 @@
     {
       "path": "tests/native/app-run/androidChecks.mjs",
       "mode": "100644",
-      "bytes": 27553,
-      "sha256": "8429e4413b92b83fb0a631595eff584a1ca2722cfdd958d39b2be1838560ae2e"
+      "bytes": 27561,
+      "sha256": "0fd9f983b09d6401b171c08cc4d52a84fef387cf450d2b3f17feecc690fc93b4"
     },
     {
       "path": "tests/native/app-run/app.mjs",
@@ -34035,14 +34035,14 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 75983,
-      "sha256": "f3e3e6e640ffc19decc49302cb6d4aa22060e7cdc040f31719db86cb382950bf"
+      "bytes": 83348,
+      "sha256": "b48fdfe9354aa628c7cd78a5c294f78f66bb68d76ef7d18bd42ad694d72ee9bb"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 11207,
-      "sha256": "43968608131b58c8a4125ec2ab65a7b7f6acb075f7ee04b1d9289a9453c02b25"
+      "bytes": 11703,
+      "sha256": "938f0c08fe5f8d737c7d53c9bde68d087de2542b1ba77c6b6b99b8bc2984f4a3"
     },
     {
       "path": "tests/native/app-run/localTools.mjs",
@@ -34059,8 +34059,8 @@
     {
       "path": "tests/native/app-run/provider.mjs",
       "mode": "100644",
-      "bytes": 9564,
-      "sha256": "744c5193f25620eebc2a4a763ef3a473215896ef0c8ba7614468b279dbfa72b9"
+      "bytes": 9626,
+      "sha256": "a3f27698111fce8e5ba5ebe618e49541a8e01e2bda11a0e33101224f6a388459"
     },
     {
       "path": "tests/native/app-run/run.mjs",
@@ -34077,8 +34077,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 14054,
-      "sha256": "c061af47a3493d945537e54410c6ba754692571d83a9e597f4aa6a53cc2b607a"
+      "bytes": 13992,
+      "sha256": "1577ff07b6ba10b7abbd71bf1ea8e971d035d66bdc7ca6b7c9e1d7757164e432"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
@@ -35720,8 +35720,8 @@
     {
       "path": "tests/README.md",
       "mode": "100644",
-      "bytes": 5901,
-      "sha256": "a214615f66d84a5cd48e71e9a6e7ba1b8935f51ac1a58b51bd757cc0dfc82971",
+      "bytes": 5914,
+      "sha256": "26e8c0096fb67d835955610291428018c013031a0e5109888978773082491b7e",
       "reason": "explanatory-document"
     },
     {
