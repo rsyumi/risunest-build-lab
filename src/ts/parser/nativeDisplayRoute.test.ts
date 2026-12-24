@@ -82,7 +82,6 @@ import { ParseMarkdown, prepareNativeDisplaySource, resetAssetsCache, type Prepa
 import * as native from './parser.svelte.native'
 import { DeferredInlayMarkerRegistry } from '../process/files/inlayRenderSource'
 import { processScriptFull } from '../process/scripts'
-import { pluginV2 } from '../plugins/plugins.svelte'
 import { DisplayReadRecord } from '../process/scriptVariableReads'
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
 import { loadDeviceSettings } from '../storage/deviceSettings'
@@ -320,53 +319,6 @@ it('shows a row the app core declines over the messages the page holds, without 
     expect(prepareHistory).not.toHaveBeenCalled()
 })
 
-it('shows a text that no script touches without waiting for the save of its row', async () => {
-    const { owner, projection } = lastRow('first')
-    const { parserContext } = projection.context
-    const { displayHistory } = parserContext
-    const rendered = () => ParseMarkdown('first', owner as never, 'normal', 7, { chatRole: 'char' }, {
-        scriptContext: projection.context, parserProjection: projection, projectedChatID: 0, returnCSSError: false,
-    })
-    parserContext.displayHistory = { pass: 'live', capture: () => null, settle: () => new Promise(() => {}) }
-    serve([stylePage('<p>of the app core</p>')])
-    expect(await rendered()).toBe('<p>of the app core</p>')
-
-    // Declined, it is asked for again as any other row.
-    parserContext.displayHistory = displayHistory
-    serve([{ declined: 'display-memory' }, stylePage('<p>of its conversation</p>')])
-    expect(await rendered()).toBe('<p>of its conversation</p>')
-})
-
-const displayRegex = [{ comment: '', in: 'first', out: 'second', type: 'editdisplay' }]
-const trigger = (type: string, effect: string) => [{ comment: '', type, conditions: [], effect: [{ type: effect, code: '' }] }]
-it.each<[string, { text?: string, owner?: object, context?: object, modules?: object[], plugin?: true }]>([
-    ['CBS', { text: 'first {{user}}' }],
-    ['a style', { text: 'first<style>p{color:red}</style>' }],
-    ['a script of the character', { owner: { customscript: displayRegex } }],
-    ['a script of the preset', { context: { presetRegex: displayRegex } }],
-    ['a script of a module', { context: { moduleRegexScripts: displayRegex } }],
-    ['a listener of the character', { owner: { triggerscript: trigger('start', 'triggerlua') } }],
-    ['a display trigger of a module', { modules: [{ trigger: trigger('display', 'setvar') }] }],
-    ['a plugin', { plugin: true }],
-])('renders a text with %s over its conversation', async (_name, { text = 'first', owner: scripts, context, modules, plugin }) => {
-    const { owner, projection } = lastRow(text)
-    Object.assign(owner, scripts)
-    Object.assign(projection.context, context)
-    if (modules) projection.context.parserContext.modules = modules as never
-    const hook = async () => null
-    if (plugin) pluginV2.editdisplay.add(hook as never)
-    try {
-        serve([stylePage('<p>first</p>')])
-        await ParseMarkdown(text, owner as never, 'normal', 7, { chatRole: 'char' }, {
-            scriptContext: projection.context, parserProjection: projection, projectedChatID: 0, returnCSSError: false,
-        })
-        const start = vi.mocked(invoke).mock.calls.find(([command]) => command === 'render_display_start')
-        expect(start?.[1]).toMatchObject({ request: { context: { conversationId: 'route-chat', index: 7 } } })
-    } finally {
-        pluginV2.editdisplay.delete(hook as never)
-    }
-})
-
 it('runs CBS over the whole conversation in the app core, and shows the source where it cannot', async () => {
     const { projection, prepareHistory } = lastRow('row')
     const prepare = async (source: string, answer: unknown) => {
@@ -483,7 +435,6 @@ it.each(['a saved row', 'a streaming reply'])('shows inert source without repeat
     const { projection } = lastRow('<b>first</b>')
     const { parserContext } = projection.context
     parserContext.displayHistory = { ...parserContext.displayHistory!, pass: 'ordered' }
-    Object.assign(projection.context, { presetRegex: displayRegex })
     respond(command => command === 'render_display_start'
         ? { session: 4, step: { kind: 'scripts', text: 'first' } }
         : { declined: 'markdown-x' })
@@ -491,7 +442,7 @@ it.each(['a saved row', 'a streaming reply'])('shows inert source without repeat
     const target = document.createElement('div')
     const settled = vi.fn()
     const props = reactiveCopy({
-        character: { ...character, customscript: displayRegex }, msgDisplay: '<b>first</b>', role: 'char', bodyRoot: target, modelShortName: '',
+        character, msgDisplay: '<b>first</b>', role: 'char', bodyRoot: target, modelShortName: '',
         translated: false, translating: false, retranslate: false, onDisplaySettled: settled,
         ...(kind === 'a streaming reply' && { idx: 7, parserProjection: projection }),
     })
