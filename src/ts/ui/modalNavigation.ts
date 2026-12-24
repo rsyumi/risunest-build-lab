@@ -31,14 +31,6 @@ function scheduleCleanup() {
         history.go(-count)
     })
 }
-function topLayer() {
-    const token = [...live].at(-1)
-    return token === undefined ? undefined : liveNodes.get(token)
-}
-function isInert(node: Node): boolean {
-    const element = node instanceof Element ? node : node.parentElement
-    return !!element?.closest('[inert]')
-}
 const alertVisible = () => !['none', 'toast', 'wait', 'progress'].includes(get(alertStore).type)
 function cancelVisibleAlert(): boolean {
     // Escape or Back repeated before the next queued dialog shows stops here instead of closing the layer below.
@@ -78,7 +70,7 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
         if (cleanupInFlight) pendingHistoryTokens.push(token)
         else pushHistoryToken(token)
         queueMicrotask(() => {
-            if (trapFocus && node.isConnected && isTopmost() && !isInert(node)) node.querySelector<HTMLElement>('button')?.focus()
+            if (trapFocus && node.isConnected && isTopmost()) node.querySelector<HTMLElement>('button')?.focus()
         })
     }
     const isTopmost = () => token !== null && [...live].at(-1) === token
@@ -86,10 +78,9 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
         if (isAppLockInputBlocked()) return
         if (cleanupInFlight || !isTopmost() || !token || historyTokens().includes(token)) return
         const remaining = [...live].filter((entry) => entry !== token)
-        const blocked = isInert(node)
-        if (consumeBackAboveLayer() || blocked) {
+        if (consumeBackAboveLayer()) {
             history.pushState({ ...history.state, [key]: [...remaining, token] }, '')
-            if (!blocked && !isExitSurfaceActive() && lastFocused?.isConnected) lastFocused.focus()
+            if (!isExitSurfaceActive() && lastFocused?.isConnected) lastFocused.focus()
             return
         }
         if (remaining.some((entry) => !historyTokens().includes(entry))) {
@@ -98,7 +89,7 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
         options.close()
     }
     const keydown = (event: KeyboardEvent) => {
-        if (!isTopmost() || isInert(node) || isCompositionKey(event)) return
+        if (!isTopmost() || node.closest('[inert]') || isCompositionKey(event)) return
         if (event.key === 'Escape') {
             if (!alertVisible() && options.leaveEscape?.(event)) return
             event.preventDefault()
@@ -123,7 +114,7 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
         scheduleCleanup()
         // Focus the user already moved elsewhere, such as a text field tapped to close a menu, stays there.
         const focused = document.activeElement
-        if (opener?.isConnected && !isInert(opener) && (!focused || focused === document.body || node.contains(focused))) opener.focus()
+        if (opener?.isConnected && (!focused || focused === document.body || node.contains(focused))) opener.focus()
     }
     window.addEventListener('popstate', closeOnBack)
     window.addEventListener('keydown', keydown, true)
@@ -151,8 +142,7 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
 export function handleRootBack(event: Event) {
     if (isAppLockInputBlocked()) { event.preventDefault(); return }
     if (get(alertStore).type === 'tos') return
-    const node = topLayer()
-    if (consumeBackAboveLayer() || (node && isInert(node))) event.preventDefault()
+    if (consumeBackAboveLayer()) event.preventDefault()
     else if (cleanupInFlight) event.preventDefault()
     else if (historyTokens().some(token => live.has(token))) {
         event.preventDefault()
@@ -162,8 +152,9 @@ export function handleRootBack(event: Event) {
 
 /** Whether keyboard input belongs to `element`: no dialog or app lock takes it, and the topmost layer, if any, holds `element` or lies within it. */
 export function receivesInput(element: Node): boolean {
-    if (alertVisible() || isAppLockInputBlocked() || isExitSurfaceActive() || get(pluginIdleScreen) || isInert(element)) return false
-    const node = topLayer()
+    if (alertVisible() || isAppLockInputBlocked() || isExitSurfaceActive() || get(pluginIdleScreen)) return false
+    const top = [...live].at(-1)
+    const node = top === undefined ? undefined : liveNodes.get(top)
     return !node || node.contains(element) || element.contains(node)
 }
 

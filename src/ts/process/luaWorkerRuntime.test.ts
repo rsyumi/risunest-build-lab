@@ -2,6 +2,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import binaryen from 'binaryen'
 import { afterEach, expect, test } from 'vitest'
 import { LuaFactory } from 'wasmoon'
 import { LuaAsyncifyRuntime } from './luaAsyncifyRuntime'
@@ -187,62 +188,16 @@ test('runs Lua finalizers with host APIs when new invocation arguments trigger c
     expect(finalized).toBe(200)
 })
 
-test('native values helper asset matches selected current product wrapper sections', async () => {
-    const wrapper = luaCodeWrapper('').replaceAll('\r\n', '\n')
-    const section = (start: string, end: string) => {
-        const begin = wrapper.indexOf(start), finish = wrapper.indexOf(end, begin)
-        expect(begin).toBeGreaterThanOrEqual(0)
-        expect(finish).toBeGreaterThan(begin)
-        expect(wrapper.indexOf(start, begin + start.length)).toBe(-1)
-        expect(wrapper.indexOf(end, finish + end.length)).toBe(-1)
-        return wrapper.slice(begin, finish)
-    }
-    const helpers = section("json = require 'json'", 'function setFullChat(')
-        + section('function setState(', 'function async(')
-    expect((await readFile('src-tauri/src/native_script/lua_value_helpers.lua', 'utf8')).replaceAll('\r\n', '\n')).toBe(helpers)
-})
-
-test('native values product helpers keep their decoder from a script decodeJSON', async () => {
-    const runtime = await create(`decodeJSON=function(_) return 'script' end
-        function run() return getState('id','x')..':'..getChat('id',0).data..':'..decodeJSON('') end`, {
-        getChatVar: () => '"state"', getChatMain: () => '{"data":"original"}',
-    })
-    expect(await runtime.invoke('run', [])).toBe('state:original:script')
-})
-
-test('native values clone normalization uses final own payload and includes ignored arguments', async () => {
-    const observed: string[] = []
-    const runtime = await create(`function run()
-        assert(not pcall(history,function() end,2))
-        assert(not pcall(history,nil,2,function() end))
-        assert(not pcall(history,nil,{valueOf=function() end}))
-        assert(history(nil,{__proto__=function() end})=='NaN')
-        assert(history(nil,{__proto__={toString=false}})=='NaN')
-        assert(history(nil,{toString=false})=='coercion-error')
-        assert(history(nil,{valueOf=false})=='NaN')
-        local cyclic={}; cyclic[1]=cyclic; assert(history(nil,cyclic)=='0')
-        return true
-    end`, { history: (_id, value) => {
-        let result: string
-        try { result = String(Math.max(0, Math.floor(value || 0))) }
-        catch { result = 'coercion-error' }
-        observed.push(result)
-        return result
-    } })
-    expect(await runtime.invoke('run', [])).toBe(true)
-    expect(observed).toEqual(['NaN', 'NaN', 'coercion-error', 'NaN', '0'])
-})
-
-test('native values known byte windows match pinned Wasmoon without reading unknown tails', async () => {
-    const runtime = await create(`function run()
-        assert(echo('a'..string.char(0)..'b')=='a')
-        assert(echo(string.char(239,187,191)..'x')==utf8.char(65279)..'x')
-        assert(echo(string.char(239,187,191)..string.rep('x',17))==string.rep('x',17))
-        assert(echo(string.char(194))==utf8.char(128))
-        assert(echo(string.char(226,130))==utf8.char(8320))
-        assert(echo(string.char(226,0,130))==utf8.char(8194))
-        assert(echo(string.rep('x',17)..string.char(255))==string.rep('x',17)..utf8.char(65533))
-        return numeric(string.char(237,160,128))
-    end`, { echo: value => value, numeric: value => String(Number(value)) })
-    expect(await runtime.invoke('run', [])).toBe('NaN')
+// WebKit takes gigabytes to optimize the interpreter loop when it reads the state more often.
+test('reads the suspension state once on entry and once after each call', async () => {
+    const module = binaryen.readBinary(await readFile(resolve('src/ts/process/lua/worker.wasm')))
+    const [header, ...functions] = module.emitText().split(/\n (?=\(func )/)
+    module.dispose()
+    const getter = /\(export "asyncify_get_state" \(func (\S+?)\)\)/.exec(header)![1]
+    const read = /\(global\.get \S+?\)/.exec(functions.find(text => text.startsWith(`(func ${getter} `))!)![0]
+    const count = (text: string, part: string) => text.split(part).length - 1
+    const reading = functions.filter(text => text.includes(read) && !text.startsWith(`(func ${getter} `))
+    expect(reading.length).toBeGreaterThan(400)
+    expect(reading.filter(text => count(text, read) > count(text, '(call') + 1)
+        .map(text => text.slice(0, text.indexOf('\n')))).toEqual([])
 })
