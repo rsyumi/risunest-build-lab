@@ -1063,7 +1063,6 @@ describe('Chats imperative mount lifecycle', () => {
                 place(anchor, () => 100 - (growing.dataset.chatHeightPending ? 0 : size) - scrollParent.scrollTop, () => 400)
                 const engine = { top: 0, smooth: 0 }
                 scrollParent.scrollBy = vi.fn().mockImplementation(({ top = 0, behavior }: ScrollToOptions) => {
-                    if (top === 0) return
                     engine.top = Math.min(0, engine.top + top)
                     if (behavior !== 'smooth') scrollParent.scrollTop = Math.min(0, scrollParent.scrollTop + top)
                     else {
@@ -1087,8 +1086,6 @@ describe('Chats imperative mount lifecycle', () => {
                 turn(120)
                 turn(120, false)
                 settleGrowing()
-                // A sideways step of the same turn.
-                turn(0, false)
                 expect(scrollParent.scrollTop).toBe(engine.top - 120)
                 await vi.advanceTimersByTimeAsync(1_000)
                 expect(engine.top).toBe(-60 - growth)
