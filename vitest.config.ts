@@ -1,6 +1,7 @@
 import { defineConfig, mergeConfig } from 'vitest/config'
+import { nativeAppModules } from './tests/support/nativeAppModules'
 import { sharedVitestConfig } from './tests/vitestShared'
-import { appTestIncludes, extendedAppTests, harnessVitestTests, luaWorkerTests, nodeAppTests, separateRunnerPaths } from './tests/suiteOwnership.mjs'
+import { appTestIncludes, extendedAppTests, harnessVitestTests, luaWorkerTests, nativeAppTests, nodeAppTests, separateRunnerPaths } from './tests/suiteOwnership.mjs'
 
 export default mergeConfig(sharedVitestConfig(), defineConfig({
   test: {
@@ -46,8 +47,13 @@ export default mergeConfig(sharedVitestConfig(), defineConfig({
             },
           },
           include: appTestIncludes,
-          exclude: [...extendedAppTests, ...nodeAppTests, ...harnessVitestTests, ...separateRunnerPaths],
+          exclude: [...extendedAppTests, ...nativeAppTests, ...nodeAppTests, ...harnessVitestTests, ...separateRunnerPaths],
         },
+      },
+      {
+        extends: true,
+        plugins: nativeAppModules(),
+        test: { name: 'app-native', include: nativeAppTests },
       },
       {
         extends: true,
