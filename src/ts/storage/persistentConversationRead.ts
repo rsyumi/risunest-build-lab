@@ -45,7 +45,6 @@ export interface PersistentConversationReadDependencies {
 
 export interface PersistentSelectedConversationWindowQuery {
     characterId: string
-    conversationId?: string
     count: number
     offset: number
     reason: string
@@ -140,30 +139,19 @@ export async function readPinnedSelectedConversationWindow(
             throw new Error(`Character ${input.characterId} returned mismatched detail`)
         }
 
-        let summary: { id: string, characterId: string, messageCount: number } | undefined
-        if (input.conversationId !== undefined) {
-            if (!input.conversationId) throw new Error('Missing conversation ID')
-            const metadata = await reader.readConversationMetadata(input.characterId, input.conversationId)
-            assertCurrent(dependencies, generation, input.signal)
-            if (!metadata || metadata.value.conversationId !== input.conversationId ||
-                metadata.value.characterId !== input.characterId) throw new Error('Original conversation is unavailable')
-            assertPinnedRevision(reader.revision, metadata.revision, 'Original conversation')
-            summary = { id: input.conversationId, characterId: input.characterId, messageCount: metadata.value.totalMessages }
-        } else {
-            const selectedIndex = character.value.chatPage ?? 0
-            if (!Number.isSafeInteger(selectedIndex) || selectedIndex < 0) {
-                throw new RangeError('Selected conversation position must be a nonnegative safe integer')
-            }
-            const conversations = await reader.queryConversations({
-                characterId: input.characterId,
-                order: 'configured',
-                limit: 1,
-                cursor: selectedIndex === 0 ? undefined : String(selectedIndex),
-            })
-            assertCurrent(dependencies, generation, input.signal)
-            assertPinnedRevision(reader.revision, conversations.revision, 'Selected conversation')
-            summary = conversations.items[0]
+        const selectedIndex = character.value.chatPage ?? 0
+        if (!Number.isSafeInteger(selectedIndex) || selectedIndex < 0) {
+            throw new RangeError('Selected conversation position must be a nonnegative safe integer')
         }
+        const conversations = await reader.queryConversations({
+            characterId: input.characterId,
+            order: 'configured',
+            limit: 1,
+            cursor: selectedIndex === 0 ? undefined : String(selectedIndex),
+        })
+        assertCurrent(dependencies, generation, input.signal)
+        assertPinnedRevision(reader.revision, conversations.revision, 'Selected conversation')
+        const summary = conversations.items[0]
         if (!summary) {
             return {
                 revision: reader.revision,
