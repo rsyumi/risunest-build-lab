@@ -257,9 +257,19 @@ const inline = [
         }
         const variant = await answered('PICTUREREROLL', () => s.press(before.length - 1, '.button-icon-reroll'))
         assert.match(variant, /^\{\{inlayeddata::[^{}]+\}\}\s+PICTUREREROLL of a harbour\.$/)
+        // The chat goes to a new reply once, some time after it is there.
+        const resting = () => until(async () => {
+            const top = () => s.app.evaluate(index => Math.round(document.querySelector(`[data-chat-index="${index}"]`).getBoundingClientRect().top), before.length - 1)
+            const at = await top()
+            await delay(1_000)
+            return await top() === at && { at }
+        }, 'a chat at rest')
+        const { at } = await resting()
         const continued = await answered('PICTURECONTINUED', () => s.menu('Continue Response'))
         assert.ok(continued.startsWith(variant), 'the first part stays')
         assert.match(continued.slice(variant.length), /^\s*\{\{inlayeddata::[^{}]+\}\}\s+PICTURECONTINUED of a harbour\.$/)
+        const moved = (await resting()).at - at
+        assert.ok(Math.abs(moved) <= 1, `the message that grew moved by ${moved} px`)
         const shown = await until(async () => { const images = await pictured(s); return images.filter(({ width }) => width > 0).length === 2 && images }, 'both pictures')
         await s.ranOnRoute(mark)
         return { continued: continued.replace(/::[^}]+/g, '::id'), shown }
