@@ -2,7 +2,7 @@ use super::{lww, receive_evidence::{self, DevicePluginFence, NativeReceiveEviden
 use risunest_sync_wire::{stamp::DecimalU64, unit::{UnitKey, MAX_UNIT_KEY_BYTES}};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(crate) const SETTING_PREFIX: &str = "__risunest_receive_v1__:";
 const COORDINATOR_KEY: &str = "__risunest_receive_v1__:coordinator";
@@ -3208,7 +3208,6 @@ impl PersistentStore {
             unknown_device: state.foreign.device || state.foreign.plugins };
         let mut revision = None;
         let mut checked = BTreeMap::new();
-        let mut summarized = BTreeSet::new();
         let (mut index, mut brought) = (0, 0);
         while let Some(row) = prepared.rows.get(index) {
             index += 1;
@@ -3294,31 +3293,10 @@ impl PersistentStore {
                     }
                 }
             }
-            if status == "held" && partition == Partition::Library { summarized.extend(lww::summarized_character(&change.key)); }
             if status != previous { tx.execute("UPDATE lww_receive_rows SET status=?2 WHERE rowid=?1", params![row.witness.rowid, status])?; }
             if scanned {
                 manifest.cursor.after_key = Some(change.key.as_str().into());
                 manifest.cursor.after_rowid = row.witness.rowid;
-            }
-        }
-        if !summarized.is_empty() {
-            let next = match revision {
-                Some(revision) => revision,
-                None => {
-                    let next = super::current_revision(tx)?.checked_add(1).ok_or_else(|| invalid("native-receive-revision-exhausted"))?;
-                    super::content_change_index::begin_mutation(tx, &generation, next, "server")?;
-                    next
-                }
-            };
-            let mut shown = Vec::new();
-            for id in &summarized { shown.extend(lww::show_received(tx, &generation, id)?); }
-            if revision.is_none() {
-                // Rows that stay held change nothing, so the revision stays.
-                if shown.is_empty() { super::content_change_index::finish_mutation(tx)?; } else { revision = Some(next); }
-            }
-            for key in shown {
-                effects.push(Effect { key: key.as_str().into(), affected: true, plugin_storage_changed: false });
-                affected.push(key);
             }
         }
         if manifest.ticket.is_none() && prepared.exhausted { advance_phase(&mut manifest.cursor); }
@@ -3466,12 +3444,11 @@ impl PersistentStore {
             }
             // The exact local unit stays; a local_pending outbox entry keeps its witness skip.
             TransitionDecision::Identical => {
-                if ticket.restore { lww::settle_restored(&library, &generation, character)?; }
+                if ticket.restore { lww::reproject_archived_children(&library, &generation, character)?; }
                 lww::apply_receive_projection(&library, &generation, request_id, change,
                     &lww::ReceiveProjection { update_unit: false, project: false }, binding)?;
             }
         }
-        if ticket.restore { super::stale_owner_heads::release_restored(&library, cas, &generation, character)?; }
         super::content_change_index::finish_mutation(&library)?;
         super::commit::set_active(&library, revision, &generation)?;
         library.execute("UPDATE lww_receive_rows SET status='done' WHERE rowid=?1", [ticket.source.rowid])?;

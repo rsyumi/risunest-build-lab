@@ -246,7 +246,7 @@ impl PersistentStore {
                     cancelled(check)?;
                     archive::restore_staged_rows(tx, active, &request.character_id, &payload, check)?;
                     // The existing overlay may temporarily retain this owner's history in native memory.
-                    lww::settle_restored(tx, active, &request.character_id)?;
+                    lww::reproject_archived_children(tx, active, &request.character_id)?;
                     for expected in &request.histories {
                         let actual = history_witness(tx, active, &request.character_id, &expected.conversation_id, check)?;
                         let deletes = request.conversations.iter().any(|mutation| matches!(mutation,

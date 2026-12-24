@@ -10,7 +10,6 @@ import { MacApp, SimulatorApp } from './apple/app.mjs'
 import { phoneChecks, PhoneSession } from './apple/phone.mjs'
 import { groups } from './checks.mjs'
 import { hookConsent } from './fixture.mjs'
-import { LinuxApp } from './linux/app.mjs'
 import { Session } from './session.mjs'
 
 const { values } = parseArgs({ options: {
@@ -18,10 +17,9 @@ const { values } = parseArgs({ options: {
     routes: { type: 'string', default: 'typescript,native' }, checks: { type: 'string' },
     apk: { type: 'string' }, serial: { type: 'string' }, avd: { type: 'string' }, 'adb-port': { type: 'string', default: '5037' },
 } })
-const DesktopApp = { win32: App, darwin: MacApp, linux: LinuxApp }[process.platform]
-assert.ok(values.apk || DesktopApp, 'The checks drive WebView2, WKWebView or WebKitGTK, or an Android emulator with --apk')
+assert.ok(values.apk || process.platform === 'win32' || process.platform === 'darwin', 'The checks drive WebView2 or WKWebView, or an Android emulator with --apk')
 assert.ok((values.binary || values.apk) && values.output, '--binary=<agent build> or --apk=<agent APK> --serial=<emulator> --avd=<disposable AVD>, --output=<new directory>')
-assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m or linux/bridge.c>')
+assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m>')
 // On a simulator the binary is the identifier of the installed app.
 const binary = values.device ? values.binary : resolve(values.apk ?? values.binary)
 const target = values.apk && androidTarget(values)
@@ -51,7 +49,7 @@ async function runGroup(route, group) {
     const profile = `agent-app-run-${group.id}-${route === 'native' ? 'n' : 't'}`.slice(0, 32)
     const options = { binary, profile, output: directory, bridge: values.bridge && resolve(values.bridge), device: values.device }
     const app = target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin })
-        : values.device ? new SimulatorApp(options) : new DesktopApp(options)
+        : values.device ? new SimulatorApp(options) : process.platform === 'win32' ? new App(options) : new MacApp(options)
     if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
     const session = new (values.device ? PhoneSession : Session)(app, route)
     if (target) session.narrow = group.display === 'phone'

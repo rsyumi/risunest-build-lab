@@ -534,18 +534,24 @@ it('keeps and stores the text of an open bookmark editor when another message is
 it('lets go of every message a complete operation read once the chat is paged out again', async () => {
     // As in the app, where a row reads a chat held whole without keeping it whole.
     vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
-    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' } })
+    // Every message carries an object of a type that nothing else here uses, and a copy of a message carries one too.
+    // Counting that type counts the messages, whatever else the page or an earlier test still loads or drops.
+    const messages = Array.from({ length: 5000 }, (_, index) => ({
+        role: index % 2 ? 'char' as const : 'user' as const, data: `Synthetic interaction row ${index}`, chatId: `interaction-${index}`,
+        mark: new DataView(new ArrayBuffer(1)),
+    }))
+    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' }, messages })
     await waitForLatest()
     // Collects garbage first, so what it counts is still referenced somewhere. The spies, the row probe and the
     // simulated database keep a log.
     const { _databases: databases } = indexedDB as unknown as { _databases: Map<string, { transactions: { _state: string }[] }> }
-    const heldObjects = () => {
+    const heldMessages = () => {
         vi.clearAllMocks()
         for (const database of databases.values()) database.transactions = database.transactions.filter((entry) => entry._state !== 'finished')
         Object.assign(current.chatMountProbe, { mounts: [], unmounts: [], streamingUpdates: [], displayUpdates: [], viewportBindings: [] })
-        return queryObjects(Object, { format: 'count' })
+        return queryObjects(DataView, { format: 'count' })
     }
-    const paged = heldObjects()
+    const paged = heldMessages()
 
     // The second time must add nothing to the first.
     for (let repetition = 0; repetition < 2; repetition++) {
@@ -557,13 +563,14 @@ it('lets go of every message a complete operation read once the chat is paged ou
         current.stores.settingsOpen.set(false)
         await vi.waitFor(() => expect(target.querySelector('[data-risu-chat-idx="0"]')).not.toBeNull())
         await waitForLatest()
-        expect(heldObjects() - paged).toBeGreaterThan(5000)
+        expect(heldMessages() - paged).toBeGreaterThan(4500)
 
         lease.release()
         lease = undefined
         await vi.waitFor(() => expect(current.runtime.getSelectedConversationMode()).toBe('windowed'))
-        // Counting blocks the page for about a second, so leave it time in between to finish drawing the rows.
-        await vi.waitFor(() => expect(heldObjects() - paged).toBeLessThan(2500), { timeout: 20_000, interval: 1000 })
+        // Counting blocks the page for about a second, so leave it time in between to finish drawing the rows, which
+        // keep their own messages.
+        await vi.waitFor(() => expect(heldMessages() - paged).toBeLessThan(500), { timeout: 20_000, interval: 1000 })
     }
 }, 60_000)
 
