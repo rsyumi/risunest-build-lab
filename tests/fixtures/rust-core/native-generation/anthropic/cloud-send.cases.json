@@ -1,0 +1,395 @@
+{
+  "schema": 1,
+  "base": {
+    "root": {
+      "formatversion": 3,
+      "botPresetsId": 0,
+      "selectedPersona": 0,
+      "personas": [
+        {
+          "id": "persona-a",
+          "name": "Synthetic user",
+          "personaPrompt": "Synthetic persona.",
+          "note": "",
+          "icon": ""
+        }
+      ],
+      "aiModel": "inactive-root-model",
+      "plugins": [],
+      "modules": [],
+      "enabledModules": [],
+      "loadouts": []
+    },
+    "preset": {
+      "id": "preset-a",
+      "name": "Synthetic preset",
+      "aiModel": "claude-sonnet-4-6",
+      "mainPrompt": "Synthetic main.",
+      "jailbreak": "",
+      "globalNote": "",
+      "maxContext": 4000,
+      "maxResponse": 1000,
+      "temperature": 100,
+      "top_p": 1,
+      "top_k": 0,
+      "thinkingTokens": null,
+      "thinkingType": "budget",
+      "adaptiveThinkingEffort": "high",
+      "promptTemplate": null,
+      "promptPreprocess": false,
+      "formatingOrder": [
+        "main",
+        "description",
+        "personaPrompt",
+        "chats",
+        "lastChat",
+        "jailbreak",
+        "lorebook",
+        "globalNote",
+        "authorNote"
+      ]
+    },
+    "character": {
+      "type": "character",
+      "chaId": "character",
+      "name": "Synthetic character",
+      "chatPage": 0,
+      "desc": "Synthetic description.",
+      "firstMessage": "Synthetic greeting.",
+      "bias": [],
+      "globalLore": [],
+      "customscript": [],
+      "triggerscript": []
+    },
+    "conversation": {
+      "id": "conversation",
+      "name": "Synthetic conversation",
+      "note": "",
+      "fmIndex": -1,
+      "localLore": [],
+      "scriptstate": {}
+    },
+    "messages": [
+      {
+        "role": "user",
+        "data": "First question.",
+        "chatId": "message-a"
+      },
+      {
+        "role": "char",
+        "data": "First answer.",
+        "chatId": "message-b"
+      },
+      {
+        "role": "user",
+        "data": "Second question.",
+        "chatId": "message-c"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "cloud-messages",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "",
+        "ollamaRequestFormat": 2
+      }
+    },
+    {
+      "id": "cloud-chat",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "Synthetic Local",
+        "ollamaRequestFormat": 0
+      },
+      "expectPath": "/v1/chat/completions",
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Synthetic reply."
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cloud-messages-empty-keys",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "credential": "empty",
+      "ollamaKey": "empty",
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "",
+        "ollamaRequestFormat": 2
+      }
+    },
+    {
+      "id": "cloud-chat-empty-keys",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "credential": "empty",
+      "ollamaKey": "empty",
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "",
+        "ollamaRequestFormat": 0
+      },
+      "expectPath": "/v1/chat/completions",
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Synthetic reply."
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cloud-messages-stored-tool-calls",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "",
+        "ollamaRequestFormat": 2
+      },
+      "conversation": {
+        "toolCalls": {
+          "call_text": {
+            "call": {
+              "id": "call_text",
+              "name": "synthetic_lookup",
+              "arg": "{\"query\":\"cats\"}"
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Synthetic fact."
+              },
+              {
+                "type": "text",
+                "text": "Second line 한글."
+              }
+            ]
+          },
+          "stored_image": {
+            "call": {
+              "id": "call_image",
+              "name": "synthetic_picture",
+              "arg": {
+                "query": "picture",
+                "size": 2
+              }
+            },
+            "response": [
+              {
+                "type": "image",
+                "mimeType": "image/png",
+                "data": "c3ludGhldGlj"
+              },
+              {
+                "type": "text",
+                "text": "Image caption."
+              },
+              {
+                "type": "resource",
+                "uri": "synthetic://resource"
+              }
+            ]
+          },
+          "call_no_response": {
+            "call": {
+              "id": "call_no_response",
+              "name": "synthetic_lookup",
+              "arg": {}
+            }
+          }
+        }
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Find facts.",
+          "chatId": "message-a"
+        },
+        {
+          "role": "char",
+          "data": "Before.<tool_call>call_textsynthetic_lookup</tool_call>\n\nMiddle.<tool_call>stored_imagesynthetic_picture</tool_call>\n\nAfter.",
+          "chatId": "message-b"
+        },
+        {
+          "role": "user",
+          "data": "Second question.",
+          "chatId": "message-c"
+        },
+        {
+          "role": "char",
+          "data": "<tool_call>call_missingsynthetic_lookup</tool_call><tool_call>constructorsynthetic_lookup</tool_call><tool_call>call_no_responsesynthetic_lookup</tool_call>\n\nUnknown marker text.",
+          "chatId": "message-d"
+        },
+        {
+          "role": "user",
+          "data": "Third question.",
+          "chatId": "message-e"
+        },
+        {
+          "role": "char",
+          "data": "<tool_call><tool_call>call_textsynthetic_lookup</tool_call>Quirk text.",
+          "chatId": "message-f"
+        },
+        {
+          "role": "user",
+          "data": "Last question.",
+          "chatId": "message-g"
+        }
+      ]
+    },
+    {
+      "id": "cloud-chat-stored-tool-calls",
+      "preset": {
+        "aiModel": "ollama-cloud"
+      },
+      "root": {
+        "ollamaCloudModel": "synthetic-cloud:latest",
+        "ollamaCloudModelName": "Synthetic Cloud",
+        "ollamaModel": "synthetic-local:latest",
+        "ollamaModelName": "",
+        "ollamaRequestFormat": 0
+      },
+      "conversation": {
+        "toolCalls": {
+          "call_text": {
+            "call": {
+              "id": "call_text",
+              "name": "synthetic_lookup",
+              "arg": "{\"query\":\"cats\"}"
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Synthetic fact."
+              },
+              {
+                "type": "text",
+                "text": "Second line 한글."
+              }
+            ]
+          },
+          "stored_image": {
+            "call": {
+              "id": "call_image",
+              "name": "synthetic_picture",
+              "arg": {
+                "query": "picture",
+                "size": 2
+              }
+            },
+            "response": [
+              {
+                "type": "image",
+                "mimeType": "image/png",
+                "data": "c3ludGhldGlj"
+              },
+              {
+                "type": "text",
+                "text": "Image caption."
+              },
+              {
+                "type": "resource",
+                "uri": "synthetic://resource"
+              }
+            ]
+          }
+        }
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Find facts.",
+          "chatId": "message-a"
+        },
+        {
+          "role": "char",
+          "data": "Before.<tool_call>call_textsynthetic_lookup</tool_call>\n\nMiddle.<tool_call>stored_imagesynthetic_picture</tool_call>\n\nAfter.",
+          "chatId": "message-b"
+        },
+        {
+          "role": "user",
+          "data": "Second question.",
+          "chatId": "message-c"
+        },
+        {
+          "role": "char",
+          "data": "<tool_call>call_missingsynthetic_lookup</tool_call>\n\nUnknown marker text.",
+          "chatId": "message-d"
+        },
+        {
+          "role": "user",
+          "data": "Third question.",
+          "chatId": "message-e"
+        },
+        {
+          "role": "char",
+          "data": "<tool_call><tool_call>call_textsynthetic_lookup</tool_call>Quirk text.",
+          "chatId": "message-f"
+        },
+        {
+          "role": "user",
+          "data": "Last question.",
+          "chatId": "message-g"
+        }
+      ],
+      "expectPath": "/v1/chat/completions",
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Synthetic reply."
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
