@@ -1,10 +1,17 @@
 <script lang="ts">
     import { getFileImageSource } from 'src/ts/globalApi.svelte'
     import isEqual from "lodash/isEqual"
+    import escapeHtml from "lodash/escape"
+    import type { NativeDisplayStyles } from 'src/ts/parser/nativeDisplayRender'
+    import type { PreparedDisplayStyles } from 'src/ts/parser/parser.svelte'
     import { DBState, selIdState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
+    import { supersededReason } from 'src/ts/abortSignals'
+    import { isTauri } from 'src/ts/platform'
+    import { renderPostTranslation } from 'src/ts/text/textService'
+    import { postTranslationParse } from 'src/ts/text/webParser'
     import { alertError } from "../../ts/alert"
-    import { addMetadataToElement, getDistance, ParseMarkdown, postTranslationParse, trimMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
+    import { addMetadataToElement, getDistance, ParseMarkdown, trimMarkdown, trimNativeMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
     import { getLLMCache, isExpTranslator, translateHTML, type TranslateHTMLContext } from "../../ts/translator/translator"
     import { doingChat } from 'src/ts/process/generationState'
     import { get } from 'svelte/store'
@@ -101,11 +108,15 @@
         controller: AbortController
         removeExternalAbortListener(): void
         promise: Promise<string>
-        finalizeMarkup(value: string, deferredInlays?: DeferredInlayMarkerRegistry): string
+        finalizeMarkup: ReturnType<typeof createMarkupFinalizer>
+        nativeMarkup: boolean
+        nativeStyles?: NativeDisplayStyles
+        preparedStyles?: PreparedDisplayStyles
         deferredInlays: DeferredInlayMarkerRegistry
         disposed: boolean
         generation: number
         requestedRevision: number
+        regenerate: boolean
         preservePendingContent: boolean
         settledNotified: boolean
         errorNotified: boolean
@@ -219,6 +230,7 @@
         if (!scriptContext) return undefined
         return {
             scriptContext,
+            parserProjection,
             projectedChatID: captureContext
                 ? captureParserIndex
                 : parserProjection?.projectedChatID ?? idx,
@@ -240,6 +252,8 @@
         }
     }
 
+    const renderTranslated = isTauri ? renderPostTranslation : postTranslationParse
+
     function createMarkupFinalizer(reads?: DisplayReadRecord) {
         const settings = captureContext?.settings ?? DBState.db
         const scriptContext = parserScriptContext()
@@ -260,12 +274,14 @@
             : undefined
         // CSS decoding must use this job's context and publish with its HTML.
         // Re-evaluating it in the template restyles the old DOM during a refresh.
-        return (value: string, deferredInlays?: DeferredInlayMarkerRegistry) =>
-            addMetadataToElement(
-                recordChatVariableReads(reads, () => trimMarkdown(value, { ...renderContext, deferredInlays })),
-                model,
-                frozenLawApplies,
-            )
+        const withMetadata = (html: string) => addMetadataToElement(html, model, frozenLawApplies)
+        return {
+            sync: (value: string, deferredInlays?: DeferredInlayMarkerRegistry, preparedStyles?: PreparedDisplayStyles) =>
+                withMetadata(recordChatVariableReads(reads, () => trimMarkdown(value, { ...renderContext, deferredInlays, preparedStyles }))),
+            native: async (value: string, job: ChatBodyParseJob) =>
+                withMetadata(await trimNativeMarkdown(value, { ...renderContext, deferredInlays: job.deferredInlays },
+                    reads, job.controller.signal, job.nativeStyles)),
+        }
     }
 
     function getCbsCondition(){
@@ -284,10 +300,31 @@
         }
     }
 
+    // Acknowledge the button once. Clearing its binding must not start a second parse.
+    let retranslationRevision = $state(0)
+    let consumedRetranslation = 0
+    $effect(() => {
+        if (retranslate) {
+            retranslate = false
+            if (activeParseJob?.regenerate && !activeParseJob.settledNotified && !activeParseJob.errorNotified) return
+            retranslationRevision += 1
+        }
+    })
+
+    // Reflecting a cache hit to the translation button must not replay the display pass that produced its key.
+    let observedTranslation = untrack(() => translated)
+    let translationRevision = $state(0)
+    $effect(() => {
+        if (observedTranslation !== translated) {
+            observedTranslation = translated
+            translationRevision += 1
+        }
+    })
+
     let shouldRenderRawStreaming = $derived(
         !captureContext &&
             renderRawStreaming &&
-            (deferStreamingDisplay || (!translated && !retranslate)),
+            (deferStreamingDisplay || !translated),
     )
     let displayedPreview = $derived<PendingPreview | null>(
         currentThoughtPreview || shouldRenderRawStreaming
@@ -307,8 +344,6 @@
     ) {
         // Svelte tracks this derived parse job only until its first await. Keep these
         // reads aligned with the synchronous live ParseMarkdown prefix when it changes.
-        void translated
-        void retranslate
         void firstMessage
         void role
         void name
@@ -376,8 +411,25 @@
             if (destroyed || job.disposed || activeParseJob !== job)
                 return lastParsed
         }
-        const parseForRender = (value:string, mode:'normal'|'back'|'pretranslate'|'notrim') => (
-            ParseMarkdown(value, renderCharacter, mode, chatID, getCbsCondition(), {
+        let liveScriptsStarted = false
+        let formatOriginal: (() => Promise<string>) | undefined
+        const parseForRender = (value:string, mode:'pretranslate'|'notrim') => {
+            job.nativeStyles?.cancel()
+            job.nativeStyles = undefined
+            job.nativeMarkup = false
+            const parsed = ParseMarkdown(value, renderCharacter, mode, chatID, getCbsCondition(), {
+                onNativeMarkup: styles => {
+                    job.nativeMarkup = true
+                    job.nativeStyles = styles
+                },
+                onLiveScripts: () => { liveScriptsStarted = true },
+                onUntranslated: (format, styles) => {
+                    formatOriginal = () => {
+                        job.preparedStyles = styles
+                        return format()
+                    }
+                },
+                parserProjection,
                 streamingThoughtMode: thoughtMode,
                 signal: job.controller.signal,
                 deferredInlays: job.deferredInlays,
@@ -397,13 +449,30 @@
                 variableReads: job.reads,
                 displayRequestOrder: job.displayRequestOrder,
             })
-        )
-        // track 'translated' and 'retranslate' state
-        translated;
-        retranslate;
+            if (!parserProjection?.liveDelivery) return parsed
+            return parsed.catch(error => {
+                // A superseded delivery must not retry or replace the visible row with a fallback.
+                if (error instanceof DOMException && error.name === 'AbortError') job.controller.abort(error)
+                throw error
+            })
+        }
+        let showTranslation = untrack(() => translated)
         let lastParsedQueue = ''
         let mode = 'notrim' as const
-        let translationAttempted = false
+        let translationPhase: 'none' | 'preparing' | 'started' = 'none'
+        let prepared: string | undefined
+        const prepareTranslation = async (legacy: boolean) => {
+            if (prepared === undefined) {
+                prepared = await parseForRender(data, legacy ? mode : 'pretranslate')
+            }
+            return prepared
+        }
+        const untranslated = async () => {
+            if (prepared !== undefined) {
+                return formatOriginal ? formatOriginal() : prepared
+            }
+            return parseForRender(data, mode)
+        }
         try {
             if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId)){
                 lastParsedQueue = ''
@@ -416,9 +485,7 @@
                         if(settings.autoTranslateCachedOnly && settings.translatorType === 'llm'){
                             const cache = settings.translateBeforeHTMLFormatting
                             ? await getLLMCache(data)
-                            : !settings.legacyTranslation
-                            ? await getLLMCache(await parseForRender(data, 'pretranslate'))
-                            : await getLLMCache(await parseForRender(data, mode))
+                            : await getLLMCache(await prepareTranslation(settings.legacyTranslation))
                   
                             translateText = cache !== null
                         }
@@ -427,11 +494,12 @@
                         }
                     }
 
-                    const lastTranslated = translated
-
-                    // State change of `translated` triggers markParsing again,
-                    // causing redundant translation attempts
-                    if (lastTranslated !== translateText) {
+                    if (showTranslation !== translateText && prepared !== undefined) {
+                        if (destroyed || job.disposed || activeParseJob !== job) return ''
+                        observedTranslation = translateText
+                        showTranslation = translateText
+                        translated = translateText
+                    } else if (showTranslation !== translateText) {
                         job.transitional = true
                         setTimeout(() => {
                             if (!destroyed && !job.disposed && activeParseJob === job) translated = translateText
@@ -441,11 +509,12 @@
                         return ''
                     }
                 } catch (error) {
+                    if (job.controller.signal.aborted || (liveScriptsStarted && prepared === undefined)) throw error
                     console.error(error)
                 }
             }
-            if(retranslate || translated){
-                translationAttempted = true
+            if(showTranslation){
+                translationPhase = 'preparing'
                 // Translation runs its own script pass, which this record does not follow.
                 job.reads?.markUntracked()
                 const settings = captureContext?.settings ?? DBState.db
@@ -454,7 +523,7 @@
                     const pendingMarkup = lastParsed
                     queueMicrotask(() => {
                         if (!destroyed && !job.disposed && activeParseJob === job && !displayedParseJob) {
-                            displayedHtml = job.finalizeMarkup(pendingMarkup)
+                            displayedHtml = job.finalizeMarkup.sync(pendingMarkup)
                         }
                     })
                 }
@@ -463,33 +532,35 @@
                 
                 if(settings.translatorType === 'llm' && settings.translateBeforeHTMLFormatting){
                     await sleep(100)
+                    translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
-                    data = await translateHTML(
+                    const translated = await translateHTML(
                         data,
                         false,
                         translationCharacter,
                         chatID,
-                        retranslate,
+                        job.regenerate,
                         parserTranslationContext(),
                         job.controller.signal,
                     )
                     translating = false
-                    const marked = await parseForRender(data, mode)
+                    const marked = await parseForRender(translated, mode)
                     lastParsedQueue = marked
                     lastCharArg = charArg
                     transResult = marked
                 }
                 else if(!settings.legacyTranslation){
-                    const marked = await parseForRender(data, 'pretranslate')
+                    const marked = await prepareTranslation(false)
+                    translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
-                    const translated = await postTranslationParse(await translateHTML(
+                    const translated = await renderTranslated(await translateHTML(
                         marked,
                         false,
                         translationCharacter,
                         chatID,
-                        retranslate,
+                        job.regenerate,
                         parserTranslationContext(),
                         job.controller.signal,
                     ), captureMarkdownSettings())
@@ -499,7 +570,8 @@
                     transResult = translated
                 }
                 else{
-                    const marked = await parseForRender(data, mode)
+                    const marked = await prepareTranslation(true)
+                    translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
                     const translated = await translateHTML(
@@ -507,7 +579,7 @@
                         false,
                         translationCharacter,
                         chatID,
-                        retranslate,
+                        job.regenerate,
                         parserTranslationContext(),
                         job.controller.signal,
                     )
@@ -517,38 +589,42 @@
                     transResult = translated
                 }
 
-                setTimeout(() => {
-                    retranslate = false
-                }, 10);
-
                 return transResult
             }
             else{
-                const marked = await parseForRender(data, mode)
+                const marked = await untranslated()
                 lastParsedQueue = marked
                 lastCharArg = charArg
                 return marked
             }   
         } catch (error) {
             if (job.controller.signal.aborted) throw error
-            if (translationAttempted && !captureContext) {
+            // Retrying after translation started could send the same paid request again.
+            if (captureContext && translationPhase === 'started') throw error
+            if (translationPhase !== 'none' && !captureContext) {
                 translating = false
-                // A failed translation leaves the message as it renders untranslated.
-                job.deferredInlays.clear()
-                job.deferredInlays = new DeferredInlayMarkerRegistry()
-                const marked = await parseForRender(data, mode).catch(() => null)
-                if (marked !== null) {
+                // Keep the prepared markup and its inlay slots together on a failed translation.
+                if (prepared === undefined) {
+                    job.deferredInlays.clear()
+                    job.deferredInlays = new DeferredInlayMarkerRegistry()
+                }
+                const marked = liveScriptsStarted && prepared === undefined ? null : await untranslated().catch(() => null)
+                job.controller.signal.throwIfAborted()
+                if (marked !== null || translationPhase === 'started') {
+                    if (marked === null) job.deferredInlays.clear()
                     alertParseError(error)
-                    lastParsedQueue = marked
+                    lastParsedQueue = marked ?? escapeHtml(data)
                     lastCharArg = charArg
-                    return marked
+                    return lastParsedQueue
                 }
             }
             //retry
-            if(tries > 2){
+            if(liveScriptsStarted || tries > 2){
                 if(captureContext) throw error
+                job.deferredInlays.clear()
                 alertParseError(error)
-                return data
+                lastParsedQueue = escapeHtml(data)
+                return lastParsedQueue
             }
             if(job.disposed) return data
             job.deferredInlays.clear()
@@ -676,10 +752,12 @@
             removeExternalAbortListener: () => externalSignal?.removeEventListener('abort', abort),
             promise: Promise.resolve(''),
             finalizeMarkup: createMarkupFinalizer(reads),
+            nativeMarkup: false,
             deferredInlays: new DeferredInlayMarkerRegistry(),
             disposed: false,
             generation: ++parseGeneration,
             requestedRevision,
+            regenerate: retranslationRevision !== consumedRetranslation,
             preservePendingContent: lastRenderedRevision !== null,
             settledNotified: false,
             errorNotified: false,
@@ -701,6 +779,7 @@
                 end()
             }
         }
+        consumedRetranslation = retranslationRevision
         job.promise = markParsing(msgDisplay, character, idx, job)
         return job
     }
@@ -709,7 +788,9 @@
         if (!job || job.disposed) return
         job.endRender()
         job.disposed = true
-        job.controller.abort()
+        job.controller.abort(supersededReason)
+        job.nativeStyles?.cancel()
+        job.nativeStyles = undefined
         job.removeExternalAbortListener()
         job.releaseObjectUrls()
         job.releaseObjectUrls = () => {}
@@ -721,6 +802,7 @@
     let markParsingResult = $derived.by(() => {
         void reloadRevision
         void generationEndRevision
+        void translationRevision
         return currentThoughtPreview || shouldRenderRawStreaming
             ? null
             : startParsing(renderRevision)
@@ -740,7 +822,22 @@
                 return
             }
             // Keep the current DOM and its media leases until the replacement is ready.
-            let html = job.finalizeMarkup(parsed, job.deferredInlays)
+            let html: string
+            if (job.nativeMarkup && /<risu-style\b/i.test(parsed)) {
+                try {
+                    html = await job.finalizeMarkup.native(parsed, job)
+                } catch (error) {
+                    if (captureContext || job.controller.signal.aborted) throw error
+                    alertParseError(error)
+                    html = job.finalizeMarkup.sync(escapeHtml(msgDisplay))
+                }
+                if (destroyed || job.disposed || job.controller.signal.aborted || job !== markParsingResult) {
+                    if (job !== displayedParseJob) disposeParseJob(job)
+                    return
+                }
+            } else {
+                html = job.finalizeMarkup.sync(parsed, job.deferredInlays, job.preparedStyles)
+            }
             if ((captureContext?.settings ?? DBState.db).newImageHandlingBeta && /<img\b/i.test(html)) {
                 const template = document.createElement('template')
                 template.innerHTML = html
@@ -840,6 +937,9 @@
             job.onDisplaySettled?.()
             onCaptureError?.(job.generation, error)
         } finally {
+            job.nativeStyles?.cancel()
+            job.nativeStyles = undefined
+            job.preparedStyles = undefined
             // A transitional parse hands over when it changes the translation state.
             if (!job.transitional) job.endRender()
         }
@@ -859,7 +959,7 @@
         const result = markParsingResult
         if (activeParseJob !== result) {
             if (activeParseJob === displayedParseJob) {
-                activeParseJob?.controller.abort()
+                activeParseJob?.controller.abort(supersededReason)
                 activeParseJob?.removeExternalAbortListener()
             } else disposeParseJob(activeParseJob)
             activeParseJob = result

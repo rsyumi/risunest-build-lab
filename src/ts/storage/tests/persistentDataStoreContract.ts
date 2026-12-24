@@ -2982,7 +2982,9 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
                         deleteCount: 1,
                         messages: [
                             { role: 'char', data: '{{history}}', chatId: 'dynamic', disabled: 'allBefore' },
-                            { role: 'user', data: 'disabled', chatId: 'disabled', disabled: true },
+                            { role: 'user', data: '<b>{text}</b>', chatId: 'disabled', disabled: true },
+                            { role: 'char', data: 'Hi <ChAr>', chatId: 'angle' },
+                            { role: 'user', data: '{#if 1\nyes#}', chatId: 'legacy' },
                         ],
                     }],
                 })
@@ -2990,7 +2992,7 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
                     characterId: 'char-a',
                     conversationId: 'conv-long',
                     startIndex: 0,
-                    limit: 3,
+                    limit: 5,
                 }
 
                 const current = await store.readConversationMessageMetadataWindow!(query)
@@ -2999,8 +3001,8 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
                     characterId: 'char-a',
                     conversationId: 'conv-long',
                     startIndex: 0,
-                    endIndex: 3,
-                    totalMessages: 131,
+                    endIndex: 5,
+                    totalMessages: 133,
                     hasMoreBefore: false,
                     hasMoreAfter: true,
                 })
@@ -3008,11 +3010,19 @@ export function persistentDataStoreContract(createHarness: () => Promise<Persist
                     { chatId: 'msg-000', role: 'user', parserInert: true },
                     { chatId: 'dynamic', role: 'char', disabled: 'allBefore', parserInert: false },
                     { chatId: 'disabled', role: 'user', disabled: true, parserInert: true },
+                    { chatId: 'angle', role: 'char', parserInert: false },
+                    { chatId: 'legacy', role: 'user', parserInert: false },
                 ])
+                const latest = await store.acquireRevision(committed.revision)
+                try {
+                    expect(await latest.readConversationMessageMetadataWindow!(query)).toEqual(current)
+                } finally {
+                    await latest.release()
+                }
                 const pinned = await lease.readConversationMessageMetadataWindow!(query)
                 expect(pinned?.revision).toBe(imported.revision)
                 expect(pinned?.value.totalMessages).toBe(130)
-                expect(pinned?.value.messages.map(({ chatId }) => chatId)).toEqual(['msg-000', 'msg-001', 'msg-002'])
+                expect(pinned?.value.messages.map(({ chatId }) => chatId)).toEqual(['msg-000', 'msg-001', 'msg-002', 'msg-003', 'msg-004'])
                 expect(await store.readConversationMessageMetadataWindow!({ ...query, conversationId: 'conv-missing' }))
                     .toBeNull()
             } finally {

@@ -85,14 +85,17 @@ vi.mock('./stores.svelte', async () => ({
 }))
 vi.mock('./gui/colorscheme', () => ({ updateTextThemeAndCSS: vi.fn() }))
 vi.mock('./defaulthotkeys', () => ({ defaultHotkeys: [] }))
-vi.mock('./process/index.svelte', () => ({
-    doingChat: mocks.store(false),
+vi.mock('./process/index.svelte', async () => ({
+    doingChat: (await import('./process/generationState')).doingChat,
     previewBody: '{}',
     sendChat: vi.fn(),
 }))
+vi.mock('./process/chatPreview', () => ({ showChatPreview: vi.fn() } satisfies typeof import('./process/chatPreview')))
 vi.mock('./dragTypes', () => ({ RISU_SIDEBAR_DRAG_TYPE: 'character' }))
 
 import { hotkeyMatches, initHotkey, initMobileGesture } from './hotkey'
+import { doingChat } from './process/index.svelte'
+import { language } from 'src/lang'
 import { alertStore, settingsOpen } from './stores.svelte'
 
 afterEach(() => vi.restoreAllMocks())
@@ -131,6 +134,15 @@ describe('character hotkeys', () => {
         await navigate('h')
 
         expect(mocks.events).toEqual(['deactivate', 'select:-1'])
+
+        mocks.deactivateActiveWorkingSet.mockResolvedValueOnce(false)
+        doingChat.set(true)
+        try {
+            await navigate('h')
+        } finally {
+            doingChat.set(false)
+        }
+        expect(mocks.alertToast).toHaveBeenCalledExactlyOnceWith(language.navigationBlockedWhileGenerating)
         listener.mockRestore()
     })
 
