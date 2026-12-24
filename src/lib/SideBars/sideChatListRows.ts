@@ -1,7 +1,9 @@
 import type { Chat, ChatFolder } from 'src/ts/storage/database.svelte'
 
+/** Holds no chat: a mounted row keeps the first value it was given, with every message in it. */
 export type IndexedChatRow = {
-    chat: Chat
+    id: string
+    name: string
     index: number
 }
 
@@ -32,7 +34,7 @@ export function indexSideChatListRows(
 
     const ungrouped: IndexedChatRow[] = []
     chats.forEach((chat, index) => {
-        const row = { chat, index }
+        const row = { id: chat.id, name: chat.name, index }
         const folder =
             chat.folderId == null ? undefined : foldersById.get(chat.folderId)
         if (folder) folder.chats.push(row)
