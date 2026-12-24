@@ -1943,7 +1943,7 @@ pub(crate) async fn pds_archive_character(
     archive_character(app, character_id, expected_revision, operation_id).await
 }
 
-pub(crate) async fn archive_character<R: tauri::Runtime>(
+async fn archive_character<R: tauri::Runtime>(
     app: AppHandle<R>,
     character_id: String,
     expected_revision: i64,
@@ -1953,7 +1953,6 @@ pub(crate) async fn archive_character<R: tauri::Runtime>(
         let now_ms = current_time_ms()?;
         let operation = state.begin_archive_operation(operation_id)?;
         with_store_mutex_mut(state, |store| {
-            let expected_revision = crate::native_generation::owner::settle_ownerless(store, &character_id, expected_revision)?;
             store.archive_character_with_cancellation(
                 &character_id,
                 expected_revision,

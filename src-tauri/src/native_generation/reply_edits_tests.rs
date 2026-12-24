@@ -1024,7 +1024,13 @@ fn add_theirs(store: &mut PersistentStore) {
 // Sends the case with its automatic Continues, until only `after` of the faults are left. Also tells which segment ended each request.
 async fn send_until(case: &Value, after: usize, faults: impl FnOnce(&Arc<Mutex<Option<Ticket>>>) -> Vec<Option<Fault>>) -> (Harness, Ticket, bool, Vec<usize>) {
     use crate::native_generation::operation::FollowUp;
-    let server = serve(tape(case)).await;
+    let mut replies = tape(case);
+    // The first text of a stream reads the store before it shows. A text that arrives together with the last one never does.
+    let mut rests: VecDeque<_> = replies.iter_mut().map(|reply| match reply {
+        Reply::Stream(steps) => Some(steps[1].1.insert(Arc::default()).clone()),
+        _ => None,
+    }).collect();
+    let server = serve(replies).await;
     let mut harness = case_harness(&server.origin, case);
     let sending = Arc::new(Mutex::new(None));
     let faults = faults(&sending);
@@ -1036,7 +1042,19 @@ async fn send_until(case: &Value, after: usize, faults: impl FnOnce(&Arc<Mutex<O
         *sending.lock().unwrap() = Some(ticket.clone());
         harness.store.generation_bind_reroll(&ticket, "live").unwrap();
         let Ok(ReadyPreparation::Ready(ready)) = harness.prepare(&ticket).await else { break };
-        let execution = finish(harness.execute(ready)).await;
+        let mut limits = OwnerLimits::production();
+        // No periodic save of a slow stream adds a segment to one attempt only.
+        limits.stream_checkpoint_interval = std::time::Duration::from_secs(120);
+        let task = harness.execute_with(ready, limits);
+        if let Some(rest) = rests.pop_front().flatten() {
+            let scope = owner::scope(&harness.store).unwrap();
+            while !task.is_finished() {
+                if let Some(live) = owner::stream_output(&scope, &ticket) { live.wait_for_publication(0).await; break; }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            rest.notify_one();
+        }
+        let execution = finish(task).await;
         answered.push(given - left(&harness) - 1);
         let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
         let Some(FollowUp::Continue { used_continue_tokens, .. }) = follow_up.filter(|_| left(&harness) > after) else { break };

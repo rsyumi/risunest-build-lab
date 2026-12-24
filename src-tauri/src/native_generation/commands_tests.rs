@@ -6151,33 +6151,10 @@ async fn only_the_first_chat_waits(harness: &Harness, ticket: &Ticket) {
     assert!(harness.status(ticket).await.recovering);
 }
 
-async fn archive(harness: &Harness) -> crate::persistent_store::StoreResult<crate::persistent_store::RevisionResult> {
-    let revision = with_store(harness.state(), |store| store.revision()).unwrap();
-    bounded(crate::persistent_store::commands::archive_character(harness.handle(), "character".into(), revision, uuid::Uuid::new_v4().to_string())).await
-}
-
-// The user does not have to start the app again to archive the character. A reply that the library still refuses is not lost by it.
-async fn the_archive_ends_the_waiting_send(harness: &Harness, ticket: &Ticket, still_refused: bool, last: &str) {
-    if still_refused {
-        let refused = archive(harness).await.unwrap_err();
-        assert!(refused.to_string().contains("synthetic refusal"), "{refused:?}");
-        assert!(harness.status(ticket).await.recovering);
-    }
-    with_store(harness.state(), |store| Ok(store.library_rows().execute_batch("DROP TRIGGER synthetic_refusal").unwrap())).unwrap();
-    archive(harness).await.unwrap();
-    let status = harness.status(ticket).await;
-    assert_eq!((status.phase, status.pending_commit, status.recovering), (Phase::Interrupted, false, false));
-    assert!(commands::active(harness.handle()).await.unwrap().is_empty());
-    assert_eq!(commands::proof(harness.handle(), ticket.clone(), None).await.unwrap().at, "interrupted");
-    with_store_mut(harness.state(), |store| store.restore_character("character", store.revision()?)).unwrap();
-    assert_eq!(harness.messages().last().unwrap()["data"], last);
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_preparation_that_cannot_be_stored_holds_only_its_own_chat_while_the_process_runs() {
     let server = serve("200 OK", &reply(json!("Kept.")), false).await;
     let harness = two_chats(&server.origin, false, false);
-    let last = harness.messages().last().unwrap()["data"].as_str().unwrap().to_owned();
     let ticket = harness.reserve().await;
     refuse_messages(&harness);
     let _ = bounded(commands::execute(harness.handle(), ticket.clone())).await;
@@ -6187,7 +6164,6 @@ async fn a_preparation_that_cannot_be_stored_holds_only_its_own_chat_while_the_p
     let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((proof.at, proof.output_message_id.clone()), ("preparing", None));
     only_the_first_chat_waits(&harness, &ticket).await;
-    the_archive_ends_the_waiting_send(&harness, &ticket, false, &last).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6200,10 +6176,9 @@ async fn a_reply_that_cannot_be_stored_holds_only_its_own_chat_while_the_process
         let ticket = harness.reserve().await;
         let execute = spawn_execute(&harness, &ticket);
         server.requested(1).await;
-        let mut status = harness.issued(&ticket).await;
-        assert_eq!(archive(&harness).await.unwrap_err().to_string(), "Character character has a reply in progress");
         refuse_messages(&harness);
         // The page always waits with the status it knows. No such read may last until its own limit.
+        let mut status = harness.issued(&ticket).await;
         let read = |known: &commands::RouteStatus| tokio::spawn(tokio::time::timeout(Duration::from_millis(commands::MAX_STATUS_WAIT_MS - 5_000),
             commands::status_after(harness.handle(), ticket.clone(), Some(commands::MAX_STATUS_WAIT_MS), Some(known.into()))));
         let waiting = commands::observe_status_wait(&ticket);
@@ -6236,7 +6211,6 @@ async fn a_reply_that_cannot_be_stored_holds_only_its_own_chat_while_the_process
         assert_eq!((proof.at, proof.output_message_id.clone()), ("issued", None), "{streaming}");
         assert_effect_receipts(&proof);
         only_the_first_chat_waits(&harness, &ticket).await;
-        the_archive_ends_the_waiting_send(&harness, &ticket, streaming, "Kept.").await;
     }
 }
 

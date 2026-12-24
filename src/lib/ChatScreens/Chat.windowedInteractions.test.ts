@@ -133,12 +133,16 @@ function deferred() {
     return { promise, resolve }
 }
 
+type BeforeMount = (current: Awaited<ReturnType<typeof bootChatInteractionApp>>) => Promise<void>
+
 async function mountSurface(
     surface: 'desktop' | 'mobile' | 'bookmark',
     options?: Parameters<typeof bootChatInteractionApp>[0],
+    beforeMount?: BeforeMount,
 ) {
     recordEditsOfNextBoot()
     app = await bootChatInteractionApp(options)
+    await beforeMount?.(app)
     expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
     const { default: Harness } = await import('./ChatInteractionSurfaces.test.svelte')
     mounted = app.svelte.mount(Harness, { target, props: { surface } })
@@ -541,6 +545,8 @@ it('lets go of every message a complete operation read once the chat is paged ou
         Object.assign(current.chatMountProbe, { mounts: [], unmounts: [], streamingUpdates: [], displayUpdates: [], viewportBindings: [] })
         return queryObjects(Object, { format: 'count' })
     }
+    // Modules that an earlier test asked for would count as held as they arrive.
+    await vi.dynamicImportSettled()
     const paged = heldObjects()
 
     // The second time must add nothing to the first.
@@ -1534,6 +1540,50 @@ async function pluginAccess(runtime: Awaited<ReturnType<typeof mountMovingChat>>
         readPluginStorageSnapshot: async () => ({}), snapshot: <T>(value: T) => JSON.parse(JSON.stringify(value)) as T,
     })
 }
+
+it('asks at the end of a reply for every row that still shows its original, and for two rows of a chat just opened', async () => {
+    drawRowsNatively()
+    const asked: string[] = []
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => { answer = resolve })
+    let reply!: () => void
+    const replied = new Promise<void>((resolve) => { reply = resolve })
+    const messages = Array.from({ length: 10 }, (_, index): Message => ({ role: index % 2 ? 'char' : 'user', data: `waiting ${index}`, chatId: `waiting-${index}` }))
+    await mountSurface('bookmark', { realChat: true, messages }, async ({ database }) => {
+        const { pluginV2 } = await import('src/ts/plugins/plugins.svelte')
+        pluginV2.providers.set('synthetic-provider', async ({ prompt_chat }) => {
+            const text = prompt_chat.at(-1)!.content
+            if (!prompt_chat[0].content.includes('SYNTHETIC-TRANSLATION')) {
+                await replied
+                return { success: true, content: 'the reply' }
+            }
+            asked.push(text.replace(/<[^>]*>/g, '').trim())
+            await answered
+            return { success: true, content: `<p>translated ${text.replace(/<[^>]*>/g, '').trim()}</p>` }
+        })
+        Object.assign(database.getDatabase(), {
+            translator: 'ko', autoTranslate: true, translatorType: 'llm', aiModel: 'custom', subModel: 'custom', currentPluginProvider: 'synthetic-provider',
+            useStreaming: false, translatorPresets: [{ name: 'plain', prompt: 'SYNTHETIC-TRANSLATION', maxResponse: 100 }], translatorPresetId: 0,
+        })
+    })
+    const { doingChat } = await import('src/ts/process/generationState')
+    const texts = () => [...target.querySelectorAll('.default-chat-screen .chattext')].map((row) => row.textContent!.trim()).filter(Boolean)
+    const originals = [...messages.map((message) => message.data), 'the question']
+    await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 5000 })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(asked).toHaveLength(2)
+
+    changeInput(target.querySelector<HTMLTextAreaElement>('textarea.input-text')!, 'the question')
+    target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
+    await vi.waitFor(() => expect(texts().sort()).toEqual([...originals].sort()), { timeout: 5000 })
+    expect(asked).toHaveLength(2)
+    reply()
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false), { timeout: 5000 })
+    await vi.waitFor(() => expect([...asked].sort()).toEqual([...originals, 'the reply'].sort()), { timeout: 5000 })
+    answer()
+    await vi.waitFor(() => expect(texts().sort()).toEqual([...originals, 'the reply'].map((text) => `translated ${text}`).sort()), { timeout: 5000 })
+    expect(asked).toHaveLength(originals.length + 1)
+}, 60_000)
 
 it('keeps the row of each message that a command or a plugin leaves in its place, and only those', async () => {
     const translations: string[] = []

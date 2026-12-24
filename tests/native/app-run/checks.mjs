@@ -850,7 +850,8 @@ const display = [
         const reply = (label, extra = {}) => ({ parts: [`${label} `, '[[mood', ':glad]] ', 'in {{char}} ', ...words(label, 20).slice(1)], delayMs: 40, ...extra })
         await s.at('second', 'second-c')
         // The rows of the chat before have no listener. They stay until the next chat is there.
-        await watched('a chat that opens', () => s.at('scripted', 'scripted-short'), undefined, String.raw`lua |^C\d{4}z`)
+        // The character can show its other chat for a moment, where a rule quotes the text of a message as it is stored.
+        await watched('a chat that opens', () => s.at('scripted', 'scripted-short'), String.raw`(?<!last is \w+ )\[\[mood:\w+\]\]|\{\{`, String.raw`lua |^C\d{4}z`)
         await watched('a question and its reply', async () => {
             s.plans.push(reply('STREAMEDMOOD'))
             await s.submit('ASKEDMOOD [[mood:asked]] of {{char}}')
@@ -925,10 +926,17 @@ function translates(s, prefix) {
         return counts
     }
 }
-/** Waits until this many messages of the chat show their translation, none of them asked for twice. */
+/**
+ * Waits until this many messages of the chat show their translation, none of them asked for twice.
+ * The app prepares two messages at a time. When it draws the chat again and both of them wait for an answer, the others show after it.
+ */
 async function translated(s, asked, prefix, count) {
     const again = () => Object.values(asked()).some(times => times > 1)
-    await until(async () => again() || await s.do('count', `[ko:${prefix}`) === count, `${count} translations`)
+    const taken = () => {
+        const own = s.provider.requests.filter(({ kind, text }) => kind === 'translate' && text.includes(`${prefix}000`))
+        return own.filter(({ finished }) => finished).length === count && own.filter(({ held }) => held).length === 2
+    }
+    await until(async () => again() || taken() || await s.do('count', `[ko:${prefix}`) === count, `${count} translations`)
     await delay(1_000)
     assert.ok(!again(), `a message is asked for again: ${JSON.stringify(asked())}`)
 }
@@ -1048,6 +1056,82 @@ const edits = [
         await s.shown('EDITEDTEXT')
         assert.equal(await s.do('count', token('A', 1901)), 0)
         return { exit, messages: before.message.length }
+    }],
+]
+
+/**
+ * Types letter by letter into the open text field of a message, then composes a Korean syllable in the middle.
+ * The browser inserts each letter, and the field that was opened has to stay. Returns the text of the field.
+ */
+async function types(s, field, text) {
+    await until(() => s.app.evaluate(value => __appRun.all(value).length === 1, field), 'the text field')
+    await s.app.evaluate(value => {
+        const [element] = __appRun.all(value)
+        globalThis.__appRunField = element
+        element.focus()
+        element.select()
+    }, field)
+    const holds = async value => assert.deepEqual(await s.app.evaluate(async () => {
+        await new Promise(resolve => setTimeout(resolve, 30))
+        const element = globalThis.__appRunField
+        return { open: element.isConnected, focused: document.activeElement === element, value: element.value }
+    }), { open: true, focused: true, value })
+    for (let end = 1; end <= text.length; end++) {
+        await s.app.evaluate(letter => { document.execCommand('insertText', false, letter) }, text[end - 1])
+        await holds(text.slice(0, end))
+    }
+    const middle = text.indexOf(' ') + 1
+    await s.app.evaluate(at => { globalThis.__appRunField.setSelectionRange(at, at) }, middle)
+    const typed = syllable => text.slice(0, middle) + syllable + text.slice(middle)
+    for (const syllable of ['ㅎ', '하', '한']) {
+        await s.app.send('Input.imeSetComposition', { text: syllable, selectionStart: 1, selectionEnd: 1 })
+        await delay(100)
+        await holds(typed(syllable))
+    }
+    await s.app.send('Input.insertText', { text: '한' })
+    await delay(100)
+    await holds(typed('한'))
+    return typed('한')
+}
+const typesWhole = (name, text, grows) => [name, async s => {
+    await s.openCharacter('second', token('C', 29))
+    const before = (await s.conversation('second', 'second-c')).message
+    await s.press(28, '.button-icon-edit')
+    const line = await types(s, '[data-chat-index="28"] textarea', text)
+    const heights = await s.app.evaluate(async () => {
+        const element = globalThis.__appRunField
+        const before = element.clientHeight
+        element.setSelectionRange(element.value.length, element.value.length)
+        for (const letter of '\n1\n2\n3\n4\n5\n6') document.execCommand('insertText', false, letter)
+        await new Promise(resolve => setTimeout(resolve, 100))
+        return { before, after: element.clientHeight, open: element.isConnected && document.activeElement === element }
+    })
+    assert.ok(heights.open && (!grows || heights.after > heights.before + 60), `the field grows: ${JSON.stringify(heights)}`)
+    await s.press(28, '.button-icon-edit')
+    await s.shown(text.split(' ')[0])
+    const { message } = await s.stored('second', 'second-c', value => value[28].data === `${line}\n1\n2\n3\n4\n5\n6`, 'the typed message')
+    unchanged(message.toSpliced(28, 1), before.toSpliced(28, 1))
+    return { heights, data: message[28].data }
+}]
+
+const typing = [
+    typesWhole('12.1 a message is typed anew', 'TYPEDWHOLE in one field.', true),
+    ['12.2 a part of a message is typed anew', async s => {
+        await s.at('second', 'second-c')
+        const before = (await s.conversation('second', 'second-c')).message
+        const over = () => s.app.evaluate(() => {
+            const { x, y, width, height } = document.querySelector('[data-chat-index="29"] .chattext p').getBoundingClientRect()
+            document.dispatchEvent(new MouseEvent('mousemove', { clientX: x + Math.min(width / 2, 40), clientY: y + Math.min(height / 2, 8), bubbles: true }))
+            return __appRun.all('.partial-edit-btn-edit').length === 1
+        })
+        await until(over, 'the button of the part')
+        await s.do('click', '.partial-edit-btn-edit')
+        const line = await types(s, '.partial-edit-textarea', 'TYPEDPART in one field.')
+        await s.do('click', '.partial-edit-save-btn')
+        await s.shown('TYPEDPART')
+        const { message } = await s.stored('second', 'second-c', value => value[29].data.includes(line), 'the typed part')
+        unchanged(message.toSpliced(29, 1), before.toSpliced(29, 1))
+        return { data: message[29].data }
     }],
 ]
 
@@ -1443,6 +1527,8 @@ export const groups = [
     { id: 'translations', options: origin => ({ root: { useStreaming: false, translator: 'ko', autoTranslate: true }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
         customProxyRequestModel: 'gemini-app-run' }, more: [translatedChats()] }), checks: translations },
     { id: 'edits', checks: edits },
+    { id: 'typing', short: true, options: () => ({ root: { enableBlockPartialEdit: true } }), checks: typing },
+    { id: 'cardboard', short: true, options: () => ({ root: { theme: 'cardboard' } }), checks: [typesWhole('12.3 a message is typed anew on cardboard', 'TYPEDCARD in one field.')] },
     { id: 'views', short: true, options: origin => ({ root: { plugins: [hookPlugin], emotionPrompt2: 'EMOTION-PROMPT: choose one word.', emotionProcesser: 'submodel',
         sdProvider: 'openai-compat', openaiCompatImage: { url: `${origin}/v1/images/generations`, key: 'sk-synthetic', model: 'app-run-image', size: '1024x1024', quality: 'auto' } } }), checks: views },
     { id: 'images', short: true, options: origin => ({ root: { useStreaming: false }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
