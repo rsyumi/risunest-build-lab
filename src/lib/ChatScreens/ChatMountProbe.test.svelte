@@ -168,7 +168,6 @@
     data-candidate-total={totalPages}
     data-refresh-count={refreshCount}
     data-restored-draft={restored?.draft}
-    data-projected={parserProjection && `${parserProjection.chatID} of ${parserProjection.totalMessages}: ${parserProjection.messages[parserProjection.projectedChatID]?.data}`}
 ></div>
 {#if windowDialog}
     <ChatWindowLayer><span data-window-dialog={instanceId}></span></ChatWindowLayer>
