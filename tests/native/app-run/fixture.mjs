@@ -33,6 +33,7 @@ const scripted = () => character('scripted', 'Scripted', [
         { scriptstate: { $mood: 'bright' } }),
     chat('scripted-short', 'Scripted short', longChat('E', 6)),
 ], {
+    firstMessage: 'Greeting of Scripted. [[mood:kind]] {{char}}',
     customscript: [
         { comment: 'mood', type: 'editdisplay', in: '\\[\\[mood:(\\w+)\\]\\]', out: '<b class="app-run-mood">mood is $1</b>', flag: 'g', ableFlag: true },
         { comment: 'last', type: 'editdisplay', in: 'LASTROW', out: 'last is {{lastmessage}}', flag: 'g', ableFlag: true },
@@ -120,8 +121,28 @@ await Risuai.addRisuReplacer('afterRequest', async (content, type) => type === '
 /** The question that the app asks once for this plugin. */
 export const hookConsent = `Plugin ${hookPlugin.name} is requesting permission to replace content`
 
-/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs. */
-export function library(origin, { root = {}, preset = {} } = {}) {
+/** A plugin that writes a message to the open chat from an entry of the chat menu. */
+export const notePlugin = {
+    name: 'app-run-notes', version: '3.0', enabled: true, arguments: {}, realArg: {}, customLink: [], argMeta: {},
+    script: `//@name app-run-notes
+//@api 3.0
+await Risuai.registerButton({ name: 'Append a note', icon: '', iconType: 'none', location: 'chat' }, async () => {
+    const at = [await Risuai.getCurrentCharacterIndex(), await Risuai.getCurrentChatIndex()]
+    const chat = await Risuai.getChatFromIndex(...at)
+    chat.message.push({ role: 'user', chatId: 'plugin-note', data: 'PLUGINNOTE without a reply.' })
+    await Risuai.setChatToIndex(...at, chat)
+})`,
+}
+/** A character with an emotion view beside a chat of 2,000 messages. */
+export const feeling = () => character('feeling', 'Feeling', [chat('feeling-long', 'Feeling long', longChat('L', 2000))],
+    { viewScreen: 'emotion', emotionImages: Object.entries(emotions), image: 'app-run-portrait.png', ccAssets: [{ type: 'icon', uri: 'app-run-other.png', name: 'other', ext: 'png' }] })
+/** Short chats for the automatic translation, without a greeting that would be translated as well. */
+export const translatedChats = () => character('translated', 'Translated', [
+    chat('translated-here', 'Four here', longChat('N', 4)), chat('translated-away', 'Four away', longChat('Q', 4)), chat('translated-between', 'One between', longChat('R', 1)),
+], { firstMessage: '' })
+
+/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters. */
+export function library(origin, { root = {}, preset = {}, more = [] } = {}) {
     const persona = { id: 'persona-a', name: 'Tester', personaPrompt: 'A synthetic tester.', note: '', icon: '' }
     const presetValue = {
         id: 'preset-a', name: 'Synthetic preset', aiModel: 'reverse_proxy', subModel: 'reverse_proxy', customAPIFormat: 0,
@@ -144,6 +165,7 @@ export function library(origin, { root = {}, preset = {} } = {}) {
         ...viewed(),
         pressed(),
         character('memory', 'Memory', [chat('memory-g', 'Sixty', longChat('G', 60))], { supaMemory: true }),
+        ...more,
     ]
     return {
         root: {

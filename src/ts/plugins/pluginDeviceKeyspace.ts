@@ -442,8 +442,6 @@ export function getPluginDeviceKeyspace(owner: string): PluginDeviceKeyspace {
     return keyspace
 }
 
-export { fenceUnknownPluginDeviceStorageRemoteChanges } from './pluginStorageProtection'
-
 /** Invalidates held wrappers too; plugin-owned copies remain outside this cache. */
 export function invalidatePluginDeviceKeyspaces(owner?: string): void {
     for (const keyspace of liveKeyspaces) {

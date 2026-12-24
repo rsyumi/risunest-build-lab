@@ -38,7 +38,6 @@ impl LoreId {
             _ => false,
         }
     }
-    pub fn is_nullish(&self) -> bool { matches!(self, Self::Undefined | Self::Null) }
 }
 
 #[derive(Debug)]
@@ -118,8 +117,6 @@ impl LoreEntry {
 
     /// `mode === 'child'`.
     pub fn is_child(&self) -> bool { self.mode.as_ref().is_some_and(|mode| mode.equals_ascii(b"child")) }
-    /// `mode === 'folder'`.
-    pub fn is_folder(&self) -> bool { self.mode.as_ref().is_some_and(|mode| mode.equals_ascii(b"folder")) }
     pub fn has_key(&self) -> bool { self.key.len_units() != 0 }
     pub fn has_secondkey(&self) -> bool { self.secondkey.len_units() != 0 }
 

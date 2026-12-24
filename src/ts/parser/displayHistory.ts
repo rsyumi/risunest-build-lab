@@ -64,14 +64,16 @@ const saves = new Map<string, Promise<void>>()
 /** Per conversation, a save that failed or did not end in time, with the revision it was to replace and the rows shown without it. */
 const lateSaves = new Map<string, { revision: number | null, rows: Set<() => void> }>()
 
-// Rows render together, and a capture copies every unsaved message.
-const captured = new WeakMap<object, { version: number, history: DisplayHistory }>()
+// Rows render together, and a capture copies every unsaved message. Only the passes that read a capture keep it,
+// since the one after a cut holds every message that is left.
+const captured = new WeakMap<object, { version: number, history: WeakRef<DisplayHistory> }>()
 
 function capturedOnce(owner: object, version: number, revision: number, capture: () => DisplayHistory) {
-    const known = captured.get(owner)
-    if (known?.version === version && known.history.revision === revision) return known.history
+    const last = captured.get(owner)
+    const known = last?.version === version ? last.history.deref() : undefined
+    if (known?.revision === revision) return known
     const history = capture()
-    captured.set(owner, { version, history })
+    captured.set(owner, { version, history: new WeakRef(history) })
     return history
 }
 

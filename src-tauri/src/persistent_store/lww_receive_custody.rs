@@ -3,7 +3,6 @@ use crate::asset_repository::PayloadCas;
 use crate::persistent_store::value_parts::dependencies_are_controls;
 use crate::server_sync::SyncError;
 use risunest_sync_wire::{descriptor::try_visit_reference_tree, unit::UnitValue};
-use rusqlite::OptionalExtension;
 
 impl Change {
     pub(crate) fn has_body_references(&self) -> bool {
@@ -19,7 +18,9 @@ impl Change {
 impl PersistentStore {
     /// A deferred drain or another receive may project staged rows from a previous session.
     /// Only the page's own server receive can renew custody for media still held remotely.
+    #[cfg(test)]
     pub(super) fn server_page_awaiting_custody(&self, own: Option<&str>) -> StoreResult<Option<String>> {
+        use rusqlite::OptionalExtension;
         // The server log hands out the next page only after settlement. Every older page
         // of this stream was applied, even when a deferred row still keeps its receipt.
         let body: Option<String> = self.device_store()?.connection().query_row(
