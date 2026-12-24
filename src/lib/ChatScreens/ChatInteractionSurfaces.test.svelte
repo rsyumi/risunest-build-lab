@@ -1,9 +1,6 @@
 <script lang="ts">
     import DefaultChatScreen from './DefaultChatScreen.svelte'
     import Sidebar from '../SideBars/Sidebar.svelte'
-    import TextEditorPopup from '../Others/TextEditorPopup.svelte'
-    import { textEditorPopup } from 'src/ts/gui/textEditorPopup.svelte'
-    import MobileFooter from '../Mobile/MobileFooter.svelte'
     import MobileBody from '../Mobile/MobileBody.svelte'
     import BookmarkList from '../Others/BookmarkList.svelte'
     import ModuleScopeMenu from '../Setting/Pages/Module/ModuleScopeMenu.svelte'
@@ -12,19 +9,16 @@
     let { surface }: { surface: 'desktop' | 'mobile' | 'bookmark' } = $props()
     let shown = $state(true)
     export function showMenu(value: boolean) { shown = value }
-    let chatShown = $state(true)
-    export function showChat(value: boolean) { chatShown = value }
 </script>
 
 {#if surface === 'mobile'}
     <MobileBody />
-    <MobileFooter />
 {:else}
     <div class="flex h-full">
         {#if surface === 'desktop'}
             <aside data-interaction-menu><Sidebar hidden={!shown} /></aside>
         {/if}
-        <section data-interaction-chat>{#if chatShown}<DefaultChatScreen />{/if}</section>
+        <section data-interaction-chat><DefaultChatScreen /></section>
     </div>
 {/if}
 {#if surface === 'bookmark' && $bookmarkListOpen}
@@ -33,9 +27,4 @@
 <!-- App.svelte hosts the module menu the chat list opens. -->
 {#if $moduleScopeMenuOpen}
     <ModuleScopeMenu close={() => moduleScopeMenuOpen.set(false)} />
-{/if}
-{#if textEditorPopup.request}
-    {#key textEditorPopup.request}
-        <TextEditorPopup request={textEditorPopup.request} />
-    {/key}
 {/if}
