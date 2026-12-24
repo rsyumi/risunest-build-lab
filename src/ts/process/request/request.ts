@@ -5,7 +5,7 @@ import { language } from "../../../lang";
 import { fetchNative, globalFetch } from "../../globalApi.svelte";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
 import { risuChatParser, risuEscape, risuUnescape } from "../../parser/parser.svelte";
-import { pluginProcess, pluginV2 } from "../../plugins/plugins.svelte";
+import { pluginProcess, pluginV2, type PluginV2ProviderResult } from "../../plugins/plugins.svelte";
 import { getCurrentCharacter, getCurrentChat, getDatabase, type character } from "../../storage/database.svelte";
 import { tokenizeNum } from "../../tokenizer";
 import { sleep } from "../../util";
@@ -54,6 +54,7 @@ interface requestDataArgument{
     useEmotion?:boolean
     continue?:boolean
     chatId?:string
+    chatSessionId?:string
     noMultiGen?:boolean
     schema?:string
     extractJson?:string
@@ -88,6 +89,7 @@ export type requestDataResponse = {
     },
     failByServerError?: boolean
     model?: string
+    finishReason?: string
 }|{
     type: "streaming",
     result: ReadableStream<StreamResponseChunk>,
@@ -98,6 +100,8 @@ export type requestDataResponse = {
 }|{
     type: "multiline",
     result: ['user'|'char',string][],
+    /** The finish reason of each result, in the order of the results. */
+    finishReasons?: (string | undefined)[]
     special?: {
         emotion?: string
     }
@@ -105,6 +109,15 @@ export type requestDataResponse = {
 }
 
 export interface StreamResponseChunk{[key:string]:string}
+
+/**
+ * Stop reasons that mean the generation was cut off by a limit
+ * instead of finishing naturally (OpenAI: length, or max_output_tokens from
+ * the Responses API, Anthropic: max_tokens, Google: MAX_TOKENS).
+ */
+export function isTruncatedFinishReason(reason?: string): boolean {
+    return reason === 'length' || reason === 'max_output_tokens' || reason === 'max_tokens' || reason === 'MAX_TOKENS'
+}
 
 type OllamaThinkMode = boolean | 'low' | 'medium' | 'high'
 
@@ -493,7 +506,7 @@ export async function requestChatDataMain(arg:requestDataArgument, model:ModelMo
     targ.aiModel = arg.staticModel ? arg.staticModel : (model === 'model' ? db.aiModel : db.subModel)
     targ.modelInfo = getModelInfo(targ.aiModel)
     if(db.seperateModelsForAxModels && !arg.staticModel){
-        if(db.seperateModels[model]){
+        if(db.seperateModels?.[model]){
             targ.aiModel = db.seperateModels[model]
             targ.modelInfo = getModelInfo(targ.aiModel)
         }
@@ -920,7 +933,8 @@ async function requestOoba(arg:RequestDataArgumentExtended):Promise<requestDataR
     const text:string = response.data.choices[0].text ?? ''
     return {
         type: 'success',
-        result: text.replace(/##\n/g, '')
+        result: text.replace(/##\n/g, ''),
+        finishReason: response.data.choices[0].finish_reason
     }
     
 }
@@ -945,7 +959,7 @@ async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () 
             }
         }
     
-        const d = v2Function ? (await v2Function(applyParameters({
+        const d: PluginV2ProviderResult = v2Function ? (await v2Function(applyParameters({
             prompt_chat: formated,
             mode: arg.mode,
             bias: [],
@@ -980,6 +994,7 @@ async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () 
                 result: d.content instanceof ReadableStream ? await new Response(beforePlugin
                     ? d.content.pipeThrough(new TransformStream(), { signal: arg.abortSignal })
                     : d.content).text() : d.content,
+                noRetry: d.noRetry === true,
                 model: responseModel
             }
         }
