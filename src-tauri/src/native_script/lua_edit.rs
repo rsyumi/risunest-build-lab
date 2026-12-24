@@ -2288,6 +2288,7 @@ pub(super) enum Records<'a> {
     /// The snapshot of a send's preparation, whose Lua character and local lorebook writes the send stores.
     Preparation(&'a Arc<ConversationSnapshot>, Option<&'a PersonaProcessor>),
     /// An owner retains this source and selects its actual flush/seal boundary separately.
+    #[cfg_attr(not(test), allow(dead_code))]
     Live(&'a Rc<dyn Conversation>),
     /// The store path, which reads the store through an access scope and ignores the view.
     #[cfg(test)]
@@ -2338,6 +2339,7 @@ pub(super) fn answer_with_notice(host: &mut LuaHost, request: HostRequest, conte
     answer_boundary(host, request, context, None, notice, output_waits)
 }
 
+#[cfg(test)]
 pub(super) fn answer_owned(host: &mut LuaHost, request: HostRequest, context: Context<'_>, finish: VariableFinish)
     -> Result<HostReply, EditFailure> {
     answer_boundary(host, request, context, Some(finish), None, false)

@@ -161,7 +161,6 @@ pub struct StrongBan {
 
 impl StrongBan {
     pub fn new(encoder: Encoder) -> Self { Self { encoder, run: None } }
-    pub fn into_encoder(self) -> Encoder { self.encoder }
 
     /// `tokenizer` names the active tokenizer as TS spells it, and `cached` is `localStorage.getItem(cache_key(data))`,
     /// whose tokens count for that tokenizer only.

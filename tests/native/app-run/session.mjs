@@ -56,12 +56,11 @@ export class Session {
     }
 
     answer(record) {
-        const prompt = JSON.stringify(record.body?.messages ?? record.body?.contents ?? [])
         const last = record.body?.messages?.at(-1)?.content ?? ''
-        if (prompt.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
-        if (prompt.includes('SUMMARY-PROMPT')) { record.kind = 'summary'; return { parts: [`Synthetic summary ${++this.summaries || (this.summaries = 1)}.`] } }
-        if (prompt.includes('EMOTION-PROMPT')) { record.kind = 'emotion'; return { parts: ['glad'], delayMs: 300 } }
-        if (prompt.includes('IMAGE-PROMPT')) { record.kind = 'image prompt'; return { parts: ['a plain harbour'], delayMs: 300 } }
+        if (record.text.includes('TRANSLATE-PROMPT')) { record.kind = 'translate'; return this.translation?.(record) ?? { parts: [String(last).replace(/\b([A-Z]\d{4})z/g, '[ko:$1]')] } }
+        if (record.text.includes('SUMMARY-PROMPT')) { record.kind = 'summary'; return { parts: [`Synthetic summary ${++this.summaries || (this.summaries = 1)}.`] } }
+        if (record.text.includes('EMOTION-PROMPT')) { record.kind = 'emotion'; return { parts: ['glad'], delayMs: 300 } }
+        if (record.text.includes('IMAGE-PROMPT')) { record.kind = 'image prompt'; return { parts: ['a plain harbour'], delayMs: 300 } }
         record.kind = 'main'
         const plan = this.plans.shift()
         if (!plan) record.unplanned = true

@@ -1,4 +1,3 @@
-use super::receive_evidence::{DevicePluginFence, NativeReceiveEvidence, ReceiveProvenance};
 use super::{
     active_generation, commit, current_revision, device_store, PersistentStore, RevisionResult,
     StoreError, StoreResult, WorkingSetCommit,
@@ -121,6 +120,7 @@ fn superseded_receives(device: &Connection) -> StoreResult<Vec<String>> {
 }
 
 /// The receive rows a deferred drain applies again.
+#[cfg(test)]
 pub(super) const DRAIN_ROWS_SQL: &str = "SELECT request_id,key,stamp,value,status FROM lww_receive_rows WHERE status IN ('staged','held','deferred') ORDER BY key";
 /// Replays of one intent that may fail before recovery sets it aside.
 const INTENT_QUARANTINE_FAILURES: i64 = 3;
@@ -411,6 +411,7 @@ pub(crate) struct StageReceive {
     pub progress: Progress,
     pub admitted_time_upper_ms: DecimalU64,
 }
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplyReceive {
@@ -428,59 +429,8 @@ pub(crate) struct ApplyResult {
     pub plugin_storage_changed_keys: Vec<UnitKey>,
     pub held_keys: Vec<UnitKey>,
     pub deferred_keys: Vec<UnitKey>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub current_state_recovery_required: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub native_device_plugin_fence: Option<DevicePluginFence>,
 }
-pub(crate) const NATIVE_RECEIVE_RECEIPT_SETTING: &str = "native-server-receive-receipt.v1";
-const NATIVE_RECEIVE_LIBRARY_RECEIPT: &str = "native-server-receive-receipt.v1";
-
-#[derive(Serialize, Deserialize)]
-struct NativeReceivePartitionReceipt {
-    header: Header,
-    #[serde(default)]
-    archives: Vec<UnitKey>,
-    result: Option<ApplyResult>,
-}
-
-pub(super) enum NativeReceiveLibraryState {
-    Unstarted,
-    Started,
-    Projected,
-}
-
-fn native_receive_receipt_body(db: &Connection, device: bool) -> StoreResult<Option<String>> {
-    let (table, key) = if device { ("device_settings", NATIVE_RECEIVE_RECEIPT_SETTING) } else { ("app_kv", NATIVE_RECEIVE_LIBRARY_RECEIPT) };
-    Ok(db.query_row(&format!("SELECT value FROM {table} WHERE key=?1"), [key], |row| row.get(0)).optional()?)
-}
-
-/// Recovery only needs the projection marker, not the old receipt's lists of keys.
-fn native_receive_receipt_state(db: &Connection, device: bool, header: &Header) -> StoreResult<NativeReceiveLibraryState> {
-    #[derive(Deserialize)]
-    struct Projection { #[serde(rename = "revision")] _revision: i64 }
-    #[derive(Deserialize)]
-    struct Receipt { header: Header, result: Option<Projection> }
-    let receipt = native_receive_receipt_body(db, device)?.map(|body| serde_json::from_str::<Receipt>(&body)).transpose()?;
-    Ok(match receipt.filter(|receipt| receipt.header == *header) {
-        None => NativeReceiveLibraryState::Unstarted,
-        Some(receipt) if receipt.result.is_some() => NativeReceiveLibraryState::Projected,
-        Some(_) => NativeReceiveLibraryState::Started,
-    })
-}
-
-fn read_native_receive_receipt(db: &Connection, device: bool, header: &Header) -> StoreResult<Option<NativeReceivePartitionReceipt>> {
-    let value = native_receive_receipt_body(db, device)?;
-    let receipt = value.map(|value| serde_json::from_str::<NativeReceivePartitionReceipt>(&value)).transpose()?;
-    Ok(receipt.filter(|receipt| receipt.header == *header))
-}
-
-fn write_native_receive_receipt(db: &Connection, device: bool, receipt: &NativeReceivePartitionReceipt) -> StoreResult<()> {
-    let (table, key) = if device { ("device_settings", NATIVE_RECEIVE_RECEIPT_SETTING) } else { ("app_kv", NATIVE_RECEIVE_LIBRARY_RECEIPT) };
-    db.execute(&format!("INSERT INTO {table}(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value"), params![key, serde_json::to_string(receipt)?])?;
-    Ok(())
-}
-
+#[cfg(test)]
 fn merge_receive_result(target: &mut ApplyResult, source: ApplyResult) {
     target.affected_keys.extend(source.affected_keys);
     target.plugin_storage_changed_keys.extend(source.plugin_storage_changed_keys);
@@ -2949,6 +2899,7 @@ impl PersistentStore {
         tx.commit()?;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn lww_stage_receive(&mut self, request: &StageReceive) -> StoreResult<()> {
         if self.lww_stage_receive_source(request)? { self.stage_receive_rows(request)?; }
         Ok(())
@@ -3050,6 +3001,7 @@ impl PersistentStore {
         // A finished receive is already applied, and its rows may be gone.
         Ok(!finished)
     }
+    #[cfg(test)]
     fn stage_receive_rows(&mut self, request: &StageReceive) -> StoreResult<()> {
         let missing = self.copy_device_unit_bodies(&request.changes)?;
         for db in [
@@ -3078,39 +3030,8 @@ impl PersistentStore {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn lww_apply_receive(&mut self, request: &ApplyReceive) -> StoreResult<ApplyResult> {
-        self.apply_receive(request, false, None)
-    }
-
-    pub(crate) fn lww_apply_receive_recorded(&mut self, request: &ApplyReceive) -> StoreResult<ApplyResult> {
-        self.apply_receive(request, true, None)
-    }
-
-    pub(crate) fn lww_apply_receive_recorded_with_baseline(&mut self, request: &ApplyReceive, baseline: Option<&NativeReceiveEvidence>) -> StoreResult<ApplyResult> {
-        self.apply_receive(request, true, baseline)
-    }
-    pub(super) fn native_receive_library_state(&self, header: &Header) -> StoreResult<NativeReceiveLibraryState> {
-        native_receive_receipt_state(&self.connection, false, header)
-    }
-
-    pub(crate) fn clear_native_receive_receipt(&self, header: &Header) -> StoreResult<()> {
-        for (db, device) in [(&self.connection, false), (self.device_store()?.connection(), true)] {
-            let tx = db.unchecked_transaction()?;
-            if !matches!(native_receive_receipt_state(&tx, device, header)?, NativeReceiveLibraryState::Unstarted) {
-                let (table, key) = if device { ("device_settings", NATIVE_RECEIVE_RECEIPT_SETTING) } else { ("app_kv", NATIVE_RECEIVE_LIBRARY_RECEIPT) };
-                tx.execute(&format!("DELETE FROM {table} WHERE key=?1"), [key])?;
-            }
-            tx.commit()?;
-        }
-        Ok(())
-    }
-
-    fn apply_receive(&mut self, request: &ApplyReceive, recorded: bool, baseline: Option<&NativeReceiveEvidence>) -> StoreResult<ApplyResult> {
-        let mut provenance = recorded.then(|| ReceiveProvenance::new(baseline, &request.header));
-        if let Some(provenance) = &mut provenance {
-            provenance.check_library(&self.connection)?;
-            provenance.check_device(self.device_store()?.connection())?;
-        }
         verify(
             self.device_store()?.connection(),
             request.header.binding_authority,
@@ -3126,65 +3047,28 @@ impl PersistentStore {
         let staged: StageReceive = serde_json::from_str(&body)?;
         let has_body_references = staged.changes.iter().any(Change::has_body_references);
         if finished {
-            if recorded {
-                let library = read_native_receive_receipt(&self.connection, false, &request.header)?.and_then(|receipt| receipt.result);
-                let device = read_native_receive_receipt(self.device_store()?.connection(), true, &request.header)?.and_then(|receipt| receipt.result);
-                if let (Some(mut library), Some(device)) = (library, device) {
-                    library.current_state_recovery_required = true;
-                    library.native_device_plugin_fence = Some(super::receive_evidence::device_fence(self.device_store()?.connection())?);
-                    library.has_body_references = has_body_references;
-                    merge_receive_result(&mut library, device);
-                    return Ok(library);
-                }
-            }
-            return Ok(ApplyResult { revision: self.revision()?, has_body_references, current_state_recovery_required: recorded,
-                native_device_plugin_fence: if recorded { Some(super::receive_evidence::device_fence(self.device_store()?.connection())?) } else { None },
-                ..Default::default() });
+            return Ok(ApplyResult { revision: self.revision()?, has_body_references, ..Default::default() });
         }
         let admission = self.acquire_intent_admission()?;
         self.recover_intents_holding(false, &admission)?;
         verify(self.device_store()?.connection(), request.header.binding_authority)?;
         self.stage_receive_rows(&staged)?;
         let waiting = self.server_page_awaiting_custody(Some(&request.header.request_id))?;
-        if recorded && read_native_receive_receipt(&self.connection, false, &request.header)?.is_none() {
-            self.recover_intents_holding(false, &admission)?;
-            let mut archives = Vec::new();
-            for change in &staged.changes {
-                if self.incoming_archive_transition(change)?.is_some() { archives.push(change.key.clone()); }
-            }
-            // Archive transitions have their own durable commits. Remember their keys before
-            // starting them so a retry still reports transitions that already finished.
-            write_native_receive_receipt(&self.connection, false, &NativeReceivePartitionReceipt {
-                header: request.header.clone(), archives, result: None,
-            })?;
-        }
-        let library_complete = recorded && read_native_receive_receipt(&self.connection, false, &request.header)?.is_some_and(|receipt| receipt.result.is_some());
-        let archived = if library_complete {
-            Vec::new()
-        } else {
-            self.restore_incoming_archives(
-                &admission,
-                request.header.binding_authority,
-                Some(&request.header.request_id),
-                waiting.as_deref(),
-                provenance.as_mut(),
-            )?
-        };
+        let archived = self.restore_incoming_archives(
+            &admission,
+            request.header.binding_authority,
+            Some(&request.header.request_id),
+            waiting.as_deref(),
+        )?;
         let mut result = self.apply_receive_rows(
             &admission,
             &request.generating,
             false,
             waiting.as_deref(),
-            recorded.then_some(&request.header),
-            provenance.as_mut(),
         )?;
         result.has_body_references = has_body_references;
-        if library_complete { result.current_state_recovery_required = true; }
-        // A recorded apply reports its own transitions from its receipt, so only another receive's are added here.
-        result.affected_keys.extend(archived.into_iter()
-            .filter(|(request_id, _)| !recorded || *request_id != request.header.request_id).map(|(_, key)| key));
+        result.affected_keys.extend(archived.into_iter().map(|(_, key)| key));
         let tx = self.device_store_mut()?.transaction()?;
-        if let Some(provenance) = &mut provenance { provenance.check_device(&tx)?; }
         verify(&tx, request.header.binding_authority)?;
         for change in staged.changes {
             observe(&tx, &change.stamp)?;
@@ -3193,11 +3077,6 @@ impl PersistentStore {
             "UPDATE lww_receive SET applied=1 WHERE request_id=?1",
             [&request.header.request_id],
         )?;
-        if let Some(provenance) = &mut provenance {
-            provenance.committed_device(&tx)?;
-            result.current_state_recovery_required |= !provenance.exact;
-            result.native_device_plugin_fence = provenance.post_device.clone();
-        }
         tx.commit()?;
         Ok(result)
     }
@@ -3255,15 +3134,14 @@ impl PersistentStore {
     /// Archives or restores, as this device does itself, every character a pending received
     /// row flips here, whichever receive staged it, before any row is projected.
     /// Returns the receive and key of each flip it made.
+    #[cfg(test)]
     fn restore_incoming_archives(
         &mut self,
         admission: &IntentAdmissionGuard,
         binding_authority: DecimalU64,
         own_request: Option<&str>,
         waiting_for_custody: Option<&str>,
-        mut provenance: Option<&mut ReceiveProvenance>,
     ) -> StoreResult<Vec<(String, UnitKey)>> {
-        if let Some(provenance) = &mut provenance { provenance.check_library(&self.connection)?; }
         self.recover_intents_holding(false, admission)?;
         let pending = {
             let mut statement = self.connection.prepare(
@@ -3286,11 +3164,6 @@ impl PersistentStore {
         let mut affected = Vec::new();
         for (request_id, change) in &pending {
             if waiting_for_custody == Some(request_id.as_str()) { continue; }
-            if let Some(provenance) = &mut provenance {
-                let id = format!("archive-transition:{}:{}", request_id, risunest_sync_wire::hash(change.key.as_str().as_bytes()));
-                let replayed: bool = self.connection.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [id], |row| row.get(0))?;
-                provenance.exact &= !replayed;
-            }
             let Some(restore) = self.incoming_archive_transition(change)? else {
                 continue;
             };
@@ -3332,7 +3205,6 @@ impl PersistentStore {
                 ),
             };
             let expected_revision = self.revision()?;
-            if let Some(provenance) = &mut provenance { provenance.check_library(&self.connection)?; }
             let at_ms = if restore {
                 0
             } else {
@@ -3346,7 +3218,7 @@ impl PersistentStore {
                 incoming: Some(change.clone()),
             };
             let (stamp, digest) = self.reserve_intent_holding(admission,&header, &intent)?;
-            let committed = self.finish_lww_archive(&admission,
+            self.finish_lww_archive(&admission,
                 &header,
                 &stamp,
                 &digest,
@@ -3357,23 +3229,19 @@ impl PersistentStore {
                 Some(change),
                 &|| false,
             )?;
-            if let Some(provenance) = &mut provenance { provenance.committed_library(committed.revision); }
             self.complete_intent_holding(admission,&header, intent.kept_after_completion())?;
-            #[cfg(test)]
-            if provenance.is_some() { super::receive_evidence::test_hooks::after_archive(); }
             affected.push((request_id.clone(), change.key.clone()));
         }
         Ok(affected)
     }
 
+    #[cfg(test)]
     fn apply_receive_rows(
         &mut self,
         admission: &IntentAdmissionGuard,
         generating: &[MessageLocator],
         drain: bool,
         waiting_for_custody: Option<&str>,
-        receipt_header: Option<&Header>,
-        mut provenance: Option<&mut ReceiveProvenance>,
     ) -> StoreResult<ApplyResult> {
         self.require_unowned_intent_admission(admission)?;
         let current_authority = self.lww_binding_authority()?;
@@ -3391,18 +3259,7 @@ impl PersistentStore {
                 .path()
                 .is_some_and(|p| p.ends_with(device_store::DEVICE_DATABASE_FILE));
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if let Some(provenance) = &mut provenance {
-                if device { provenance.check_device(&tx)?; } else { provenance.check_library(&tx)?; }
-            }
-            let prior = receipt_header.map(|header| read_native_receive_receipt(&tx, device, header)).transpose()?.flatten();
-            if let Some(result) = prior.as_ref().and_then(|receipt| receipt.result.clone()) {
-                if let Some(provenance) = &mut provenance { provenance.exact = false; }
-                if !device { combined.revision = result.revision; }
-                merge_receive_result(&mut combined, result);
-                continue;
-            }
             let mut result = ApplyResult::default();
-            if receipt_header.is_some() { tx.execute_batch("SAVEPOINT native_receive_partition")?; }
             let generation = if device {
                 String::new()
             } else {
@@ -3523,10 +3380,8 @@ impl PersistentStore {
                 }
             }
             // Rows that stay held or deferred change nothing, so the revision stays.
-            if !worked && receipt_header.is_none() { merge_receive_result(&mut combined, result); continue; }
-            if !worked {
-                tx.execute_batch("ROLLBACK TO native_receive_partition; RELEASE native_receive_partition")?;
-            } else if device {
+            if !worked { merge_receive_result(&mut combined, result); continue; }
+            if device {
                 device_store::finish_mutation_remote(&tx)?;
             } else if result.affected_keys.len() == affected_before {
                 // Only row status moved (an echo of this device's own writes, or
@@ -3537,32 +3392,13 @@ impl PersistentStore {
                 super::content_change_index::finish_mutation(&tx)?;
                 commit::set_active(&tx, revision, &generation)?;
             }
-            if let Some(header) = receipt_header {
-                if worked { tx.execute_batch("RELEASE native_receive_partition")?; }
-                if !device {
-                    result.revision = current_revision(&tx)?;
-                    for key in prior.map(|receipt| receipt.archives).unwrap_or_default() {
-                        let archive_request = format!("archive-transition:{}:{}", header.request_id, risunest_sync_wire::hash(key.as_str().as_bytes()));
-                        let committed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [archive_request], |row| row.get(0))?;
-                        if committed { result.affected_keys.push(key); }
-                    }
-                }
-                write_native_receive_receipt(&tx, device, &NativeReceivePartitionReceipt {
-                    header: header.clone(), archives: Vec::new(), result: Some(result.clone()),
-                })?;
-            }
-            if !device { combined.revision = result.revision; }
-            if let Some(provenance) = &mut provenance {
-                if device { provenance.committed_device(&tx)?; } else { provenance.committed_library(result.revision); }
-            }
             tx.commit()?;
-            #[cfg(test)]
-            if device && receipt_header.is_some() { super::receive_evidence::test_hooks::after_device(); }
             merge_receive_result(&mut combined, result);
         }
-        if receipt_header.is_none() { combined.revision = self.revision()?; }
+        combined.revision = self.revision()?;
         Ok(combined)
     }
+    #[cfg(test)]
     pub(crate) fn lww_finish_receive(&mut self, header: &Header) -> StoreResult<()> {
         self.finish_receive(header, None)
     }
@@ -3650,6 +3486,7 @@ impl PersistentStore {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn lww_drain_deferred(
         &mut self,
         request: &ApplyReceive,
@@ -3662,10 +3499,10 @@ impl PersistentStore {
         )?;
         let waiting = self.server_page_awaiting_custody(None)?;
         let archived = self.restore_incoming_archives(
-            &admission, request.header.binding_authority, None, waiting.as_deref(), None,
+            &admission, request.header.binding_authority, None, waiting.as_deref(),
         )?;
         let mut result = self.apply_receive_rows(
-            &admission, &request.generating, true, waiting.as_deref(), None, None,
+            &admission, &request.generating, true, waiting.as_deref(),
         )?;
         result.affected_keys.extend(archived.into_iter().map(|(_, key)| key));
         self.prune_receive_history()?;
@@ -4244,6 +4081,7 @@ impl PersistentStore {
         tx.commit()?;
         Ok(result)
     }
+    #[cfg(test)]
     pub(crate) fn lww_replace_target(
         &mut self,
         header: &Header,

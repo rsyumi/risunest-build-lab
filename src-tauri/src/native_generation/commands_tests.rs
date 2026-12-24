@@ -251,6 +251,35 @@ async fn auxiliary_retries_end_with_the_page_that_asked() {
     assert_eq!(server.requests(), 2);
 }
 
+#[tokio::test]
+async fn auxiliary_replies_are_held_against_the_live_excluded_scripts() {
+    let server = serve("200 OK", &reply(json!("Latin")), true).await;
+    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted"}), None);
+    let id = uuid::Uuid::new_v4().to_string();
+    let request = serde_json::from_value(json!({
+        "requestId":id, "expectedRevision":harness.revision(), "mode":"submodel", "options":{},
+        "characterId":"character", "conversationId":"conversation", "effectivePresetId":"preset-a",
+        "messages":[{"role":"user","content":"Suggest a reply."}], "host":page_host(false)
+    })).unwrap();
+    let exclude = |scripts: &[&str]| commands::native_generation_aux_bans(id.clone(), scripts.iter().map(|&name| name.into()).collect());
+    assert!(!exclude(&["Latin"]).await.unwrap(), "the request has not started");
+    let (answer, ()) = bounded(async {
+        tokio::join!(commands::auxiliary(harness.handle(), request), async {
+            // The first reply is in a script excluded after its request, and the second one is allowed again.
+            server.requested(1).await;
+            assert!(exclude(&["Latin"]).await.unwrap());
+            server.release_through(1);
+            server.requested(2).await;
+            assert!(exclude(&["NotAScript"]).await.is_err());
+            assert!(exclude(&["Hangul"]).await.unwrap());
+            server.release_through(2);
+        })
+    }).await;
+    assert_eq!(json!(answer.unwrap()), json!({"type":"success","result":"Latin","model":"ollama-hosted"}));
+    assert_eq!(server.requests(), 2);
+    assert!(!exclude(&[]).await.unwrap(), "the request has ended");
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap()
 }

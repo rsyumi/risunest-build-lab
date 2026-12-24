@@ -25,6 +25,7 @@ import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
+import { newInlayMetadata } from './files/inlays'
 import { storeReplyImage } from './nativeReplyImage'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -142,6 +143,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
     local: boolean, plugins: ReturnType<typeof capturePreparingProviders> | undefined, imageView: boolean, run: boolean,
     signal = options.signal): Promise<string | ViewResult['image']> {
     const { runtime, target, authorityEpoch } = options
+    const inlayMetadata = newInlayMetadata()
     const current = () => runtime.getStorageAuthorityEpoch() === authorityEpoch
     const cancel = (reason: 'user' | 'lifecycle' | 'authority') => {
         void retryNativeEnd(() => nativeGenerationCancel(ticket, reason)).catch(error => console.error(error))
@@ -179,7 +181,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
             return hostFailure && !signal?.aborted && options.isPreparationTargetCurrent()
                 ? lostExchangeMessage(hostFailure.error) : undefined
         }
-        for (const image of result.images ?? []) await storeReplyImage(image, signal)
+        for (const image of result.images ?? []) await storeReplyImage(image, inlayMetadata, signal)
         if (hidden || !current()) return
         if (result.name !== undefined) {
             const images = await readEmotionImages(runtime, target.characterId)

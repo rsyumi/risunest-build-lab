@@ -20,7 +20,7 @@ import { renderSafeMarkdown } from "./text/textService";
 import { parseMarkdownSafe } from "./text/webParser";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
-import { doingChat, isNavigationClosedByGeneration, isNavigationRefusedByGeneration, isSwitchWaitingForGeneration, navigationReopened } from "./process/generationState";
+import { doingChat, isNavigationClosedByGeneration, isNavigationRefusedByGeneration, navigationReopened } from "./process/generationState";
 import { importCharacter } from "./characterCards";
 import { PngChunk } from "./pngChunk";
 import {
@@ -62,7 +62,7 @@ import { selectStoredAssets } from './storage/nativeAssetSelection'
 import { captureStorageAuthority } from './storage/storageAuthorityCheck'
 import { SelectedConversationPromotionStaleError } from './storage/activeWorkingSet.svelte'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
-import { beginNavigationActivity } from './ui/navigationActivity'
+import { beginNavigationActivity, takeBackNavigation, trackClosing } from './ui/navigationActivity'
 import { yieldToUi } from './ui/yieldToUi'
 import { estimateCharacterBytes } from './storage/conversationInsertPages'
 import { forgetDisplayRecovery } from './displayRecovery.svelte'
@@ -1203,8 +1203,8 @@ export async function addCharacter(arg:{
     try {
         const r = await alertAddCharacter()
         if(r === 'importFromRealm'){
-            if (!await deactivateActiveWorkingSet()) {
-                blockedByGeneration()
+            if (!await trackClosing(deactivateActiveWorkingSet())) {
+                if (isNavigationClosedByGeneration()) blockedByGeneration()
                 return
             }
             selectedCharID.set(-1)
@@ -1263,7 +1263,8 @@ export async function changeChar(index: number, arg:{
         get(selectedCharID) === index &&
         captureSelectedConversationTarget()?.characterId === chaId
     ){
-        if (isSwitchWaitingForGeneration()) beginNavigationActivity('character').finish()
+        // The fence would orphan a response that closes navigation, which refuses to leave by itself.
+        takeBackNavigation('character', () => { if (!isNavigationClosedByGeneration()) fencePersistentNavigation() })
         reseter()
         return true
     }

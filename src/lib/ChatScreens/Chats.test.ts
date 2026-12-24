@@ -24,6 +24,7 @@ import type { ProcessScriptCaptureContext } from 'src/ts/process/scripts'
 import { captureResidentCbsHistory } from 'src/ts/prepareCbsHistory'
 import { planChatParserHistory } from 'src/ts/chatParserHistory'
 import { createChatParserHistoryProjection } from 'src/ts/chatParserHistoryProjection'
+import { markDisplayRefreshTargetsPending } from 'src/ts/process/displayRenderActivity'
 import { startNativeLiveReply } from 'src/ts/process/nativeLiveReply.svelte'
 import type { NativeGenerationStreamUpdate } from 'src/ts/storage/nativeGeneration'
 
@@ -589,7 +590,12 @@ describe('Chats imperative mount lifecycle', () => {
         const reply = continued ? { ...second, data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply' })
         const added = makeMessage(9, { data: 'added by a button' })
         const release = startWholeReply(owner, reply, continued)
-        const open = () => mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source } })
+        const parserProjectionResolver = windowed ? residentRowParserResolver(rows, source, owner) : undefined
+        const open = () => mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source, parserProjectionResolver } })
+        // Its display scripts run for the message that the projection names.
+        const projects = (index: number) => {
+            if (windowed) expect(target.querySelector<HTMLElement>('[data-native-live-reply] [data-chat-probe]')?.dataset.projected).toBe(`${index} of ${rows.length + (continued ? 0 : 1)}: ${reply.data}`)
+        }
         const shows = (...messages: Message[]) => vi.waitFor(() => {
             expect(probeElements(target).map((row) => row.dataset.message)).toEqual(messages.map(({ data }) => data))
             expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
@@ -600,8 +606,10 @@ describe('Chats imperative mount lifecycle', () => {
             await shows(reply, ...before, first)
             change(2, 0, [added])
             await shows(added, reply, ...before, first)
+            await vi.waitFor(() => projects(continued ? 1 : 2))
             change(0, 1, [])
             await shows(added, reply, ...before)
+            await vi.waitFor(() => projects(continued ? 0 : 1))
             expect(target.querySelector<HTMLElement>('[data-native-live-reply]')!.dataset.chatIndex).toBe(continued ? '0' : '1')
             expect([...target.querySelectorAll<HTMLElement>('.is-latest-chat-row [data-chat-probe]')].map((row) => row.dataset.message)).toEqual([added.data])
 
@@ -611,6 +619,11 @@ describe('Chats imperative mount lifecycle', () => {
 
             if (continued) change(0, 1, [reply])
             else change(1, 0, [reply])
+            // A script can have rows drawn again at any moment until the row of the reply is gone.
+            for (let turn = 0; turn < 100 && target.querySelector('[data-native-live-reply]'); turn += 1) {
+                markDisplayRefreshTargetsPending([1])
+                await Promise.resolve()
+            }
             await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]') === null || continued).toBe(true))
             release()
             await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).toBeNull())
@@ -4191,6 +4204,39 @@ describe('Chats imperative mount lifecycle', () => {
         expect(acquireGreeting.mock.calls[1][0].totalMessages).toBe(source ? 1 : 2)
         expect(conversationStartProbe(target)).toBe(greeting)
         expect(chatMountProbe.unmounts).toHaveLength(unmounts)
+    })
+
+    test.each([
+        ['the first message', (owner: character) => { owner.firstMessage = 'edited greeting' }, ['edited greeting']],
+        ['the chosen greeting', (owner: character) => { owner.chats[0].fmIndex = 0 }, ['second greeting']],
+        // The quote is drawn by a stand-in without a message.
+        ["the creator's notes", (owner: character) => { owner.creatorNotes = 'a quote' }, [undefined, 'first greeting']],
+    ] as const)('draws the greeting that a scroll brought to the screen again after a change of %s', async (_what, change, expected) => {
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+            return this.classList.contains('scroll-parent') ? 500 : 0
+        })
+        const messages = Array.from({ length: 12 }, (_, index) => makeMessage(index))
+        const owner = makeCharacter(messages)
+        owner.chats[0].fmIndex = -1
+        owner.alternateGreetings = ['second greeting']
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: makePersistentViewportSource(messages) } })
+        const greeting = () => Array.from(target.querySelectorAll<HTMLElement>('[data-chat-conversation-start-content] [data-chat-probe]'), (row) => row.dataset.message)
+        await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message)).toContain('message-11'))
+        expect(greeting()).toEqual([])
+        const box = target.querySelector<HTMLElement>('.scroll-parent')!
+        let scrolled = 0
+        await vi.waitFor(() => {
+            if (greeting().length === 0) {
+                box.dispatchEvent(new Event('wheel'))
+                box.scrollTop = scrolled -= 100
+                box.dispatchEvent(new Event('scroll'))
+            }
+            expect(greeting()).toEqual(['first greeting'])
+        }, { timeout: 5000, interval: 20 })
+        await domSettled()
+
+        change((mounted as HarnessInstance).getCurrentCharacter())
+        await vi.waitFor(() => expect(greeting()).toEqual(expected))
     })
 
     test('rechecks greeting admission when in-place parser scripts, global modules or the greeting display reload', async () => {
