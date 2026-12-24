@@ -423,14 +423,43 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
     } finally { unsubscribe() }
 }, 60_000)
 
+it('shows a bookmarked message of a chat that is not loaded whole, and stores its edit', async () => {
+    const current = await mountSurface('bookmark', { realChat: true, root: { risunestChatEditPopup: false } })
+    await vi.waitFor(() => expect(target.querySelector('[data-chat-id="interaction-4999"]')).not.toBeNull(), { timeout: 5000 })
+    current.stores.bookmarkListOpen.set(true)
+    const find = <T extends HTMLElement>(selector: string) => target.querySelector<T>(`[data-interaction-bookmarks] ${selector}`)
+    await vi.waitFor(() => expect(find('[role="button"]')).not.toBeNull())
+    find('[role="button"]')!.click()
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Synthetic interaction row 123'), { timeout: 5000 })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
+    const editor = find<HTMLTextAreaElement>('.message-edit-area')!
+    editor.value = 'Edited in the bookmark'
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(async () => {
+        await current.runtime.flushPendingData('bookmark-edit')
+        const stored = (await current.raw.readConversationWindow({
+            characterId: interactionCharacterId, conversationId: interactionConversationId, startIndex: 122, limit: 3,
+        }))!.value.messages
+        expect(stored.map((message) => message.data)).toEqual(['Synthetic interaction row 122', 'Edited in the bookmark', 'Synthetic interaction row 124'])
+    }, { timeout: 5000 })
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Edited in the bookmark'), { timeout: 5000 })
+}, 60_000)
+
 it('lets go of every message a complete operation read once the chat is paged out again', async () => {
     // As in the app, where a row reads a chat held whole without keeping it whole.
     vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
     const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' } })
     await waitForLatest()
-    // Collects garbage first, so what it counts is still referenced somewhere. The spies and the row probe keep a log.
+    // Collects garbage first, so what it counts is still referenced somewhere. The spies, the row probe and the
+    // simulated database keep a log.
+    const { _databases: databases } = indexedDB as unknown as { _databases: Map<string, { transactions: { _state: string }[] }> }
     const heldObjects = () => {
         vi.clearAllMocks()
+        for (const database of databases.values()) database.transactions = database.transactions.filter((entry) => entry._state !== 'finished')
         Object.assign(current.chatMountProbe, { mounts: [], unmounts: [], streamingUpdates: [], displayUpdates: [], viewportBindings: [] })
         return queryObjects(Object, { format: 'count' })
     }
@@ -1327,11 +1356,11 @@ it('applies delayed folder color and deletion by identity after persisted folder
 }, 60_000)
 
 /** The real message rows of a short chat whose store revision the test moves. */
-async function mountMovingChat(withoutId?: number) {
+async function mountMovingChat(withoutId?: number, { thoughtsAt, surface = 'bookmark' }: { thoughtsAt?: number; surface?: 'desktop' | 'bookmark' } = {}) {
     const messages = (prefix: string, length: number): Message[] => Array.from({ length }, (_, index) => ({
-        role: index % 2 ? 'char' : 'user', data: `${prefix} ${index}`, ...(index !== withoutId && { chatId: `${prefix}-${index}` }),
+        role: index % 2 ? 'char' : 'user', data: `${index === thoughtsAt ? drawnThoughts : ''}${prefix} ${index}`, ...(index !== withoutId && { chatId: `${prefix}-${index}` }),
     }))
-    const { runtime, raw } = await mountSurface('bookmark', {
+    const { runtime, raw } = await mountSurface(surface, {
         realChat: true, messages: messages('open', 10), sibling: messages('other', 2),
         root: { risunestChatEditPopup: false, askRemoval: false },
     })
@@ -1387,6 +1416,29 @@ async function mountMovingChat(withoutId?: number) {
     }
 }
 
+/** The thoughts of a message as the app draws them. In this DOM each sanitizing takes the first element of a text out. */
+const drawnThoughts = '<i></i><i></i><i></i><details data-risu-thought><summary>Thoughts</summary>a thought</details>'
+
+/** As in the app, where a row reads a chat held whole without keeping it whole. */
+function drawRowsNatively() {
+    vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
+    vi.doMock('@tauri-apps/api/core', () => ({ invoke: async (command: string, args?: { request: { text: string } }) => {
+        if (command === 'render_display_epoch') return 1
+        if (command === 'render_display_cancel') return null
+        if (command !== 'render_display_start') throw new Error(`Unexpected command ${command}`)
+        return { session: null, step: { kind: 'done', html: args!.request.text, registrations: [], trim: true, styleHistory: false } }
+    } }))
+}
+
+function released(whole: WeakRef<object>, action?: string) {
+    return vi.waitFor(() => {
+        vi.clearAllMocks()
+        // Collects garbage first.
+        queryObjects(Object, { format: 'count' })
+        expect(whole.deref() === undefined, action).toBe(true)
+    }, { timeout: 5000, interval: 200 })
+}
+
 /** What a sandboxed plugin's database calls reach. */
 async function pluginAccess(runtime: Awaited<ReturnType<typeof mountMovingChat>>['runtime']) {
     const { createProductionPluginDatabaseAccess } = await import('src/ts/plugins/pluginDatabaseAccess')
@@ -1414,14 +1466,7 @@ it('keeps the row of each message that a command or a plugin leaves in its place
             return html
         },
     }))
-    // As in the app, where a row reads a chat held whole without keeping it whole.
-    vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
-    vi.doMock('@tauri-apps/api/core', () => ({ invoke: async (command: string, args?: { request: { text: string } }) => {
-        if (command === 'render_display_epoch') return 1
-        if (command === 'render_display_cancel') return null
-        if (command !== 'render_display_start') throw new Error(`Unexpected command ${command}`)
-        return { session: null, step: { kind: 'done', html: args!.request.text, registrations: [], trim: true, styleHistory: false } }
-    } }))
+    drawRowsNatively()
     const { runtime, rowAt, storesMessages, messages } = await mountMovingChat()
     const { processMultiCommand } = await import('src/ts/process/command')
     const { DBState } = await import('src/ts/stores.svelte')
@@ -1498,6 +1543,90 @@ it('keeps the row of each message that a command or a plugin leaves in its place
     }
 }, 60_000)
 
+it('lets go of a chat that was loaded whole although its rows stay on the screen', async () => {
+    drawRowsNatively()
+    const { runtime, rowAt, storesMessages, messages } = await mountMovingChat(undefined, { thoughtsAt: 5 })
+    const { processMultiCommand } = await import('src/ts/process/command')
+    const { ReloadGUIPointer } = await import('src/ts/stores.svelte')
+    const plugin = await pluginAccess(runtime)
+    const context = { pluginName: 'synthetic-plugin', signal: new AbortController().signal }
+    const settled = (stored: readonly string[]) => vi.waitFor(() => {
+        expect(rowAt(stored.length)).toBeUndefined()
+        expect(stored.map((_, index) => rowAt(index)?.querySelector('.chattext')?.textContent?.trim()))
+            .toEqual(stored.map((data) => data.replace(/<[^>]+>/g, '')))
+    }, { timeout: 5000 })
+    const texts = messages.map((message) => message.data)
+    await settled(texts)
+
+    for (const [action, stored] of [
+        ['draw', texts],
+        ['greeting', texts],
+        ['/send added', [...texts, 'added']],
+        // Every row is drawn again while the chat is whole, and stays when it is paged out.
+        ['/cut 1-11', [...texts.slice(1), 'added']],
+        ['plugin', [...texts.slice(1), 'added', 'from the plugin']],
+    ] as const) {
+        target.querySelector<HTMLDetailsElement>('.default-chat-screen details[data-risu-thought]')!.open = true
+        const loadedWhole = async () => {
+            const lease = await runtime.acquireCompleteConversation('synthetic-command')
+            if (action === 'draw') {
+                await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('complete'))
+                ReloadGUIPointer.update((pointer) => pointer + 1)
+            } else if (action === 'greeting') {
+                await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('complete'))
+                app!.selected().firstMessage = 'another greeting'
+                await vi.waitFor(() => expect(rowAt(-1)?.querySelector('.chattext')?.textContent?.trim()).toBe('another greeting'), { timeout: 5000 })
+            } else if (action === 'plugin') {
+                const chat = (await plugin.getChatFromIndex(0, 0, context))!
+                chat.message.push({ role: 'char', data: 'from the plugin', chatId: 'from-the-plugin' })
+                await plugin.setChatToIndex(0, 0, chat, context)
+            } else await processMultiCommand(action)
+            // Before the rows follow: a plugin replaces the session that the lease keeps whole.
+            expect(runtime.getSelectedConversationMode()).toBe('complete')
+            const { message } = app!.selected().chats[0]
+            expect(message).toHaveLength(stored.length)
+            const whole = new WeakRef(message)
+            await settled(stored)
+            lease.release()
+            return whole
+        }
+        const whole = await loadedWhole()
+        await storesMessages([...stored])
+        await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
+        await settled(stored)
+        await released(whole, action)
+    }
+}, 60_000)
+
+it('lets go of a chat that was loaded whole while the pictures of the character are shown', async () => {
+    drawRowsNatively()
+    const { runtime, messages, storesMessages } = await mountMovingChat(undefined, { surface: 'desktop' })
+    const { language } = await import('src/lang')
+    const { CharConfigSubMenu } = await import('src/ts/stores.svelte')
+    const { processMultiCommand } = await import('src/ts/process/command')
+    const menu = target.querySelector<HTMLElement>('[data-interaction-menu]')!
+    Object.assign(app!.selected(), { image: 'portrait.png', ccAssets: [{ uri: 'other.png' }] })
+    const tab = () => [...menu.querySelectorAll('button')].find((node) => node.textContent?.trim() === language.character)
+    await vi.waitFor(() => expect(tab()).toBeDefined())
+    tab()!.click()
+    CharConfigSubMenu.set(1)
+    const pictures = () => menu.querySelectorAll('.h-24.w-24').length
+    await vi.waitFor(() => expect(pictures()).toBe(3), { timeout: 5000 })
+
+    const loadedWhole = async () => {
+        const lease = await runtime.acquireCompleteConversation('synthetic-command')
+        const whole = new WeakRef(app!.selected().chats[0].message)
+        await processMultiCommand('/send added')
+        lease.release()
+        return whole
+    }
+    const whole = await loadedWhole()
+    await storesMessages([...messages.map((message) => message.data), 'added'])
+    await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
+    expect(pictures()).toBe(3)
+    await released(whole)
+}, 60_000)
+
 it('deletes the pressed message when a received message is added above it', async () => {
     const { row, receive, messages, storesMessages } = await mountMovingChat()
 
@@ -1524,6 +1653,63 @@ it.each([['with an ID', undefined], ['without an ID', 5]] as const)('stores the 
     rowAt(4)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
 
     await storesMessages(texts.map((data) => data === 'open 5' ? 'typed text' : data))
+}, 60_000)
+
+it.each(['another chat opens', 'its character closes'] as const)('keeps the place in a chat that is pressed again while %s, also once the whole chat is loaded', async (leaving) => {
+    const current = await mountSurface('bookmark', { sibling: [{ role: 'user', data: 'Synthetic sibling row', chatId: 'sibling-0' }] })
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const { clearCharacterSelection } = await import('../workingSetNavigation')
+    await waitForLatest()
+    current.stores.bookmarkListOpen.set(true)
+    const navigationButton = () => target.querySelector<HTMLButtonElement>('[data-interaction-bookmarks] [role="button"] button[title]')
+    await vi.waitFor(() => expect(navigationButton()).not.toBeNull())
+    navigationButton()!.click()
+    await vi.waitFor(() => expect(chatRow(123)?.getAttribute('data-message')).toBe('Synthetic interaction row 123'), { timeout: 5000 })
+    await vi.waitFor(() => expect(chatRow(4990)).toBeNull())
+
+    const older = leaving === 'another chat opens' ? changeChatTo(interactionSiblingId) : clearCharacterSelection()
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    expect(await older).toBe(false)
+    expect(chatRow(123)).not.toBeNull()
+
+    const source = current.runtime.getActiveConversationViewportSource()
+    const lease = await current.runtime.acquireCompleteConversation('synthetic-panel')
+    releaseComplete = () => lease.release()
+    expect(current.runtime.getActiveConversationViewportSource()).not.toBe(source)
+    await current.svelte.tick()
+    expect(chatRow(123)).not.toBeNull()
+    expect(chatRow(4990)).toBeNull()
+}, 60_000)
+
+it.each([
+    ['with an ID', 'as it is'], ['with an ID', 'after the whole chat was loaded'], ['with an ID', 'after the screen was left and shown again'],
+    ['without an ID', 'as it is'], ['without an ID', 'after the whole chat was loaded'], ['without an ID', 'after the screen was left and shown again'],
+] as const)('stores the text of an open editor of a message %s once its chat was pressed again while another chat opened, %s', async (id, saved) => {
+    const { runtime, rowAt, messages, storesMessages } = await mountMovingChat(id === 'without an ID' ? 5 : undefined)
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const preparations = vi.spyOn(runtime, 'captureWindowedMessageMutation')
+    const editor = () => rowAt(5)?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    editor()!.value = 'typed text'
+    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(await preparations.mock.results[0].value).not.toBeNull()
+
+    const other = changeChatTo(interactionSiblingId)
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    expect(await other).toBe(false)
+
+    if (saved === 'after the whole chat was loaded') {
+        const lease = await runtime.acquireCompleteConversation('synthetic-panel')
+        releaseComplete = () => lease.release()
+    } else if (saved === 'after the screen was left and shown again') {
+        mounted!.showChat(false)
+        await vi.waitFor(() => expect(rowAt(5)).toBeUndefined())
+        mounted!.showChat(true)
+    }
+    await vi.waitFor(() => expect(editor()?.value).toBe('typed text'), { timeout: 5000 })
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await storesMessages(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
 }, 60_000)
 
 it.each([

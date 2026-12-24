@@ -53,6 +53,11 @@ pub mod native_file_jobs;
 pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
+#[cfg(any(windows, all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+mod heap_trim;
+// The other platforms are not asked for memory.
+#[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
+mod heap_trim { pub(crate) fn soon() {} }
 mod native_generation;
 mod asset_lists;
 mod cbs_records;
@@ -1003,6 +1008,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_generation::commands::native_generation_aux_request,
         native_generation::commands::native_generation_aux_host_exchange,
         native_generation::commands::native_generation_aux_cancel,
+        native_generation::commands::native_generation_aux_bans,
         native_generation::commands::native_generation_preview_host_exchange,
         native_generation::embedding_search::native_embedding_search,
         native_generation::embedding_search::native_embedding_host_exchange,

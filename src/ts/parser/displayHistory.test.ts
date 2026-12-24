@@ -1,3 +1,4 @@
+import { queryObjects } from 'node:v8'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CbsHistoryDependencies } from '../cbsHistoryAccess'
 import { EditableViewportFixture } from '../conversationViewportSource.testSupport'
@@ -75,6 +76,27 @@ it('names the saved messages by revision and carries only the rows that are not 
     session.acknowledgePersisted(session.sessionToken, session.version, 5)
     app.recordRevision = 5
     expect(history()).toEqual({ revision: 5, totalMessages: 6, edits: [] })
+})
+
+it.each(['complete', 'windowed'] as const)('shares one copy of the unsaved messages of a %s conversation between its rows, and keeps it no longer than they read it', async (mode) => {
+    const windowed = mode === 'windowed' ? await openWindowed() : null, session = windowed ? null : openComplete()
+    const history = () => openDisplayHistory(store, 'character', 'conversation').capture()!.history
+    const drawn = () => {
+        if (session) session.edit(session.locate(0), message(0, 'edited'))
+        else windowed!.applyOptimisticRange(0, 1, [message(0, 'edited')])
+        const shown = history()
+        expect(shown.edits).toHaveLength(1)
+        expect(history()).toBe(shown)
+        return new WeakRef(shown)
+    }
+    const shown = drawn()
+    session?.acknowledgePersisted(session.sessionToken, session.version, 5)
+    // No row is drawn after the save.
+    await vi.waitFor(() => {
+        // Collects garbage first.
+        queryObjects(Object, { format: 'count' })
+        expect(shown.deref() === undefined).toBe(true)
+    }, { timeout: 3000, interval: 50 })
 })
 
 it('waits for the save while the records are behind the screen', async () => {

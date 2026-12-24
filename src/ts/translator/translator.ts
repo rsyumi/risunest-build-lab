@@ -44,7 +44,6 @@ function cachedTranslations(): ByteBudgetLru<string, string> {
 
 // A composer entry and its reverse can depend on several LLM cache keys.
 let llmSessionRevision = 0
-let llmLastClear = 0
 
 function llmRevision(db: Database): number | undefined {
     return db.translatorType === 'llm' ? llmSessionRevision : undefined
@@ -69,15 +68,15 @@ interface PendingTranslation {
 }
 const pendingTranslations = new Map<string, PendingTranslation>()
 interface LLMConsumer {
-    resolve: (value?: string | Promise<string>) => void
+    resolve: (value: string | Promise<string>) => void
     reject: (error: unknown) => void
 }
 
+/** Runs to its end even without a consumer. The next row that shows the text joins it or finds it in the cache. */
 interface PendingLLMTranslation {
+    /** Ends a request that a retranslation or an edit of the cache replaces. */
     controller: AbortController
     consumers: Set<LLMConsumer>
-    /** Finishes without a consumer, for the next row that asks. */
-    keep: boolean
 }
 
 const pendingLLMTranslations = new Map<string, PendingLLMTranslation>()
@@ -163,7 +162,6 @@ export async function translate(text:string, reverse:boolean, captureContext?: T
 export async function runTranslator(text:string, reverse:boolean, from:string,target:string, exarg?:{translatorNote?:string}, captureContext?: TranslateHTMLContext, errorMode: 'alert' | 'throw' = 'alert') {
     const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
     const revision = llmRevision(db)
-    const cleared = () => revision !== undefined && revision < llmLastClear
     if(nativeTranslationRoute()){
         const native = await nativeRunTranslator(text, reverse, from, target, db, sharesLiveTranslation(captureContext), errorMode)
         if(native !== undefined){
@@ -210,9 +208,7 @@ export async function runTranslator(text:string, reverse:boolean, from:string,ta
                 fullResult.push(chunk[0])
                 continue
             }
-            if(cleared()) return text
             const result = await translateMain(trimed, arg, captureContext);
-            if(cleared()) return text
 
             if(result.startsWith('ERR::')){
                 if (errorMode === 'throw') throw new Error(result)
@@ -610,8 +606,7 @@ function translateLLM(text:string, arg:{to:string, from:string, regenerate?:bool
         if(arg.regenerate) llmSessionRevision++
         const previous = pending
         const controller = new AbortController()
-        // A retranslation refreshes the cache even if its initiating row is replaced.
-        pending = { controller, consumers: previous?.consumers ?? new Set(), keep: !!arg.regenerate }
+        pending = { controller, consumers: previous?.consumers ?? new Set() }
         pendingLLMTranslations.set(key, pending)
         previous?.controller.abort()
         const finish = (deliver: (consumer: LLMConsumer) => void) => {
@@ -619,11 +614,7 @@ function translateLLM(text:string, arg:{to:string, from:string, regenerate?:bool
             pendingLLMTranslations.delete(key)
             pending.consumers.forEach(deliver)
         }
-        const answered = () => {
-            // The store of the reply's images reloads the chat. The new row must not pay for the same text again.
-            pending.keep = true
-        }
-        requestLLMTranslation(text, arg, captureContext, controller.signal, answered).then(
+        requestLLMTranslation(text, arg, captureContext, controller.signal).then(
             result => finish(consumer => consumer.resolve(result)),
             error => finish(consumer => consumer.reject(error)),
         )
@@ -633,16 +624,11 @@ function translateLLM(text:string, arg:{to:string, from:string, regenerate?:bool
         const abort = () => {
             pending.consumers.delete(consumer)
             reject(signal.reason)
-            if(!pending.keep && !pending.consumers.size){
-                if(pendingLLMTranslations.get(key) !== pending) return
-                pendingLLMTranslations.delete(key)
-                pending.controller.abort()
-            }
         }
         const consumer: LLMConsumer = {
             resolve(value) {
                 signal?.removeEventListener('abort', abort)
-                resolve(value ?? text)
+                resolve(value)
             },
             reject(error) {
                 signal?.removeEventListener('abort', abort)
@@ -654,7 +640,7 @@ function translateLLM(text:string, arg:{to:string, from:string, regenerate?:bool
     })
 }
 
-function replaceLLMTranslation(key: string, value?: Promise<string>) {
+function replaceLLMTranslation(key: string, value: Promise<string>) {
     const pending = pendingLLMTranslations.get(key)
     if(!pending) return
     pendingLLMTranslations.delete(key)
@@ -662,14 +648,7 @@ function replaceLLMTranslation(key: string, value?: Promise<string>) {
     pending.consumers.forEach(consumer => consumer.resolve(value))
 }
 
-function cancelPendingLLMTranslations() {
-    llmLastClear = ++llmSessionRevision
-    for(const key of pendingLLMTranslations.keys()) replaceLLMTranslation(key)
-}
-
-if(typeof window !== 'undefined') window.addEventListener('pagehide', cancelPendingLLMTranslations)
-
-async function requestLLMTranslation(text:string, arg:{to:string, from:string, regenerate?:boolean,translatorNote?:string}, captureContext: TranslateHTMLContext | undefined, signal: AbortSignal, onNativeReply: () => void):Promise<string>{
+async function requestLLMTranslation(text:string, arg:{to:string, from:string, regenerate?:boolean,translatorNote?:string}, captureContext: TranslateHTMLContext | undefined, signal: AbortSignal):Promise<string>{
     const cacheKey = normalizeLLMCacheKey(text)
     if(!arg.regenerate){
         const cacheMatch = await LLMCacheStorage.getItem(cacheKey)
@@ -717,7 +696,6 @@ async function requestLLMTranslation(text:string, arg:{to:string, from:string, r
     }
     const rq = await requestChatData({
         nativeAux: true,
-        onNativeReply,
         formated,
         bias: {},
         useStreaming: false,
@@ -784,7 +762,7 @@ export async function importLLMCacheFromJSON(data:Record<string, string>):Promis
 }
 
 export async function clearLLMCache():Promise<void>{
-    cancelPendingLLMTranslations()
+    llmSessionRevision++
     await LLMCacheStorage.clear()
 }
 
