@@ -31,15 +31,6 @@
     const selectedConversationId = $derived(chara?.chats[chara.chatPage]?.id ?? "");
     const simpleChar = $derived(createSimpleCharacter(chara));
 
-    let userImage = $state("");
-    let characterImage = $state("");
-    $effect(() => {
-        let current = true;
-        void getCharImage(getUserIcon(), "css").then(image => { if (current) userImage = image ?? ""; });
-        void getCharImage(chara?.image ?? "", "css").then(image => { if (current) characterImage = image ?? ""; });
-        return () => { current = false; };
-    });
-
     function captureCurrentChat() {
         const character = DBState.db.characters[$selectedCharID];
         const conversation = character?.chats[character.chatPage];
@@ -249,7 +240,9 @@
                                                     idx={msg.originalIndex}
                                                     message={msg.data}
                                                     name={msg.role === "user" ? getUserName() : chara.name}
-                                                    img={msg.role === "user" ? userImage : characterImage}
+                                                    img={msg.role === "user"
+                                                        ? getCharImage(getUserIcon(), "css")
+                                                        : getCharImage(chara.image, "css")}
                                                     role={msg.role}
                                                     messageGenerationInfo={msg.generationInfo}
                                                     rerollIcon={false}
