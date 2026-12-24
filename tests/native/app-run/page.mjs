@@ -30,7 +30,7 @@ export function installPageTools() {
         return found[0]
     }
     const rowText = element => element.querySelector('.chattext')?.innerText.trim() ?? ''
-    let frames, builds, scripts
+    let frames, builds
     globalThis.__appRun = {
         visible, text, all, dialogs, failures, modals,
         click(selector) { press(one(all(selector).filter(element => !element.disabled), selector)) },
@@ -72,36 +72,6 @@ export function installPageTools() {
             tick()
         },
         watched() { frames.stop = true; return frames.seen },
-        /**
-         * Records on every frame each message whose text the display scripts have not changed yet: it matches `raw`, or lacks
-         * `made`. A message without a text is listed as `empty`.
-         */
-        watchScripts(raw, made = '') {
-            const pattern = new RegExp(raw)
-            const run = scripts = { stop: false, spans: [], shown: new Set(), open: new Map() }
-            const end = (row, now) => { const { from, ...span } = run.open.get(row); run.open.delete(row); run.spans.push({ ...span, ms: Math.round(now - from) }) }
-            const tick = now => {
-                if (run.stop) { for (const row of run.open.keys()) end(row, now); return }
-                const there = new Set(all('[data-chat-index]').filter(row => row.querySelector('.chattext') && !row.querySelector('[data-chat-index]')))
-                for (const row of run.open.keys()) if (!there.has(row)) end(row, now)
-                for (const row of there) {
-                    const value = row.querySelector('.chattext').textContent.trim()
-                    const state = !value ? 'empty' : pattern.test(value) || !value.includes(made) ? 'raw' : 'made'
-                    const known = run.open.get(row)
-                    if (known?.state === state) { known.frames++; continue }
-                    if (known) end(row, now)
-                    if (state === 'made') run.shown.add(row.dataset.chatIndex)
-                    else run.open.set(row, { index: Number(row.dataset.chatIndex), state, from: now, frames: 1, text: value.slice(0, 80) })
-                }
-                requestAnimationFrame(tick)
-            }
-            requestAnimationFrame(tick)
-        },
-        async watchedScripts() {
-            scripts.stop = true
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-            return { spans: scripts.spans, shown: [...scripts.shown].map(Number).sort((a, b) => a - b) }
-        },
         /** Counts how often the content of each message on the screen before this index is built again. */
         watchRows(end) {
             builds?.observer.disconnect()

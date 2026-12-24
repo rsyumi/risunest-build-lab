@@ -689,7 +689,7 @@ async function main() {
     const api = (
       window as unknown as {
         __streamingSmoke: {
-          run(profile: "app-core"): Promise<{
+          run(): Promise<{
             passed: boolean;
             assertion?: string;
             diagnostics?: Record<string, unknown>;
@@ -697,7 +697,7 @@ async function main() {
         };
       }
     ).__streamingSmoke;
-    const result = await api.run("app-core");
+    const result = await api.run();
     check(
       result.passed,
       `streaming suite: ${result.assertion ?? "failed"} ${JSON.stringify(result.diagnostics ?? {})}`,

@@ -107,7 +107,6 @@
 
     let expandedBookmarks = $state(new Set<string>());
     let expandAll = $state(false);
-    let editedBookmarks = $state<string[]>([]);
 
     onMount(() => {
         const handleKeydown = (event: KeyboardEvent) => {
@@ -248,7 +247,6 @@
                                         source={msg.data}
                                         character={chara}
                                         chatID={msg.originalIndex}
-                                        preservePendingContent={editedBookmarks.includes(msg.chatId)}
                                     >
                                         {#snippet children(signal, projection)}
                                             <Chat
@@ -259,8 +257,6 @@
                                                         ? captureChatMessageTargetById(chatMessageContext, msg.chatId, "last")
                                                         : msg.target}
                                                     {selectedConversationOperations}
-                                                    onEditorOpen={() => editedBookmarks.push(msg.chatId)}
-                                                    onEditorClose={() => editedBookmarks = editedBookmarks.filter(id => id !== msg.chatId)}
                                                     bookmarked
                                                     idx={msg.originalIndex}
                                                     message={msg.data}
