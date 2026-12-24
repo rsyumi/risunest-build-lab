@@ -34047,8 +34047,8 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 91777,
-      "sha256": "5ea67f7b24afc63c56ab0e5679ea26be5bf0a1e795bdbc1acabfe3e15d781906"
+      "bytes": 95890,
+      "sha256": "47c31f8bee62ba9724f909da16c767be7ef76db7714b841306967a4b7518fde6"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",

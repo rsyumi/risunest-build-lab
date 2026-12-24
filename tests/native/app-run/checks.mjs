@@ -226,6 +226,15 @@ export async function heldReply(s, question, label, character = 'long', chat = '
     return message
 }
 
+/** The same, and then another chat of the character is opened while the reply waits. */
+async function besideReply(s, question, label, character = 'long', chat = 'long-a', other = 'long-b') {
+    const before = await s.conversation(character, chat), beside = await s.conversation(character, other)
+    await heldReply(s, question, label, character, chat)
+    await s.pressChat(beside.name)
+    await until(() => s.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, last(beside.message).chatId), 'the other chat')
+    return { before, beside }
+}
+
 /** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
 async function atRest(s) {
     const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
@@ -617,10 +626,7 @@ const sends = [
         // The TypeScript route keeps the chat open until its reply has ended.
         if (s.route !== 'native') return { skipped: true }
         const kept = async (character, left, opened, label) => {
-            const before = await s.conversation(character, left), beside = await s.conversation(character, opened)
-            await heldReply(s, `Question before ${beside.name}.`, label, character, left)
-            await s.pressChat(beside.name)
-            await until(() => s.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, last(beside.message).chatId), 'the other chat')
+            const { before, beside } = await besideReply(s, 'Question before another chat.', label, character, left, opened)
             s.provider.release()
             const answered = await s.stored(character, left, value => value.length === before.message.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
             await s.idle()
@@ -649,6 +655,47 @@ const sends = [
             if (!await rootField(s, 'useStreaming')) await setStreaming(s, true).catch(() => {})
             throw error
         }
+    }],
+    ['2.24 a message is edited in another chat while a reply is written', async s => {
+        // The TypeScript route keeps the chat open until its reply has ended.
+        if (s.route !== 'native') return { skipped: true }
+        const { before, beside } = await besideReply(s, 'Question twenty-four.', 'EDITBESIDE')
+        const index = beside.message.length - 2, editor = `[data-chat-index="${index}"] textarea`
+        const text = `EDITEDASIDE ${beside.message[index].data}`
+        await s.press(index, '.button-icon-edit')
+        await until(() => s.app.evaluate(value => __appRun.all(value).length === 1, editor), 'the editor')
+        await s.do('fill', editor, text)
+        const done = s.expect()
+        await s.press(index, '.button-icon-edit')
+        const notice = await s.dialog('Wait until the current response finishes.')
+        await done()
+        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'nothing is edited during the reply')
+        s.provider.release()
+        const { message } = await s.stored('long', 'long-a', value => value.length === before.message.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
+        unchanged(message, before.message)
+        await s.idle()
+        await s.noDialog()
+        assert.equal(await s.app.evaluate(value => __appRun.all(value)[0]?.value, editor), text, 'the typed text stays in the editor')
+        await s.press(index, '.button-icon-edit')
+        const edited = await s.stored('long', 'long-b', value => value[index].data === text, 'the edited message')
+        unchanged(edited.message, beside.message.with(index, edited.message[index]))
+        return { notice }
+    }],
+    ['2.25 a reply is stopped from another chat', async s => {
+        if (s.route !== 'native') return { skipped: true }
+        const { before, beside } = await besideReply(s, 'Question twenty-five.', 'STOPBESIDE')
+        const request = s.main().at(-1), done = s.expect()
+        await s.stop()
+        await s.idle(15_000)
+        await done()
+        s.provider.release()
+        const { message } = await s.stored('long', 'long-a', value => value.length === before.message.length + 2, 'the partial reply')
+        assert.match(last(message).data, /^STOPBESIDE word0/)
+        assert.ok(!last(message).data.includes('end.'), last(message).data)
+        unchanged(message, before.message)
+        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
+        await s.openChat(before.name, 'STOPBESIDE')
+        return { stored: last(message).data, closed: request.closed }
     }],
     ['2.16 a reload in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
@@ -699,6 +746,25 @@ const sends = [
         assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
         const { request } = await exchange(s, { question: 'After the close.', label: 'AFTERCLOSE' })
         return { ms, exit, stored: message.slice(before.length + 1).map(({ data }) => data), request }
+    }],
+    ['2.26 another chat is opened beside a reply, then the app closes', async s => {
+        if (s.route !== 'native') return { skipped: true }
+        const { before, beside } = await besideReply(s, 'Question twenty-six.', 'CLOSEBESIDE')
+        const from = Date.now(), done = s.expect()
+        const exit = await s.app.close()
+        const ms = Date.now() - from
+        s.provider.release()
+        await s.app.launch()
+        await s.ready()
+        await done()
+        const { message } = await s.conversation('long', 'long-a')
+        unchanged(message, before.message)
+        assert.equal(message[before.message.length]?.data, 'Question twenty-six.')
+        assert.ok(message.length <= before.message.length + 2 && total(message, 'CLOSEBESIDE') <= 1, `${message.length - before.message.length} new messages`)
+        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
+        assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
+        await exchange(s, { question: 'After the close beside.', label: 'AFTERBESIDE' })
+        return { ms, exit, stored: message.slice(before.message.length + 1).map(({ data }) => data) }
     }],
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')
