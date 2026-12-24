@@ -497,7 +497,7 @@ const scheduler = createServerSyncScheduler({
             // A page is applied under the stage that received it, so reading many pages shows one stage.
             const joined = joinAbortSignals([captured.signal, stopped])
             let completion
-            try { completion = await during('downloading', () => applyPersistentStoredLwwReceive(request, undefined, joined.signal)) }
+            try { completion = await during('downloading', () => applyPersistentStoredLwwReceive(request, joined.signal)) }
             catch (value) { stopped.throwIfAborted(); throw localApplyFailure(value) }
             finally { joined.dispose() }
             stopped.throwIfAborted()

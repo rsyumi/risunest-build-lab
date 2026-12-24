@@ -92,13 +92,17 @@ import {
 } from '../storage/conversationHistoryOperation'
 import { downloadFile } from '../globalApi.svelte'
 // Load lorebook before editorJsonExport reaches it through the util mock's importOriginal cycle.
-import { exportLoreBook, exportLorebookEntries, importLoreBook, importModuleLorebook, loadLoreBookV3Prompt } from './lorebook.svelte'
+import * as webLorebook from './lorebook.svelte'
+import * as appLorebook from './lorebook.svelte.native'
 import { exportRegex, exportTriggers } from './editorJsonExport'
 import { importTriggers } from './triggerImport'
 import { selectMultipleFile, selectSingleFile } from '../util'
 import { alertError, alertNormal } from '../alert'
 import { editSelectedChatList } from '../characters'
 import { readableFile } from '../storage/tauriFs.testSupport'
+
+const { exportLoreBook, exportLorebookEntries, loadLoreBookV3Prompt } = webLorebook
+const lorebook = () => native.platform === 'web' ? webLorebook : appLorebook
 
 describe('lorebook editor import', () => {
     const entries = [{ key: 'Synthetic one', id: 'retained' }, { key: 'Synthetic two', mode: 'child' }]
@@ -173,7 +177,7 @@ describe('lorebook editor import', () => {
                 data: new TextEncoder().encode(JSON.stringify({ type: 'risu', data: [entry] })),
             }))))
         }
-        const task = importModuleLorebook(target.id)
+        const task = lorebook().importModuleLorebook(target.id)
         await vi.waitFor(() => expect(picker).toHaveBeenCalled())
         DBState.db.modules = [other, { ...target, lorebook: [book('concurrent')] }]
         choose()
@@ -199,7 +203,7 @@ describe('lorebook editor import', () => {
             prepareJob([], 'failed')
             return [book('first')]
         })
-        await importModuleLorebook('module')
+        await lorebook().importModuleLorebook('module')
         expect(DBState.db.modules[0].lorebook).toEqual([book('original'), book('first')])
         expect(alertError).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid-input' }))
         expect(native.pick).toHaveBeenCalledWith(true)
@@ -396,7 +400,7 @@ describe('lorebook editor import', () => {
         }
         if (platform === 'android') window.RisuNativeFileSelection = { pick: native.pick, discard: native.discard }
         prepareJob(entries)
-        const pending = importLoreBook(mode)
+        const pending = lorebook().importLoreBook(mode)
         await vi.waitFor(() => expect(picker).toHaveBeenCalledOnce())
         DBState.db.characters = DBState.db.characters.map(character => structuredClone(character)).reverse()
         DBState.db.characters[1].chats.reverse()
@@ -444,7 +448,7 @@ describe('lorebook editor import', () => {
             return edit({ ...character, chats: draft }) !== false
         })
 
-        await importLoreBook('local')
+        await lorebook().importLoreBook('local')
 
         expect(draft.map(chat => chat.localLore)).toEqual([[], [book('Selected')]])
         expect(character.chats.map(chat => chat.localLore)).toEqual([[], [book('Selected')]])
@@ -469,7 +473,7 @@ describe('lorebook editor import', () => {
             native.open.mockResolvedValue(path)
             native.readFile.mockResolvedValue(bytes)
         }
-        await importLoreBook('local')
+        await lorebook().importLoreBook('local')
         expect(DBState.db.characters[0].chats[0].localLore).toEqual(entries)
         expect(selectSingleFile).not.toHaveBeenCalled()
         expect(alertError).not.toHaveBeenCalled()
@@ -493,7 +497,7 @@ describe('lorebook editor import', () => {
             return outcome === 'picker cancelled' ? null : '/chosen/synthetic.lorebook'
         })
         prepareJob(outcome === 'empty' ? [] : entries, outcome === 'failed' || outcome === 'cancelled' ? outcome : 'succeeded')
-        await importLoreBook('local')
+        await lorebook().importLoreBook('local')
         expect(DBState.db.characters[0].chats.flatMap(chat => chat.localLore)).toEqual([])
         if (outcome !== 'removed chat') expect(editSelectedChatList).not.toHaveBeenCalled()
         expect(native.readFile).not.toHaveBeenCalled()

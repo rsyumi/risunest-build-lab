@@ -94,7 +94,6 @@ class AppleApp extends App {
         }
         const { kind, id, at, ...rest } = JSON.parse(message.event)
         if (kind === 'console') { this.console.push({ at, ...rest }); return }
-        if (kind === 'file') { (this.files ??= []).push(rest); return }
         if (kind === 'end') { this.reachedEnd?.(); return }
         if (kind === 'call') {
             const call = { at, bytes: 0, ...rest }

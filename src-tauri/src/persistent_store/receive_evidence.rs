@@ -32,15 +32,6 @@ pub(crate) struct NativeReceiveEvidence {
     pub device_revision: Option<DecimalU64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RecordedApplyReceive {
-    #[serde(flatten)]
-    pub apply: lww::ApplyReceive,
-    #[serde(default)]
-    pub native_baseline: Option<NativeReceiveEvidence>,
-}
-
 impl PersistentStore {
     pub(crate) fn read_native_receive_evidence(&self, lease: &str) -> StoreResult<NativeReceiveEvidence> {
         let (source, _) = self.read_view(Some(lease))?;
@@ -58,58 +49,4 @@ impl PersistentStore {
         }
         Ok(NativeReceiveEvidence { identity, binding_authority: lww::authority(&device)?, device_plugins: device_fence(&device)?, device_revision: Some(device_revision(&device)?) })
     }
-}
-
-pub(super) struct ReceiveProvenance {
-    expected: Option<NativeReceiveEvidence>,
-    pub exact: bool,
-    pub post_device: Option<DevicePluginFence>,
-    post_device_revision: Option<DecimalU64>,
-}
-
-impl ReceiveProvenance {
-    pub fn new(baseline: Option<&NativeReceiveEvidence>, header: &lww::Header) -> Self {
-        Self { expected: baseline.cloned(), exact: baseline.is_some_and(|value|
-            value.binding_authority == header.binding_authority && value.device_revision.is_some()),
-            post_device: None, post_device_revision: None }
-    }
-
-    pub fn check_library(&mut self, db: &Connection) -> StoreResult<()> {
-        if let Some(expected) = &self.expected {
-            self.exact &= sync_selection::identity(db)? == expected.identity;
-        }
-        Ok(())
-    }
-
-    pub fn committed_library(&mut self, revision: i64) {
-        if let Some(expected) = &mut self.expected { expected.identity.revision = revision; }
-    }
-
-    pub fn check_device(&mut self, db: &Connection) -> StoreResult<()> {
-        if let Some(expected) = &self.expected {
-            self.exact &= lww::authority(db)? == expected.binding_authority &&
-                device_fence(db)? == *self.post_device.as_ref().unwrap_or(&expected.device_plugins) &&
-                Some(device_revision(db)?) == self.post_device_revision.or(expected.device_revision);
-        }
-        Ok(())
-    }
-
-    pub fn committed_device(&mut self, db: &Connection) -> StoreResult<()> {
-        self.post_device = Some(device_fence(db)?);
-        self.post_device_revision = Some(device_revision(db)?);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-pub(super) mod test_hooks {
-    use std::cell::RefCell;
-    thread_local! {
-        static DEVICE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
-        static ARCHIVE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
-    }
-    pub fn set_after_device(action: impl FnOnce() + 'static) { DEVICE.with(|slot| *slot.borrow_mut() = Some(Box::new(action))); }
-    pub fn set_after_archive(action: impl FnOnce() + 'static) { ARCHIVE.with(|slot| *slot.borrow_mut() = Some(Box::new(action))); }
-    pub fn after_device() { let action = DEVICE.with(|slot| slot.borrow_mut().take()); if let Some(action) = action { action(); } }
-    pub fn after_archive() { let action = ARCHIVE.with(|slot| slot.borrow_mut().take()); if let Some(action) = action { action(); } }
 }

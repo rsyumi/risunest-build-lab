@@ -17,7 +17,6 @@ import { createCompatibilityConversationHistorySnapshot } from "../storage/conve
 import { isConversationSummaryStub } from "../storage/conversationResidency";
 import { CONVERSATION_RANGE_MAX_LIMIT } from "../storage/persistentDataStore";
 import { setSelectedChatVariable } from "./selectedChatVariables";
-import { isTauri } from '../platform';
 
 export function addLorebook(type:number) {
     const selectedID = get(selectedCharID)
@@ -810,11 +809,6 @@ export async function importLoreBook(mode:'global'|'local'|'sglobal'){
         }
     }
     try {
-        if (isTauri) {
-            const { importNativeLorebookFromPicker } = await import('../storage/nativeLorebookImportRoute')
-            await importNativeLorebookFromPicker(append, parseLorebookFile)
-            return
-        }
         const file = await selectSingleFile(['json', 'lorebook'])
         if (!file?.data) return
         await append(parseLorebookFile(file.data))
@@ -835,11 +829,6 @@ export async function importModuleLorebook(moduleId: string) {
         for (const entry of entries) module.lorebook.push(entry)
     }
     try {
-        if (isTauri) {
-            const { importNativeLorebookFromPicker } = await import('../storage/nativeLorebookImportRoute')
-            await importNativeLorebookFromPicker(append, parseLorebookFile, true)
-            return
-        }
         const files = await selectMultipleFile(['json', 'lorebook'])
         for (const file of files ?? []) await append(parseLorebookFile(file.data))
     } catch (error) {

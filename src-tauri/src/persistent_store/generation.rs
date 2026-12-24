@@ -2418,6 +2418,7 @@ impl PersistentStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn generation_reserve(&mut self, target: Target) -> StoreResult<Ticket> {
         if target.character_id.is_empty() || target.conversation_id.is_empty() || target.character_id.len() > 512 || target.conversation_id.len() > 512 {
             return Err(invalid("invalid-target"));
@@ -2774,7 +2775,7 @@ impl PersistentStore {
     }
 
     // Completes the retained computation, never a rerun. Its first attempt pins the chosen outcome.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn generation_complete_preparing(&mut self, owner: &Owner, lifecycle_id: &str,
         outcome: PreparingOutcome<'_>, plan: &PreparedVariablePlan) -> StoreResult<Status> {
         self.generation_complete_preparing_inner(owner, lifecycle_id, outcome, plan, None)
@@ -2850,7 +2851,7 @@ impl PersistentStore {
         Ok(status(&owner.ticket, &self.generation_finish_preparing_record(&owner.ticket, &record, false)?))
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn generation_promote_preparing(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<Status> {
         self.generation_promote_preparing_inner(owner, lifecycle_id, None)
     }
@@ -3316,7 +3317,6 @@ impl PersistentStore {
     }
 
     // Settles the marker when the Variables write did not store it. The absence of an effect preserves the marker.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_send_memory(&mut self, owner: &Owner, lifecycle_id: &str, last_memory: Option<Option<&Value>>) -> StoreResult<Status> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
@@ -3601,6 +3601,7 @@ impl PersistentStore {
         Ok(status(&owner.ticket, &next))
     }
 
+    #[cfg(test)]
     pub(crate) fn generation_cancel(&mut self, ticket: &Ticket) -> StoreResult<Status> {
         self.generation_cancel_for(ticket, CancelReason::User)
     }
@@ -4197,6 +4198,7 @@ impl PersistentStore {
         self.generation_commit_request_patch(owner, previous, commit, units, request_digest, graph_changed)
     }
 
+    #[cfg(test)]
     pub(crate) fn generation_finish(&mut self, owner: &Owner, cancelled: bool) -> StoreResult<Status> {
         let gate = segment_gate(&owner.ticket)?;
         #[cfg(test)]
@@ -4219,7 +4221,6 @@ impl PersistentStore {
     }
 
     // An owner lost in this process settles by the foreign-recovery rule: an issued request without a decision is Interrupted.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_settle_lost(&mut self, owner: &Owner) -> StoreResult<Status> {
         self.generation_settle_lost_with_tools(owner, &[])
     }
@@ -4345,7 +4346,6 @@ impl PersistentStore {
     }
 
     // Read-only: reserved, running and unresolved records within the journal's own bounds.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_active(&self) -> StoreResult<Vec<ActiveGeneration>> {
         let Some(journal) = read_owned_journal(self.device_store()?.connection(), MAX_PROTECTION_JOURNAL_BYTES)? else { return Ok(Vec::new()) };
         validate_protection_journal(&journal)?;
@@ -4528,7 +4528,6 @@ impl PersistentStore {
         self.generation_record(ticket)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_execution(&self, ticket: &Ticket) -> StoreResult<Option<Execution>> {
         Ok(self.generation_record(ticket)?.execution)
     }
@@ -4784,7 +4783,6 @@ impl PersistentStore {
     }
 
     // The first persisted decision is final. It is durable before attempt resolution so recovery can finish it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_settle_owned(&mut self, owner: &Owner, decision: TerminalDecision) -> StoreResult<Status> {
         self.generation_settle_owned_with_tools(owner, decision, &[])
     }

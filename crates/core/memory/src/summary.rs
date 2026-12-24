@@ -126,16 +126,6 @@ impl<P: TextProcessor> Summary<P> {
         Ok(Self { mode: Mode::HypaV3, route, prompt, processor, pending: None })
     }
 
-    /// Whether a batch can enter CBS through a summary ChatML prompt.
-    pub fn may_process_chat_ml(&self, budget: &Budget) -> Result<bool, StageError> {
-        if !matches!(self.route, Route::SubModel | Route::Local { .. }) { return Ok(false); }
-        let prompt = self.prompt.trim_start(budget)?;
-        let start = text("<|im_start|>", budget)?;
-        let stable = prompt.index_of(&text("{{slot}}", budget)?, budget)?
-            .unwrap_or(start.len_units()).min(start.len_units());
-        Ok(prompt.units().take(stable).eq(start.units().take(stable)))
-    }
-
     /// `supaPrompt.replaceAll('{{slot}}', input)` parsed as ChatML, else the batch as a user message and the prompt as a
     /// system message.
     fn messages(&mut self, input: &Text, budget: &Budget) -> Result<Vec<PromptMessage>, StageError> {
@@ -640,7 +630,6 @@ mod tests {
         let prompt = "<|im_start|>user\n{{slot}}<|im_end|>";
         let batch = "  user: first\n\nassistant: second\n\n";
         for mut service in [supa("distilbart", prompt, Some("invalid\nheader"), &b), hypa_v2("distilbart", prompt, &b)] {
-            assert!(!service.may_process_chat_ml(&b).unwrap());
             let sent = request(&mut service, batch, &b);
             assert!(sent.kind().commits());
             let HostRequest::LocalSummary { text } = sent else { panic!("expected local summary") };
@@ -666,7 +655,6 @@ mod tests {
         let pair = |role, content: &str| (role, content.to_owned());
         assert_eq!(sent(&mut local("P")), [pair(Role::System, "P"), pair(Role::User, "user: a")]);
         let mut chat_ml = local("<|im_start|>user\n1<|im_end|><|im_start|>assistant\n2<|im_end|><|im_start|>system\n{{slot}}<|im_end|><|im_start|>system\n4");
-        assert!(chat_ml.may_process_chat_ml(&b).unwrap());
         assert_eq!(sent(&mut chat_ml), [pair(Role::System, "cbs:user: a"), pair(Role::User, "cbs:1"), pair(Role::Assistant, "cbs:2"), pair(Role::System, "cbs:4")]);
         let answered = |reply| chatted(&mut local("P"), reply, &b);
         let value = |text: &str| HostReply::Value(Value::Text(t(text, &b)));
