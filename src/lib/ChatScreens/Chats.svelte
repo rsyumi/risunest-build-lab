@@ -3423,7 +3423,8 @@
         if (!scrollContainer || totalMessages === 0) return true
         const latestKey = currentMessageKey(totalMessages - 1, sourceSnapshot)
         if (latestKey === undefined) return false
-        return isMountedKeyAtBottom(latestKey)
+        // While the rows of a commit are read, the list still shows the last row under its key from before.
+        return isMountedKeyAtBottom(mountedElements.has(latestKey) ? latestKey : lastMountedSourceTailKey ?? latestKey)
     }
 
     async function waitForLayout(): Promise<void> {
