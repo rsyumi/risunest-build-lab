@@ -155,7 +155,7 @@ describe('production server LWW composition', () => {
         await expect(f.transport!.receiveAvailableChanges!(bindingContext())).rejects.toMatchObject({code: 'server-unreachable'})
         offline = false
         await f.transport!.receiveAvailableChanges!(bindingContext())
-        expect(f.apply).toHaveBeenCalledWith(expect.objectContaining({progress: {kind: 'server', cursor: '0'}}), expect.any(AbortSignal))
+        expect(f.apply).toHaveBeenCalledWith(expect.objectContaining({progress: {kind: 'server', cursor: '0'}}), undefined, expect.any(AbortSignal))
         expect(startup.starts()).toBe(1)
     })
     it.each([
@@ -225,7 +225,7 @@ describe('production server LWW composition', () => {
             return {...emptyReceive(), more: true, receiveFrontier: '2', progress: {kind: 'server', cursor: '1'}}
         })
         const startup = await pluginStartup()
-        expect(f.apply).toHaveBeenCalledWith(expect.objectContaining({progress: {kind: 'server', cursor: '1'}}), expect.any(AbortSignal))
+        expect(f.apply).toHaveBeenCalledWith(expect.objectContaining({progress: {kind: 'server', cursor: '1'}}), undefined, expect.any(AbortSignal))
         expect(startup.starts()).toBe(0)
         expect(startup.gate.refuse()).toBe(true)
     })
@@ -1119,7 +1119,7 @@ describe('production server LWW composition', () => {
         await f.transport!.resumeBinding(binding)
         let complete!: () => void
         let receiveSignal!: AbortSignal
-        f.apply.mockImplementationOnce((_page, signal) => new Promise(resolve => {
+        f.apply.mockImplementationOnce((_page, _apply, signal) => new Promise(resolve => {
             receiveSignal = signal
             complete = () => resolve(nativeReceiveCompletion('stored'))
         }))

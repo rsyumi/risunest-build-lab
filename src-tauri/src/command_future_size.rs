@@ -251,6 +251,7 @@ async_commands![
     persistent_store::commands::official_publication_upload_file,
     #[cfg(feature = "native-kei-upload-pilot")]
     persistent_store::commands::pds_kei_backup_upload,
+    regex_shadow::regex_execute_batch,
     native_generation::commands::native_generation_host_init,
     native_generation::commands::native_generation_preset_chain,
     native_generation::commands::native_generation_reserve_ollama,
@@ -277,7 +278,6 @@ async_commands![
     native_generation::commands::native_generation_aux_request,
     native_generation::commands::native_generation_aux_host_exchange,
     native_generation::commands::native_generation_aux_cancel,
-    native_generation::commands::native_generation_aux_bans,
     native_generation::commands::native_generation_preview_host_exchange,
     native_generation::embedding_search::native_embedding_search,
     native_generation::embedding_search::native_embedding_host_exchange,

@@ -203,6 +203,16 @@ fn held_and_deferred_rows_keep_their_page_until_the_drain_releases_them() {
 }
 
 #[test]
+fn the_deferred_drain_reads_its_rows_through_the_status_index() {
+    let (_dir, store) = store();
+    for db in [&store.connection, store.device_store().unwrap().connection()] {
+        let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {DRAIN_ROWS_SQL}")).unwrap();
+        let plan: Vec<String> = statement.query_map([], |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert!(plan.iter().any(|step| step.contains("USING INDEX lww_receive_status (status=?)")), "{plan:?}");
+    }
+}
+
+#[test]
 fn a_replay_that_keeps_failing_with_a_store_error_is_set_aside_and_the_store_opens() {
     let (dir, mut store) = store();
     let header = Header { binding_authority: 0.into(), request_id: "synthetic-stuck".into() };

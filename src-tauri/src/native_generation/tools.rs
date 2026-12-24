@@ -4,6 +4,7 @@
 //!
 //! A new kind of entry implements [`Executor`] and gets a case in [`Tools::new`]; listing, the order and the choice of
 //! the entry that runs a call stay here.
+#![cfg_attr(not(test), allow(dead_code))]
 
 mod google;
 mod graphmem;
@@ -12,7 +13,7 @@ mod listing;
 pub(super) use graphmem::GraphMem;
 use super::host_port::{HostAnswer, HostCall, HostPort, McpAction};
 use super::ollama_decode::{CancelOrigin, Cancellation};
-use super::tool_entries::{Entry, Internal, Kind};
+use super::tool_entries::{Entry, Internal, Kind, RISU_ACCESS};
 use crate::native_mcp::{tool_names, Admission, McpOwner, McpServer, Reply};
 use risunest_ir::chat::copy_value;
 use risunest_ir::rng::Rng;

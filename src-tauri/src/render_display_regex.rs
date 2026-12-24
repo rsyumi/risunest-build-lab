@@ -383,7 +383,6 @@ impl<R: Rng + Send> DisplayScripts<R> {
     }
 
     /// What [`live_dependencies`] found for the conversation.
-    #[cfg(test)]
     pub(crate) fn live_dependencies(&self) -> &[&'static str] { &self.live.names }
 
     /// The display CBS context the pass parses with, which the style pass of the same row shares.

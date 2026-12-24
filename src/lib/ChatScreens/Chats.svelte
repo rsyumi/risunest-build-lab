@@ -499,7 +499,7 @@
             }
             settled()
         })
-        return () => controller.abort(supersededReason)
+        return () => controller.abort()
     })
 
     $effect(() => {
@@ -939,11 +939,7 @@
     }
 
     function activateViewportSource(source: ConversationViewportSource | null): void {
-        if (source === activeViewportSource) {
-            // A switch that did not leave the conversation keeps its rows and their place.
-            activeViewportNavigationGeneration = viewportNavigationGeneration
-            return
-        }
+        if (source === activeViewportSource) return
         const nextConversationIdentity = currentConversationHandoffIdentity()
         const previousSnapshot = currentSourceSnapshot()
         const nextSnapshot = source?.snapshot() ?? null
@@ -1535,10 +1531,9 @@
             if (viewportRow && sourceSnapshot && activeViewportSource &&
                 (previousSignature?.index !== index || sourceHandoffRuntimeKeys.has(key))) {
                 const source = activeViewportSource
-                const viewportSourceToken = sourceSnapshot.sourceToken
                 untrack(() => mountInstances.get(key)?.updateViewportBinding?.({
                     viewportRow,
-                    viewportSourceToken,
+                    viewportSourceToken: sourceSnapshot.sourceToken,
                     captureViewportTarget: () => source.captureMessageTarget(viewportRow.key),
                     totalMessages,
                     preserveDisplay: true,
@@ -2355,26 +2350,18 @@
         return element
     }
 
-    // What the greeting shows. Its row keeps these values and not the character, which can have a whole chat.
-    function conversationStartCharacter(source: character) {
-        const { chaId, name, virtualscript, customscript, additionalAssets, emotionImages, triggerscript,
-            creatorNotes, removedQuotes, firstMessage, alternateGreetings, largePortrait } = source
-        return {
-            chaId, virtualscript, customscript, additionalAssets, emotionImages, triggerscript,
-            creatorNotes, removedQuotes, firstMessage, alternateGreetings, largePortrait,
-            get name() { return currentCharacter?.name ?? name },
-            chatPage: 0,
-            chats: [{ fmIndex: source.chats[source.chatPage].fmIndex }],
-        }
-    }
-
-    function conversationStartSignature(totalMessages: number, historySnapshot?: ConversationViewportSnapshot): string {
+    function renderConversationStart(
+        key: string,
+        element: HTMLElement,
+        totalMessages: number,
+    ): void {
         const character = currentCharacter as character
-        const currentChat = character.chats?.[character.chatPage]
-        return JSON.stringify([
+        const currentChat = character.chats[character.chatPage]
+        const historySnapshot = activeViewportSource?.snapshot()
+        const signature = JSON.stringify([
             character.chaId,
-            currentChat?.id,
-            currentChat?.fmIndex,
+            currentChat.id,
+            currentChat.fmIndex,
             character.firstMessage,
             character.alternateGreetings,
             character.creatorNotes,
@@ -2387,16 +2374,6 @@
             [historySnapshot?.storeRevision, historySnapshot?.historyVersion ?? 0],
             get(ReloadChatPointer)[-1] ?? 0,
         ])
-    }
-
-    function renderConversationStart(
-        key: string,
-        element: HTMLElement,
-        totalMessages: number,
-    ): void {
-        const character = currentCharacter as character
-        const historySnapshot = activeViewportSource?.snapshot()
-        const signature = conversationStartSignature(totalMessages, historySnapshot)
         const previousSignature = element.dataset.chatConversationStartSignature
         if (previousSignature && previousSignature !== signature && mountInstances.has(key)) {
             const previousInputs = JSON.parse(previousSignature)
@@ -2431,7 +2408,6 @@
         if (previous) finishRowPreparation(key, previous)
         element.dataset.chatConversationStartSignature = signature
         const displayRequestOrder = pendingRowMounts.get(key)?.displayRequestOrder ?? nextDisplayListenerOrder()
-        const startCharacter = conversationStartCharacter(character)
         markRowMountPending(key, element)
         const request: PendingRowMount = {
             key, element,
@@ -2445,7 +2421,7 @@
                     target: element,
                     context: windowLayerContext,
                     props: {
-                        currentCharacter: startCharacter,
+                        currentCharacter: character,
                         resolvedImage: resolvedCharacterImage ?? '',
                         showAiWarning,
                         totalMessages,
@@ -3759,8 +3735,6 @@
         const wasAtBottom = pendingSourceWasAtBottom ?? checkIfAtBottom()
         pendingSourceWasAtBottom = null
         reconcileViewport()
-        // Scrolling draws the greeting outside of this effect, which has to follow what the greeting shows all the same.
-        if (currentCharacter) conversationStartSignature(0)
         const conversationIdentity = currentConversationHandoffIdentity()
         const isSameChat = conversationIdentity === previousConversationIdentity
         const storedTotalMessages = currentMessageCount()

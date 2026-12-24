@@ -511,7 +511,6 @@ pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, ho
     Ok(())
 }
 
-#[cfg(test)]
 pub(crate) fn cancel_generation(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<Status> {
     cancel_generation_for(store, ticket, CancelReason::User)
 }

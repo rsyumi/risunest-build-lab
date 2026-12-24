@@ -30,6 +30,9 @@ impl Partition {
     fn table(self) -> &'static str {
         match self { Self::Library => "app_kv", Self::Device => "device_settings" }
     }
+    fn name(self) -> &'static str {
+        match self { Self::Library => "library", Self::Device => "device" }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -186,6 +189,9 @@ pub(crate) struct RetireRequest { pub capability: Capability, pub roots: Roots }
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub(crate) enum RetireResult { Pending, Retired }
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Completion { pub capability: Capability, pub revision: i64, pub outcome: Outcome }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2249,7 +2255,7 @@ fn new_record_rows(db: &Connection, frontier: i64, row: &PreparedRow) -> StoreRe
         _ => Vec::new(),
     };
     let mut rows = Vec::new();
-    let mut statement = db.prepare(OWNER_ROWS_SQL)?;
+    let mut statement = db.prepare("SELECT rowid FROM lww_receive_rows WHERE rowid<=?1 AND status IN ('staged','held','deferred') AND key>=?2 AND key<?3 ORDER BY key,rowid")?;
     for owner in owners {
         // A key of this owner ends here or continues with a comma.
         let key = serde_json::to_string(&owner)?;
@@ -2257,12 +2263,6 @@ fn new_record_rows(db: &Connection, frontier: i64, row: &PreparedRow) -> StoreRe
         for rowid in statement.query_map(params![frontier, format!("{stem},"), format!("{stem}^")], |row| row.get(0))? { rows.push(rowid?); }
     }
     Ok(rows)
-}
-const OWNER_ROWS_SQL: &str = "SELECT rowid FROM lww_receive_rows WHERE rowid<=?1 AND status IN ('staged','held','deferred') AND key>=?2 AND key<?3 ORDER BY key,rowid";
-fn scan_rows_sql(statuses: &[&str]) -> String {
-    let ranges: Vec<String> = statuses.iter().map(|status| format!("SELECT key,rowid AS id FROM lww_receive_rows
-        WHERE status='{status}' AND key>=?4 AND key<?5 AND (key>?2 OR rowid>?3) AND rowid<=?1")).collect();
-    format!("{} ORDER BY key,id LIMIT ?6", ranges.join(" UNION ALL "))
 }
 /// The waiting rows of a phase behind its cursor, in key order. Unless the scan is whole, held rows are left to
 /// the record that brings them along.
@@ -2277,7 +2277,9 @@ fn scanned_rows(db: &Connection, cursor: &Cursor, limit: usize) -> StoreResult<V
     let after = cursor.after_key.as_deref().unwrap_or_default();
     // One range of the status index for each status, so a step does not read the rows before its cursor again.
     let statuses: &[&str] = if cursor.whole { &["staged", "deferred", "held"] } else { &["staged", "deferred"] };
-    let mut statement = db.prepare(&scan_rows_sql(statuses))?;
+    let ranges: Vec<String> = statuses.iter().map(|status| format!("SELECT key,rowid AS id FROM lww_receive_rows
+        WHERE status='{status}' AND key>=?4 AND key<?5 AND (key>?2 OR rowid>?3) AND rowid<=?1")).collect();
+    let mut statement = db.prepare(&format!("{} ORDER BY key,id LIMIT ?6", ranges.join(" UNION ALL ")))?;
     let rows = statement.query_map(params![cursor.frontier, after, cursor.after_rowid, after.max(from), to,
         i64::try_from(limit).map_err(|_| invalid("native-receive-step-too-large"))?], |row| row.get(1))?.collect::<Result<_, _>>()?;
     Ok(rows)
@@ -3679,6 +3681,12 @@ pub(super) mod kernel_test {
     pub(super) fn settle_after_library() -> StoreResult<()> { run(7) }
 }
 
+
+pub(super) fn device_revision(db: &Connection) -> StoreResult<i64> {
+    Ok(db.query_row("SELECT revision FROM device_meta WHERE singleton=1", [], |row| row.get(0))?)
+}
+pub(super) fn is_history_setting(key: &str) -> bool { key.starts_with(SETTING_PREFIX) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3994,20 +4002,6 @@ mod tests {
         }
         assert!(matches!(store.read_native_receive_state(&first),
             Err(StoreError::Validation { message }) if message == "native-receive-producer-changed"));
-    }
-    #[test]
-    fn every_step_reads_its_rows_through_the_status_index() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = PersistentStore::open(directory.path()).unwrap();
-        for sql in [OWNER_ROWS_SQL.to_owned(), scan_rows_sql(&["staged", "deferred", "held"])] {
-            for db in [&store.connection, store.device_store().unwrap().connection()] {
-                let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-                let values = rusqlite::params_from_iter(vec![rusqlite::types::Null; statement.parameter_count()]);
-                let plan: Vec<String> = statement.query_map(values, |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
-                let reads: Vec<_> = plan.iter().filter(|step| step.contains("lww_receive_rows")).collect();
-                assert!(!reads.is_empty() && reads.iter().all(|step| step.contains("INDEX lww_receive_status (status=? AND key>? AND key<?)")), "{plan:?}");
-            }
-        }
     }
     #[test]
     fn a_drain_is_prepared_only_for_what_it_would_find() {

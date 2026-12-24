@@ -4193,39 +4193,6 @@ describe('Chats imperative mount lifecycle', () => {
         expect(chatMountProbe.unmounts).toHaveLength(unmounts)
     })
 
-    test.each([
-        ['the first message', (owner: character) => { owner.firstMessage = 'edited greeting' }, ['edited greeting']],
-        ['the chosen greeting', (owner: character) => { owner.chats[0].fmIndex = 0 }, ['second greeting']],
-        // The quote is drawn by a stand-in without a message.
-        ["the creator's notes", (owner: character) => { owner.creatorNotes = 'a quote' }, [undefined, 'first greeting']],
-    ] as const)('draws the greeting that a scroll brought to the screen again after a change of %s', async (_what, change, expected) => {
-        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
-            return this.classList.contains('scroll-parent') ? 500 : 0
-        })
-        const messages = Array.from({ length: 12 }, (_, index) => makeMessage(index))
-        const owner = makeCharacter(messages)
-        owner.chats[0].fmIndex = -1
-        owner.alternateGreetings = ['second greeting']
-        mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: makePersistentViewportSource(messages) } })
-        const greeting = () => Array.from(target.querySelectorAll<HTMLElement>('[data-chat-conversation-start-content] [data-chat-probe]'), (row) => row.dataset.message)
-        await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message)).toContain('message-11'))
-        expect(greeting()).toEqual([])
-        const box = target.querySelector<HTMLElement>('.scroll-parent')!
-        let scrolled = 0
-        await vi.waitFor(() => {
-            if (greeting().length === 0) {
-                box.dispatchEvent(new Event('wheel'))
-                box.scrollTop = scrolled -= 100
-                box.dispatchEvent(new Event('scroll'))
-            }
-            expect(greeting()).toEqual(['first greeting'])
-        }, { timeout: 5000, interval: 20 })
-        await domSettled()
-
-        change((mounted as HarnessInstance).getCurrentCharacter())
-        await vi.waitFor(() => expect(greeting()).toEqual(expected))
-    })
-
     test('rechecks greeting admission when in-place parser scripts, global modules or the greeting display reload', async () => {
         const messages = [makeMessage(0)]
         const currentCharacter = makeCharacter(messages)

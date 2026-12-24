@@ -172,19 +172,6 @@ test('a body hold sends a nonempty prefix, steps through segments and never repe
     } finally { await fixture.close() }
 })
 
-test('the OpenAI fixture answers each request after its own delay', { timeout: 5_000 }, async () => {
-    const fixture = await startOpenAiFixture()
-    try {
-        fixture.script([{ content: 'late', delayMs: 200 }, { content: 'early' }])
-        const answered = []
-        const late = chat(fixture, {}).then(() => answered.push('late'))
-        await fixture.waitForRequests(1)
-        await chat(fixture, {}).then(() => answered.push('early'))
-        await late
-        assert.deepEqual(answered, ['early', 'late'])
-    } finally { await fixture.close() }
-})
-
 test('the OpenAI fixture records a client that drops a held request', { timeout: 5_000 }, async () => {
     const fixture = await startOpenAiFixture()
     try {

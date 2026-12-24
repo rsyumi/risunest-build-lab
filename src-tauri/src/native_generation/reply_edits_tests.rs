@@ -1036,7 +1036,10 @@ async fn send_until(case: &Value, after: usize, faults: impl FnOnce(&Arc<Mutex<O
         *sending.lock().unwrap() = Some(ticket.clone());
         harness.store.generation_bind_reroll(&ticket, "live").unwrap();
         let Ok(ReadyPreparation::Ready(ready)) = harness.prepare(&ticket).await else { break };
-        let execution = finish(harness.execute(ready)).await;
+        let mut limits = OwnerLimits::production();
+        // No periodic save of a slow stream adds a segment to one attempt only.
+        limits.stream_checkpoint_interval = std::time::Duration::from_secs(120);
+        let execution = finish(harness.execute_with(ready, limits)).await;
         answered.push(given - left(&harness) - 1);
         let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
         let Some(FollowUp::Continue { used_continue_tokens, .. }) = follow_up.filter(|_| left(&harness) > after) else { break };

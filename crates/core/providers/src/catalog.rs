@@ -237,6 +237,9 @@ pub fn is_gemini_image_model(id: &str) -> bool {
 /// Stock models of the Mistral API.
 pub fn is_direct_mistral(id: &str) -> bool { mistral::ENTRIES.iter().any(|entry| entry.id == id) }
 
+/// The stock Kobold, Ooba and Mancer models, which send the rendered chat template.
+pub fn is_text_template(id: &str) -> bool { text_template::ENTRIES.iter().any(|entry| entry.id == id) }
+
 /// Stock models of the NovelList text API.
 pub fn is_direct_novellist(id: &str) -> bool { novellist::ENTRIES.iter().any(|entry| entry.id == id) }
 
