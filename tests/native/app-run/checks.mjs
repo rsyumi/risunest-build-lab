@@ -926,10 +926,17 @@ function translates(s, prefix) {
         return counts
     }
 }
-/** Waits until this many messages of the chat show their translation, none of them asked for twice. */
+/**
+ * Waits until this many messages of the chat show their translation, none of them asked for twice.
+ * The app prepares two messages at a time. When it draws the chat again and both of them wait for an answer, the others show after it.
+ */
 async function translated(s, asked, prefix, count) {
     const again = () => Object.values(asked()).some(times => times > 1)
-    await until(async () => again() || await s.do('count', `[ko:${prefix}`) === count, `${count} translations`)
+    const taken = () => {
+        const own = s.provider.requests.filter(({ kind, text }) => kind === 'translate' && text.includes(`${prefix}000`))
+        return own.filter(({ finished }) => finished).length === count && own.filter(({ held }) => held).length === 2
+    }
+    await until(async () => again() || taken() || await s.do('count', `[ko:${prefix}`) === count, `${count} translations`)
     await delay(1_000)
     assert.ok(!again(), `a message is asked for again: ${JSON.stringify(asked())}`)
 }
