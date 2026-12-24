@@ -268,6 +268,7 @@ pub(super) fn marker_detail(character_id: &str, name: &str, character_type: &str
     })
 }
 
+#[cfg(test)]
 pub(super) fn is_marker_detail(detail: &Value) -> bool {
     detail
         .get("risuNestArchived")
@@ -1003,10 +1004,9 @@ pub(super) fn archive_character_with_cancellation_lww(
     now_ms: i64,
     is_cancelled: &dyn Fn() -> bool,
     context: Option<&super::lww::ArchiveContext<'_>>,
-    device: Option<&Connection>,
 ) -> StoreResult<RevisionResult> {
     archive_character_with_limit(connection, cas, character_id, expected_revision, now_ms,
-        is_cancelled, context, device, MAX_DECODED_ARCHIVE_BYTES)
+        is_cancelled, context, MAX_DECODED_ARCHIVE_BYTES)
 }
 
 fn write_archive_object(
@@ -1190,7 +1190,6 @@ pub(super) fn archive_character_with_limit(
     now_ms: i64,
     is_cancelled: &dyn Fn() -> bool,
     context: Option<&super::lww::ArchiveContext<'_>>,
-    device: Option<&Connection>,
     max_decoded_bytes: u64,
 ) -> StoreResult<RevisionResult> {
     if let Some(result)=super::lww::archive_request_result(connection,context)?{return Ok(result);}
@@ -1208,8 +1207,6 @@ pub(super) fn archive_character_with_limit(
     }
     let prepared = prepare_archived_character(connection, cas, &generation, character_id, now_ms, is_cancelled, context, max_decoded_bytes)?;
 
-    // Held through the library commit, so no reply can start in between.
-    let device = device.map(|device| Transaction::new_unchecked(device, rusqlite::TransactionBehavior::Immediate)).transpose()?;
     super::commit::incremental_commit(
         connection,
         expected_revision,
@@ -1217,13 +1214,6 @@ pub(super) fn archive_character_with_limit(
             ensure_not_cancelled(is_cancelled)?;
             if is_archived(transaction, active, character_id)? {
                 return Err(archived_error(character_id));
-            }
-            if let Some(device) = &device {
-                use super::generation::{has_protected_target, NativeGenerationTarget};
-                // The reply is written to a chat that the archive would take away.
-                if has_protected_target(device, transaction, NativeGenerationTarget::Character { character_id })? {
-                    return validation(format!("Character {character_id} has a reply in progress"));
-                }
             }
             Ok(())
         },
@@ -1343,6 +1333,11 @@ pub(super) fn restore_staged_rows(
     is_cancelled: &dyn Fn() -> bool,
 ) -> StoreResult<()> {
     let detail = serde_json::to_string(&payload.detail)?;
+    let recent_at = payload
+        .detail
+        .get("lastInteraction")
+        .and_then(Value::as_i64)
+        .unwrap_or_default();
 
     ensure_not_cancelled(is_cancelled)?;
     // Row by row: a bulk copy into the triggered library tables would buffer every
@@ -1432,12 +1427,18 @@ pub(super) fn restore_staged_rows(
     )?;
     transaction.execute(
         "UPDATE characters
-         SET compact_detail = ?3, external_fields = ?4, archived_object = NULL
+         SET compact_detail = ?3, external_fields = ?4, archived_object = NULL,
+             conversation_count = ?5, recent_at = ?6
          WHERE generation = ?1 AND character_id = ?2",
-        params![generation, character_id, record.compact, record.external_fields],
+        params![
+            generation,
+            character_id,
+            record.compact,
+            record.external_fields,
+            payload.conversation_count,
+            recent_at,
+        ],
     )?;
-    // The row may show what was received for the archived character, or nothing.
-    super::commit::refresh_character_catalog(transaction, generation, character_id)?;
     transaction.execute_batch(
         "DROP TABLE archive_restore.archive_restore_messages;
          DROP TABLE archive_restore.archive_restore_conversations;",
@@ -1486,7 +1487,6 @@ pub(super) fn restore_character_with_cancellation_lww(
             |transaction, generation, ()| {
                 restore_staged_rows(transaction, generation, character_id, &payload, is_cancelled)?;
                 super::lww::record_archive_state(transaction,generation,character_id,context,true)?;
-                super::stale_owner_heads::release_restored(transaction, cas, generation, character_id)?;
                 Ok(())
             },
         )
