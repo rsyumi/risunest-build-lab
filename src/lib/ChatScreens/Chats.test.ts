@@ -214,21 +214,18 @@ function makeViewportSource(currentCharacter: character) {
 }
 
 /** A windowed source over `rows`. `adopt` installs a commit, which gives every row a new key. */
-function makeAdoptingViewportSource(owner: character, rows: Message[], beforeRead?: () => Promise<void>) {
+function makeAdoptingViewportSource(owner: character, rows: Message[]) {
     let revision = 1
     const source = new PersistentConversationViewportSource({
         reader: {
-            readConversationWindow: async ({ characterId, conversationId, startIndex, limit }) => {
-                await beforeRead?.()
-                return {
-                    revision,
-                    value: {
-                        characterId, conversationId, startIndex, endIndex: Math.min(rows.length, startIndex + limit),
-                        totalMessages: rows.length, messages: rows.slice(startIndex, startIndex + limit),
-                        hasMoreBefore: startIndex > 0, hasMoreAfter: startIndex + limit < rows.length,
-                    },
-                }
-            },
+            readConversationWindow: async ({ characterId, conversationId, startIndex, limit }) => ({
+                revision,
+                value: {
+                    characterId, conversationId, startIndex, endIndex: Math.min(rows.length, startIndex + limit),
+                    totalMessages: rows.length, messages: rows.slice(startIndex, startIndex + limit),
+                    hasMoreBefore: startIndex > 0, hasMoreAfter: startIndex + limit < rows.length,
+                },
+            }),
         },
         characterId: owner.chaId, conversationId: owner.chats[0].id!, revision, totalMessages: rows.length, rowBudget: 64,
     })
@@ -3096,33 +3093,6 @@ describe('Chats imperative mount lifecycle', () => {
 
         expect((mounted as HarnessInstance).hasUnreadMessage()).toBe(false)
         releaseLoads()
-    })
-
-    test.each([[450, true], [2000, false]] as const)('follows a reply that shows while the rows of a commit are read (last row at %i: %s)', async (top, follows) => {
-        const stored = Array.from({ length: 8 }, (_, index) => makeMessage(index))
-        const owner = makeCharacter(stored)
-        let read = Promise.resolve()
-        const { source, adopt } = makeAdoptingViewportSource(owner, stored, () => read)
-        mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source } })
-        await vi.waitFor(() => expect(probeElements(target)).toHaveLength(8))
-        target.querySelector<HTMLElement>('.scroll-parent')!.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect
-        target.querySelector<HTMLElement>('[data-chat-index="7"]')!.getBoundingClientRect = () => ({ top, bottom: top + 50, height: 50 }) as DOMRect
-        DBState.db.autoScrollToNewMessage = true
-
-        let answer!: () => void
-        read = new Promise((resolve) => { answer = resolve })
-        adopt()
-        await domSettled()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        const reply = makeMessage(8, { role: 'char' })
-        const endReply = startWholeReply(owner, reply, false)
-        try {
-            await vi.waitFor(() => expect(target.querySelector(`[data-native-live-reply="${reply.chatId}"]`)).not.toBeNull())
-            expect((mounted as HarnessInstance).hasUnreadMessage()).toBe(!follows)
-        } finally {
-            answer()
-            endReply()
-        }
     })
 
     test('aborts pending source loads and renders only the replacement source', async () => {

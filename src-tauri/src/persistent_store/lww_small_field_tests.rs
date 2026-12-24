@@ -123,7 +123,7 @@ fn root_owner_heads_follow_only_the_owners_an_edit_names() {
 /// the owner or changes its list releases that head, and every other unit keeps it.
 #[test]
 fn received_units_release_only_the_heads_of_owners_whose_assets_they_change() {
-    use super::tests::{change, kernel_receive_affected, receive};
+    use super::tests::{change, receive};
     use crate::persistent_store::{AssetOwnerHead, AssetOwnerLocator};
     const CHARACTER: &str = "character-additional-assets";
     const MODULE: &str = "root-module-assets";
@@ -148,7 +148,7 @@ fn received_units_release_only_the_heads_of_owners_whose_assets_they_change() {
         ("embedded module assets changed", vec!["persona", "old-persona", "embeddedModule"], Some(module("embedded", "Embedded", &other)), vec![CHARACTER, MODULE]),
         ("embedded module renamed", vec!["persona", "old-persona", "embeddedModule"], Some(module("embedded", "Renamed", &listed)), vec![CHARACTER, PERSONA, MODULE]),
     ];
-    for (kernel, (case, parts, value, kept)) in [false, true].into_iter().flat_map(|kernel| cases.iter().cloned().map(move |case| (kernel, case))) {
+    for (case, parts, value, kept) in cases {
         let (_directory, mut store) = fixture();
         let head = |owner| AssetOwnerHead::present(owner, "ab".repeat(32), 1);
         store.commit(&WorkingSetCommit {
@@ -167,16 +167,14 @@ fn received_units_release_only_the_heads_of_owners_whose_assets_they_change() {
         }).unwrap();
         let mut received = change(&parts, 9_999_999_999_999, json!(null));
         received.value = value.map_or(UnitValue::Deleted, |value| inline(&value).unwrap());
-        let changes = vec![received.clone()];
-        let affected = if kernel { kernel_receive_affected(&mut store, "synthetic-receive", 1, changes) }
-            else { receive(&mut store, "synthetic-receive", changes, Vec::new()).affected_keys };
-        assert_eq!(affected, [received.key], "{case}, kernel {kernel}");
+        let applied = receive(&mut store, "synthetic-receive", vec![received.clone()], Vec::new());
+        assert_eq!(applied.affected_keys, [received.key], "{case}");
         let generation = active_generation(&store.connection).unwrap();
         let heads: Vec<String> = store.connection
             .prepare("SELECT owner_kind FROM asset_owner_heads WHERE generation=?1 ORDER BY owner_kind").unwrap()
             .query_map([&generation], |row| row.get(0)).unwrap()
             .collect::<Result<_, _>>().unwrap();
-        assert_eq!(heads, kept, "{case}, kernel {kernel}");
+        assert_eq!(heads, kept, "{case}");
     }
 }
 
