@@ -134,9 +134,15 @@ destination_controlled_writer!(
     write_risu_module_destination_controlled,
     SourceKind::RisuModule
 );
+destination_controlled_writer!(write_preset_destination_controlled, SourceKind::Preset);
+destination_controlled_writer!(write_editor_destination_controlled, SourceKind::EditorJson);
 destination_controlled_writer!(
     write_dataset_destination_controlled,
     SourceKind::Dataset
+);
+destination_controlled_writer!(
+    write_all_chats_destination_controlled,
+    SourceKind::AllChats
 );
 destination_controlled_writer!(
     write_gallery_destination_controlled,
@@ -255,7 +261,10 @@ enum SourceKind {
     CharacterCharX,
     CharacterCard,
     RisuModule,
+    Preset,
+    EditorJson,
     Dataset,
+    AllChats,
     Gallery,
 }
 
@@ -272,7 +281,10 @@ impl SourceKind {
             Self::CharacterCharX => Some(&["character.charx", "character.jpeg"]),
             Self::CharacterCard => Some(&["character.json", "character.png"]),
             Self::RisuModule => Some(&["module.risum"]),
+            Self::Preset => Some(&["preset.json", "preset.risup", "preset.risutl"]),
+            Self::EditorJson => Some(&["editor.json"]),
             Self::Dataset => Some(&["dataset.json"]),
+            Self::AllChats => Some(&["all-chats.json", "chat.txt", "chat.html"]),
             Self::Gallery => Some(&["gallery-output.bin"]),
         }
     }
@@ -315,7 +327,7 @@ fn write_desktop_destination_with_commit_kind<F: DestinationFileSystem>(
         Ok(file) => file,
         Err(source) => {
             // A file already at the name is not this export's.
-            recorded.discard();
+            let _ = recorded.discard();
             let _ = file_system.close_source(source_file);
             return Err(io_error("create destination temporary file", source));
         }
@@ -550,10 +562,11 @@ impl RecordedTemporary {
 
     /// Drops the record when the file at the path was never created by this writer, or is
     /// complete and no longer temporary.
-    pub(crate) fn discard(mut self) {
+    pub(crate) fn discard(mut self) -> io::Result<()> {
         if let Some(record) = self.record.take() {
-            let _ = fs::remove_file(record);
+            fs::remove_file(record)?;
         }
+        Ok(())
     }
 }
 

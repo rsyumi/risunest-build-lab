@@ -133,7 +133,7 @@ export async function archiveCharacterWithConfirmation(
     if (!await confirmWithTitle(strings.confirmTitle, body)) return false
     // An archived character cannot be open, so leave it before it is archived.
     const characters = DBState.db.characters
-    if (characters[get(selectedCharID)]?.chaId === characterId && !await clearCharacterSelection()) return false
+    if (characters[get(selectedCharID)]?.chaId === characterId && !await clearCharacterSelection(true)) return false
     return await runArchiveMutation('character-archive', (expectedRevision) =>
         store.archiveCharacter(characterId, expectedRevision, signal))
 }
@@ -148,4 +148,61 @@ export async function restoreArchivedCharacterWithConfirmation(
     if (!await confirmWithTitle(strings.restoreTitle, strings.restoreBody)) return false
     return await runArchiveMutation('character-restore', (expectedRevision) =>
         store.restoreCharacter(characterId, expectedRevision, signal))
+}
+
+/**
+ * Archives several characters after one confirmation that sums their chats, or none when `confirm` is false. Resolves
+ * the characters that were archived, stopping at the first one that fails.
+ */
+export async function archiveCharactersWithConfirmation(characterIds: readonly string[], confirm = true): Promise<string[]> {
+    if (!archiveIsAvailable() || !characterIds.length) return []
+    const store = getPersistentDataStore()
+    const pending: string[] = []
+    const total = { conversationCount: 0, messageCount: 0 }
+    try {
+        for (const id of characterIds) {
+            const preview = await store.archivePreview(id)
+            if (preview.archived) continue
+            pending.push(id)
+            total.conversationCount += preview.conversationCount
+            total.messageCount += preview.messageCount
+        }
+    } catch (error) {
+        console.error('Character archive preview failed', error)
+        alertError(language.risuNest.archive.archiveFailed)
+        return []
+    }
+    if (!pending.length) return []
+    const title = pending.length === 1
+        ? language.risuNest.archive.confirmTitle
+        : language.risuNest.catalog.archiveManyTitle.replace('{0}', formatCount(pending.length))
+    const body = await buildArchiveConfirmation({ characterId: '', name: '', ...total, archived: false })
+    if (confirm && !await confirmWithTitle(title, body)) return []
+    const selected = DBState.db.characters[get(selectedCharID)]?.chaId
+    if (selected && pending.includes(selected) && !await clearCharacterSelection(true)) return []
+    const archived: string[] = []
+    for (const id of pending) {
+        if (!await runArchiveMutation('character-archive', (expectedRevision) => store.archiveCharacter(id, expectedRevision))) break
+        archived.push(id)
+    }
+    return archived
+}
+
+/** Restores archived characters, after one confirmation unless `confirm` is false. Resolves the restored characters. */
+export async function restoreArchivedCharacters(characterIds: readonly string[], confirm = true): Promise<string[]> {
+    if (!archiveIsAvailable() || !characterIds.length) return []
+    const strings = language.risuNest.archive
+    if (confirm) {
+        const title = characterIds.length === 1
+            ? strings.restoreTitle
+            : language.risuNest.catalog.restoreManyTitle.replace('{0}', formatCount(characterIds.length))
+        if (!await confirmWithTitle(title, strings.restoreBody)) return []
+    }
+    const store = getPersistentDataStore()
+    const restored: string[] = []
+    for (const id of characterIds) {
+        if (!await runArchiveMutation('character-restore', (expectedRevision) => store.restoreCharacter(id, expectedRevision))) break
+        restored.push(id)
+    }
+    return restored
 }

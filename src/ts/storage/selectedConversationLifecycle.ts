@@ -4,6 +4,7 @@ import { safeStructuredClone } from '../safeStructuredClone'
 import type { Chat } from './database.svelte'
 import type { ConversationEdits } from './persistentDataStore'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
+import { canonicalValuesEqual } from './saveCoordinatorHelpers'
 
 type Variables = Record<string, unknown>
 export function variableMap(value: unknown): value is Variables {
@@ -95,6 +96,15 @@ export function captureVariables(chat: { scriptstate?: unknown }): unknown {
     if (draft) return draftVariables(state)
     const tracker = tracked.get(state)
     if (tracker) return tracker.capture()
+    const installed = trackVariables(state)
+    // Subscribe to subsequent edits without subscribing to the tracker installation.
+    untrack(() => { chat.scriptstate = installed.proxy })
+    tracked.set(chat.scriptstate as Variables, installed)
+    return installed.capture()
+}
+
+// The variables stay in use after their chat is paged out, so nothing here may refer to the chat.
+function trackVariables(state: Variables) {
     let notify: (() => void) | undefined
     const subscribe = createSubscriber(update => {
         notify = update
@@ -125,44 +135,54 @@ export function captureVariables(chat: { scriptstate?: unknown }): unknown {
             else if (!capture.before.has(key)) capture.before.set(key, old)
         }
     }
-    const nested = new WeakMap<object, object>()
-    const watch = (source: object, parent?: string): object => {
+    const nested = new WeakMap<object, { proxy: object; owners: Set<string> }>()
+    const watch = (source: object, owners = new Set<string>()): object => {
         const existing = nested.get(source)
-        if (existing) return existing
+        if (existing) {
+            for (const key of owners) existing.owners.add(key)
+            return existing.proxy
+        }
+        const changedKey = (key: PropertyKey) => {
+            if (source === state) remember(key)
+            else owners.forEach(remember)
+        }
         const proxy = new Proxy(source, {
             get(target, key) {
                 const value = Reflect.get(target, key)
                 return typeof key === 'string' && value && typeof value === 'object' && Object.hasOwn(target, key)
-                    ? watch(value, parent ?? key) : value
+                    ? watch(value, source === state ? new Set([key]) : owners) : value
             },
             set(target, key, value) {
-                if (Object.hasOwn(target, key) && Reflect.get(target, key) === value) return Reflect.set(target, key, value)
-                remember(parent ?? key)
+                const old = Reflect.get(target, key)
+                if (Object.hasOwn(target, key) && (Object.is(old, value) ||
+                    (old && typeof old === 'object' && nested.get(old)?.proxy === value && value !== undefined))) return true
+                changedKey(key)
+                if (value && typeof value === 'object' && nested.has(value) && typeof key === 'string') {
+                    watch(value, source === state ? new Set([key]) : owners)
+                }
                 const changed = Reflect.set(target, key, value)
                 if (changed) notify?.()
                 return changed
             },
             defineProperty(target, key, descriptor) {
-                remember(parent ?? key)
+                changedKey(key)
                 const changed = Reflect.defineProperty(target, key, descriptor)
                 if (changed) notify?.()
                 return changed
             },
             deleteProperty(target, key) {
-                remember(parent ?? key)
+                changedKey(key)
                 const changed = Reflect.deleteProperty(target, key)
                 if (changed) notify?.()
                 return changed
             },
         })
-        nested.set(source, proxy)
+        const entry = { proxy, owners }
+        nested.set(source, entry)
+        nested.set(proxy, entry)
         return proxy
     }
-    // The first read can come from a derived. Installing the write tracker is
-    // bookkeeping, and the tracker itself invalidates readers on later edits.
-    untrack(() => { chat.scriptstate = watch(state) })
-    tracked.set(chat.scriptstate as Variables, { capture, subscribe })
-    return capture()
+    return { proxy: watch(state), capture, subscribe }
 }
 
 /** Only an explicit replacement has no shared capture and needs a full key pass. */
@@ -191,7 +211,7 @@ export function variableEdits(before: Variables, after: Variables): Conversation
     for (const key of names) {
         const old = Object.hasOwn(before, key) ? before[key] : undefined
         const next = Object.hasOwn(after, key) ? after[key] : undefined
-        if (old === next || (old && next && typeof next === 'object' && JSON.stringify(old) === JSON.stringify(next))) continue
+        if (Object.is(old, next) || (old !== undefined && next !== undefined && canonicalValuesEqual(old, next))) continue
         if (next === undefined) edits.delete.push(key)
         else (old === undefined ? added : edits.set).push([key, safeStructuredClone(next)])
     }
@@ -207,6 +227,10 @@ export function writeVariables(state: Variables, edits: ConversationEdits) {
     }
 }
 
+export function isStoredMessageRow(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 const metadataOnlySelectedConversation = Symbol('metadataOnlySelectedConversation')
 
 export type MetadataOnlySelectedConversation = Chat & {
@@ -215,7 +239,6 @@ export type MetadataOnlySelectedConversation = Chat & {
 
 export function cloneConversationMetadata(
     conversation: Chat | Omit<Chat, 'message'>,
-    draft = false,
 ): Omit<Chat, 'message'> {
     const metadata = {} as Omit<Chat, 'message'>
     for (const key of Object.keys(conversation) as Array<keyof Chat>) {
@@ -223,7 +246,7 @@ export function cloneConversationMetadata(
         Object.defineProperty(metadata, key, {
             configurable: true,
             enumerable: true,
-            value: draft && key === 'scriptstate' && variableMap(conversation.scriptstate)
+            value: key === 'scriptstate' && variableMap(conversation.scriptstate)
                 ? draftVariables(captureVariables(conversation) as Variables)
                 : safeStructuredClone(conversation[key]),
             writable: true,
@@ -235,18 +258,7 @@ export function cloneConversationMetadata(
 export function createMetadataOnlySelectedConversation(
     conversation: Chat | Omit<Chat, 'message'>,
 ): MetadataOnlySelectedConversation {
-    const shell = {} as MetadataOnlySelectedConversation
-    const metadata = cloneConversationMetadata(conversation)
-    for (const key of Object.keys(metadata) as Array<
-        keyof Omit<Chat, 'message'>
-    >) {
-        Object.defineProperty(shell, key, {
-            configurable: true,
-            enumerable: true,
-            value: metadata[key],
-            writable: true,
-        })
-    }
+    const shell = cloneConversationMetadata(conversation) as MetadataOnlySelectedConversation
     Object.defineProperty(shell, 'message', {
         configurable: false,
         enumerable: false,

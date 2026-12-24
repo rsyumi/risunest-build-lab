@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { alertNormal } from 'src/ts/alert'
 import type { character, Message } from 'src/ts/storage/database.svelte'
@@ -13,6 +14,7 @@ import {
 } from 'src/ts/conversationViewportSource'
 import { EditableViewportFixture } from 'src/ts/conversationViewportSource.testSupport'
 import type { ConversationViewportSource } from 'src/ts/conversationViewportSource'
+import type { SelectedConversationMessageEditIntent, SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
 import type {
     LiveChatParserProjection,
     LiveChatParserProjectionResolver,
@@ -22,6 +24,8 @@ import type { ProcessScriptCaptureContext } from 'src/ts/process/scripts'
 import { captureResidentCbsHistory } from 'src/ts/prepareCbsHistory'
 import { planChatParserHistory } from 'src/ts/chatParserHistory'
 import { createChatParserHistoryProjection } from 'src/ts/chatParserHistoryProjection'
+import { startNativeLiveReply } from 'src/ts/process/nativeLiveReply.svelte'
+import type { NativeGenerationStreamUpdate } from 'src/ts/storage/nativeGeneration'
 
 const imageMocks = vi.hoisted(() => ({
     mode: 'normal',
@@ -85,11 +89,15 @@ class TestResizeObserver {
     }
 
     emit(target: Element, height: number) {
-        this.callback([{
+        this.emitBatch([target, height])
+    }
+
+    emitBatch(...sizes: [Element, number][]) {
+        this.callback(sizes.map(([target, height]) => ({
             target,
             borderBoxSize: [{ blockSize: height, inlineSize: 500 }],
             contentRect: { height } as DOMRectReadOnly,
-        } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver)
+        }) as unknown as ResizeObserverEntry), this as unknown as ResizeObserver)
     }
 }
 
@@ -204,6 +212,52 @@ function makeViewportSource(currentCharacter: character) {
     return { session, source }
 }
 
+/** A windowed source over `rows`. `adopt` installs a commit, which gives every row a new key. */
+function makeAdoptingViewportSource(owner: character, rows: Message[]) {
+    let revision = 1
+    const source = new PersistentConversationViewportSource({
+        reader: {
+            readConversationWindow: async ({ characterId, conversationId, startIndex, limit }) => ({
+                revision,
+                value: {
+                    characterId, conversationId, startIndex, endIndex: Math.min(rows.length, startIndex + limit),
+                    totalMessages: rows.length, messages: rows.slice(startIndex, startIndex + limit),
+                    hasMoreBefore: startIndex > 0, hasMoreAfter: startIndex + limit < rows.length,
+                },
+            }),
+        },
+        characterId: owner.chaId, conversationId: owner.chats[0].id!, revision, totalMessages: rows.length, rowBudget: 64,
+    })
+    return {
+        source,
+        adopt: () => source.installProjection(++revision, rows.length, true),
+        /** A commit that changes no message, such as one of the chat variables. */
+        save: () => source.installProjection(++revision, rows.length, false),
+    }
+}
+
+/** Starts a native live reply whose whole text has arrived. The returned function ends it as the runtime does. */
+function startWholeReply(owner: character, reply: Message, continued: boolean) {
+    let endRead!: (update: NativeGenerationStreamUpdate) => void
+    const lastRead = new Promise<NativeGenerationStreamUpdate>((resolve) => { endRead = resolve })
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const stopReply = startNativeLiveReply({
+        ticket: { epoch: '1', sequence: '1' },
+        characterId: owner.chaId,
+        conversationId: owner.chats[0].id!,
+        messageId: reply.chatId!,
+        ...(continued && { continuedMessageId: reply.chatId! }),
+        deferDisplay: false,
+        time: 42,
+    }, 'off', async (_ticket, have) => have === '1'
+        ? lastRead
+        : { sequence: '1', keep: 0, append: reply.data, closed: false })
+    return () => {
+        stopReply()
+        endRead({ sequence: '1', keep: reply.data.length, append: '', closed: true })
+    }
+}
+
 function makeMetadataOnlyCharacter(): character {
     const conversation = {
         id: 'chat-room-id',
@@ -248,8 +302,9 @@ function makePersistentViewportSource(messages: readonly Message[]) {
 
 function deferred<T>() {
     let resolve!: (value: T) => void
-    const promise = new Promise<T>((done) => { resolve = done })
-    return { promise, resolve }
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+    return { promise, resolve, reject }
 }
 
 function boundedProjection(
@@ -300,7 +355,7 @@ function boundedProjection(
 // The production resolver over resident rows, recording each row's latest projection.
 function residentRowParserResolver(
     messages: readonly Message[],
-    source: ReturnType<typeof makePersistentViewportSource>,
+    source: ConversationViewportSource,
     currentCharacter: character,
     onPrepare: () => void = () => {},
 ) {
@@ -309,6 +364,7 @@ function residentRowParserResolver(
         runtime: {
             store: { readConversationWindow: async () => { throw new Error('All test rows are resident') } } as any,
             captureSelectedConversationTarget: () => ({ ...selection, storeRevision: source.snapshot().storeRevision }) as any,
+            getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocallyForCheckpoint: async () => true,
             captureSelectedConversationAuthority: () => ({ ...selection, storeRevision: source.snapshot().storeRevision, totalMessages: messages.length,
                 sessionToken: 'session', sessionVersion: 0, persistedSessionVersion: 0 }) as any,
             getActiveConversationViewportSource: () => source,
@@ -333,7 +389,7 @@ function residentRowParserResolver(
         projections.set(input.row.absoluteIndex, projection)
         return projection
     })
-    return { resolve, projections }
+    return { resolve, projections, resolveTransientTail: resolver.resolveTransientTail! }
 }
 
 function probeElements(target: HTMLElement): HTMLElement[] {
@@ -395,6 +451,213 @@ describe('Chats imperative mount lifecycle', () => {
             document.body.replaceChildren()
             vi.unstubAllGlobals()
             vi.restoreAllMocks()
+        }
+    })
+
+    test.each(['array', 'viewport'] as const)('replaces the transient reply with its durable row in the %s list', async (kind) => {
+        const stored = [makeMessage(0), makeMessage(1)]
+        const owner = makeCharacter(stored)
+        const { session, source } = makeViewportSource(owner)
+        const reply = makeMessage(stored.length, { data: 'synthetic streamed tail' })
+        const prefix = 'synthetic streamed'
+        let sendNext!: (update: NativeGenerationStreamUpdate) => void
+        const next = new Promise<NativeGenerationStreamUpdate>((resolve) => { sendNext = resolve })
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+        const release = startNativeLiveReply({
+            ticket: { epoch: '1', sequence: '1' },
+            characterId: owner.chaId,
+            conversationId: owner.chats[0].id!,
+            messageId: reply.chatId!,
+            deferDisplay: false,
+            time: 42,
+        }, 'off', async (_ticket, have) => have === '1'
+            ? next
+            : { sequence: '1', keep: 0, append: prefix, closed: false })
+        try {
+            mounted = mount(ChatsHarness, {
+                target,
+                props: {
+                    initialCharacter: owner,
+                    initialMessages: kind === 'array' ? stored : undefined,
+                    initialViewportSource: kind === 'viewport' ? source : undefined,
+                },
+            })
+            const liveSelector = `[data-native-live-reply="${reply.chatId}"]`
+            await vi.waitFor(() => {
+                const live = target.querySelector<HTMLElement>(liveSelector)
+                expect(live?.dataset.chatIndex).toBe('2')
+                expect(live?.querySelector('[data-chat-probe]')?.getAttribute('data-message')).toBe(prefix)
+            })
+            const liveElement = target.querySelector(liveSelector)
+            sendNext({ sequence: '2', keep: prefix.length, append: ' tail', closed: true })
+            await vi.waitFor(() => expect(liveElement?.querySelector('[data-chat-probe]')?.getAttribute('data-message')).toBe(reply.data))
+            expect(target.querySelector(liveSelector)).toBe(liveElement)
+            expect(conversationStartProbe(target)?.dataset.index).toBe('-1')
+            expect(stored).toHaveLength(2)
+            expect(owner.chats[0].isStreaming).toBe(false)
+            expect(source.snapshot().rowAt(2)).toBeUndefined()
+
+            if (kind === 'viewport') session.append(reply)
+            else (mounted as HarnessInstance).setMessages([...stored, reply])
+            await vi.waitFor(() => {
+                expect(target.querySelector(liveSelector)).toBeNull()
+                expect(probeElements(target).filter((row) => row.dataset.message === reply.data)).toHaveLength(1)
+            })
+        } finally {
+            if (mounted) {
+                await unmount(mounted)
+                mounted = undefined
+            }
+            release()
+            source.dispose()
+        }
+    })
+
+    test.each([
+        ['new', 'session'], ['continued', 'session'], ['new', 'windowed'],
+    ] as const)('shows a finished %s reply until its stored row is drawn from the %s source', async (kind, sourceKind) => {
+        const stored = [makeMessage(1), makeMessage(2)]
+        const owner = makeCharacter([...stored])
+        const { session, source: sessionSource } = makeViewportSource(owner)
+        const rows = [...stored]
+        const { source: windowedSource, adopt } = makeAdoptingViewportSource(owner, rows)
+        const source = sourceKind === 'windowed' ? windowedSource : sessionSource
+        const continued = kind === 'continued'
+        const reply = continued ? { ...stored[1], data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply' })
+        const release = startWholeReply(owner, reply, continued)
+        const visible = () => probeElements(target).filter((row) => {
+            const container = row.closest<HTMLElement>('.chat-message-container')!
+            return container.style.display !== 'none' && container.dataset.chatHeightPending !== 'true'
+        }).map((row) => row.dataset.message)
+        const shown = continued ? [reply.data, stored[0].data] : [reply.data, stored[1].data, stored[0].data]
+        try {
+            mounted = mount(ChatsHarness, {
+                target,
+                props: { initialCharacter: owner, initialViewportSource: source },
+            })
+            await vi.waitFor(() => expect(visible()).toEqual(shown))
+            const live = target.querySelector<HTMLElement>('[data-native-live-reply]')!
+            const earlier = probeElements(target).at(-1)!
+            chatMountProbe.holdDisplay = true
+            if (sourceKind === 'windowed') {
+                rows.push(reply)
+                adopt()
+            } else if (continued) session.replaceRange(session.positionAt(1), 1, [reply])
+            else session.append(reply)
+            await domSettled()
+            release()
+            await vi.waitFor(() => expect(probeElements(target).filter((row) => row.dataset.message === reply.data)).toHaveLength(2))
+            expect(live.isConnected).toBe(true)
+            expect(visible()).toEqual(shown)
+
+            chatMountProbe.holdDisplay = false
+            for (const settle of [...chatMountProbe.pendingDisplays.values()]) settle()
+            expect(live.isConnected).toBe(false)
+            expect(visible()).toEqual(shown)
+            await vi.waitFor(() => expect(target.querySelector('[data-chat-mount-pending]')).toBeNull())
+            expect(probeElements(target)).toHaveLength(continued ? 2 : 3)
+            expect(earlier.isConnected).toBe(true)
+            if (sourceKind === 'windowed') expect(chatMountProbe.viewportBindings)
+                .toContainEqual(expect.objectContaining({ index: 0, rowKey: windowedSource.snapshot().keyAt(0) }))
+        } finally {
+            if (mounted) {
+                await unmount(mounted)
+                mounted = undefined
+            }
+            release()
+            windowedSource.dispose()
+            sessionSource.dispose()
+        }
+    })
+
+    test.each([
+        ['new', 'session'], ['continued', 'session'], ['new', 'windowed'], ['continued', 'windowed'],
+    ] as const)('keeps a live %s reply at its row while others are stored behind and removed before it in the %s source', async (kind, sourceKind) => {
+        const [first, second] = [makeMessage(1), makeMessage(2)]
+        const rows = [first, second]
+        const owner = makeCharacter([...rows])
+        const { session, source: sessionSource } = makeViewportSource(owner)
+        const { source: windowedSource, adopt } = makeAdoptingViewportSource(owner, rows)
+        const windowed = sourceKind === 'windowed'
+        const source = windowed ? windowedSource : sessionSource
+        const continued = kind === 'continued'
+        const change = (start: number, deleteCount: number, messages: Message[]) => {
+            if (!windowed) return session.replaceRange(session.positionAt(start), deleteCount, messages)
+            rows.splice(start, deleteCount, ...messages)
+            adopt()
+        }
+        const reply = continued ? { ...second, data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply' })
+        const added = makeMessage(9, { data: 'added by a button' })
+        const release = startWholeReply(owner, reply, continued)
+        const open = () => mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source } })
+        const shows = (...messages: Message[]) => vi.waitFor(() => {
+            expect(probeElements(target).map((row) => row.dataset.message)).toEqual(messages.map(({ data }) => data))
+            expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
+        })
+        const before = continued ? [] : [second]
+        try {
+            mounted = open()
+            await shows(reply, ...before, first)
+            change(2, 0, [added])
+            await shows(added, reply, ...before, first)
+            change(0, 1, [])
+            await shows(added, reply, ...before)
+            expect(target.querySelector<HTMLElement>('[data-native-live-reply]')!.dataset.chatIndex).toBe(continued ? '0' : '1')
+            expect([...target.querySelectorAll<HTMLElement>('.is-latest-chat-row [data-chat-probe]')].map((row) => row.dataset.message)).toEqual([added.data])
+
+            await unmount(mounted)
+            mounted = open()
+            await shows(added, reply, ...before)
+
+            if (continued) change(0, 1, [reply])
+            else change(1, 0, [reply])
+            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]') === null || continued).toBe(true))
+            release()
+            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).toBeNull())
+            await shows(added, reply, ...before)
+        } finally {
+            if (mounted) {
+                await unmount(mounted)
+                mounted = undefined
+            }
+            release()
+            windowedSource.dispose()
+            sessionSource.dispose()
+        }
+    })
+
+    test.each(['new', 'continued'] as const)('displays a text of a %s reply once while the chat is saved under it', async (kind) => {
+        const rows = [makeMessage(1), makeMessage(2)]
+        const owner = makeCharacter([...rows])
+        const { source, save } = makeAdoptingViewportSource(owner, rows)
+        const reply = kind === 'continued' ? { ...rows[1], data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply' })
+        let saving = false
+        const { resolve, resolveTransientTail } = residentRowParserResolver(rows, source, owner, () => {
+            if (saving) save()
+            saving = false
+        })
+        const displays: string[] = []
+        const resolver: LiveChatParserProjectionResolver = {
+            resolve,
+            resolveTransientTail(input) {
+                saving = !displays.length
+                displays.push(input.message.data)
+                return resolveTransientTail(input)
+            },
+        }
+        const release = startWholeReply(owner, reply, kind === 'continued')
+        try {
+            mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source, parserProjectionResolver: resolver } })
+            await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message)).toContain(reply.data))
+            save()
+            await source.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
+            await domSettled()
+            expect(displays).toEqual([reply.data])
+        } finally {
+            if (mounted) await unmount(mounted)
+            mounted = undefined
+            release()
+            source.dispose()
         }
     })
 
@@ -832,7 +1095,8 @@ describe('Chats imperative mount lifecycle', () => {
             queuedRows.every(
                 (element) =>
                     element.style.minHeight === '256px' &&
-                    element.style.flexBasis === '256px',
+                    element.style.flexBasis === '256px' &&
+                    element.dataset.chatMeasuringContent === 'true',
             ),
         ).toBe(true)
 
@@ -880,6 +1144,409 @@ describe('Chats imperative mount lifecycle', () => {
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
         expect(anchor.isConnected).toBe(true)
         expect(anchor.getBoundingClientRect().top).toBe(offset)
+    })
+
+    describe('height changes during browser-driven scrolls', () => {
+        const growth = 3_000
+
+        async function mountWithPendingRow(rowGrowth = growth) {
+            chatMountProbe.holdDisplay = true
+            const messages = Array.from({ length: 3 }, (_, index) => makeMessage(index))
+            mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: makeCharacter(messages) } })
+            await vi.waitFor(() => expect(chatMountProbe.pendingDisplays.size).toBe(2))
+            const anchor = target.querySelector<HTMLElement>('[data-chat-index="1"]')!
+            chatMountProbe.pendingDisplays.get(chatMountProbe.mounts.find(row => row.index === 1)!.instanceId)!()
+            await vi.waitFor(() => expect(anchor.dataset.chatMountPending).toBeUndefined())
+            const growing = target.querySelector<HTMLElement>('[data-chat-index="2"]')!
+            expect(growing.dataset.chatMountPending).toBe('true')
+            const settleGrowing = () =>
+                chatMountProbe.pendingDisplays.get(chatMountProbe.mounts.find(row => row.index === 2)!.instanceId)!()
+            const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+            scrollParent.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect
+            const scrollBy = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) => {
+                scrollParent.scrollTop += top
+            })
+            scrollParent.scrollBy = scrollBy
+            const place = (row: HTMLElement, top: () => number, height: () => number) => {
+                row.getBoundingClientRect = () => {
+                    const rowTop = top()
+                    const rowHeight = height()
+                    return { top: rowTop, bottom: rowTop + rowHeight, height: rowHeight } as DOMRect
+                }
+            }
+            for (const row of target.querySelectorAll<HTMLElement>('[data-chat-index]'))
+                place(row, () => -20_000 - scrollParent.scrollTop, () => 400)
+            place(anchor, () => 100 - scrollParent.scrollTop, () => 400)
+            place(
+                growing,
+                () => -20_000 - scrollParent.scrollTop,
+                () => (growing.dataset.chatHeightPending ? 256 : 256 + rowGrowth),
+            )
+            const scrollTo = (top: number) => {
+                scrollParent.scrollTop = top
+                scrollParent.dispatchEvent(new Event('scroll'))
+            }
+            return { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo }
+        }
+
+        /** A finished reply that reaches past the top of the screen while its stored row is still drawn behind it. */
+        async function mountWithCoveredReply(kind: 'new' | 'continued', windowed = false) {
+            const stored = [makeMessage(0), makeMessage(1)]
+            const owner = makeCharacter([...stored])
+            const { session, source: sessionSource } = makeViewportSource(owner)
+            const rows = [...stored]
+            const { source: windowedSource, adopt } = makeAdoptingViewportSource(owner, rows)
+            const source = windowed ? windowedSource : sessionSource
+            const continued = kind === 'continued'
+            const reply = continued ? { ...stored[1], data: 'message-1 synthetic tail' } : makeMessage(2)
+            const release = startWholeReply(owner, reply, continued)
+            onTestFinished(async () => {
+                if (mounted) await unmount(mounted)
+                mounted = undefined
+                release()
+                windowedSource.dispose()
+                sessionSource.dispose()
+            })
+            mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source } })
+            const live = await vi.waitFor(() => {
+                const row = target.querySelector<HTMLElement>('[data-native-live-reply]')
+                expect(row?.querySelector<HTMLElement>('[data-chat-probe]')?.dataset.message).toBe(reply.data)
+                expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
+                return row!
+            })
+            const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+            scrollParent.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect
+            const scrollBy = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) => { scrollParent.scrollTop += top })
+            scrollParent.scrollBy = scrollBy
+            const rect = (top: number, height: number) => ({ top, bottom: top + height, height }) as DOMRect
+            for (const other of target.querySelectorAll<HTMLElement>('.chat-message-container'))
+                other.getBoundingClientRect = () => rect(-20_000 - scrollParent.scrollTop, 400)
+            const earlier = target.querySelector<HTMLElement>(`[data-chat-index="${continued ? 0 : 1}"]`)!
+            let earlierHeight = 200
+            let row: HTMLElement | undefined
+            // The list ends at the scroll offset, so a taller stored row reaches further up.
+            const replyTop = () => (row && !row.style.display ? -300 - growth : -300) - scrollParent.scrollTop
+            live.getBoundingClientRect = () => rect(replyTop(), 900)
+            earlier.getBoundingClientRect = () => rect(replyTop() - earlierHeight, earlierHeight)
+            const scrollTo = (top: number) => {
+                scrollParent.scrollTop = top
+                scrollParent.dispatchEvent(new Event('scroll'))
+            }
+            scrollTo(-100)
+            const store = async () => {
+                chatMountProbe.holdDisplay = true
+                if (windowed) {
+                    rows.push(reply)
+                    adopt()
+                } else if (continued) session.replaceRange(session.positionAt(1), 1, [reply])
+                else session.append(reply)
+                await domSettled()
+                release()
+                row = await vi.waitFor(() => {
+                    const element = target.querySelector<HTMLElement>(`[data-chat-index="${continued ? 1 : 2}"]:not([data-native-live-reply])`)
+                    expect(element?.querySelector('[data-chat-probe]')).toBeInstanceOf(HTMLElement)
+                    return element!
+                })
+                row.getBoundingClientRect = () => row!.style.display === 'none' ? rect(0, 0) : rect(replyTop(), 900 + growth)
+                expect(live.isConnected).toBe(true)
+                return row
+            }
+            const settle = () => {
+                chatMountProbe.holdDisplay = false
+                for (const done of [...chatMountProbe.pendingDisplays.values()]) done()
+            }
+            const growEarlier = (by: number) => {
+                earlierHeight += by
+                TestResizeObserver.instances[0].emit(earlier, earlierHeight)
+            }
+            return { live, earlier, scrollParent, scrollBy, scrollTo, store, settle, growEarlier }
+        }
+
+        const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+
+        test.each([
+            { kind: 'new', windowed: false }, { kind: 'continued', windowed: false }, { kind: 'new', windowed: true },
+        ] as const)('keeps a finished $kind reply in place of its taller stored row until a key scroll ends (windowed: $windowed)', async ({ kind, windowed }) => {
+            const { live, scrollParent, scrollBy, scrollTo, store, settle } = await mountWithCoveredReply(kind, windowed)
+            scrollParent.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }))
+            scrollTo(-110)
+            const row = await store()
+            // Any correction during the browser's own scroll would cut it short.
+            expect(scrollBy).not.toHaveBeenCalled()
+            settle()
+            expect(live.isConnected).toBe(true)
+            scrollTo(-150)
+            expect(live.isConnected).toBe(true)
+            expect(scrollBy).not.toHaveBeenCalled()
+            const offset = live.getBoundingClientRect().top
+            scrollParent.dispatchEvent(new Event('scrollend'))
+            expect(live.isConnected).toBe(false)
+            expect(row.style.display).toBe('')
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+            expect(row.getBoundingClientRect().top).toBe(offset)
+        })
+
+        test.each([
+            { kind: 'new', top: -700, afterKey: false }, { kind: 'new', top: -700, afterKey: true },
+            { kind: 'continued', top: -110, afterKey: false },
+        ] as const)('shows the taller stored row of a finished $kind reply at the reading point during a scrollbar drag (after a key: $afterKey)', async ({ kind, top, afterKey }) => {
+            const { live, earlier, scrollParent, scrollBy, scrollTo, store, settle } = await mountWithCoveredReply(kind)
+            const drag = () => scrollParent.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }))
+            if (afterKey) scrollParent.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }))
+            else drag()
+            scrollTo(top)
+            await store()
+            let offset = earlier.getBoundingClientRect().top
+            settle()
+            if (afterKey) {
+                expect(live.isConnected).toBe(true)
+                drag()
+                scrollTo(top - 10)
+                offset += 10
+            }
+            expect(live.isConnected).toBe(false)
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+            expect(earlier.getBoundingClientRect().top).toBe(offset)
+        })
+
+        test('does not take the stored row of a finished reply for growth outside the viewport', async () => {
+            const { live, scrollParent, scrollBy, scrollTo, store, settle } = await mountWithCoveredReply('new')
+            await store()
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            scrollTo(-130)
+            scrollTo(-160)
+            settle()
+            expect(live.isConnected).toBe(false)
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+            // The reader's next step is as long as the row itself.
+            scrollTo(scrollParent.scrollTop - 30 - 900 - growth)
+            expect(scrollBy).toHaveBeenCalledOnce()
+        })
+
+        test('undoes a re-applied wheel step while a finished reply stands in for its stored row', async () => {
+            const { live, scrollParent, scrollBy, scrollTo, store, growEarlier } = await mountWithCoveredReply('continued')
+            await store()
+            growEarlier(0)
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            scrollTo(-130)
+            scrollTo(-160)
+            const offset = live.getBoundingClientRect().top
+            growEarlier(400)
+            scrollTo(-190 - 400)
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 400, behavior: 'instant' })
+            expect(live.getBoundingClientRect().top).toBe(offset + 30)
+        })
+
+        test.each([
+            { input: 'wheel', size: growth, shifted: true, corrected: true },
+            // A small change is told apart from the animation's own 30 px steps.
+            { input: 'wheel', size: 60, shifted: true, corrected: true },
+            { input: 'wheel', size: growth, shifted: false, corrected: false },
+            // A finger drag, and the fling after it: Android re-applies its position in both.
+            { input: 'touch', size: growth, shifted: true, corrected: true },
+        ])('undoes the step a wheel animation or touch scroll re-applies after a row outside the viewport grows ($input, $size px, shifted: $shifted)', async ({ input, size, shifted, corrected }) => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow(size)
+            const observer = TestResizeObserver.instances[0]
+            observer.emit(growing, 256)
+            scrollParent.dispatchEvent(input === 'wheel' ? new WheelEvent('wheel', { deltaY: -100 }) : new Event('touchmove'))
+            scrollTo(-30)
+            scrollTo(-60)
+            const offset = anchor.getBoundingClientRect().top
+            settleGrowing()
+            expect(growing.dataset.chatHeightPending).toBeUndefined()
+            // The released row then reports the same growth as its settled size.
+            observer.emit(growing, 256 + size)
+            // The animation's next step: 30 px, plus the growth when it re-applies its own position.
+            scrollTo(-90 - (shifted ? size : 0))
+            if (corrected) expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: size, behavior: 'instant' })
+            else expect(scrollBy).not.toHaveBeenCalled()
+            expect(anchor.getBoundingClientRect().top).toBe(offset + 30 + (shifted && !corrected ? size : 0))
+        })
+
+        test('leaves scrolls after a touch scroll has stopped alone', async () => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow()
+            const observer = TestResizeObserver.instances[0]
+            observer.emit(growing, 256)
+            scrollParent.dispatchEvent(new Event('touchstart'))
+            scrollParent.dispatchEvent(new Event('touchmove'))
+            scrollParent.dispatchEvent(new Event('touchend'))
+            scrollTo(-30)
+            scrollTo(-60)
+            const now = performance.now()
+            const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 4_000)
+            try {
+                // Any fling ended a while ago; the next scroll comes from somewhere else.
+                scrollTo(-90)
+                const offset = anchor.getBoundingClientRect().top
+                settleGrowing()
+                observer.emit(growing, 256 + growth)
+                scrollTo(-120 - growth)
+                expect(scrollBy).not.toHaveBeenCalled()
+                expect(anchor.getBoundingClientRect().top).toBe(offset + 30 + growth)
+            } finally {
+                clock.mockRestore()
+            }
+        })
+
+        test('leaves wheel scrolling without animation alone, also right after a touch scroll', async () => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow(100)
+            scrollParent.dispatchEvent(new Event('touchmove'))
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            scrollTo(-100)
+            settleGrowing()
+            expect(growing.dataset.chatHeightPending).toBeUndefined()
+            TestResizeObserver.instances[0].emit(growing, 356)
+            const offset = anchor.getBoundingClientRect().top
+            // The next notch also scrolls its whole delta at once, as far as the change.
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            scrollTo(-200)
+            expect(scrollBy).not.toHaveBeenCalled()
+            expect(anchor.getBoundingClientRect().top).toBe(offset + 100)
+        })
+
+        test('corrects only recent height changes of rows outside the viewport', async () => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo } = await mountWithPendingRow()
+            settleGrowing()
+            let outsideHeight = 400
+            place(growing, () => -20_000 - scrollParent.scrollTop, () => outsideHeight)
+            const observer = TestResizeObserver.instances[0]
+            observer.emit(anchor, 400)
+            observer.emit(growing, outsideHeight)
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            scrollTo(-30)
+            scrollTo(-60)
+            outsideHeight += 1_000
+            observer.emit(growing, outsideHeight)
+            for (let frame = 0; frame < 4; frame += 1) await nextFrame()
+            scrollTo(-90)
+            const offset = anchor.getBoundingClientRect().top
+            // A message in view keeps growing while the wheel animation runs.
+            observer.emit(anchor, 500)
+            observer.emit(anchor, 650)
+            outsideHeight += 2_000
+            observer.emit(growing, outsideHeight)
+            scrollTo(-120 - 2_000)
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 2_000, behavior: 'instant' })
+            expect(anchor.getBoundingClientRect().top).toBe(offset + 30)
+        })
+
+        test.each([
+            { keyTarget: 'scroller', end: 'scrollend', held: true },
+            { keyTarget: 'scroller', end: 'quiet', held: true },
+            { keyTarget: 'body after a press in the chat', end: 'scrollend', held: true },
+            { keyTarget: 'body', end: 'scrollend', held: false },
+            { keyTarget: 'textarea', end: 'scrollend', held: false },
+        ])('holds new rows during a key scroll on the $keyTarget until it ends ($end)', async ({ keyTarget, end, held }) => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo } = await mountWithPendingRow()
+            // Releasing the row moves the reader unless the app corrects it.
+            place(anchor, () => 100 - scrollParent.scrollTop - (growing.dataset.chatHeightPending ? 0 : growth), () => 400)
+            // With scrollend available, a key that does not scroll still ends after the quiet period.
+            Object.defineProperty(scrollParent, 'onscrollend', { value: null, configurable: true })
+            let keySource: EventTarget = scrollParent
+            if (keyTarget === 'body after a press in the chat') {
+                anchor.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+                window.dispatchEvent(new PointerEvent('pointerup'))
+                keySource = document.body
+            } else if (keyTarget === 'body') {
+                keySource = document.body
+            } else if (keyTarget === 'textarea') {
+                const editor = document.createElement('textarea')
+                anchor.appendChild(editor)
+                keySource = editor
+            }
+            keySource.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }))
+            settleGrowing()
+            if (!held) {
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+                return
+            }
+            expect(growing.dataset.chatHeightPending).toBe('true')
+            if (end === 'scrollend') {
+                const reconciled = chatMountProbe.mounts.length
+                ;(mounted as HarnessInstance).updateMessage(0, 'edited during the scroll')
+                await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(reconciled))
+                expect(growing.dataset.chatHeightPending).toBe('true')
+                scrollTo(-300)
+                expect(growing.dataset.chatHeightPending).toBe('true')
+                scrollParent.dispatchEvent(new Event('scrollend'))
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+            } else {
+                await vi.waitFor(() => expect(growing.dataset.chatHeightPending).toBeUndefined(), { timeout: 800 })
+            }
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+        })
+
+        test('ends a key hold once a touch held through it is released', async () => {
+            const { growing, settleGrowing, scrollParent } = await mountWithPendingRow()
+            scrollParent.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch' }))
+            scrollParent.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+            settleGrowing()
+            await new Promise(resolve => setTimeout(resolve, 300))
+            expect(growing.dataset.chatHeightPending).toBe('true')
+            window.dispatchEvent(new PointerEvent('pointerup'))
+            await vi.waitFor(() => expect(growing.dataset.chatHeightPending).toBeUndefined())
+        })
+
+        test.each([
+            { placement: 'below', end: 'pointerup' },
+            { placement: 'reaches', end: 'pointerup' },
+            { placement: 'above', end: 'pointerup' },
+            { placement: 'above', end: 'move without buttons' },
+            { placement: 'above', end: 'navigation' },
+        ])('holds a new row above the reading point during a scrollbar drag ($placement, $end)', async ({ placement, end }) => {
+            const { anchor, growing, settleGrowing, scrollParent, scrollBy, place, scrollTo } = await mountWithPendingRow()
+            const anchoringRule = readFileSync('src/styles.css', 'utf8').match(/\[data-chat-scroll-anchoring="off"\]\s*\{[^}]*\}/)
+            expect(anchoringRule).not.toBeNull()
+            const style = document.createElement('style')
+            style.textContent = anchoringRule![0]
+            document.head.append(style)
+            onTestFinished(() => style.remove())
+            const anchoring = () => getComputedStyle(scrollParent).getPropertyValue('overflow-anchor')
+            expect(anchoring()).not.toBe('none')
+            let growingTop = placement === 'below' ? 300 : -2_000
+            place(growing, () => growingTop, () => (growing.dataset.chatHeightPending ? 256 : 256 + growth))
+            // Rows below the reading point push it up when they grow.
+            place(
+                anchor,
+                () => 100 - scrollParent.scrollTop - (!growing.dataset.chatHeightPending && growingTop > 0 ? growth : 0),
+                () => 400,
+            )
+            scrollParent.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse' }))
+            expect(anchoring()).toBe('none')
+            settleGrowing()
+            if (placement === 'below') {
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+                expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+            } else {
+                expect(growing.dataset.chatHeightPending).toBe('true')
+                // Reconciling the window keeps the held reservation.
+                const reconciled = chatMountProbe.mounts.length
+                ;(mounted as HarnessInstance).updateMessage(0, 'edited during the drag')
+                await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(reconciled))
+                expect(growing.dataset.chatHeightPending).toBe('true')
+                scrollTo(-50)
+                expect(growing.dataset.chatHeightPending).toBe('true')
+            }
+            if (placement === 'reaches') {
+                growingTop = 300
+                scrollTo(-60)
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+                expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: -growth, behavior: 'instant' })
+            }
+            if (end === 'navigation') {
+                const jumping = (mounted as HarnessInstance).jumpToLatestMessage()
+                expect(growing.dataset.chatHeightPending).toBeUndefined()
+                expect(anchoring()).not.toBe('none')
+                await jumping
+                return
+            }
+            if (end === 'pointerup') window.dispatchEvent(new PointerEvent('pointerup'))
+            else window.dispatchEvent(new PointerEvent('pointermove', { buttons: 0 }))
+            expect(anchoring()).toBe('none')
+            await vi.waitFor(() => expect(anchoring()).not.toBe('none'), { timeout: 2_000 })
+            expect(growing.dataset.chatHeightPending).toBeUndefined()
+            if (placement === 'above') expect(scrollBy).not.toHaveBeenCalled()
+        })
     })
 
     test('bounds unfinished projections before message bodies mount', async () => {
@@ -1784,6 +2451,30 @@ describe('Chats imperative mount lifecycle', () => {
         expect(chatMountProbe.unmounts).toEqual([])
     })
 
+    test('prepares a row again when it turns out to have read a row edited meanwhile', async () => {
+        const messages = [makeMessage(0), makeMessage(1)]
+        const source = makePersistentViewportSource(messages)
+        const currentCharacter = makeMetadataOnlyCharacter()
+        const { resolve: prepare } = residentRowParserResolver(messages, source, currentCharacter)
+        let overtaken = false
+        const resolve = vi.fn(async (input: Parameters<LiveChatParserProjectionResolver['resolve']>[0]) => {
+            const projection = await prepare(input)
+            if (overtaken || input.row.absoluteIndex !== 1) return projection
+            overtaken = true
+            source.applyOptimisticRange(0, 1, [{ ...messages[0], data: 'edited row' }])
+            await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message)).toEqual(['edited row']))
+            await domSettled()
+            input.dependencies!.all = true
+            return projection
+        })
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: currentCharacter,
+            initialViewportSource: source, parserProjectionResolver: { resolve } } })
+        await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message).sort())
+            .toEqual(['edited row', 'message-1']))
+        expect(target.querySelector('[data-chat-load-error]')).toBeNull()
+        expect(resolve.mock.calls.filter(([input]) => input.row.absoluteIndex === 1)).toHaveLength(2)
+    })
+
     test.each(['history edit', 'revision advance'])('prepares a row again when a later pass follows a %s after its projection', async (change) => {
         const messages = Array.from({ length: 6 }, (_, index) => makeMessage(index))
         const source = makePersistentViewportSource(messages)
@@ -2683,7 +3374,7 @@ describe('Chats imperative mount lifecycle', () => {
         expect(chatMountProbe.restored).toEqual([])
     })
 
-    test('brings an open editor back after a compatibility scope reset', async () => {
+    test.each(['unchanged', 'disabled'])('brings an open editor back after a compatibility scope reset with its message %s', async (state) => {
         const messages = [makeMessage(0), makeMessage(1)]
         mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: makeCharacter(messages) } })
         await vi.waitFor(() => expect(probeElements(target)).toHaveLength(2))
@@ -2691,6 +3382,7 @@ describe('Chats imperative mount lifecycle', () => {
         chatMountProbe.activeEditors.add(instance)
         chatMountProbe.editorDrafts.set(instance, { kind: 'original', draft: 'kept', evidence: structuredClone(messages[1]) })
         const replacement = makeCharacter(structuredClone(messages))
+        if (state === 'disabled') replacement.chats[0].message[1].disabled = true
         ;(mounted as HarnessInstance).switchCharacter(replacement, replacement.chats[0].message)
         await vi.waitFor(() => expect(probeIdForMessage(target, 'message-1')).not.toBe(instance))
         await vi.waitFor(() => expect(probeElements(target).find((node) => node.dataset.message === 'message-1')?.dataset.restoredDraft).toBe('kept'))
@@ -2768,6 +3460,38 @@ describe('Chats imperative mount lifecycle', () => {
         ;(mounted as HarnessInstance).switchCharacterAndSource(makeMetadataOnlyCharacter(), makePersistentViewportSource(messages))
         await vi.waitFor(() => expect(probeIdForMessage(target, 'message-5')).not.toBe(instance))
         await vi.waitFor(() => expect(probeElements(target).find((node) => node.dataset.message === 'message-5')?.dataset.restoredDraft).toBe('windowed draft'))
+        expect(pendingEditorDrafts('character-id', 'chat-room-id')).toEqual([])
+    })
+
+    test.each([
+        ['still holds its text', false, 'message-15'],
+        ['has a new text and an ID of its own', true, 'text from elsewhere'],
+    ] as const)('restores a windowed draft by its message, which %s, when its prepared editor lost the row and the rows move again during the lookup', async (_case, soleId, text) => {
+        const messages = Array.from({ length: 20 }, (_, index) => makeMessage(index))
+        const lookups = [deferred<{ absoluteIndex: number; message: Message } | null>(), deferred<{ absoluteIndex: number; message: Message } | null>()]
+        const findUniqueMessage = vi.fn((_id: string) => lookups[findUniqueMessage.mock.calls.length - 1].promise)
+        const source = makePersistentViewportSource(messages)
+        mounted = mount(ChatsHarness, { target, props: {
+            initialCharacter: makeMetadataOnlyCharacter(), initialViewportSource: source,
+            selectedConversationOperations: { findUniqueMessage } as unknown as SelectedConversationOperations,
+        } })
+        await vi.waitFor(() => expect(probeElements(target).some((node) => node.dataset.message === 'message-15')).toBe(true))
+        const instance = probeIdForMessage(target, 'message-15')
+        const windowedEditor = { controller: Promise.resolve(null), location: () => null, soleId: () => soleId, retain: () => windowedEditor, release: vi.fn() }
+        chatMountProbe.activeEditors.add(instance)
+        chatMountProbe.editorDrafts.set(instance, { kind: 'original', draft: 'typed', evidence: structuredClone(messages[15]),
+            intent: { windowedEditor } as unknown as SelectedConversationMessageEditIntent })
+        source.applyOptimisticRange(10, 0, [makeMessage(90)])
+        await vi.waitFor(() => expect(findUniqueMessage).toHaveBeenCalledOnce())
+        source.applyOptimisticRange(10, 0, [makeMessage(91)])
+        const moved = { ...messages[15], data: text }
+        source.applyOptimisticRange(17, 1, [moved])
+        await domSettled()
+        lookups[0].reject(new Error('stale'))
+        await vi.waitFor(() => expect(findUniqueMessage).toHaveBeenCalledTimes(2))
+        lookups[1].resolve({ absoluteIndex: 17, message: moved })
+
+        await vi.waitFor(() => expect(probeElements(target).find((node) => node.dataset.message === text)?.dataset.restoredDraft).toBe('typed'))
         expect(pendingEditorDrafts('character-id', 'chat-room-id')).toEqual([])
     })
 
@@ -3469,6 +4193,39 @@ describe('Chats imperative mount lifecycle', () => {
         expect(chatMountProbe.unmounts).toHaveLength(unmounts)
     })
 
+    test.each([
+        ['the first message', (owner: character) => { owner.firstMessage = 'edited greeting' }, ['edited greeting']],
+        ['the chosen greeting', (owner: character) => { owner.chats[0].fmIndex = 0 }, ['second greeting']],
+        // The quote is drawn by a stand-in without a message.
+        ["the creator's notes", (owner: character) => { owner.creatorNotes = 'a quote' }, [undefined, 'first greeting']],
+    ] as const)('draws the greeting that a scroll brought to the screen again after a change of %s', async (_what, change, expected) => {
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+            return this.classList.contains('scroll-parent') ? 500 : 0
+        })
+        const messages = Array.from({ length: 12 }, (_, index) => makeMessage(index))
+        const owner = makeCharacter(messages)
+        owner.chats[0].fmIndex = -1
+        owner.alternateGreetings = ['second greeting']
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: makePersistentViewportSource(messages) } })
+        const greeting = () => Array.from(target.querySelectorAll<HTMLElement>('[data-chat-conversation-start-content] [data-chat-probe]'), (row) => row.dataset.message)
+        await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message)).toContain('message-11'))
+        expect(greeting()).toEqual([])
+        const box = target.querySelector<HTMLElement>('.scroll-parent')!
+        let scrolled = 0
+        await vi.waitFor(() => {
+            if (greeting().length === 0) {
+                box.dispatchEvent(new Event('wheel'))
+                box.scrollTop = scrolled -= 100
+                box.dispatchEvent(new Event('scroll'))
+            }
+            expect(greeting()).toEqual(['first greeting'])
+        }, { timeout: 5000, interval: 20 })
+        await domSettled()
+
+        change((mounted as HarnessInstance).getCurrentCharacter())
+        await vi.waitFor(() => expect(greeting()).toEqual(expected))
+    })
+
     test('rechecks greeting admission when in-place parser scripts, global modules or the greeting display reload', async () => {
         const messages = [makeMessage(0)]
         const currentCharacter = makeCharacter(messages)
@@ -3881,6 +4638,49 @@ describe('Chats imperative mount lifecycle', () => {
             end: gap.dataset.chatGapEnd,
             height: gap.style.height,
         }))).toEqual([{ start: '0', end: '137', height: `${137 * 256}px` }])
+    })
+
+    test('remembers the height measured with laid-out content, not a skipped-content placeholder', async () => {
+        const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
+        mounted = mount(ChatsHarness, {
+            target,
+            props: { initialMessages: messages, initialCharacter: makeCharacter(messages) },
+        })
+        await vi.waitFor(() => expect(probeElements(target)).toHaveLength(64))
+        await (mounted as HarnessInstance).jumpTo(0)
+
+        const content = probeElements(target).find((element) => element.dataset.message === 'message-0')!
+        const row = content.closest<HTMLElement>('[data-chat-render-key]')!
+        const observer = TestResizeObserver.instances[0]
+        // Far from the viewport, the browser skips the row's content unless the row measures it.
+        content.checkVisibility = (options?: CheckVisibilityOptions) =>
+            row.dataset.chatMeasuringContent === 'true' || !options?.contentVisibilityAuto
+        expect(row.dataset.chatMeasuringContent).toBe('true')
+        observer.emit(row, 1_000)
+        expect(row.dataset.chatMeasuringContent).toBeUndefined()
+
+        // The browser now skips the row's content and reports its placeholder size.
+        observer.emit(row, 530)
+
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        Object.defineProperty(scrollParent, 'clientWidth', { configurable: true, value: 640 })
+        // The rows report the new width together with the container, from a layout that still skipped their content.
+        observer.emitBatch([scrollParent, 800], [row, 530])
+        expect(row.dataset.chatMeasuringContent).toBe('true')
+        // The next layout lays the content out at the new width.
+        observer.emit(row, 1_200)
+        expect(row.dataset.chatMeasuringContent).toBeUndefined()
+
+        // Authored important styles keep the content skipped while the row measures it.
+        content.checkVisibility = (options?: CheckVisibilityOptions) => !options?.contentVisibilityAuto
+        Object.defineProperty(scrollParent, 'clientWidth', { configurable: true, value: 600 })
+        observer.emit(scrollParent, 800)
+        observer.emit(row, 530)
+
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        await (mounted as HarnessInstance).jumpToLatestMessage()
+        expect([...target.querySelectorAll<HTMLElement>('[data-chat-gap]')].map((gap) => gap.style.height))
+            .toEqual([`${137 * 256 + 944}px`])
     })
 
     test('disconnects the shared observer and releases mounted rows on teardown', async () => {

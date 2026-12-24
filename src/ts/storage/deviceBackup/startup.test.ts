@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { earlyStrings } from "../../../lang/early";
 
 const state = vi.hoisted(() => ({ invoke: vi.fn(), normalStarted: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -242,8 +243,8 @@ describe("device maintenance bootstrap ordering", () => {
     expect(state.normalStarted).not.toHaveBeenCalled();
   });
 
-  it("shows the retry panel in Korean on a Korean device", async () => {
-    vi.spyOn(navigator, "language", "get").mockReturnValue("ko-KR");
+  it.each(["ko", "de", "es", "vi", "ja", "zh-Hans", "zh-Hant"] as const)("shows the retry panel in %s", async (locale) => {
+    vi.spyOn(navigator, "language", "get").mockReturnValue(locale);
     state.invoke.mockImplementation((command: string) => {
       if (command === "native_startup_status") return Promise.resolve();
       if (command === "pds_store_upgrade_at_start") return Promise.resolve(null);
@@ -261,10 +262,10 @@ describe("device maintenance bootstrap ordering", () => {
       expect(found).not.toBeNull();
       return found as HTMLElement;
     });
-    // The panel runs before the language module loads, so its text has no language key.
-    for (const selector of ["h1", "p", "button"]) {
-      expect(panel.querySelector(selector)?.textContent, selector).toMatch(/[가-힣]/);
-    }
+    const copy = earlyStrings[locale];
+    expect(panel.querySelector("h1")?.textContent).toBe(copy.backup);
+    expect(panel.querySelector("p")?.textContent).toBe(copy.recovery);
+    expect(panel.querySelector("button")?.textContent).toBe(copy.retryRecovery);
   });
 
   it("reloads native completion directly instead of requesting clone recovery", async () => {
@@ -327,13 +328,25 @@ describe("device maintenance bootstrap ordering", () => {
     ]);
   });
 
-  it("explains a lack of space for the switch as the boot failure panel does", async () => {
+  type BootCopy = typeof import("../../../lang/en").languageEnglish.risuNest.boot;
+  const shortfall = 3 * 1024 ** 3;
+  type Shown = { text: string; heading?: string; button: string };
+  it.each([
+    ["a lack of space", { kind: "no-space", shortfallBytes: shortfall },
+      (boot: BootCopy, format: (bytes: number) => string): Shown =>
+        ({ text: boot.upgradeNoSpace.replace("{0}", format(shortfall)), heading: boot.title, button: boot.restart })],
+    ["another window holding the library", { kind: "busy" },
+      (boot: BootCopy): Shown => ({ text: boot.storeOpen, heading: boot.title, button: boot.restart })],
+    // The boot text of a failed switch names controls this panel does not have.
+    ["a failed switch", { kind: "failed", message: "synthetic" }, (): Shown => ({
+      text: earlyStrings.en.recovery,
+      button: earlyStrings.en.retryRecovery,
+    })],
+  ])("offers a retry after %s during the format switch", async (_case, result, explanation) => {
     const reload = vi.fn();
-    const shortfall = 3 * 1024 ** 3;
     state.invoke.mockImplementation((command: string) => {
       if (command === "native_startup_status") return Promise.resolve();
-      if (command === "pds_store_upgrade_at_start")
-        return Promise.resolve({ kind: "no-space", shortfallBytes: shortfall });
+      if (command === "pds_store_upgrade_at_start") return Promise.resolve(result);
       throw new Error(`Unexpected command: ${command}`);
     });
     const boot = (await import("../../../lang/en")).languageEnglish.risuNest.boot;
@@ -341,16 +354,15 @@ describe("device maintenance bootstrap ordering", () => {
     const { deviceMaintenanceBeforeBootstrap } = await import("./entry");
     void deviceMaintenanceBeforeBootstrap({ reload });
 
+    const shown = explanation(boot, formatRisuNestStorageBytes);
     const panel = await vi.waitFor(() => {
       const found = document.querySelector("main[role=\"status\"]");
-      expect(found?.querySelector("p")?.textContent).toBe(
-        boot.upgradeNoSpace.replace("{0}", formatRisuNestStorageBytes(shortfall)),
-      );
+      expect(found?.querySelector("p")?.textContent).toBe(shown.text);
       return found as HTMLElement;
     });
-    expect(panel.querySelector("h1")?.textContent).toBe(boot.title);
+    if (shown.heading) expect(panel.querySelector("h1")?.textContent).toBe(shown.heading);
     const restart = panel.querySelector("button") as HTMLButtonElement;
-    expect(restart.textContent).toBe(boot.restart);
+    expect(restart.textContent).toBe(shown.button);
     restart.click();
     expect(reload).toHaveBeenCalledOnce();
     expect(state.invoke).not.toHaveBeenCalledWith("native_device_backup_bootstrap");

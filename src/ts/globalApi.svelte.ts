@@ -1,3 +1,4 @@
+import { uiLanguageFor } from 'src/lang/uiLanguages'
 import { FetchBodyPreview, previewFetchRequest } from './network/boundedFetchPreview'
 import { observeProviderRequest } from './network/providerDiagnostics'
 import {
@@ -25,7 +26,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingStatusState, selIdState, ReloadGUIPointer, bodyIntercepterStore } from "./stores.svelte";
 import { loadPlugins } from "./plugins/plugins.svelte";
 import { alertConfirm, alertError, alertMd, alertNormal, alertNormalWait, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
-import { doingChat } from "./process/generationState";
+import { isNavigationClosedByGeneration, isNavigationRefusedByGeneration, navigationReopened } from "./process/generationState";
 import { hasher } from "./parser/parser.svelte";
 import { characterURLImport, hubURL, realmHubURL } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
@@ -86,7 +87,7 @@ import { selectAssetSourceRoute } from "./storage/assetSourceRoute";
 import { noteMissingAssetBody, trackAssetBodyArrival } from "./storage/assetBodyArrival.svelte";
 import { readActiveAsset, storeActiveAsset } from "./storage/accountAssetAccess";
 import { AppendableBuffer } from "./appendableBuffer"
-import { beginNavigationActivity } from './ui/navigationActivity'
+import { beginNavigationActivity, takeBackNavigation } from './ui/navigationActivity'
 import { yieldToUi } from './ui/yieldToUi'
 
 export { AppendableBuffer } from "./appendableBuffer"
@@ -112,6 +113,19 @@ interface fetchLog {
 }
 
 let fetchLog: fetchLog[] = []
+const FETCH_LOG_ENTRIES = 20
+const FETCH_LOG_CHARACTERS = 8_000_000
+
+/** Adds the newest entry and drops the oldest ones. Every request holds its whole prompt, so a long session would keep many. */
+function rememberFetch(entry: fetchLog) {
+    fetchLog.unshift(entry)
+    let characters = 0
+    const end = fetchLog.findIndex(({ body, response }, index) => {
+        characters += (body?.length ?? 0) + (response?.length ?? 0)
+        return index > 0 && (index >= FETCH_LOG_ENTRIES || characters > FETCH_LOG_CHARACTERS)
+    })
+    if (end !== -1) fetchLog.length = end
+}
 
 import { normalizeDownloadFileName } from "./downloadFileName"
 
@@ -584,7 +598,7 @@ export function addFetchLog(arg: {
     chatId?: string,
     status?: number
 }): number {
-    fetchLog.unshift({
+    rememberFetch({
         body: typeof (arg.body) === 'string' ? arg.body : JSON.stringify(arg.body, null, 2),
         header: JSON.stringify(arg.headers ?? {}, null, 2),
         response: typeof (arg.response) === 'string' ? arg.response : JSON.stringify(arg.response, null, 2),
@@ -678,7 +692,7 @@ async function performGlobalFetch(url: string, arg: GlobalFetchArgs): Promise<Gl
  */
 function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, arg: GlobalFetchArgs, status?: number) {
     try {
-        fetchLog.unshift({
+        rememberFetch({
             body: JSON.stringify(arg.body, null, 2),
             header: JSON.stringify(arg.headers ?? {}, null, 2),
             response: JSON.stringify(response, null, 2),
@@ -690,7 +704,7 @@ function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, 
         })
     }
     catch {
-        fetchLog.unshift({
+        rememberFetch({
             body: JSON.stringify(arg.body, null, 2),
             header: JSON.stringify(arg.headers ?? {}, null, 2),
             response: `${response}`,
@@ -700,10 +714,6 @@ function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, 
             chatId: arg.chatId,
             status: status
         })
-    }
-
-    if (fetchLog.length > 20) {
-        fetchLog.pop()
     }
 }
 
@@ -1585,7 +1595,7 @@ export function getLanguageCodes() {
         return {
             code: v.code.toLocaleLowerCase(),
             name: new Intl.DisplayNames([
-                DBState.db.language === 'cn' ? 'zh' : DBState.db.language
+                uiLanguageFor(DBState.db.language)
             ], {
                 type: 'language',
                 fallback: 'none'
@@ -1830,9 +1840,12 @@ export async function changeChatTo(IdOrIndex: string | number): Promise<boolean>
         selected?.characterId === characterId &&
         selected.conversationId === chatId &&
         chats[character.chatPage]?.id === chatId
-    ) return true
-    // The navigation fence would orphan the running response, so refuse first.
-    if(get(doingChat)){
+    ) {
+        takeBackNavigation('conversation', () => { if (!isNavigationClosedByGeneration()) fencePersistentNavigation() })
+        return true
+    }
+    // JS response application still belongs to the selected conversation.
+    if(isNavigationRefusedByGeneration()){
         alertToast(language.navigationBlockedWhileGenerating)
         return false
     }
@@ -1841,16 +1854,22 @@ export async function changeChatTo(IdOrIndex: string | number): Promise<boolean>
     const activity = beginNavigationActivity('conversation')
     try {
         await yieldToUi()
-        if (!activity.isCurrent()) return false
-        const currentCharacter = DBState.db.characters[selIdState.selId]
-        if (
-            currentCharacter?.chaId !== characterId ||
-            !Array.isArray(currentCharacter.chats) ||
-            !currentCharacter.chats.some((chat) => chat.id === chatId)
-        )
-            return false
-        const activated = await activateConversation(chatId)
-        return activity.isCurrent() ? activated : false
+        for (let attempt = 0; ; attempt++) {
+            if (!await navigationReopened(activity.isCurrent)) {
+                if (activity.isCurrent()) alertToast(language.navigationBlockedWhileGenerating)
+                return false
+            }
+            const currentCharacter = DBState.db.characters[selIdState.selId]
+            if (
+                currentCharacter?.chaId !== characterId ||
+                !Array.isArray(currentCharacter.chats) ||
+                !currentCharacter.chats.some((chat) => chat.id === chatId)
+            )
+                return false
+            const activated = await activateConversation(chatId)
+            if (!activity.isCurrent()) return false
+            if (activated || attempt > 0 || !isNavigationClosedByGeneration()) return activated
+        }
     } catch (error) {
         // A replacement or refresh holding storage refuses the switch like a stale click.
         if (error instanceof PersistentMutationFencedError) return false

@@ -13,7 +13,8 @@ vi.mock('src/ts/stores.svelte', () => {
 vi.mock('src/ts/process/modules', () => ({}))
 vi.mock('src/ts/gui/tooltip', () => ({ tooltip: () => {} }))
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(async () => true) }))
-vi.mock('src/ts/process/mcp/mcp', () => ({}))
+const mcp = vi.hoisted(() => ({ importMCPModule: vi.fn() }))
+vi.mock('src/ts/process/mcp/mcp', () => mcp)
 vi.mock('src/ts/interchangeability', () => ({}))
 vi.mock('src/ts/characters', () => ({}))
 vi.mock('src/lib/SideBars/LoreBook/LoreBookList.svelte', () => ({ default: () => {} }))
@@ -28,11 +29,13 @@ vi.mock('src/lib/UI/ToggleDefinitionEditor.svelte', () => ({
 }))
 vi.mock('src/lib/Gallery/AssetGallery.svelte', () => ({ default: () => {} }))
 vi.mock('src/ts/process/lorebook.svelte', () => ({}))
-vi.mock('src/ts/globalApi.svelte', () => ({}))
+vi.mock('src/ts/globalApi.svelte', () => ({ saveAsset: async () => 'assets/imported.css' }))
 vi.mock('src/ts/process/scripts', () => ({ importRegex: vi.fn() }))
-vi.mock('src/ts/util', () => ({}))
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
-const core = vi.hoisted(() => ({ invoke: vi.fn(async () => ({})) }))
+vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => DBState.db }))
+const core = vi.hoisted(() => ({ invoke: vi.fn(async () => ({})), native: false }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({
+    runtime: core.native ? 'tauri' : 'web', os: 'windows',
+})))
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({ ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: core.invoke }))
 const runtime = vi.hoisted(() => ({ flushPendingData: vi.fn(async (_reason: string) => {}) }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => {
@@ -42,6 +45,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => {
 
 let instance: ReturnType<typeof mount>
 beforeEach(() => {
+    core.native = true
     DBState.db = { modules: [], enabledModules: [] } as any
     vi.clearAllMocks()
 })
@@ -110,12 +114,37 @@ it('closes an editor when its module is removed instead of recreating it', async
     expect(DBState.db.modules.map(module => module.id)).toEqual(['First', 'Third'])
 })
 
+it('keeps imported assets on the original module after publication', async () => {
+    core.native = false
+    await editSecondModule()
+    const assetsTab = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === languageEnglish.additionalAssets)!
+    assetsTab.click()
+    await tick()
+    document.querySelector<HTMLButtonElement>('table th button')!.click()
+    await vi.waitFor(() => expect(document.querySelector('input[type=file]')).toBeTruthy())
+    const picker = document.querySelector<HTMLInputElement>('input[type=file]')!
+    const concurrent: [string, string, string] = ['Existing', 'assets/existing.css', 'css']
+    const [first, second, third] = DBState.db.modules
+    DBState.db.modules = [{ ...second, assets: [concurrent] }, third, first]
+    await tick()
+    Object.defineProperty(picker, 'files', { value: [new File(['body {}'], 'Theme.CSS')] })
+    picker.dispatchEvent(new Event('change'))
+    await vi.waitFor(() => expect(DBState.db.modules.map(module => module.assets)).toEqual([
+        [concurrent, ['Theme.CSS', 'assets/imported.css', 'css']], undefined, undefined,
+    ]))
+})
+
 it('keeps concurrent regex edits when an import finishes after publication', async () => {
+    const incoming = [
+        { comment: 'Imported first', in: '', out: '', type: 'editinput' as const },
+        { comment: 'Imported second', in: 's', out: 'S', type: 'editoutput' as const, flag: 'g', ableFlag: true, extra: 'kept' },
+    ]
+    const concurrent = { comment: 'Concurrent', in: '', out: '', type: 'editinput' as const }
     let finish!: () => void
     const selected = new Promise<void>(resolve => { finish = resolve })
     vi.mocked(importRegex).mockImplementationOnce(async (scripts = []) => {
         await selected
-        scripts.push({ comment: 'Imported', in: '', out: '', type: 'editinput' })
+        scripts.push(...incoming)
         return scripts
     })
     await editSecondModule()
@@ -123,12 +152,12 @@ it('keeps concurrent regex edits when an import finishes after publication', asy
     regexTab.click()
     await tick()
     Array.from(document.querySelectorAll<HTMLButtonElement>('button.font-medium')).at(-1)!.click()
-    DBState.db.modules = DBState.db.modules.map(module => ({ ...module, regex: [
-        { comment: 'Concurrent', in: '', out: '', type: 'editinput' },
-    ] }))
+    const [first, second, third] = DBState.db.modules.map(module => ({ ...module, regex: [concurrent] }))
+    DBState.db.modules = [second, third, first]
     await tick()
     finish()
-    await vi.waitFor(() => expect(DBState.db.modules[1].regex?.map(script => script.comment)).toEqual(['Concurrent', 'Imported']))
+    await vi.waitFor(() => expect(DBState.db.modules.find(module => module.id === 'Second')?.regex).toEqual([concurrent, ...incoming]))
+    expect(DBState.db.modules.filter(module => module.id !== 'Second').map(module => module.regex)).toEqual([[concurrent], [concurrent]])
 })
 
 it('does not remove the last module when a pending deletion target has already disappeared', async () => {
@@ -192,4 +221,21 @@ it('drops the approval of a local MCP command once no remaining module runs it',
     expect(singleKey).not.toBe(sharedKey)
     await remove('Shared B')
     await vi.waitFor(() => expect(getDeviceMarkers().getItem('mcpStdioApprovals')).toBeNull())
+})
+
+it.each(['the same button', 'leaving the page'])('stops the start of a tool server with %s', async (way) => {
+    let stopped: AbortSignal
+    mcp.importMCPModule.mockImplementation((signal: AbortSignal) => {
+        stopped = signal
+        return new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))
+    })
+    instance = mount(ModuleSettings, { target: document.body })
+    const button = [...document.querySelectorAll('button')].at(-2)!
+    button.click()
+    await tick()
+    expect(stopped!.aborted).toBe(false)
+    if (way === 'leaving the page') await unmount(instance)
+    else document.querySelector<HTMLButtonElement>(`button[aria-label="${languageEnglish.cancel}"]`)!.click()
+    expect(stopped!.aborted).toBe(true)
+    if (way === 'leaving the page') instance = undefined as never
 })

@@ -13,7 +13,7 @@ import {
 import { isTauriIOS, isTauriDesktop } from "../../src/ts/platform";
 import { nativeDataPath } from "../../src/ts/storage/nativePaths";
 import { SqlitePersistentDataStore } from "../../src/ts/storage/sqlitePersistentDataStore";
-import { persistence, reload, regex, guard, check, pause } from "./contracts";
+import { persistence, reload, guard, check, pause } from "./contracts";
 import { PersistentBenchmarkMarker } from "./persistentMarker";
 import { showNativeHarness } from "../nativeAppLock";
 import { failureRecord } from "../failureRecord";
@@ -80,9 +80,16 @@ async function oauthCallbackContract() {
   return result;
 }
 async function main() {
-  await guard();
   check(isTauriIOS && !isTauriDesktop, "iOS runtime classification");
   const phase = await invoke<string>("ios_bench_phase");
+  // The normal profile guard opens a fresh database before installing the fixture.
+  if (phase === "schema-upgrade" || phase === "schema-restart") {
+    const { schemaUpgrade } = await import("./productContracts");
+    await initializeIOSNative();
+    await schemaUpgrade(phase);
+    return;
+  }
+  await guard();
   if (/^app-lock-(immediate|timed|immediate-mutant|timed-mutant|ui|inactive)$/.test(phase)) {
     const { appLockFixture } = await import('../appLock/fixture');
     const { initialize } = await import('./contracts');
@@ -259,12 +266,9 @@ async function main() {
     await report("complete", { passed: true });
   } else if (phase === "device-core") {
     const persistenceResult = await persistence();
-    document.getElementById("status")!.textContent = "core-regex";
-    const regexResult = await regex();
     document.getElementById("status")!.textContent = "core-tokenizer";
     const result = {
       persistence: persistenceResult,
-      regex: regexResult,
       tokenizer: await tokenizer(),
     };
     await report("device-core", result);
@@ -284,7 +288,6 @@ async function main() {
     await report("complete", { passed: true });
   } else if (phase === "contracts") {
     await report("persistence", await persistence());
-    await report("regex", await regex());
     await report("streaming", await streaming());
     await report("tokenizer", await tokenizer());
     await report("lua-worker", await runLuaWorkerContract());

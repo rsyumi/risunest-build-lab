@@ -16,18 +16,17 @@ import { alertSelect, alertError, alertInput, alertNormal, alertConfirm, type al
 import { alertStore } from '../alertQueue';
 import { HypaProcesser } from "./memory/hypamemory";
 import { generateAIImage, type ImageGenerationOptions } from "./stableDiff";
-import { writeInlayImage, getInlayAsset } from "./files/inlays";
+import { newInlayMetadata, writeInlayImage, getInlayAsset } from "./files/inlays";
 import type { OpenAIChat, MultiModal } from "./index.svelte";
 import type { requestDataResponse, StreamResponseChunk } from "./request/request";
 import { v4 } from "uuid";
 import { getModuleLorebooks, getModuleTriggers } from "./modules";
 import { Mutex } from "../mutex";
-import { tokenize } from "../tokenizer";
+import { tokenCounter, tokenize } from "../tokenizer";
 import { fetchNative, readImage } from "../globalApi.svelte";
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from './lorebook.svelte';
 import { getPersonaPrompt, getUserName, getUserIcon } from '../util';
 import { effectiveAuthorNote } from '../authorNotePresets';
-import { isTauriMobile } from '../platform';
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from '../runtimePerformanceProfile';
 import { createLuaFactory, runLuaSource } from './luaRuntime';
 import { LuaWorkerExecutor, LuaWorkerUnavailableError } from './luaWorkerExecutor';
@@ -98,9 +97,35 @@ async function ensureLocalLuaFactory() {
 }
 let ScriptingSafeIds = new Set<string>()
 let ScriptingEditDisplayIds = new Set<string>()
-let ScriptingLowLevelIds = new Set<string>()
+const ScriptingLowLevelIds = new Map<string, BasicScriptingEngineState>()
 let lastRequestResetTime = 0
 let lastRequestsCount = 0
+
+async function webLuaRequest(url: unknown) {
+    const now = Date.now()
+    if(lastRequestResetTime + 60000 < now){
+        lastRequestsCount = 0
+        lastRequestResetTime = now
+    }
+    if(lastRequestsCount > 5){
+        return JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' })
+    }
+    lastRequestsCount++
+    if(typeof url !== 'string') return JSON.stringify({ status: 400, data: 'internal error' })
+    if(url.length > 120){
+        return JSON.stringify({ status: 413, data: 'URL to large. max is 120 characters' })
+    }
+    if(!url.startsWith('https://')){
+        return JSON.stringify({ status: 400, data: 'Only https requests are allowed' })
+    }
+    for(const prefix of ['https://realm.risuai.net', 'https://risuai.net', 'https://risuai.xyz']){
+        if(url.startsWith(prefix)){
+            return JSON.stringify({ status: 400, data: 'request to ' + url + ' is not allowed' })
+        }
+    }
+    const response = await fetchNative(url, { method: 'GET', logFetch: false })
+    return JSON.stringify({ status: response.status, data: await response.text() })
+}
 
 type CapturedCharacterField = 'name'|'desc'|'firstMessage'|'backgroundHTML'
 
@@ -207,9 +232,6 @@ export async function runScripted(code:string, arg:{
     luaErrors?: alertData[]
 }){
     const type: 'lua'|'py' = arg.type ?? 'lua'
-    if (type === 'py' && isTauriMobile) {
-        throw new Error('Python scripting is unavailable on Tauri mobile')
-    }
     const char = arg.char ?? getCurrentCharacter()
     const selectedCharacterId = arg.operationContext?.characterId ?? char?.chaId
     const capturedDatabase = DBState.db
@@ -436,6 +458,10 @@ export async function runScripted(code:string, arg:{
                     >
                     projectedRecord[field] = value
                 }
+                // A trigger passes its own copy of the character, which `cbs` reads.
+                const operationCharacter = ScriptingEngineState.operationCharacter
+                if (operationCharacter?.type === 'character' && operationCharacter !== liveCharacter &&
+                    operationCharacter.chaId === owner.character.chaId) operationCharacter[field] = value
                 return true
             }
             declareChatAPI('getChatVar', (id:string,key:string) => {
@@ -700,74 +726,20 @@ export async function runScripted(code:string, arg:{
                 return await processer.similaritySearch(source)
             })
 
-            declareAPI('request', async (id:string, url:string) => {
-                if(!ScriptingLowLevelIds.has(id)){
+            declareAPI('request', async (id:string, url:unknown) => {
+                if(ScriptingLowLevelIds.get(id) !== ScriptingEngineState){
                     return
                 }
                 flushScriptingVariables()
-
-                if(lastRequestResetTime + 60000 < Date.now()){
-                    lastRequestsCount = 0
-                    lastRequestResetTime = Date.now()
-                }
-                
-                if(lastRequestsCount > 5){
-                    return JSON.stringify({
-                        status: 429,
-                        data: 'Too many requests. you can request 5 times per minute'
-                    })
-                }
-
-                lastRequestsCount++
-
+                let reply: string
                 try {
-                    //for security and other reasons, only get request in 120 char is allowed
-                    if(url.length > 120){
-                        return JSON.stringify({
-                            status: 413,
-                            data: 'URL to large. max is 120 characters'
-                        })
-                    }
-
-                    if(!url.startsWith('https://')){
-                        return JSON.stringify({
-                            status: 400,
-                            data: "Only https requests are allowed"
-                        })
-                    }
-
-                    const bannedURL = [
-                        "https://realm.risuai.net",
-                        "https://risuai.net",
-                        "https://risuai.xyz"
-                    ]
-
-                    for(const burl of bannedURL){
-
-                        if(url.startsWith(burl)){
-                            return JSON.stringify({
-                                status: 400,
-                                data: "request to " + url + ' is not allowed'
-                            })
-                        }
-                    }
-
-                    //browser fetch
-                    const d = await fetchNative(url, {
-                        method: "GET"
-                    })
-                    const text = await d.text()
-                    return JSON.stringify({
-                        status: d.status,
-                        data: text
-                    })
-
-                } catch (error) {
-                    return JSON.stringify({
-                        status: 400,
-                        data: 'internal error'
-                    })
+                    reply = await webLuaRequest(url)
+                } catch {
+                    reply = JSON.stringify({ status: 400, data: 'internal error' })
                 }
+                if(ScriptingLowLevelIds.get(id) !== ScriptingEngineState) return
+                ScriptingEngineState.outputConversation?.requireActive()
+                return reply
             })
 
             declareAPI('generateImage', async (id:string, value:string, negValue:string = '', options?:ImageGenerationOptions) => {
@@ -780,6 +752,7 @@ export async function runScripted(code:string, arg:{
                     return 'Error: Image orientation must be landscape or portrait, received ' + orientation
                 }
 
+                const metadata = newInlayMetadata()
                 const gen = await generateAIImage(
                     value,
                     ScriptingEngineState.operationCharacter as character,
@@ -792,7 +765,7 @@ export async function runScripted(code:string, arg:{
                 }
                 const imgHTML = new Image()
                 imgHTML.src = gen
-                const inlay = await writeInlayImage(imgHTML)
+                const inlay = await writeInlayImage(imgHTML, { metadata })
                 return `{{inlay::${inlay}}}`
             })
 
@@ -1214,16 +1187,24 @@ export async function runScripted(code:string, arg:{
 
                 let totalTokens = 0
                 const loreBooks = []
+                // An unbounded walk can batch native counts when its prompts use the same conversation view.
+                const parsedAhead = !frame && (Number.isNaN(maxContext) || maxContext === Infinity)
+                    ? fullLoreBooks.map((book) => parseBook(book.prompt))
+                    : null
+                const counter = tokenCounter()
+                if (parsedAhead) {
+                    await counter.prefetch(parsedAhead.filter((parsed) => parsed.length > 0))
+                }
 
-                for (const book of fullLoreBooks) {
+                for (const [index, book] of fullLoreBooks.entries()) {
                     const parsed = frame
                         ? await frame.withScriptView(() => parseBook(book.prompt, getScriptingDatabase()))
-                        : parseBook(book.prompt)
+                        : parsedAhead?.[index] ?? parseBook(book.prompt)
                     if (parsed.length === 0) {
                         continue
                     }
 
-                    const tokens = await tokenize(parsed)
+                    const tokens = await counter.count(parsed)
 
                     if (totalTokens + tokens > maxContext) {
                         break
@@ -1402,7 +1383,6 @@ export async function runScripted(code:string, arg:{
                 return ''
             })
 
-            console.log('Running Lua code:', code)
             if(ScriptingEngineState.type === 'lua'){
                 await initializeLuaScript(ScriptingEngineState, code, luaCallbacks, functionTimeout,
                     mode === 'output' || arg.userStarted === true, arg.signal)
@@ -1425,7 +1405,7 @@ export async function runScripted(code:string, arg:{
         else{
             ScriptingSafeIds.add(accessKey)
             if(lowLevelAccess){
-                ScriptingLowLevelIds.add(accessKey)
+                ScriptingLowLevelIds.set(accessKey, ScriptingEngineState)
             }
         }
         try {
@@ -2004,7 +1984,9 @@ async function runLuaEditTriggerBatch<T extends string | OpenAIChat[]>(
                 access?.commitIfChanged()
             }
         } catch (error) {
-            if (!finishOutputScript || !isConversationStop(error)) throw error
+            // An answer keeps the listener's text when the chat changed under the listener's own edits.
+            const answers = finishOutputScript || (mode === 'editOutput' && onConversationCommit)
+            if (!answers || !isConversationStop(error)) throw error
         } finally {
             outputConversation?.finish()
             finishOutputScript?.()
