@@ -2,14 +2,7 @@
 export function observePage() {
     if (globalThis.__appRunObserved) return
     globalThis.__appRunObserved = true
-    // WebKitGTK has no handler for the driver, which fetches the events instead. In a page that went away
-    // globalThis is the next page, so each page keeps the list that it made.
-    const events = globalThis.__appRunEvents = []
-    const post = value => {
-        const event = JSON.stringify(value), handler = webkit.messageHandlers.appRun
-        if (handler) handler.postMessage(event)
-        else events.push(event)
-    }
+    const post = value => webkit.messageHandlers.appRun.postMessage(JSON.stringify(value))
     const prefix = Math.random().toString(36).slice(2)
     let sequence = 0
     const original = globalThis.fetch
