@@ -184,6 +184,32 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
     } finally { unsubscribe() }
 }, 60_000)
 
+it('shows a bookmarked message of a chat that is not loaded whole, and stores its edit', async () => {
+    const current = await mountSurface('bookmark', { realChat: true, root: { risunestChatEditPopup: false } })
+    await vi.waitFor(() => expect(target.querySelector('[data-chat-id="interaction-4999"]')).not.toBeNull(), { timeout: 5000 })
+    current.stores.bookmarkListOpen.set(true)
+    const find = <T extends HTMLElement>(selector: string) => target.querySelector<T>(`[data-interaction-bookmarks] ${selector}`)
+    await vi.waitFor(() => expect(find('[role="button"]')).not.toBeNull())
+    find('[role="button"]')!.click()
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Synthetic interaction row 123'), { timeout: 5000 })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
+    const editor = find<HTMLTextAreaElement>('.message-edit-area')!
+    editor.value = 'Edited in the bookmark'
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(async () => {
+        await current.runtime.flushPendingData('bookmark-edit')
+        const stored = (await current.raw.readConversationWindow({
+            characterId: interactionCharacterId, conversationId: interactionConversationId, startIndex: 122, limit: 3,
+        }))!.value.messages
+        expect(stored.map((message) => message.data)).toEqual(['Synthetic interaction row 122', 'Edited in the bookmark', 'Synthetic interaction row 124'])
+    }, { timeout: 5000 })
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Edited in the bookmark'), { timeout: 5000 })
+}, 60_000)
+
 it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat list without a full-history lease', async (surface) => {
     const current = await mountSurface(surface)
     await waitForLatest()
@@ -495,13 +521,13 @@ it('applies delayed folder color and deletion by identity after persisted folder
 }, 60_000)
 
 /** The real message rows of a short chat whose store revision the test moves. */
-async function mountMovingChat(withoutId?: number) {
+async function mountMovingChat(withoutId?: number, extra: Record<string, any> = {}) {
     const messages = (prefix: string, length: number): Message[] => Array.from({ length }, (_, index) => ({
         role: index % 2 ? 'char' : 'user', data: `${prefix} ${index}`, ...(index !== withoutId && { chatId: `${prefix}-${index}` }),
     }))
     const { runtime, raw } = await mountSurface('bookmark', {
-        realChat: true, messages: messages('open', 10), sibling: messages('other', 2),
-        root: { risunestChatEditPopup: false, askRemoval: false },
+        realChat: true, messages: messages('open', 10), sibling: messages('other', 2), ...extra,
+        root: { risunestChatEditPopup: false, askRemoval: false, ...extra.root },
     })
     const store = runtime.store
     const rowAt = (index: number) => target.querySelector(`.default-chat-screen [data-chat-index="${index}"]`)?.closest('[data-chat-render-key]')
@@ -523,6 +549,20 @@ async function mountMovingChat(withoutId?: number) {
             const key = JSON.stringify(['messages', interactionCharacterId, conversationId])
             store.lwwStageReceive = store.lwwFinishReceive = async () => undefined
             store.lwwApplyReceive = async () => ({ ...await add(conversationId, beforeCommit), affectedKeys: [key], heldKeys: [], deferredKeys: [] })
+            await runtime.applyLwwReceive({
+                bindingAuthority: 'remote', requestId: crypto.randomUUID(), progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100',
+                changes: [{ key, stamp: { physicalMs: '1', logical: '0', writerId: 'remote' }, value: { kind: 'deleted' } }],
+            })
+        },
+        async receiveRanges(ranges: [number, number, Message[]][]) {
+            const key = JSON.stringify(['messages', interactionCharacterId, interactionConversationId])
+            store.lwwStageReceive = store.lwwFinishReceive = async () => undefined
+            store.lwwApplyReceive = async () => {
+                const { revision } = await raw.readRoot()
+                return { ...await raw.commit({ expectedRevision: revision, conversations: ranges.map(([start, deleteCount, messages]) => ({
+                    type: 'replace-range', characterId: interactionCharacterId, conversationId: interactionConversationId, start, deleteCount, messages })) }),
+                    affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+            }
             await runtime.applyLwwReceive({
                 bindingAuthority: 'remote', requestId: crypto.randomUUID(), progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100',
                 changes: [{ key, stamp: { physicalMs: '1', logical: '0', writerId: 'remote' }, value: { kind: 'deleted' } }],
@@ -616,6 +656,63 @@ it.each([['with an ID', undefined], ['without an ID', 5]] as const)('stores the 
     await storesMessages(texts.map((data) => data === 'open 5' ? 'typed text' : data))
 }, 60_000)
 
+it.each(['another chat opens', 'its character closes'] as const)('keeps the place in a chat that is pressed again while %s, also once the whole chat is loaded', async (leaving) => {
+    const current = await mountSurface('bookmark', { sibling: [{ role: 'user', data: 'Synthetic sibling row', chatId: 'sibling-0' }] })
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const { clearCharacterSelection } = await import('../workingSetNavigation')
+    await waitForLatest()
+    current.stores.bookmarkListOpen.set(true)
+    const navigationButton = () => target.querySelector<HTMLButtonElement>('[data-interaction-bookmarks] [role="button"] button[title]')
+    await vi.waitFor(() => expect(navigationButton()).not.toBeNull())
+    navigationButton()!.click()
+    await vi.waitFor(() => expect(chatRow(123)?.getAttribute('data-message')).toBe('Synthetic interaction row 123'), { timeout: 5000 })
+    await vi.waitFor(() => expect(chatRow(4990)).toBeNull())
+
+    const older = leaving === 'another chat opens' ? changeChatTo(interactionSiblingId) : clearCharacterSelection()
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    expect(await older).toBe(false)
+    expect(chatRow(123)).not.toBeNull()
+
+    const source = current.runtime.getActiveConversationViewportSource()
+    const lease = await current.runtime.acquireCompleteConversation('synthetic-panel')
+    releaseComplete = () => lease.release()
+    expect(current.runtime.getActiveConversationViewportSource()).not.toBe(source)
+    await current.svelte.tick()
+    expect(chatRow(123)).not.toBeNull()
+    expect(chatRow(4990)).toBeNull()
+}, 60_000)
+
+it.each([
+    ['with an ID', 'as it is'], ['with an ID', 'after the whole chat was loaded'], ['with an ID', 'after the screen was left and shown again'],
+    ['without an ID', 'as it is'], ['without an ID', 'after the whole chat was loaded'], ['without an ID', 'after the screen was left and shown again'],
+] as const)('stores the text of an open editor of a message %s once its chat was pressed again while another chat opened, %s', async (id, saved) => {
+    const { runtime, rowAt, messages, storesMessages } = await mountMovingChat(id === 'without an ID' ? 5 : undefined)
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const preparations = vi.spyOn(runtime, 'captureWindowedMessageMutation')
+    const editor = () => rowAt(5)?.querySelector<HTMLTextAreaElement>('.message-edit-area') ?? null
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(editor()).not.toBeNull())
+    editor()!.value = 'typed text'
+    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(await preparations.mock.results[0].value).not.toBeNull()
+
+    const other = changeChatTo(interactionSiblingId)
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    expect(await other).toBe(false)
+
+    if (saved === 'after the whole chat was loaded') {
+        const lease = await runtime.acquireCompleteConversation('synthetic-panel')
+        releaseComplete = () => lease.release()
+    } else if (saved === 'after the screen was left and shown again') {
+        mounted!.showChat(false)
+        await vi.waitFor(() => expect(rowAt(5)).toBeUndefined())
+        mounted!.showChat(true)
+    }
+    await vi.waitFor(() => expect(editor()?.value).toBe('typed text'), { timeout: 5000 })
+    rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+    await storesMessages(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
+}, 60_000)
+
 it.each([
     ['{{previous_char_chat}}', 'open 3'], ['{{lastmessage}}', 'open 9'], ['{{previouschatlog::1}}', 'open 1'],
 ])('closes the editor of a message saved as %s and shows what it reads', async (macro, read) => {
@@ -704,4 +801,508 @@ it.each([
 
     await storesMessages(messages.map((message, index) => index === 5 ? 'typed text' : message.data))
     await vi.waitFor(() => expect(row()?.querySelector('.chattext')?.textContent?.trim()).toBe('typed text'))
+}, 60_000)
+
+// ---- probes ----
+const said: string[] = []
+process.on('unhandledRejection', (error) => { said.push(`REJECTED ${String((error as Error)?.message ?? error).slice(0, 90)}`) })
+async function bookmarks(options: Record<string, any> = {}, parentRoot: Record<string, any> = {}) {
+    said.length = 0
+    const app5 = await mountMovingChat(undefined, { bookmarks: ['open-2', 'open-5', 'open-7'], ...options, root: { enableBookmark: true, ...parentRoot } })
+    const { language } = await import('src/lang')
+    app!.stores.alertStore.subscribe((value: any) => {
+        if (value?.type && value.type !== 'none') said.push(`${value.type}:${value.msg === language.chatMessageActionFailed ? 'REFUSED' : String(value.msg).slice(0, 80)}`)
+    })
+    window.addEventListener('error', (event) => { said.push(`ERROR ${event.message?.slice(0, 90)}`) })
+    app!.stores.bookmarkListOpen.set(true)
+    const list = () => target.querySelector<HTMLElement>('[data-interaction-bookmarks]')
+    const heads = () => [...list()?.querySelectorAll<HTMLElement>('[role="button"]') ?? []]
+    const body = (id: string) => list()?.querySelector<HTMLElement>(`.risu-chat[data-chat-id="${id}"]`) ?? null
+    const text = (id: string) => body(id)?.querySelector('.chattext')?.textContent?.trim() ?? null
+    const mode = () => app!.runtime.getSelectedConversationMode()
+    await vi.waitFor(() => expect(heads().length).toBeGreaterThan(0), { timeout: 5000 })
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+    const until = async (done: () => unknown, ms = 4000) => {
+        for (const end = Date.now() + ms; Date.now() < end; await wait(20)) { try { if (await done()) return true } catch {} }
+        return false
+    }
+    const expand = async (index: number, id: string) => { heads()[index]?.click(); return until(() => text(id)) }
+    const read = async (conversationId = interactionConversationId) => {
+        await app!.runtime.flushPendingData('probe')
+        const { value } = (await app!.raw.readConversation(interactionCharacterId, conversationId))!
+        return value.message
+    }
+    const texts = async (conversationId?: string) => (await read(conversationId)).map((message) => message.data).join(' | ')
+    const type = async (id: string, value: string) => {
+        body(id)?.querySelector<HTMLElement>('.button-icon-edit')?.click()
+        if (!await until(() => body(id)?.querySelector('.message-edit-area'))) return false
+        const editor = body(id)!.querySelector<HTMLTextAreaElement>('.message-edit-area')!
+        editor.value = value
+        editor.dispatchEvent(new Event('input', { bubbles: true }))
+        await wait(10)
+        return true
+    }
+    const save = async (id: string) => {
+        body(id)?.querySelector<HTMLElement>('.button-icon-edit')?.click()
+        const closed = await until(() => body(id) && !body(id)!.querySelector('.message-edit-area'), 1500)
+        return closed ? 'closed' : 'still open'
+    }
+    const windowed = () => until(() => mode() === 'windowed', 6000)
+    const print = (name: string, facts: Record<string, unknown>) => {
+        console.log(`PROBE5 ${name} :: ${Object.entries(facts).map(([key, value]) => `${key}=${value}`).join(' ; ')} ; said=${[...new Set(said)].join(',') || '-'}`)
+        said.length = 0
+    }
+    return { ...app5, list, heads, body, text, mode, wait, until, expand, read, texts, type, save, windowed, print }
+}
+const id2 = 'open-2', id5 = 'open-5', id7 = 'open-7'
+
+it('PROBE5 edit twice', async () => {
+    const p = await bookmarks()
+    p.print('expand', { shown: await p.expand(1, id5), mode: p.mode() })
+    await p.type(id5, 'first edit')
+    p.print('first', { save: await p.save(id5), shown: p.text(id5), mode: p.mode() })
+    p.print('first stored', { texts: await p.texts(), back: await p.windowed(), shown: p.text(id5) })
+    await p.wait(300)
+    await p.type(id5, 'second edit')
+    p.print('second after page-out', { save: await p.save(id5), texts: await p.texts(), shown: p.text(id5), back: await p.windowed() })
+}, 60_000)
+
+it('PROBE5 edit another before page-out', async () => {
+    const p = await bookmarks()
+    await p.expand(1, id5); await p.expand(2, id7)
+    await p.type(id5, 'first edit')
+    const saved = await p.save(id5)
+    const modeAtOpen = p.mode()
+    const opened = await p.type(id7, 'other edit')
+    await p.texts()
+    const back = await p.windowed()
+    await p.wait(300)
+    p.print('other editor over a page-out', { saved, modeAtOpen, opened, back, editorKept: !!p.body(id7)?.querySelector('.message-edit-area') })
+    p.print('other saved', { save: await p.save(id7), texts: await p.texts(), again: await p.save(id7), draft: p.body(id7)?.querySelector<HTMLTextAreaElement>('.message-edit-area')?.value })
+}, 60_000)
+
+it('PROBE5 editor opened windowed, chat whole at the save', async () => {
+    const p = await bookmarks()
+    await p.expand(1, id5)
+    await p.type(id5, 'edited')
+    const lease = await p.runtime.acquireCompleteConversation('probe')
+    await p.wait(300)
+    const kept = !!p.body(id5)?.querySelector('.message-edit-area')
+    p.print('save while whole', { kept, save: await p.save(id5), texts: await p.texts() })
+    lease.release()
+    p.print('released', { back: await p.windowed() })
+}, 60_000)
+
+it.each(['windowed', 'whole'] as const)('PROBE5 remove %s', async (how) => {
+    const p = await bookmarks()
+    const lease = how === 'whole' ? await p.runtime.acquireCompleteConversation('probe') : null
+    await p.wait(200)
+    await p.expand(1, id5); await p.expand(2, id7)
+    p.body(id5)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+    await p.until(async () => !(await p.texts()).includes('open 5'), 3000)
+    await p.wait(300)
+    p.print(`remove ${how}`, { texts: await p.texts(), heads: p.heads().map(head => head.textContent?.trim()).join('/'), shown5: p.text(id5), shown7: p.text(id7), mode: p.mode() })
+    p.body(id5)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+    await p.wait(500)
+    p.print(`remove again ${how}`, { texts: await p.texts() })
+    p.body(id7)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+    await p.until(async () => !(await p.texts()).includes('open 7'), 3000)
+    lease?.release()
+    p.print(`remove next ${how}`, { texts: await p.texts(), back: await p.windowed() })
+}, 60_000)
+
+const twins = () => Array.from({ length: 10 }, (_, index) => ({
+    role: index % 2 ? 'char' : 'user', data: `open ${index}`, chatId: index === 8 ? 'open-2' : `open-${index}`,
+})) as Message[]
+it.each(['windowed', 'whole'] as const)('PROBE5 same id twice %s', async (how) => {
+    const p = await bookmarks({ messages: twins(), bookmarks: [id2] })
+    const lease = how === 'whole' ? await p.runtime.acquireCompleteConversation('probe') : null
+    await p.wait(200)
+    await p.expand(0, id2)
+    const shown = p.text(id2)
+    await p.type(id2, 'edited twin')
+    p.print(`twin edit ${how}`, { shown, save: await p.save(id2), texts: await p.texts(), shownAfter: p.text(id2) })
+    if (!lease) await p.windowed()
+    await p.wait(300)
+    p.body(id2)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+    await p.wait(1200)
+    p.print(`twin remove ${how}`, { texts: await p.texts(), shownAfter: p.text(id2), mode: p.mode() })
+    const now = p.text(id2)
+    p.body(id2)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+    await p.wait(1200)
+    lease?.release()
+    p.print(`twin remove again ${how}`, { shownWhenPressed: now, texts: await p.texts() })
+}, 60_000)
+
+it.each(['text', 'removed', 'moved', 'received above'] as const)('PROBE5 changed elsewhere: %s', async (change) => {
+    for (const action of ['edit', 'open editor', 'remove'] as const) {
+        const p = await bookmarks()
+        await p.expand(1, id5)
+        const { createProductionPluginDatabaseAccess } = await import('src/ts/plugins/pluginDatabaseAccess')
+        const { getDatabase } = await import('src/ts/storage/database.svelte')
+        const runtime = p.runtime as any
+        const plugin = createProductionPluginDatabaseAccess({
+            owner: 'synthetic-plugin', getLiveRuntime: () => runtime, getPersistentRevision: () => runtime.revision,
+            commitPersistentUnitIntent: runtime.commitPersistentUnitIntent, flushPendingData: runtime.flushPendingDataLocally,
+            assertPersistentMutationAllowed: runtime.assertPersistentMutationAllowed, getStorageAuthorityEpoch: runtime.getStorageAuthorityEpoch,
+            getCompatibilityDatabase: getDatabase, getSelectedCharacterId: () => interactionCharacterId,
+            captureSelectedConversationTarget: runtime.captureSelectedConversationTarget,
+            acquireCompleteConversation: runtime.acquireCompleteConversation,
+            refreshSelectedConversationAfterReplacement: runtime.refreshSelectedConversationAfterReplacement,
+            invalidateActiveConversationSession: runtime.invalidateActiveConversationSession,
+            reportIdentityReplacementRejected: vi.fn(), getNavigationGeneration: runtime.getNavigationGeneration,
+            readPluginStorageSnapshot: async () => ({}), snapshot: (value: any) => JSON.parse(JSON.stringify(value)),
+        } as any)
+        const context = { pluginName: 'synthetic-plugin', signal: new AbortController().signal }
+        if (action === 'open editor') await p.type(id5, 'edited here')
+        if (change === 'received above') await p.receive(interactionConversationId)
+        else {
+            const chat = (await plugin.getChatFromIndex(0, 0, context as any))! as any
+            if (change === 'text') chat.message[5].data = 'plugin text'
+            if (change === 'removed') chat.message.splice(5, 1)
+            if (change === 'moved') chat.message.unshift(...chat.message.splice(5, 1))
+            await plugin.setChatToIndex(0, 0, chat, context as any)
+        }
+        await p.wait(500)
+        const mode = p.mode(), shown = p.text(id5), kept = !!p.body(id5)?.querySelector('.message-edit-area')
+        let save = '-'
+        if (action === 'edit') { await p.type(id5, 'edited here'); save = await p.save(id5) }
+        else if (action === 'open editor') save = await p.save(id5)
+        else p.body(id5)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+        await p.wait(800)
+        p.print(`${change} / ${action}`, { mode, shown, kept, save, texts: await p.texts(), back: await p.windowed() })
+        await app!.svelte.unmount(mounted!); mounted = undefined; app!.restore(); app = undefined; target.replaceChildren()
+    }
+}, 120_000)
+
+it.each(['same id and text', 'other text'] as const)('PROBE5 popup editor over a switch to another chat: %s', async (copy) => {
+    const p = await bookmarks({ sibling: Array.from({ length: 10 }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', data: copy === 'other text' && index === 5 ? 'sibling text' : `open ${index}`, chatId: `open-${index}`,
+    })) }, { risunestChatEditPopup: true })
+    await p.expand(1, id5)
+    const { textEditorPopup } = await import('src/ts/gui/textEditorPopup.svelte')
+    p.body(id5)!.querySelector<HTMLElement>('.button-icon-edit')!.click()
+    await p.until(() => textEditorPopup.request)
+    const request = textEditorPopup.request!
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const changed = await changeChatTo(interactionSiblingId)
+    await p.wait(500)
+    const open = textEditorPopup.request === request, listed = p.heads().length
+    const saved = await request.save('written in the popup')
+    await p.wait(500)
+    p.print(`switch / ${copy}`, { changed, open, listed, saved, first: await p.texts(), sibling: await p.texts(interactionSiblingId) })
+}, 60_000)
+
+it('PROBE5 cancel, closed list, failed load', async () => {
+    const p = await bookmarks({}, { askRemoval: true })
+    await p.expand(1, id5)
+    const remove = () => p.body(id5)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+    remove()
+    await p.until(() => get(app!.stores.alertStore as any) && (get(app!.stores.alertStore) as any).type === 'ask')
+    const during = p.mode()
+    app!.stores.alertStore.set({ type: 'none', msg: 'no' })
+    p.print('cancelled remove', { during, texts: await p.texts(), back: await p.windowed(), shown: p.text(id5) })
+    remove()
+    app!.stores.bookmarkListOpen.set(false)
+    await p.until(() => (get(app!.stores.alertStore) as any).type === 'ask', 1500)
+    const asked = (get(app!.stores.alertStore) as any).type
+    app!.stores.alertStore.set({ type: 'none', msg: 'no' })
+    p.print('closed list while it loads', { asked, texts: await p.texts(), back: await p.windowed() })
+    app!.stores.bookmarkListOpen.set(true)
+    await p.until(() => p.heads().length)
+    await p.expand(1, id5)
+    const acquire = vi.spyOn(p.runtime.store, 'acquireRevision').mockRejectedValue(new Error('synthetic load failure'))
+    await p.type(id5, 'kept draft')
+    const save = await p.save(id5)
+    const calls = acquire.mock.calls.length
+    p.print('failed load', { calls, save, draft: p.body(id5)?.querySelector<HTMLTextAreaElement>('.message-edit-area')?.value, mode: p.mode() })
+    acquire.mockRestore()
+    p.print('after the failure', { save: await p.save(id5), texts: await p.texts(), back: await p.windowed() })
+}, 60_000)
+
+it('PROBE5 second bookmark opened while the first loads', async () => {
+    const p = await bookmarks()
+    await p.expand(1, id5)
+    p.body(id5)!.querySelector<HTMLElement>('.button-icon-remove')!.click()
+    p.heads()[2].click()
+    await p.wait(1500)
+    const other = p.heads().find(head => head.textContent?.includes('open 7'))?.parentElement
+    p.print('second while first loads', { shown: p.text(id7), alert: other?.querySelector('[role="alert"]')?.textContent?.trim(), texts: await p.texts(), back: await p.windowed(), later: p.text(id7) })
+    p.heads()[0].click()
+    p.body(id7)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+    await p.wait(1500)
+    p.print('first opened while another loads', { shown: p.text(id2), alert: p.list()?.querySelector('[role="alert"]')?.textContent?.trim(), texts: await p.texts(), back: await p.windowed(), later: p.text(id2) })
+}, 60_000)
+
+it('PROBE5 buttons', async () => {
+    vi.doMock('src/ts/translator/translator', async (original) => ({
+        ...await original<typeof import('src/ts/translator/translator')>(),
+        translateHTML: async (html: string) => html.replace('open', 'translated'),
+    }))
+    const messages = Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? 'char' : 'user', data: `open ${index}`, chatId: `open-${index}`,
+        ...(index % 2 && { generationInfo: { model: 'gpt4o', generationId: `generation-${index}` } }) })) as Message[]
+    const p = await bookmarks({ messages }, { useChatCopy: true, translator: 'en', requestInfoInsideChat: true })
+    const copied: string[] = []
+    Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { copied.push(value) } } })
+    const { additionalMessageButtons } = await import('src/ts/plugins/messageButtons.svelte')
+    const pressed: unknown[] = []
+    additionalMessageButtons.push({ id: 'probe', name: 'Probe', icon: '', iconType: 'none', callback: (value: unknown) => { pressed.push(value) } } as any)
+    const { default: PopupList } = await import('../UI/PopupList.svelte')
+    const popup = app!.svelte.mount(PopupList, { target })
+    await p.expand(1, id5)
+    const names = () => [...p.body(id5)?.querySelectorAll('button') ?? []].map(button => [...button.classList].find(name => name.startsWith('button-icon')) ?? button.textContent?.trim()).join(',')
+    p.print('buttons', { names: names(), mode: p.mode() })
+    p.body(id5)!.querySelector<HTMLElement>('.button-icon-copy')!.click(); await p.wait(100)
+    p.print('copy', { copied: copied.join('/'), mode: p.mode() })
+    p.body(id5)!.querySelector<HTMLElement>('.button-icon-translate')!.click(); await p.wait(400)
+    p.print('translate', { shown: p.text(id5), mode: p.mode() })
+    p.body(id5)!.querySelector<HTMLElement>('.button-icon-translate')!.click(); await p.wait(300)
+    p.body(id5)!.querySelector<HTMLElement>('.button-icon-plugin')!.click(); await p.wait(300)
+    p.print('plugin button', { pressed: JSON.stringify(pressed), mode: p.mode() })
+    const info = [...p.body(id5)!.querySelectorAll('button')].find(button => !button.className.includes('button-icon-') && button.textContent?.trim())
+    info?.click(); await p.wait(200)
+    p.print('request info', { label: info?.textContent?.trim(), alert: (get(app!.stores.alertStore) as any).type, mode: p.mode() })
+    app!.stores.alertStore.set({ type: 'none', msg: '' })
+    const minor = async (name: string) => {
+        p.body(id5)!.querySelector<HTMLElement>('.button-icon-menu')!.click()
+        const found = await p.until(() => document.querySelector(`.button-icon-${name}`), 1500)
+        const all = [...document.querySelectorAll<HTMLElement>(`.button-icon-${name}`)]
+        all.at(-1)?.click()
+        await p.wait(1000)
+        return found
+    }
+    const disabled = async () => (await p.read()).map((message, index) => message.disabled ? `${index}:${message.disabled}` : '').filter(Boolean).join(',')
+    p.print('disable', { found: await minor('disable'), disabled: await disabled(), back: await p.windowed(), shown: p.text(id5) })
+    p.print('disable above', { found: await minor('disable-above'), disabled: await disabled(), back: await p.windowed() })
+    p.print('bookmark off', { found: await minor('bookmark'), bookmarks: JSON.stringify(app!.selected().chats[0].bookmarks), heads: p.heads().length, back: await p.windowed() })
+    const chats = app!.selected().chats.length
+    await p.expand(0, id2)
+    p.body(id2)!.querySelector<HTMLElement>('.button-icon-menu')!.click()
+    await p.until(() => document.querySelector('.button-icon-branch'), 1500)
+    ;[...document.querySelectorAll<HTMLElement>('.button-icon-branch')].at(-1)?.click()
+    await p.until(() => app!.selected().chats.length > chats)
+    await p.wait(1000)
+    p.print('branch', { before: chats, after: app!.selected().chats.length, page: app!.selected().chats[app!.selected().chatPage].name, heads: p.heads().length, mode: p.mode() })
+    await app!.svelte.unmount(popup)
+}, 90_000)
+
+it.each(['windowed', 'whole'] as const)('PROBE5 edit to a text that reads the history, %s', async (how) => {
+    const p = await bookmarks()
+    const lease = how === 'whole' ? await p.runtime.acquireCompleteConversation('probe') : null
+    await p.wait(200)
+    await p.expand(1, id5)
+    await p.type(id5, 'then {{previouschatlog::3}} and {{lastmessage}}')
+    p.print(`history text ${how}`, { save: await p.save(id5), texts: await p.texts(), shown: p.text(id5) })
+    await p.wait(800)
+    lease?.release()
+    p.print(`history text later ${how}`, { shown: p.text(id5), back: await p.windowed(), later: p.text(id5) })
+}, 60_000)
+
+// ---- second set ----
+async function pins() {
+    const { getActiveConversationSession } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    const session = getActiveConversationSession()
+    return session ? `[${session.activePinReasons.join('+')}] v${session.version}/${session.persistedVersion}` : 'none'
+}
+async function pageOut(p: Awaited<ReturnType<typeof bookmarks>>) {
+    return p.until(async () => {
+        await p.runtime.flushPendingData('probe')
+        if (p.mode() === 'windowed') return true
+        p.runtime.tryDemoteSelectedConversation()
+        return p.mode() === 'windowed'
+    }, 4000)
+}
+it.each(['list open', 'list closed', 'bookmark expanded', 'bookmark expanded and closed'] as const)('PROBE6 page-out alone: %s', async (how) => {
+    const p = await bookmarks()
+    if (how.startsWith('bookmark')) await p.expand(1, id5)
+    if (how.endsWith('closed')) app!.stores.bookmarkListOpen.set(false)
+    await p.wait(300)
+    const lease = await p.runtime.acquireCompleteConversation('probe')
+    await p.wait(300)
+    lease.release()
+    const alone = await p.until(() => p.mode() === 'windowed', 3000)
+    const held = await pins()
+    p.print(`page-out ${how}`, { alone, held, forced: await pageOut(p) })
+}, 60_000)
+
+it('PROBE6 page-out after a normal row and after a bookmark', async () => {
+    const p = await bookmarks()
+    p.rowAt(4)!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
+    await p.until(async () => !(await p.texts()).includes('open 4'))
+    p.print('normal row', { alone: await p.until(() => p.mode() === 'windowed', 3000), held: await pins(), forced: await pageOut(p) })
+    await p.expand(1, id5)
+    p.body(id5)!.querySelector<HTMLElement>('.button-icon-remove')!.click()
+    await p.until(async () => !(await p.texts()).includes('open 5'))
+    p.print('bookmark row', { texts: await p.texts(), alone: await p.until(() => p.mode() === 'windowed', 3000), held: await pins(), forced: await pageOut(p) })
+}, 60_000)
+
+it('PROBE6 edit twice over a page-out', async () => {
+    const p = await bookmarks()
+    await p.expand(1, id5)
+    await p.type(id5, 'first edit'); await p.save(id5)
+    const out = await pageOut(p)
+    await p.wait(400)
+    const shown = p.text(id5)
+    await p.type(id5, 'second edit')
+    p.print('twice', { out, shown, save: await p.save(id5), texts: await p.texts(), after: p.text(id5) })
+}, 60_000)
+
+it.each(['remove', 'disable'] as const)('PROBE6 open inline editor, another bookmark: %s', async (action) => {
+    const p = await bookmarks()
+    await p.expand(1, id5); await p.expand(2, id7)
+    await p.type(id7, 'long draft')
+    const editor = () => p.body(id7)?.querySelector<HTMLTextAreaElement>('.message-edit-area')?.value
+    if (action === 'remove') p.body(id5)!.querySelector<HTMLElement>('.button-icon-remove')!.click()
+    else {
+        const { default: PopupList } = await import('../UI/PopupList.svelte')
+        app!.svelte.mount(PopupList, { target })
+        p.body(id5)!.querySelector<HTMLElement>('.button-icon-menu')!.click()
+        await p.until(() => document.querySelector('.button-icon-disable'), 1500)
+        ;[...document.querySelectorAll<HTMLElement>('.button-icon-disable')].at(-1)?.click()
+    }
+    await p.wait(1000)
+    const whole = editor(), mode = p.mode()
+    const out = await pageOut(p)
+    await p.wait(400)
+    p.print(`draft beside ${action}`, { mode, whole, out, paged: editor(), shown: p.text(id7), texts: await p.texts() })
+}, 60_000)
+
+it.each(['windowed to whole', 'whole to windowed'] as const)('PROBE6 popup and inline editor over: %s', async (how) => {
+    for (const popup of [true, false]) {
+        const p = await bookmarks({}, { risunestChatEditPopup: popup })
+        const { textEditorPopup } = await import('src/ts/gui/textEditorPopup.svelte')
+        let lease = how === 'whole to windowed' ? await p.runtime.acquireCompleteConversation('probe') : null
+        await p.wait(300)
+        await p.expand(1, id5)
+        if (popup) { p.body(id5)!.querySelector<HTMLElement>('.button-icon-edit')!.click(); await p.until(() => textEditorPopup.request) }
+        else await p.type(id5, 'typed text')
+        const opened = p.mode()
+        if (lease) { lease.release(); lease = null; await pageOut(p) } else lease = await p.runtime.acquireCompleteConversation('probe')
+        await p.wait(400)
+        const mode = p.mode(), kept = popup ? !!textEditorPopup.request : !!p.body(id5)?.querySelector('.message-edit-area')
+        const save = popup ? await textEditorPopup.request?.save('typed text') : kept ? await p.save(id5) : '-'
+        const again = popup ? '-' : p.body(id5)?.querySelector('.message-edit-area') ? await p.save(id5) : '-'
+        await p.wait(400)
+        lease?.release()
+        p.print(`${how} / ${popup ? 'popup' : 'inline'}`, { opened, mode, kept, save, again, texts: await p.texts(), shown: p.text(id5) })
+        await app!.svelte.unmount(mounted!); mounted = undefined; app!.restore(); app = undefined; target.replaceChildren()
+    }
+}, 90_000)
+
+it.each(['text', 'removed', 'moved', 'other in its place'] as const)('PROBE6 changed elsewhere: %s', async (change) => {
+    for (const action of ['edit', 'open editor', 'remove'] as const) {
+        const p = await bookmarks()
+        await p.expand(1, id5)
+        if (action === 'open editor') await p.type(id5, 'edited here')
+        const row = (data: string, chatId: string) => ({ role: 'char', data, chatId }) as Message
+        if (change === 'text') await p.receiveRanges([[5, 1, [row('received text', id5)]]])
+        if (change === 'removed') await p.receiveRanges([[5, 1, []]])
+        if (change === 'moved') await p.receiveRanges([[5, 1, []], [0, 0, [row('open 5', id5)]]])
+        if (change === 'other in its place') await p.receiveRanges([[5, 1, [row('open 5', 'another-id')]]])
+        await p.wait(500)
+        const mode = p.mode(), shown = p.text(id5), kept = !!p.body(id5)?.querySelector('.message-edit-area')
+        let save = '-'
+        if (action === 'edit') { await p.type(id5, 'edited here'); save = await p.save(id5) }
+        else if (action === 'open editor') save = await p.save(id5)
+        else p.body(id5)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+        await p.wait(800)
+        p.print(`${change} / ${action}`, { mode, shown, kept, save, texts: await p.texts(), after: p.text(id5) })
+        await app!.svelte.unmount(mounted!); mounted = undefined; app!.restore(); app = undefined; target.replaceChildren()
+    }
+}, 120_000)
+
+it.each(['{{lastmessage}}', '{{lastcharmessage}}', '{{previouschatlog::3}}', '{{user}} and {{char}}'])('PROBE6 edit to %s', async (macro) => {
+    for (const where of ['bookmark', 'normal row'] as const) {
+        const p = await bookmarks()
+        const row = () => p.rowAt(5)!
+        if (where === 'bookmark') { await p.expand(1, id5); await p.type(id5, `x ${macro}`) } else {
+            row().querySelector<HTMLElement>('.button-icon-edit')!.click()
+            await p.until(() => row().querySelector('.message-edit-area'))
+            const editor = row().querySelector<HTMLTextAreaElement>('.message-edit-area')!
+            editor.value = `x ${macro}`; editor.dispatchEvent(new Event('input', { bubbles: true })); await p.wait(10)
+        }
+        if (where === 'bookmark') await p.save(id5); else row().querySelector<HTMLElement>('.button-icon-edit')!.click()
+        await p.wait(1500)
+        p.print(`macro ${macro} / ${where}`, { stored: (await p.read())[5].data, shown: where === 'bookmark' ? p.text(id5) : row()?.querySelector('.chattext')?.textContent?.trim(), editor: !!(where === 'bookmark' ? p.body(id5) : row())?.querySelector('.message-edit-area') })
+        await app!.svelte.unmount(mounted!); mounted = undefined; app!.restore(); app = undefined; target.replaceChildren()
+    }
+}, 90_000)
+
+// ---- third set ----
+async function trackPins() {
+    const { ActiveConversationSession } = await import('src/ts/storage/activeConversationSession')
+    const prototype = ActiveConversationSession.prototype as any
+    const original = prototype.trackPin
+    const live = new Map<object, string>()
+    prototype.trackPin = function (this: any, reason: string) {
+        const tracked = original.call(this, reason)
+        const by = (new Error().stack ?? '').split('\n').slice(2)
+            .map((line) => /([A-Za-z_$.<>]+)? ?\(?[^() ]*\/src\/([^:?)]+)/.exec(line)).filter((match) => match && !/activeConversationSession\.ts$/.test(match[2]))
+            .slice(0, 4).map((match) => `${match![1] ?? ''}@${match![2].split('/').pop()}`).join('<')
+        const key = {}
+        if (reason !== 'viewport') live.set(key, `${reason}:${by}`)
+        return { reason, release: () => { live.delete(key); tracked.release() } }
+    }
+    return { live: () => { const counts = new Map<string, number>(); for (const by of live.values()) counts.set(by, (counts.get(by) ?? 0) + 1)
+        return [...counts].map(([by, count]) => `${count}x ${by}`).join(' || ') || 'none' }, restore: () => { prototype.trackPin = original } }
+}
+it.each(['plain lease', 'normal row removed', 'bookmark edited', 'bookmark removed', 'bookmark removal cancelled', 'list closed while it loads', 'no action'] as const)('PROBE7 holders after: %s', async (how) => {
+    const pins = await trackPins()
+    try {
+        const p = await bookmarks({}, { askRemoval: how.includes('cancelled') || how.includes('closed') })
+        if (how.startsWith('bookmark') || how.startsWith('list')) await p.expand(1, id5)
+        if (how === 'plain lease') (await p.runtime.acquireCompleteConversation('probe')).release()
+        if (how === 'normal row removed') p.rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
+        if (how === 'bookmark edited') { await p.type(id5, 'edited'); await p.save(id5) }
+        if (how.startsWith('bookmark rem') || how.startsWith('list')) p.body(id5)!.querySelector<HTMLElement>('.button-icon-remove')!.click()
+        if (how.startsWith('list')) app!.stores.bookmarkListOpen.set(false)
+        if (how.includes('cancelled') || how.startsWith('list')) {
+            await p.until(() => (get(app!.stores.alertStore) as any).type === 'ask', 2000)
+            app!.stores.alertStore.set({ type: 'none', msg: 'no' })
+        }
+        await p.wait(1500)
+        const open = pins.live(), mode = p.mode()
+        app!.stores.bookmarkListOpen.set(false)
+        await p.wait(1000)
+        p.print(`holders ${how}`, { mode, open, afterClose: pins.live(), modeAfterClose: p.mode(), texts: await p.texts() })
+    } finally { pins.restore() }
+}, 60_000)
+
+it.each(['edit', 'remove'] as const)('PROBE7 failed load: %s', async (action) => {
+    const p = await bookmarks()
+    await p.expand(1, id5)
+    if (action === 'edit') await p.type(id5, 'kept draft')
+    const acquire = vi.spyOn(p.runtime.store, 'acquireRevision').mockRejectedValue(new Error('synthetic load failure'))
+    const read = vi.spyOn(p.runtime.store, 'readConversation').mockRejectedValue(new Error('synthetic load failure'))
+    let save = '-'
+    if (action === 'edit') save = await p.save(id5)
+    else p.body(id5)!.querySelector<HTMLElement>('.button-icon-remove')!.click()
+    await p.wait(800)
+    p.print(`failed load ${action}`, { calls: acquire.mock.calls.length + read.mock.calls.length, save, mode: p.mode(), draft: p.body(id5)?.querySelector<HTMLTextAreaElement>('.message-edit-area')?.value, alert: p.list()?.querySelector('[role="alert"]')?.textContent?.trim() })
+    acquire.mockRestore(); read.mockRestore()
+    if (action === 'edit') save = await p.save(id5)
+    else p.body(id5)?.querySelector<HTMLElement>('.button-icon-remove')?.click()
+    await p.wait(800)
+    p.print(`failed load ${action}, again`, { save, texts: await p.texts(), mode: p.mode() })
+}, 60_000)
+
+it('PROBE7 popup editor over a switch to a duplicated chat', async () => {
+    const p = await bookmarks({}, { risunestChatEditPopup: true })
+    const { duplicateChat } = await import('src/ts/characters')
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const made = await duplicateChat(interactionCharacterId, interactionConversationId)
+    await p.texts()
+    const copy = app!.selected().chats.find((chat) => chat.id !== interactionConversationId && chat.id !== interactionSiblingId)!.id!
+    await changeChatTo(interactionConversationId)
+    await p.until(() => p.heads().length)
+    await p.expand(1, id5)
+    const { textEditorPopup } = await import('src/ts/gui/textEditorPopup.svelte')
+    p.body(id5)!.querySelector<HTMLElement>('.button-icon-edit')!.click()
+    await p.until(() => textEditorPopup.request)
+    const request = textEditorPopup.request!
+    const changed = await changeChatTo(copy)
+    await p.wait(500)
+    const saved = await request.save('written in the popup')
+    await p.wait(500)
+    p.print('switch to a duplicate', { made, changed, saved, first: await p.texts(), copy: await p.texts(copy) })
 }, 60_000)

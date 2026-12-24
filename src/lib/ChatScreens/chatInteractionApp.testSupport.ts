@@ -10,6 +10,7 @@ export async function bootChatInteractionApp(options: {
     /** Mounts the message component instead of its probe. */
     realChat?: boolean
     messages?: Message[]
+    bookmarks?: string[]
     sibling?: Message[]
     root?: Partial<Database>
     customscript?: character['customscript']
@@ -48,7 +49,7 @@ export async function bootChatInteractionApp(options: {
         emotionImages: [], additionalAssets: [], globalLore: [], customscript: options.customscript ?? [], triggerscript: [],
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
-            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages },
+            note: '', localLore: [], bookmarks: options.bookmarks ?? ['interaction-123'], bookmarkNames: {}, message: messages },
             ...(options.sibling ? [{ id: interactionSiblingId, name: 'Synthetic sibling', note: '', localLore: [], message: options.sibling }] : [])],
     } as unknown as character
     const raw = factory.getRawPersistentDataStore()
