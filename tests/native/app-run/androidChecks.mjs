@@ -473,7 +473,8 @@ export const androidGroups = groups => [
     { id: 'tls', short: true, options: () => ({ preset: { forceReplaceUrl: `https://localhost:${securePort}/v1/chat/completions` } }), checks: encrypted },
     { id: 'inline', short: true, options: origin => ({ root: { useStreaming: false, translator: 'ko' }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/v1beta/`,
         // Image input. Without it the page loads a model from the network that describes the picture of the history.
-        enableCustomFlags: true, customFlags: [0] } }), checks: inline },
+        // And streaming, whose option the look at the save changes.
+        enableCustomFlags: true, customFlags: [0, 8] } }), checks: inline },
     { id: 'starts', short: true, checks: starts },
     { id: 'closing', short: true, checks: closing },
     { id: 'phone', short: true, display: 'phone', checks: phone },

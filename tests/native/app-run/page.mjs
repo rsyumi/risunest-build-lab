@@ -21,11 +21,7 @@ export function installPageTools() {
     new MutationObserver(scan).observe(document, { subtree: true, childList: true, characterData: true })
     const failure = (kind, reason) => failures.push({ at: Date.now(), kind,
         text: String(reason?.stack ?? reason?.message ?? reason).slice(0, 1500) })
-    // The app leaves these two notices of a browser out as well, by the same rule.
-    const notices = ['ResizeObserver loop completed with undelivered notifications.', 'ResizeObserver loop limit exceeded']
-    addEventListener('error', event => {
-        if (event instanceof ErrorEvent) failure(event.error == null && notices.includes(event.message) ? 'resize notice' : 'error', event.error ?? event.message)
-    }, true)
+    addEventListener('error', event => { if (event instanceof ErrorEvent) failure('error', event.error ?? event.message) }, true)
     addEventListener('unhandledrejection', event => failure('unhandledrejection', event.reason), true)
 
     const press = element => { element.scrollIntoView({ block: 'nearest' }); element.click() }
@@ -34,8 +30,7 @@ export function installPageTools() {
         return found[0]
     }
     const rowText = element => element.querySelector('.chattext')?.innerText.trim() ?? ''
-    let frames, builds, scripts, screen
-    const loading = () => all('[data-chat-initial-loading], .inset-0.z-30 > .loading-progress').length > 0
+    let frames, builds, scripts
     globalThis.__appRun = {
         visible, text, all, dialogs, failures, modals,
         click(selector) { press(one(all(selector).filter(element => !element.disabled), selector)) },
@@ -77,22 +72,6 @@ export function installPageTools() {
             tick()
         },
         watched() { frames.stop = true; return frames.seen },
-        /** Whether a loading screen covers the chat. The rows of a chat that opens are made behind it. */
-        loading,
-        /** Records on every frame how long the loading screen stays. */
-        watchLoading() {
-            const run = { stop: false, ms: 0 }
-            if (screen) screen.stop = true
-            screen = run
-            let from
-            const tick = () => {
-                if (run.stop) return
-                if (loading()) run.ms = performance.now() - (from ??= performance.now())
-                requestAnimationFrame(tick)
-            }
-            tick()
-        },
-        loadingMs() { screen.stop = true; return Math.round(screen.ms) },
         /**
          * Records on every frame each message whose text the display scripts have not changed yet: it matches `raw`, or lacks
          * `made`. A message without a text is listed as `empty`, and one that leaves the screen for a moment as `gone`.
