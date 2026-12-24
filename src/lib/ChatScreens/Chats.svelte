@@ -453,17 +453,17 @@
         void liveHistoryVersion
         void liveParserRetry
         const resolver = parserProjectionResolver
-        // Only a reply at the end has a delivery of its own.
-        if (liveDeferDisplay || !resolver?.resolveTransientTail ||
-            index < (continuedId === undefined ? liveStoredCount : liveStoredCount - 1)) {
+        if (liveDeferDisplay || !resolver?.resolveTransientTail || index < 0) {
             liveDisplay = { message, index, reply, ticket, settled }
             return
         }
         const controller = new AbortController()
         const replaceTail = continuedId !== undefined
+        const totalMessages = replaceTail ? liveStoredCount : liveStoredCount + 1
         void resolver.resolveTransientTail({
             message,
             storedTotalMessages: liveStoredCount,
+            index,
             replaceTail,
             signal: controller.signal,
             onStale: () => { if (!controller.signal.aborted) liveParserRetry += 1 },
@@ -472,11 +472,12 @@
             if (signal.aborted) return
             const source = tail.messages[tail.projectedChatID]
             if (tail.characterId !== reply.characterId || tail.conversationId !== reply.conversationId ||
-                tail.chatID !== index || tail.totalMessages !== index + 1 || !tail.context.transientReply ||
+                tail.chatID !== index || tail.totalMessages !== totalMessages || !tail.context.transientReply ||
                 !source || source.role !== message.role || source.chatId !== reply.messageId || source.data !== reply.text) {
                 throw new ChatParserHistoryProjectionStaleError()
             }
-            const projection = {
+            // Only a reply at the end is read from its delivery.
+            const projection = tail.followedReply ? tail : {
                 ...tail,
                 liveDelivery: { ticket, sequence: reply.sequence, ...(replaceTail && { replaceTail: true as const }) },
             }
@@ -499,7 +500,7 @@
             }
             settled()
         })
-        return () => controller.abort()
+        return () => controller.abort(supersededReason)
     })
 
     $effect(() => {
@@ -939,7 +940,11 @@
     }
 
     function activateViewportSource(source: ConversationViewportSource | null): void {
-        if (source === activeViewportSource) return
+        if (source === activeViewportSource) {
+            // A switch that did not leave the conversation keeps its rows and their place.
+            activeViewportNavigationGeneration = viewportNavigationGeneration
+            return
+        }
         const nextConversationIdentity = currentConversationHandoffIdentity()
         const previousSnapshot = currentSourceSnapshot()
         const nextSnapshot = source?.snapshot() ?? null
@@ -1531,9 +1536,10 @@
             if (viewportRow && sourceSnapshot && activeViewportSource &&
                 (previousSignature?.index !== index || sourceHandoffRuntimeKeys.has(key))) {
                 const source = activeViewportSource
+                const viewportSourceToken = sourceSnapshot.sourceToken
                 untrack(() => mountInstances.get(key)?.updateViewportBinding?.({
                     viewportRow,
-                    viewportSourceToken: sourceSnapshot.sourceToken,
+                    viewportSourceToken,
                     captureViewportTarget: () => source.captureMessageTarget(viewportRow.key),
                     totalMessages,
                     preserveDisplay: true,
@@ -2350,18 +2356,26 @@
         return element
     }
 
-    function renderConversationStart(
-        key: string,
-        element: HTMLElement,
-        totalMessages: number,
-    ): void {
+    // What the greeting shows. Its row keeps these values and not the character, which can have a whole chat.
+    function conversationStartCharacter(source: character) {
+        const { chaId, name, virtualscript, customscript, additionalAssets, emotionImages, triggerscript,
+            creatorNotes, removedQuotes, firstMessage, alternateGreetings, largePortrait } = source
+        return {
+            chaId, virtualscript, customscript, additionalAssets, emotionImages, triggerscript,
+            creatorNotes, removedQuotes, firstMessage, alternateGreetings, largePortrait,
+            get name() { return currentCharacter?.name ?? name },
+            chatPage: 0,
+            chats: [{ fmIndex: source.chats[source.chatPage].fmIndex }],
+        }
+    }
+
+    function conversationStartSignature(totalMessages: number, historySnapshot?: ConversationViewportSnapshot): string {
         const character = currentCharacter as character
-        const currentChat = character.chats[character.chatPage]
-        const historySnapshot = activeViewportSource?.snapshot()
-        const signature = JSON.stringify([
+        const currentChat = character.chats?.[character.chatPage]
+        return JSON.stringify([
             character.chaId,
-            currentChat.id,
-            currentChat.fmIndex,
+            currentChat?.id,
+            currentChat?.fmIndex,
             character.firstMessage,
             character.alternateGreetings,
             character.creatorNotes,
@@ -2374,6 +2388,16 @@
             [historySnapshot?.storeRevision, historySnapshot?.historyVersion ?? 0],
             get(ReloadChatPointer)[-1] ?? 0,
         ])
+    }
+
+    function renderConversationStart(
+        key: string,
+        element: HTMLElement,
+        totalMessages: number,
+    ): void {
+        const character = currentCharacter as character
+        const historySnapshot = activeViewportSource?.snapshot()
+        const signature = conversationStartSignature(totalMessages, historySnapshot)
         const previousSignature = element.dataset.chatConversationStartSignature
         if (previousSignature && previousSignature !== signature && mountInstances.has(key)) {
             const previousInputs = JSON.parse(previousSignature)
@@ -2408,6 +2432,7 @@
         if (previous) finishRowPreparation(key, previous)
         element.dataset.chatConversationStartSignature = signature
         const displayRequestOrder = pendingRowMounts.get(key)?.displayRequestOrder ?? nextDisplayListenerOrder()
+        const startCharacter = conversationStartCharacter(character)
         markRowMountPending(key, element)
         const request: PendingRowMount = {
             key, element,
@@ -2421,7 +2446,7 @@
                     target: element,
                     context: windowLayerContext,
                     props: {
-                        currentCharacter: character,
+                        currentCharacter: startCharacter,
                         resolvedImage: resolvedCharacterImage ?? '',
                         showAiWarning,
                         totalMessages,
@@ -3735,6 +3760,8 @@
         const wasAtBottom = pendingSourceWasAtBottom ?? checkIfAtBottom()
         pendingSourceWasAtBottom = null
         reconcileViewport()
+        // Scrolling draws the greeting outside of this effect, which has to follow what the greeting shows all the same.
+        if (currentCharacter) conversationStartSignature(0)
         const conversationIdentity = currentConversationHandoffIdentity()
         const isSameChat = conversationIdentity === previousConversationIdentity
         const storedTotalMessages = currentMessageCount()
@@ -3900,20 +3927,19 @@
     class="flex flex-col-reverse"
     bind:this={chatTail}
 ></div>
-{#if liveRowDisplay}
-    {#key liveRowDisplay.message.chatId}
-        <div
-            class="chat-message-container"
-            class:is-latest-chat-row={liveRowDisplay.index >= (visibleLiveReplyId === undefined ? liveStoredCount - 1 : liveStoredCount)}
-            data-native-live-reply={liveRowDisplay.message.chatId}
-            data-chat-index={liveRowDisplay.index}
-            style:overflow-anchor="none"
-            bind:this={liveReplyElement}
-        >
-            <Chat {...liveChatProps(liveRowDisplay.index, liveRowDisplay.message)} />
-        </div>
-    {/key}
-{/if}
+<!-- An item keeps its last value, which a script can ask of the row after the reply ended and before the row is gone. -->
+{#each liveRowDisplay ? [liveRowDisplay] : [] as row (row.message.chatId)}
+    <div
+        class="chat-message-container"
+        class:is-latest-chat-row={row.index >= (visibleLiveReplyId === undefined ? liveStoredCount - 1 : liveStoredCount)}
+        data-native-live-reply={row.message.chatId}
+        data-chat-index={row.index}
+        style:overflow-anchor="none"
+        bind:this={liveReplyElement}
+    >
+        <Chat {...liveChatProps(row.index, row.message)} />
+    </div>
+{/each}
 <div
     class="flex flex-col-reverse"
     bind:this={chatBody}

@@ -115,6 +115,7 @@ export interface NativeDisplayContext {
     chatId?: string
     transient?: Message
     live?: BoundedLiveChatParserProjection['liveDelivery']
+    followedReply?: BoundedLiveChatParserProjection['followedReply']
     scriptstate?: Record<string, unknown>
     currentTime?: number
     messageTimestamp?: number
@@ -156,6 +157,7 @@ export function nativeDisplayContext(
     return {
         characterId, conversationId: chat.id, presetId: preset(), index, message, chatId: message?.chatId, transient,
         live: transient ? projection?.liveDelivery : undefined,
+        followedReply: transient ? projection?.followedReply : undefined,
         scriptstate: (live ?? chat).scriptstate,
         currentTime: parser?.currentTime,
         messageTimestamp: message?.time,
@@ -389,8 +391,18 @@ export async function highlight(language: string, code: string): Promise<string 
     }
 }
 
-/** `history` for this row. A detached reply that takes the last message's place is read after the messages before it. */
-function wireHistory({ transient, live, index }: NativeDisplayContext, { revision, totalMessages, edits, lease }: DisplayHistory) {
+/**
+ * `history` for this row. A detached reply that takes the last message's place is read after the messages before it, and one
+ * that stored messages follow is an unsaved message among them.
+ */
+function wireHistory({ transient, live, followedReply, index }: NativeDisplayContext, { revision, totalMessages, edits, lease }: DisplayHistory) {
+    if (followedReply) {
+        const { replaces } = followedReply
+        return {
+            revision, totalMessages: replaces ? totalMessages : totalMessages + 1, lease,
+            edits: [...edits, { start: index, deleteCount: replaces ? 1 : 0, messages: [transient!] }],
+        }
+    }
     const replaces = transient && !live && index === totalMessages - 1
     return {
         revision, totalMessages: replaces ? index : totalMessages, lease,
@@ -399,11 +411,11 @@ function wireHistory({ transient, live, index }: NativeDisplayContext, { revisio
 }
 
 export function wireContext(source: NativeDisplayContext, history: DisplayHistory) {
-    const { characterId, conversationId, presetId, index, chatId, transient, live, scriptstate } = source
+    const { characterId, conversationId, presetId, index, chatId, transient, live, followedReply, scriptstate } = source
     const { revision, totalMessages, edits, lease } = wireHistory(source, history)
     return {
         characterId, conversationId, presetId, index, chatId, scriptstate, revision, totalMessages, nativeHistory: { edits, lease },
-        ...(live ? { live } : { transient }),
+        ...(live ? { live } : { transient: followedReply ? undefined : transient }),
     }
 }
 
@@ -557,7 +569,8 @@ async function renderOnce(
         const { live, scripts, previousId, scriptstate, requestedAt } = input
         // An earlier row can have changed the conversation while this one waited for its turn.
         const current = live ? request.context!.history.capture() : null
-        const { revision, totalMessages, edits } = (current ?? captured!).history
+        const { history } = current ?? captured!
+        const { revision, totalMessages, edits } = request.context?.followedReply ? wireHistory(request.context, history) : history
         let started = false
         const advance = async (reply: Record<string, unknown>) => {
             const response = await call('render_display_resume', { session, reply }) ?? { failed: 'invoke' }

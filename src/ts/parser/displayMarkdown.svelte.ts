@@ -136,7 +136,7 @@ export async function prepareLiveDisplay(
     signal?: AbortSignal,
 ) {
     signal?.throwIfAborted()
-    if (!projection.liveDelivery || !projection.context.transientReply) return null
+    if (!projection.context.transientReply) return null
     const message = projection.messages[projection.projectedChatID]
     if (!message || !routesDisplayNatively(message.data)) return null
     return prepare(projection, message.data, false, signal)

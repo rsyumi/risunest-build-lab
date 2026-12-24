@@ -73,6 +73,8 @@ export interface LiveChatParserConversationStartRequest {
 export interface LiveChatParserTransientTailRequest {
     readonly message: Message
     readonly storedTotalMessages: number
+    /** Where the reply stands. Without it the reply is the last message. */
+    readonly index?: number
     readonly replaceTail?: boolean
     readonly signal: AbortSignal
     readonly onStale: () => void
@@ -95,6 +97,8 @@ export type BoundedLiveChatParserProjection = BoundedChatParserHistoryProjection
         readonly sequence: string
         readonly replaceTail?: true
     }
+    /** Set for a running reply that stored messages follow. It is displayed as an unsaved message at its place. */
+    readonly followedReply?: { readonly replaces: boolean }
 }
 
 export interface CompleteLiveChatParserProjection {
@@ -182,7 +186,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
 ): LiveChatParserProjectionResolver {
     async function prepareTransientTail(
         target: SelectedConversationTarget,
-        { message, storedTotalMessages, replaceTail, signal, onStale }: LiveChatParserTransientTailRequest,
+        { message, storedTotalMessages, index, replaceTail, signal, onStale }: LiveChatParserTransientTailRequest,
         { revisionAdvanced, pageFollows }: ReturnType<typeof captureRevisionAdvance>,
     ): Promise<BoundedLiveChatParserProjection> {
         const current = captureExactCurrent(dependencies, target)
@@ -190,7 +194,9 @@ export function createSelectedConversationLiveParserProjectionResolver(
         const source = dependencies.runtime.getActiveConversationViewportSource?.()
         const snapshot = source?.snapshot()
         const totalMessages = replaceTail ? storedTotalMessages : storedTotalMessages + 1
-        const chatID = totalMessages - 1
+        const chatID = index ?? totalMessages - 1
+        // Only the app core reads the other messages then. Stored places do not count the reply.
+        const followed = chatID < totalMessages - 1
         const storedTail = (latest: typeof snapshot) => {
             const tail = latest ? latest.rowAt(chatID)?.message : wholeMessages()[chatID]
             if (!message.chatId || tail?.chatId !== message.chatId) throw new ChatParserHistoryProjectionStaleError()
@@ -230,7 +236,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             indirections: parserIndirections,
             unsafeDependencies,
         })
-        const plan = native ? { ...needed, requiresFullHistory: false } : needed
+        const plan = native ? { ...needed, requiresFullHistory: false, ...(followed && { absoluteMessageIndices: [], requirements: [] }) } : needed
         const prepare = (plan: ReturnType<typeof planChatParserHistory>, index: number) => prepareCbsHistory({
             dependencies: historyDependencies,
             characterId: target.characterId,
@@ -254,7 +260,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
         parser.database.characters[parser.selectedCharID] = character
         parser.historyOffset = historyOffset
         parser.historyAccess = history
-        parser.prepareHistory = async (value, index, complete) => {
+        if (!followed) parser.prepareHistory = async (value, index, complete) => {
             try {
                 return await prepare(planChatParserHistory({
                     source: value,
@@ -270,7 +276,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
         const projection: BoundedLiveChatParserProjection = {
             kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
             revision: target.storeRevision, totalMessages, chatID, projectedChatID: chatID - historyOffset,
-            historyOffset, messages, context,
+            historyOffset, messages, context, ...(followed && { followedReply: { replaces: !!replaceTail } }),
         }
         if (!native) return projection
         // Listeners run on each text of the reply, and what they write to the chat variables stays.

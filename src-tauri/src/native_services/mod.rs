@@ -86,7 +86,6 @@ impl Policy {
 
     /// The time rule TypeScript gives each request: ten minutes of silence on a `fetchNative` leg, none on a
     /// `globalFetch` leg.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const PER_NEED: Policy = Policy { idle: Idle::PerNeed, ..Policy::FIXED_IDLE };
 
     /// One session's limits. The JSON and text limits hold any response body the session can own.
@@ -324,7 +323,6 @@ pub(crate) struct RawUnavailable {
 }
 
 /// The body of a raw resume command, which [`Driver::resume_raw`] takes.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn raw_frame(body: &tauri::ipc::InvokeBody) -> Result<&[u8], RawUnavailable> {
     match body {
         tauri::ipc::InvokeBody::Raw(frame) => Ok(frame),
@@ -857,7 +855,6 @@ where
 }
 
 /// What a family sets on its driver beyond its caps, and the commands that only some families have.
-#[cfg_attr(not(test), allow(dead_code))]
 impl<M> Driver<M>
 where
     M: Machine + Send + 'static,
