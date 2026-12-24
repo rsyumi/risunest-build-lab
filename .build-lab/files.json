@@ -10827,8 +10827,8 @@
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 239040,
-      "sha256": "4eee3bff593634f6e63be62dae89bb1495cf3f8843291689e3d3e59b5f84473c"
+      "bytes": 239126,
+      "sha256": "c5515d423b538588157dd42b771eff2dea22c179bf632a87d0672f8168008799"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",

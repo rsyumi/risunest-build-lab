@@ -1082,20 +1082,20 @@ describe('Chats imperative mount lifecycle', () => {
 
             test('takes over the last step of the wheel that a correction hid from the page', async () => {
                 const { engine, scrollParent, settleGrowing, turn } = await mountBesideEngine('macos')
-                turn(-5_000)
-                turn(320)
-                turn(320, false)
+                turn(-300)
+                turn(120)
+                turn(120, false)
                 settleGrowing()
-                expect(scrollParent.scrollTop).toBe(engine.top - 320)
+                expect(scrollParent.scrollTop).toBe(engine.top - 120)
                 await vi.advanceTimersByTimeAsync(1_000)
-                expect(engine.top).toBe(-4_360 - growth)
+                expect(engine.top).toBe(-60 - growth)
                 expect(scrollParent.scrollTop).toBe(engine.top)
             })
 
             test('keeps the place of the reader when nothing was hidden', async () => {
                 const { anchor, engine, onScrollMove, scrollParent, settleGrowing, turn } = await mountBesideEngine('macos')
-                turn(-5_000)
-                turn(320)
+                turn(-300)
+                turn(120)
                 settleGrowing()
                 const offset = anchor.getBoundingClientRect().top
                 onScrollMove.mockClear()
@@ -1107,12 +1107,12 @@ describe('Chats imperative mount lifecycle', () => {
             })
 
             test.each([
-                { name: 'in an engine that tells every step', os: 'windows', wheel: true, size: growth, top: -5_000 },
-                { name: 'without a turn of the wheel', os: 'macos', wheel: false, size: growth, top: -5_000 },
-                { name: 'at the end of the chat', os: 'macos', wheel: true, size: -200, top: -200 },
-            ] as const)('does not scroll by itself $name', async ({ os, wheel, size, top }) => {
-                const { engine, scrollParent, scrollTo, settleGrowing, turn } = await mountBesideEngine(os, size)
-                if (wheel) turn(-100)
+                { name: 'in an engine that tells every step', os: 'windows', input: new WheelEvent('wheel', { deltaY: -300 }), size: growth, top: -300 },
+                { name: 'without a turn of the wheel', os: 'macos', input: new Event('touchmove'), size: growth, top: -300 },
+                { name: 'at the end of the chat', os: 'macos', input: new WheelEvent('wheel', { deltaY: -200 }), size: -200, top: -200 },
+            ] as const)('does not scroll by itself $name', async ({ os, input, size, top }) => {
+                const { engine, scrollParent, scrollTo, settleGrowing } = await mountBesideEngine(os, size)
+                scrollParent.dispatchEvent(input)
                 engine.top = top
                 scrollTo(top)
                 settleGrowing()
