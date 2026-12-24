@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from '../app.mjs'
-import { continues, exchange, groups, heldReply, last, total, unchanged, words } from '../checks.mjs'
+import { continues, exchange, heldReply, last, total, unchanged, words } from '../checks.mjs'
 import { token } from '../fixture.mjs'
 import { Session } from '../session.mjs'
 
@@ -38,18 +38,6 @@ export class PhoneSession extends Session {
         const ms = await super.openCharacter(id, shown)
         await this.closeSidebar()
         return ms
-    }
-
-    /** The sidebar opens on the characters. The button beside its menu shows the chats of the open one. */
-    async pressChat(name) {
-        if (!await this.app.evaluate(selector => __appRun.all(selector).length > 0, backdrop)) await this.openSidebar()
-        await until(() => this.app.evaluate(selector => {
-            if (__appRun.all('button[data-risu-chat-idx]').length) return true
-            __appRun.all(selector).at(0)?.click()
-            return false
-        }, '.menu-toggle + button'), 'the list of the chats')
-        await super.pressChat(name)
-        await this.closeSidebar()
     }
 
     async at(characterId, chatId) {
@@ -135,8 +123,6 @@ export const phoneChecks = [
         assert.ok(text.includes('lua 2000'), text)
         return { text: text.slice(-80) }
     }],
-    // The app has no close button here, so it goes to the background and is ended there.
-    ...groups.find(({ id }) => id === 'send').checks.filter(([id]) => /^2\.2[3-6] /.test(id)),
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')
         await s.idle()

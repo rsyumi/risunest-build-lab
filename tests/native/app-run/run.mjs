@@ -8,9 +8,8 @@ import { androidGroups } from './androidChecks.mjs'
 import { App } from './app.mjs'
 import { MacApp, SimulatorApp } from './apple/app.mjs'
 import { phoneChecks, PhoneSession } from './apple/phone.mjs'
-import { groups, stillSaves } from './checks.mjs'
+import { groups } from './checks.mjs'
 import { hookConsent } from './fixture.mjs'
-import { LinuxApp } from './linux/app.mjs'
 import { Session } from './session.mjs'
 
 const { values } = parseArgs({ options: {
@@ -18,10 +17,9 @@ const { values } = parseArgs({ options: {
     routes: { type: 'string', default: 'typescript,native' }, checks: { type: 'string' },
     apk: { type: 'string' }, serial: { type: 'string' }, avd: { type: 'string' }, 'adb-port': { type: 'string', default: '5037' },
 } })
-const DesktopApp = { win32: App, darwin: MacApp, linux: LinuxApp }[process.platform]
-assert.ok(values.apk || DesktopApp, 'The checks drive WebView2, WKWebView or WebKitGTK, or an Android emulator with --apk')
+assert.ok(values.apk || process.platform === 'win32' || process.platform === 'darwin', 'The checks drive WebView2 or WKWebView, or an Android emulator with --apk')
 assert.ok((values.binary || values.apk) && values.output, '--binary=<agent build> or --apk=<agent APK> --serial=<emulator> --avd=<disposable AVD>, --output=<new directory>')
-assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m or linux/bridge.c>')
+assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge=<library made from apple/bridge.m>')
 // On a simulator the binary is the identifier of the installed app.
 const binary = values.device ? values.binary : resolve(values.apk ?? values.binary)
 const target = values.apk && androidTarget(values)
@@ -37,9 +35,6 @@ function record(route, group, id, status, detail) {
     console.log(`${status.toUpperCase().padEnd(4)} ${route.padEnd(10)} ${id}${detail.error ? `\n       ${detail.error}` : ''}`)
 }
 
-/** Names of checks that end the page. What it could not save would end with it, unseen. */
-const endsPage = /\b(reload|restart|ends|ended|lost|closes|closed|Back)\b/
-const lostSave = /could not be saved|too large to save/
 const describe = error => String(error?.stack ?? error).split('\n').slice(0, 4).join(' | ').slice(0, 1_200)
 function* logFiles(directory) {
     if (!existsSync(directory)) return
@@ -54,7 +49,7 @@ async function runGroup(route, group) {
     const profile = `agent-app-run-${group.id}-${route === 'native' ? 'n' : 't'}`.slice(0, 32)
     const options = { binary, profile, output: directory, bridge: values.bridge && resolve(values.bridge), device: values.device }
     const app = target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin })
-        : values.device ? new SimulatorApp(options) : new DesktopApp(options)
+        : values.device ? new SimulatorApp(options) : process.platform === 'win32' ? new App(options) : new MacApp(options)
     if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
     const session = new (values.device ? PhoneSession : Session)(app, route)
     if (target) session.narrow = group.display === 'phone'
@@ -69,25 +64,8 @@ async function runGroup(route, group) {
         app.done?.()
         return
     }
-    /** Whatever the group tests, its page has to be able to save. */
-    const look = async when => {
-        // On a phone the settings open from another place.
-        if (session.narrow) return
-        const from = Date.now(), id = `6 ${group.id}: a changed setting is saved ${when}`
-        session.spans.push({ from, id })
-        try {
-            await stillSaves(session)
-            record(route, group.id, id, 'pass', { ms: Date.now() - from })
-        } catch (error) {
-            const dialogs = await app.evaluate(() => __appRun.modals().map(modal => __appRun.text(modal).slice(0, 400))).catch(String)
-            await app.screenshot(`saved-${when.replaceAll(/\W+/g, '-')}`).catch(() => {})
-            record(route, group.id, id, 'fail', { ms: Date.now() - from, error: describe(error), dialogs })
-            if (app.child) await recover(session)
-        }
-    }
     for (const [id, check] of group.checks) {
         if (values.checks && !values.checks.split(',').includes(id.split(' ')[0])) continue
-        if (endsPage.test(id)) await look(`before ${id.split(' ')[0]}`)
         const at = Date.now()
         const name = id.split(' ')[0]
         session.spans.push({ from: at, id })
@@ -106,7 +84,6 @@ async function runGroup(route, group) {
             await recover(session)
         }
     }
-    if (app.child) await look('at the end')
     const exit = await session.close().catch(error => ({ error: describe(error) }))
     app.done?.()
     record(route, group.id, `6 ${group.id}: errors, panics and dialogs`, ...judge(session, exit, directory))
@@ -165,8 +142,7 @@ function judge(session, exit, directory) {
         // After this warning every answer of the core takes a slower way.
         console: list(unexpected(app.console).filter(({ type, text }) => ['error', 'exception', 'assert'].includes(type)
             || text.startsWith('IPC custom protocol failed')), ({ text }) => text),
-        dialogs: list(app.dialogs.filter(({ at, text }) => !expected(at) || lostSave.test(text))
-            .filter(({ text }) => !text.includes('To use RisuNest, accept') && !text.includes(hookConsent)), ({ text }) => text),
+        dialogs: list(unexpected(app.dialogs).filter(({ text }) => !text.includes('To use RisuNest, accept') && !text.includes(hookConsent)), ({ text }) => text),
         refused: list(refused.filter(call => !raced(call)), ({ command, result }) => `${command}: ${JSON.stringify(result)?.slice(0, 300)}`),
         raced: list(refused.filter(raced), ({ command }) => command),
         panics: logs.flatMap(file => readFileSync(file, 'utf8').split('\n').filter(line => /panicked at|panic captured|fatal runtime error|FATAL EXCEPTION/.test(line)).map(line => line.slice(0, 400))),

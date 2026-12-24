@@ -121,10 +121,6 @@ export class Session {
         await this.idle()
     }
 
-    /** Only a phone covers the chat with its sidebar. */
-    async openSidebar() {}
-    async closeSidebar() {}
-
     /** Presses a chat in the list, which can still be on its way after another screen. */
     pressChat(name) {
         return until(() => this.app.evaluate(value => {
