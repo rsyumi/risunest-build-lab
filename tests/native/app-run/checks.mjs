@@ -230,9 +230,13 @@ export async function heldReply(s, question, label, character = 'long', chat = '
 async function besideReply(s, question, label, character = 'long', chat = 'long-a', other = 'long-b') {
     const before = await s.conversation(character, chat), beside = await s.conversation(character, other)
     await heldReply(s, question, label, character, chat)
+    await openBeside(s, beside)
+    return { before, beside }
+}
+
+async function openBeside(s, beside) {
     await s.pressChat(beside.name)
     await until(() => s.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, last(beside.message).chatId), 'the other chat')
-    return { before, beside }
 }
 
 /** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
@@ -683,19 +687,30 @@ const sends = [
     }],
     ['2.25 a reply is stopped from another chat', async s => {
         if (s.route !== 'native') return { skipped: true }
-        const { before, beside } = await besideReply(s, 'Question twenty-five.', 'STOPBESIDE')
-        const request = s.main().at(-1), done = s.expect()
+        await s.at('long', 'long-a')
+        const before = await s.conversation('long', 'long-a'), beside = await s.conversation('long', 'long-b')
+        const from = s.main().length
+        s.plans.push({ parts: words('STOPBESIDE', 500), delayMs: 40 })
+        await s.submit('Question twenty-five.')
+        const request = await s.request(from)
+        await s.shown('STOPBESIDE')
+        await openBeside(s, beside)
+        // No chat reads the reply now. The words of the last second can be on their way, the older ones have to be stored.
+        const older = request.sent
+        await delay(1_000)
+        const done = s.expect()
         await s.stop()
         await s.idle(15_000)
         await done()
-        s.provider.release()
         const { message } = await s.stored('long', 'long-a', value => value.length === before.message.length + 2, 'the partial reply')
-        assert.match(last(message).data, /^STOPBESIDE word0/)
-        assert.ok(!last(message).data.includes('end.'), last(message).data)
+        const kept = last(message).data.trim().split(' ')
+        assert.deepEqual(kept.slice(0, 2), ['STOPBESIDE', 'word0'])
+        assert.ok(kept.length >= older, `${kept.length} words are stored, ${older} had come a second before the stop`)
+        assert.ok(!kept.includes('end.'), 'the reply was stopped')
         unchanged(message, before.message)
         assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
         await s.openChat(before.name, 'STOPBESIDE')
-        return { stored: last(message).data, closed: request.closed }
+        return { kept: kept.length, older, sent: request.sent, closed: request.closed }
     }],
     ['2.16 a reload in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
