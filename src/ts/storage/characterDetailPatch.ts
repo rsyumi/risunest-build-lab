@@ -1,5 +1,5 @@
 import type { CharacterDetail } from './persistentDataStore'
-import { canonicalJson } from './saveCoordinatorHelpers'
+import { canonicalJson, messageReplaceRange } from './saveCoordinatorHelpers'
 
 /** Fields of a character's own record that a detail mutation committed. */
 export type CharacterDetailPatch = Partial<CharacterDetail>
@@ -25,12 +25,32 @@ export function captureCharacterDetailFields(record: object): ReadonlyMap<string
         .map((field) => [field, characterDetailFieldJson(record, field)]))
 }
 
-/** The fields of the patch whose value in the record is still what the capture holds, so a later edit of the others is kept. */
+/**
+ * The part of the patch to write over a record that may have been edited since the capture. A field
+ * edited meanwhile keeps its edit. A list keeps its edit and still takes the committed change when
+ * that is an append, or when the entries it replaces are where and what they were.
+ */
 export function unchangedCharacterDetailPatch(
     patch: CharacterDetailPatch,
     record: object,
     captured: ReadonlyMap<string, string>,
 ): CharacterDetailPatch {
-    return Object.fromEntries(Object.entries(patch).filter(([field]) =>
-        characterDetailFieldJson(record, field) === (captured.get(field) ?? characterDetailFieldJson({}, field))))
+    const result: Record<string, unknown> = {}
+    for (const [field, committed] of Object.entries(patch)) {
+        const before = captured.get(field) ?? characterDetailFieldJson({}, field)
+        if (characterDetailFieldJson(record, field) === before) {
+            result[field] = committed
+            continue
+        }
+        const live = (record as Record<string, unknown>)[field]
+        const base: unknown = JSON.parse(before).value ?? []
+        if (!Array.isArray(committed) || !Array.isArray(live) || !Array.isArray(base)) continue
+        const { start, deleteCount, messages } = messageReplaceRange(base, committed)
+        const end = start + deleteCount
+        if (start === base.length) result[field] = [...live, ...messages]
+        else if (canonicalJson(live.slice(start, end)) === canonicalJson(base.slice(start, end))) {
+            result[field] = [...live.slice(0, start), ...messages, ...live.slice(end)]
+        }
+    }
+    return result
 }

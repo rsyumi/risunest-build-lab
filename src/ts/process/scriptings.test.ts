@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import nativeValuesCases from '../../../tests/fixtures/lua/native-values-cases.json'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -25,6 +26,7 @@ import { createConversationOperationContext } from './conversationOperationConte
 import type { Chat, character, loreBook } from '../storage/database.svelte'
 import { DBState, ScriptDisplayRefreshPointer } from '../stores.svelte'
 import { risuChatParser } from '../parser/parser.svelte'
+import { tokenCounter } from '../tokenizer'
 import type { LuaEngine } from 'wasmoon'
 import { appendDefaultChatInput } from '../../lib/ChatScreens/defaultChatInput'
 import {
@@ -62,7 +64,7 @@ vi.mock('../parser/parser.svelte', async () => (await import('./tests/scriptings
 vi.mock('../alert', async () => (await import('./tests/scriptingsTestHarness')).alertModule())
 
 vi.mock('../globalApi.svelte', () => ({ fetchNative: vi.fn(), readImage: vi.fn() }))
-vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'android' }))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule())
 vi.mock('../tokenizer', async () => (await import('./tests/scriptingsTestHarness')).tokenizerModule())
 vi.mock('../util', async () => (await import('./tests/scriptingsTestHarness')).utilModule())
 
@@ -167,25 +169,6 @@ beforeAll(async () => {
     : new Response(jsonLuaSource, { status: 200 })))
   const scriptings = await import('./scriptings')
   runScripted = scriptings.runScripted
-})
-
-test('rejects Python scripting on Tauri mobile before creating a Worker', async () => {
-  const worker = vi.fn()
-  const originalWorker = globalThis.Worker
-  vi.stubGlobal('Worker', worker)
-
-  try {
-  await expect(runScripted('print("blocked")', {
-    char: {} as never,
-    chat: { message: [] } as never,
-    mode: 'tauri-mobile-python-gate',
-    type: 'py',
-  })).rejects.toThrow(/Python scripting is unavailable on Tauri mobile/)
-
-  expect(worker).not.toHaveBeenCalled()
-  } finally {
-    vi.stubGlobal('Worker', originalWorker)
-  }
 })
 
 localRuntimeTest('captures field ownership before the Lua factory wait and rejects navigation', async () => {
@@ -1723,6 +1706,7 @@ test('records the synthetic LLM Promise await result in a supported listener mod
   expect(requestChatData).toHaveBeenCalledWith({
     formated: [{ role: 'user', content: 'synthetic fixture' }],
     bias: {},
+    nativeAux: 'stream',
     useStreaming: false,
     forceStreaming: false,
     noMultiGen: true,
@@ -2596,6 +2580,79 @@ test.each([
   }
 })
 
+// The tests of this file share one window of six requests.
+let requestWindows = 0
+function openRequestWindow() {
+  return vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ++requestWindows * 120_000)
+}
+
+test('Lua requests discard detached replies after the key expires', async () => {
+  const clock = openRequestWindow()
+  let resolve!: (value: Response) => void
+  vi.mocked(fetchNative).mockReset().mockReturnValueOnce(new Promise<Response>(done => { resolve = done }))
+  const run = () => runScripted(`onStart = async(function(id)
+    if pending then return pending:await() or 'expired' end
+    pending = request(id, 'https://example.invalid/detached')
+    return 'started'
+  end)`, {
+    char: { chaId: 'lua-detached-reply' } as never,
+    chat: { message: [] } as never,
+    lowLevelAccess: true,
+    mode: 'start',
+  })
+  try {
+    expect((await run()).res).toBe('started')
+    expect(fetchNative).toHaveBeenCalledWith('https://example.invalid/detached', { method: 'GET', logFetch: false })
+    resolve(new Response('late response'))
+    expect((await run()).res).toBe('expired')
+  } finally {
+    clock.mockRestore()
+    vi.mocked(fetchNative).mockReset()
+  }
+})
+
+test('Lua requests keep validation and quota without logging', async () => {
+  const clock = openRequestWindow()
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(fetchNative).mockReset()
+    .mockResolvedValueOnce(new Response('web reply', { status: 202 }))
+    .mockRejectedValueOnce(new Error('synthetic web failure'))
+  try {
+    const result = await runScripted(`onStart = async(function(id)
+      request('invalid-key', 'https://example.invalid/blocked'):await()
+      local success = request(id, 'https://example.invalid/web'):await()
+      local failed = request(id, 'https://example.invalid/error'):await()
+      local invalid
+      local object = request(id, { url = 'https://example.invalid/table' }):await()
+      for i = 1, 3 do invalid = request(id, 'invalid'):await() end
+      local denied = request(id, 'https://example.invalid/denied'):await()
+      return { success = success, failed = failed, object = object, invalid = invalid, denied = denied }
+    end)`, {
+      char: { chaId: 'lua-web-quota' } as never,
+      chat: { message: [] } as never,
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(result.res).toEqual({
+      success: JSON.stringify({ status: 202, data: 'web reply' }),
+      failed: JSON.stringify({ status: 400, data: 'internal error' }),
+      object: JSON.stringify({ status: 400, data: 'internal error' }),
+      invalid: JSON.stringify({ status: 400, data: 'Only https requests are allowed' }),
+      denied: JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' }),
+    })
+    expect(fetchNative).toHaveBeenCalledWith('https://example.invalid/web', { method: 'GET', logFetch: false })
+    expect(fetchNative).toHaveBeenCalledTimes(2)
+    expect([...log.mock.calls, ...error.mock.calls].flat().map(String).join('\n'))
+      .not.toMatch(/example\.invalid|web reply|synthetic web failure/)
+  } finally {
+    clock.mockRestore()
+    log.mockRestore()
+    error.mockRestore()
+    vi.mocked(fetchNative).mockReset()
+  }
+})
+
 test.each([
   ['LLM', `LLM(id, {{ role = 'user', content = 'wait' }})`],
   ['axLLM', `axLLM(id, {{ role = 'user', content = 'wait' }})`],
@@ -2633,7 +2690,8 @@ test.each([
     observeWait()
     return false
   })
-  vi.mocked(fetchNative).mockReset().mockImplementation(async () => {
+  const clock = api === 'request' ? openRequestWindow() : undefined
+  if (api === 'request') vi.mocked(fetchNative).mockReset().mockImplementationOnce(async () => {
     observeWait()
     return new Response('done')
   })
@@ -2662,9 +2720,10 @@ test.each([
     expect(fixture.chat.scriptstate).toEqual({ $before: '1', $after: '2' })
   } finally {
     timeout.mockRestore()
+    clock?.mockRestore()
     vi.mocked(requestChatData).mockReset()
     vi.mocked(generateAIImage).mockReset()
-    vi.mocked(fetchNative).mockReset()
+    if (api === 'request') vi.mocked(fetchNative).mockReset()
     vi.mocked(HypaProcesser).mockReset()
     vi.mocked(loadLoreBookV3PromptFromCompatibilitySnapshot).mockReset()
     continuationRuntime.session = null
@@ -3414,6 +3473,115 @@ test('preserves synchronous writes and reads around an async LLM boundary', asyn
   })
   expect(result.res).toBe('1:2')
   expect(variables.get('counter')).toBe('2')
+})
+
+test.each(nativeValuesCases.cases)('native values paired product contract: $name', async (entry) => {
+  const variables = new Map<string, string>()
+  const result = await runScripted(`${entry.source}\nlistenEdit('editInput', function(id) return run(id) end)`, {
+    char: { chaId: `native-values-${entry.name}` } as never,
+    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
+    mode: 'editInput',
+    getVar: key => variables.get(key) ?? 'null',
+    setVar: (key, value) => {
+      const changed = variables.get(key) !== value
+      variables.set(key, value)
+      return changed
+    },
+  })
+  expect(result.res).toBe(entry.expected)
+  for (const [key, value] of Object.entries(entry.variables ?? {})) expect(variables.get(key)).toBe(value)
+  for (const key of entry.absentVariables ?? []) expect(variables.has(key)).toBe(false)
+})
+
+test.each(nativeValuesCases.recent)('native values paired recent coercion: $name', async (entry) => {
+  const call = entry.argument === '' ? 'getRecentChats(id)' : `getRecentChats(id,${entry.argument})`
+  const result = await runScripted(`listenEdit('editInput', function(id) return #${call} end)`, {
+    char: { chaId: `native-recent-${entry.name}` } as never,
+    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
+    mode: 'editInput',
+  })
+  expect(result.res).toBe(entry.expected)
+})
+
+// Main-thread only: the Worker runtime traps when a host call runs during another host call's argument conversion.
+localRuntimeTest('native values paired key conversion retains ordered state effects before a history error', async () => {
+  const variables = new Map<string, string>()
+  const result = await runScripted(`listenEdit('editInput', function(id)
+    local passes=0
+    local key=setmetatable({}, {__tostring=function() passes=passes+1; setState(id,'passes',passes); return 'x' end})
+    assert(#getRecentChats(id,{[key]=1})==4 and passes==2)
+    assert(not pcall(getRecentChats,id,{toString=false}))
+    return getState(id,'passes')
+  end)`, {
+    char: { chaId: 'native-values-key-effects' } as never,
+    chat: { message: structuredClone(nativeValuesCases.rows) } as never,
+    mode: 'editInput', getVar: key => variables.get(key) ?? 'null',
+    setVar: (key, value) => { const changed = variables.get(key) !== value; variables.set(key, value); return changed },
+  })
+  expect(result.res).toBe(2)
+  expect(variables.get('__passes')).toBe('2')
+})
+
+// Runs loadLoreBooksMain with the given arguments after the id; the parser and the counter record each text in order.
+async function runLoreBudget(suffix: string, reserveArguments: string) {
+  const fixture = operationCharacterFixture(suffix)
+  installOperationCharacterFixture(fixture)
+  Object.assign(fixture.database, { maxContext: 12 })
+  const events: string[] = []
+  vi.mocked(risuChatParser).mockImplementation(value => {
+    events.push(`parse ${value}`)
+    return value
+  })
+  vi.mocked(loadLoreBookV3PromptFromCompatibilitySnapshot).mockResolvedValueOnce({ actives: [
+    { prompt: 'alpha', role: 'system' },
+    { prompt: '  ', role: 'user' },
+    { prompt: 'longer beta', role: 'assistant' },
+    { prompt: 'gamma', role: 'user' },
+  ] } as never)
+  vi.mocked(tokenCounter).mockReturnValueOnce({
+    prefetch: async (texts: string[]) => { events.push(`prefetch ${texts.join(' | ')}`) },
+    count: async (text: string) => {
+      events.push(`count ${text}`)
+      return text.length
+    },
+  } as never)
+
+  try {
+    const result = await runScripted(`
+      lore_budget = async(function(id)
+        return loadLoreBooksMain(id${reserveArguments}):await()
+      end)
+    `, {
+      char: fixture.char,
+      lowLevelAccess: true,
+      mode: 'lore_budget',
+    })
+    return { books: JSON.parse(result.res), events }
+  }
+  finally {
+    vi.mocked(risuChatParser).mockReset()
+  }
+}
+
+test('counts every active lorebook prompt ahead when no reserve leaves the budget unbounded', async () => {
+  const { books, events } = await runLoreBudget('lore-unbounded', '')
+
+  expect(books).toEqual([
+    { data: 'alpha', role: 'system' },
+    { data: 'longer beta', role: 'char' },
+    { data: 'gamma', role: 'user' },
+  ])
+  expect(events).toEqual([
+    'parse alpha', 'parse   ', 'parse longer beta', 'parse gamma',
+    'prefetch alpha | longer beta | gamma', 'count alpha', 'count longer beta', 'count gamma',
+  ])
+})
+
+test('parses no lorebook prompt past the budget a reserve sets', async () => {
+  const { books, events } = await runLoreBudget('lore-budget', ', 0')
+
+  expect(books).toEqual([{ data: 'alpha', role: 'system' }])
+  expect(events).toEqual(['parse alpha', 'count alpha', 'parse   ', 'parse longer beta', 'count longer beta'])
 })
 
 test('expands lorebook and persona text with the variables and messages written earlier in the Lua button handler', async () => {

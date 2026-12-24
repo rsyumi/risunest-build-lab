@@ -305,6 +305,28 @@ test('the expand button lets the list fill the height above its toolbar, and col
     await expect.poll(height).toBe(320)
 })
 
+test('a folder opens and closes during a reply and is saved after it', async ({ page }) => {
+    await open(page)
+    await arrange(page, { 'Chat 1': 'first', 'Chat 2': 'second' }, ['first'])
+    const reply = (running: boolean) => page.evaluate(value => (window as any).chatListReply.set(value), running)
+    const saved = () => page.evaluate(() => (window as any).chatListState.db.characters[0].chatFolders.map(({ folded }: { folded: boolean }) => folded))
+    const press = (name: string) => folder(page, name).locator('[data-risu-chat-folder-header]').click()
+    await reply(true)
+    await press('First folder')
+    await expect(chat(page, 'Chat 1')).toBeVisible()
+    await press('Second folder')
+    await expect(chat(page, 'Chat 2')).toBeHidden()
+    await press('Second folder')
+    await expect(chat(page, 'Chat 2')).toBeVisible()
+    await press('Second folder')
+    expect(await saved()).toEqual([true, false])
+    await reply(false)
+    await expect.poll(saved).toEqual([false, true])
+    await press('First folder')
+    await expect(chat(page, 'Chat 1')).toBeHidden()
+    expect(await saved()).toEqual([true, true])
+})
+
 test('renaming from the chat options renames the chat whose menu was opened', async ({ page }) => {
     await open(page)
     await page.evaluate(() => { (window as any).chatListDialogAnswers.push(2, '  Renamed chat  ') })
