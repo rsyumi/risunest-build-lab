@@ -149,8 +149,8 @@ export async function startProvider(answer) {
     return {
         origin: `http://127.0.0.1:${server.address().port}`,
         requests,
-        /** Lets the held replies go on, or only the first `count` of them. */
-        release(count = gates.length) { for (const open of gates.splice(0, count)) open() },
+        /** Lets every held reply go on. */
+        release() { for (const open of gates.splice(0)) open() },
         async close() {
             for (const open of gates.splice(0)) open()
             server.closeAllConnections()

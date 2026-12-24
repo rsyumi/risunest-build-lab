@@ -589,7 +589,12 @@ describe('Chats imperative mount lifecycle', () => {
         const reply = continued ? { ...second, data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply' })
         const added = makeMessage(9, { data: 'added by a button' })
         const release = startWholeReply(owner, reply, continued)
-        const open = () => mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source } })
+        const parserProjectionResolver = windowed ? residentRowParserResolver(rows, source, owner) : undefined
+        const open = () => mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source, parserProjectionResolver } })
+        // Its display scripts run for the message that the projection names.
+        const projects = (index: number) => {
+            if (windowed) expect(target.querySelector<HTMLElement>('[data-native-live-reply] [data-chat-probe]')?.dataset.projected).toBe(`${index} of ${rows.length + (continued ? 0 : 1)}: ${reply.data}`)
+        }
         const shows = (...messages: Message[]) => vi.waitFor(() => {
             expect(probeElements(target).map((row) => row.dataset.message)).toEqual(messages.map(({ data }) => data))
             expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
@@ -600,8 +605,10 @@ describe('Chats imperative mount lifecycle', () => {
             await shows(reply, ...before, first)
             change(2, 0, [added])
             await shows(added, reply, ...before, first)
+            await vi.waitFor(() => projects(continued ? 1 : 2))
             change(0, 1, [])
             await shows(added, reply, ...before)
+            await vi.waitFor(() => projects(continued ? 0 : 1))
             expect(target.querySelector<HTMLElement>('[data-native-live-reply]')!.dataset.chatIndex).toBe(continued ? '0' : '1')
             expect([...target.querySelectorAll<HTMLElement>('.is-latest-chat-row [data-chat-probe]')].map((row) => row.dataset.message)).toEqual([added.data])
 
