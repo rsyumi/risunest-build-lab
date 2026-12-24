@@ -201,7 +201,7 @@ describe('conversation navigation', () => {
         await expect(changeChatTo('chat-b')).resolves.toBe(true)
 
         expect(state.fencePersistentNavigation).toHaveBeenCalledOnce()
-        expect(state.activateConversation).toHaveBeenCalledWith('chat-b')
+        expect(state.activateConversation.mock.lastCall?.[0]).toBe('chat-b')
     })
 
     test('allows chat navigation only for the native reservation after preparation handoff', async () => {
@@ -284,11 +284,11 @@ describe('conversation navigation', () => {
 
         const older = changeChatTo('chat-a')
         await vi.waitFor(() =>
-            expect(state.activateConversation).toHaveBeenCalledWith('chat-a'),
+            expect(state.activateConversation.mock.lastCall?.[0]).toBe('chat-a'),
         )
         const newer = changeChatTo('chat-b')
         await vi.waitFor(() =>
-            expect(state.activateConversation).toHaveBeenCalledWith('chat-b'),
+            expect(state.activateConversation.mock.lastCall?.[0]).toBe('chat-b'),
         )
 
         firstActivation.resolve(true)

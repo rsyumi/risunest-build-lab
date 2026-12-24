@@ -34,6 +34,7 @@
     import { selectedCharID } from "../../ts/stores.svelte"
     import { HideIconStore, ReloadGUIPointer, selIdState } from "../../ts/stores.svelte"
     import AutoresizeArea from "../UI/GUI/TextAreaResizable.svelte"
+    import { messageEditor } from 'src/ts/gui/messageEditor'
     import ChatBody from './ChatBody.svelte'
     import { getStreamingThoughtPreview } from '../../ts/parser/streamingThoughtPreview'
     import { reportFailedBookmarkOperation } from '../Others/bookmarkOperation'
@@ -192,6 +193,7 @@
     }: Props = $props()
 
     let editDraft = $state(message)
+    const cardboardEditor = messageEditor((text) => { editDraft = text })
     let captureSettings = $derived(captureContext?.settings)
     let captureCharacter = $derived(captureContext?.parserContext.character)
     let captureChat = $derived(captureCharacter?.chats[captureCharacter.chatPage])
@@ -494,7 +496,12 @@
     ): Promise<AcquiredChatMessageTarget | null> {
         if (target?.kind !== 'persistent' || !selectedConversationOperations) return target ? { target, release() {} } : null
         try {
-            return await selectedConversationOperations.acquireCompleteMessageTarget(target.absoluteIndex, reason, target.message)
+            const acquired = await selectedConversationOperations.acquireCompleteMessageTarget(target.absoluteIndex, reason, target.message)
+            // A copied chat holds the same messages, and the popup editor stays open over a switch to it.
+            if (acquired?.target.character.chaId === target.character.chaId &&
+                acquired.target.conversation.id === target.conversation.id) return acquired
+            acquired?.release()
+            return null
         } catch (error) {
             if (error instanceof SelectedConversationPromotionStaleError) return null
             throw error
@@ -928,7 +935,7 @@
         } catch (error) {
             // The history was prepared for the text and place this row had before. Its refresh brings the one for these.
             const source = parserProjection?.messages[parserProjection.projectedChatID]
-            const outdated = viewportRow && (parserProjection?.chatID !== idx || source?.data !== message)
+            const outdated = (viewportRow || (captureMessage && !captureContext)) && (parserProjection?.chatID !== idx || source?.data !== message)
             if (!outdated || !(error instanceof CbsHistoryAccessError)) throw error
             return
         }
@@ -1976,7 +1983,7 @@
 
                         </div>
                         {#if inlineEditMode}
-                            <textarea class="grow h-138 sm:h-96 overflow-y-auto bg-transparent text-black p-2 mb-2 resize-none message-edit-area" bind:value={editDraft}></textarea>
+                            <textarea class="grow h-138 sm:h-96 overflow-y-auto bg-transparent text-black p-2 mb-2 resize-none message-edit-area" value={editDraft} {@attach cardboardEditor}></textarea>
                         {:else}
                             <div class="grow h-138 sm:h-96 overflow-y-auto p-2 mb-2 sm:mb-0">
                                 {@render textBox()}

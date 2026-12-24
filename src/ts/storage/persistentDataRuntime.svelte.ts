@@ -11,7 +11,7 @@ import { generationDiagnostics } from '../generationDiagnostics'
 import { restoreStreamingConversationState } from './streamingConversationRegistry'
 import { fillLorebookText } from './lorebookText'
 import { derived, get, readonly, writable } from 'svelte/store'
-import { doingChat, isNativeGenerationNavigationAllowed } from '../process/generationState'
+import { doingChat, isNativeGenerationNavigationAllowed, watchForSend } from '../process/generationState'
 import { startNativeLiveReply } from '../process/nativeLiveReply.svelte'
 import { restoreGeneration } from '../process/restoredGeneration'
 import { requestScriptDisplayRefresh } from '../process/scriptDisplayRefresh'
@@ -55,7 +55,7 @@ import type {
     PersistentSelectedConversation,
 } from './saveCoordinator'
 import { PersistentMutationFencedError } from './saveCoordinator'
-import type { CharacterActivationOptions } from './activeWorkingSet.svelte'
+import type { CharacterActivationOptions, NavigationOptions } from './activeWorkingSet.svelte'
 import { notifyLocalPersistentRevision } from './persistentRevisionEvents'
 import { retryCommittedWorkingSetRefreshWithContinuation } from './committedWorkingSetContinuation'
 import { invalidatePluginDeviceKeyspaces } from '../plugins/pluginDeviceKeyspace'
@@ -467,6 +467,7 @@ export function createProductionStateAdapter(options: {
         canActivateWorkingSet() {
             return !get(doingChat) || isNativeGenerationNavigationAllowed()
         },
+        watchForSend,
         canDeactivateWorkingSet() {
             return !get(doingChat)
         },
@@ -654,8 +655,8 @@ export const activateCharacter = (
     return getPersistentDataRuntime().activateCharacter(id, options)
 }
 
-export const activateConversation = (id: string): Promise<boolean> =>
-    getPersistentDataRuntime().activateConversation(id)
+export const activateConversation = (id: string, options?: NavigationOptions): Promise<boolean> =>
+    getPersistentDataRuntime().activateConversation(id, options)
 export const getActiveConversationSession = (): ActiveConversationSession | null =>
     getPersistentDataRuntime().getActiveConversationSession()
 export const getSelectedConversationMode = (): 'complete' | 'windowed' | null =>

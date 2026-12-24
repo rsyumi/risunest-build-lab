@@ -6,7 +6,7 @@ const root = resolve(import.meta.dirname, '../..').replaceAll('\\', '/')
 const adapter = resolve(import.meta.dirname, 'settledThoughtAdapters.ts').replaceAll('\\', '/')
 const boundaries = new Set([
     'database.svelte', 'stores.svelte', 'globalApi.svelte',
-    'chatVar.svelte', 'scripts', 'infunctions', 'util', 'inlays',
+    'chatVar.svelte', 'scripts', 'nativeDisplayScripts', 'infunctions', 'util', 'inlays',
     'inlayRenderSource', 'modules', 'lang', 'modellist', 'cbs', 'alert', 'translator',
 ])
 const owners = new Set([

@@ -107,6 +107,8 @@
 
     let expandedBookmarks = $state(new Set<string>());
     let expandAll = $state(false);
+    // These stay on the screen while their new text is prepared.
+    let editedBookmarks = $state<string[]>([]);
 
     onMount(() => {
         const handleKeydown = (event: KeyboardEvent) => {
@@ -247,6 +249,7 @@
                                         source={msg.data}
                                         character={chara}
                                         chatID={msg.originalIndex}
+                                        preservePendingContent={editedBookmarks.includes(msg.chatId)}
                                     >
                                         {#snippet children(signal, projection)}
                                             <Chat
@@ -257,6 +260,7 @@
                                                         ? captureChatMessageTargetById(chatMessageContext, msg.chatId, "last")
                                                         : msg.target}
                                                     {selectedConversationOperations}
+                                                    onEditorOpen={() => editedBookmarks.push(msg.chatId)}
                                                     bookmarked
                                                     idx={msg.originalIndex}
                                                     message={msg.data}

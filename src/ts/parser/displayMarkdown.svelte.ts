@@ -6,6 +6,7 @@ import { getFileImageSource } from '../globalApi.svelte'
 import { supportsImageReservation } from '../process/files/imageGeometryRender'
 import { DeferredInlayMarkerRegistry, getInlayRenderSources } from '../process/files/inlayRenderSource'
 import { nextDisplayListenerOrder } from '../process/luaDisplayTimeouts'
+import { hasDisplayScripts } from '../process/nativeDisplayScripts'
 import { processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts'
 import { DisplayReadRecord, recordChatVariableReads } from '../process/scriptVariableReads'
 import type { BoundedLiveChatParserProjection, PreparedDisplaySource } from '../selectedConversationLiveParserProjection'
@@ -13,6 +14,7 @@ import { getCurrentCharacter, type character, type StreamingThoughtMode } from '
 import { DBState } from '../stores.svelte'
 import { findCharacterbyId, getUserIcon } from '../util'
 import { getAssetDistance, resolveAdditionalAsset, resolveEmotionAsset, type AssetLookupIndex } from './assetLookup'
+import { hasCbsSyntax } from './cbsSyntax'
 import { assetLookupFor, assetRegex, getFileSrcCached, imageCBS, parseAdditionalAssets, parseInlayAssets } from './displayAssets.svelte'
 import { displayContextFor, displayPluginModel } from './displayContext'
 import { encodeStyle, type PreparedDisplayStyles, type TrimMarkdownRenderContext } from './displaySink'
@@ -136,7 +138,7 @@ export async function prepareLiveDisplay(
     signal?: AbortSignal,
 ) {
     signal?.throwIfAborted()
-    if (!projection.liveDelivery || !projection.context.transientReply) return null
+    if (!projection.context.transientReply) return null
     const message = projection.messages[projection.projectedChatID]
     if (!message || !routesDisplayNatively(message.data)) return null
     return prepare(projection, message.data, false, signal)
@@ -358,8 +360,14 @@ async function parseMarkdownForDisplay(
         const request = nativeDisplayRequest(data, char, mode, chatID, renderContext, reads, cbsConditions)
         nativeHistory ||= !!request.context
         if (!renderContext.parserProjection?.liveDelivery || request.context?.live) {
-            native = await renderDisplayNatively(request,
-                nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, reads), recordStored)
+            const { context } = request
+            const host = nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, reads)
+            // Nothing of the conversation decides how such a text looks, so it does not wait for the store, which is busy after a send.
+            if (char && context && !context.transient && !hasCbsSyntax(data) && !/<(?:risu-)?style/i.test(data)
+                && !untrack(() => hasDisplayScripts(char, renderContext.scriptContext))) {
+                native = await renderDisplayNatively({ ...request, context: undefined, character: null }, host, recordStored)
+            }
+            if (native?.kind !== 'done') native = await renderDisplayNatively(request, host, recordStored)
         }
     }
     if(native?.kind === 'done'){

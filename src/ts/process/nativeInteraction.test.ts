@@ -28,7 +28,7 @@ import { configurePersistentDataRuntime, getPersistentDataRuntime } from '../sto
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from '../storage/workingSetCatalog'
 import { processMultiCommand } from './command'
-import { generationCancellation, isGenerationReserved, reserveGeneration, type GenerationReservation } from './generationState'
+import { doingChat, generationCancellation, isGenerationReserved, noteNativeSend, reserveGeneration, watchForSend, type GenerationReservation } from './generationState'
 import { runChatInteraction, runInputInteraction, runTriggerCommand, type NativeInteractionReply } from './nativeInteraction'
 
 // Module-level effects read the database, so they start once the store graph is initialized.
@@ -423,6 +423,25 @@ describe('the /multisend of a native run', () => {
         await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.chatConversationActionFailed)
         expect(sent).toEqual([])
         expect(isGenerationReserved()).toBe(false)
+    })
+
+    it('leaves a chat to open that was asked for during the reply it waits for', async () => {
+        const sent = requests()
+        native([[{ end: { sends: ['one'] } }]])
+        const reply = reserveGeneration()!
+        noteNativeSend(TARGET)
+        const waits = vi.spyOn(doingChat, 'subscribe')
+        const pressed = runChatInteraction(press, () => 0, operations())
+        await vi.waitFor(() => expect(waits).toHaveBeenCalled())
+        const sendStarted = watchForSend()
+        runtime.fenceNavigation()
+        const ended: boolean[] = []
+        const stop = doingChat.subscribe(() => { ended.push(sendStarted()) })
+        reply.release()
+        await pressed
+        stop()
+        expect(ended).not.toContain(true)
+        expect(sent).toEqual([])
     })
 
     it('ends the rest on Stop', async () => {

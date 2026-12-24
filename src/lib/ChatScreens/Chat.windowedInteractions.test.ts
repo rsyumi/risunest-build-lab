@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { readFile } from 'node:fs/promises'
-import { queryObjects } from 'node:v8'
+import { queryObjects, setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import type { CompleteConversationLease } from 'src/ts/storage/activeWorkingSet.svelte'
@@ -133,12 +134,16 @@ function deferred() {
     return { promise, resolve }
 }
 
+type BeforeMount = (current: Awaited<ReturnType<typeof bootChatInteractionApp>>) => Promise<void>
+
 async function mountSurface(
     surface: 'desktop' | 'mobile' | 'bookmark',
     options?: Parameters<typeof bootChatInteractionApp>[0],
+    beforeMount?: BeforeMount,
 ) {
     recordEditsOfNextBoot()
     app = await bootChatInteractionApp(options)
+    await beforeMount?.(app)
     expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
     const { default: Harness } = await import('./ChatInteractionSurfaces.test.svelte')
     mounted = app.svelte.mount(Harness, { target, props: { surface } })
@@ -423,15 +428,21 @@ it('navigates from a production persistent bookmark to its mounted distant viewp
     } finally { unsubscribe() }
 }, 60_000)
 
+/** Opens the bookmark list and the bookmarked message in it. */
+async function openBookmark(current: NonNullable<typeof app>, text: string) {
+    const find = <T extends HTMLElement>(selector: string) => target.querySelector<T>(`[data-interaction-bookmarks] ${selector}`)
+    current.stores.bookmarkListOpen.set(true)
+    await vi.waitFor(() => expect(find('[role="button"]')).not.toBeNull())
+    find('[role="button"]')!.click()
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe(text), { timeout: 5000 })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    return find
+}
+
 it('shows a bookmarked message of a chat that is not loaded whole, and stores its edit', async () => {
     const current = await mountSurface('bookmark', { realChat: true, root: { risunestChatEditPopup: false } })
     await vi.waitFor(() => expect(target.querySelector('[data-chat-id="interaction-4999"]')).not.toBeNull(), { timeout: 5000 })
-    current.stores.bookmarkListOpen.set(true)
-    const find = <T extends HTMLElement>(selector: string) => target.querySelector<T>(`[data-interaction-bookmarks] ${selector}`)
-    await vi.waitFor(() => expect(find('[role="button"]')).not.toBeNull())
-    find('[role="button"]')!.click()
-    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Synthetic interaction row 123'), { timeout: 5000 })
-    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    const find = await openBookmark(current, 'Synthetic interaction row 123')
 
     find('.button-icon-edit')!.click()
     await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
@@ -449,21 +460,99 @@ it('shows a bookmarked message of a chat that is not loaded whole, and stores it
     await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('Edited in the bookmark'), { timeout: 5000 })
 }, 60_000)
 
+/** A short chat whose sixth message is bookmarked. */
+async function mountBookmarkedChat(popup: boolean) {
+    const messages: Message[] = Array.from({ length: 10 }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', data: `open ${index}`, chatId: `interaction-${118 + index}`,
+    }))
+    const current = await mountSurface('bookmark', { realChat: true, messages, root: { risunestChatEditPopup: popup, askRemoval: false } })
+    const removeButton = (chatId: string) => target.querySelector<HTMLElement>(`.default-chat-screen [data-chat-id="${chatId}"] .button-icon-remove`)
+    await vi.waitFor(() => expect(removeButton('interaction-120')).not.toBeNull(), { timeout: 5000 })
+    return {
+        current, removeButton, texts: messages.map((message) => message.data),
+        async stored(conversationId = interactionConversationId) {
+            await current.runtime.flushPendingData('bookmark-edit')
+            return (await current.raw.readConversation(interactionCharacterId, conversationId))!.value.message.map((message) => message.data)
+        },
+        async type(find: Awaited<ReturnType<typeof openBookmark>>, text: string) {
+            find('.button-icon-edit')!.click()
+            await vi.waitFor(() => expect(find('.message-edit-area')).not.toBeNull())
+            const editor = find<HTMLTextAreaElement>('.message-edit-area')!
+            editor.value = text
+            editor.dispatchEvent(new Event('input', { bubbles: true }))
+        },
+    }
+}
+
+it('refuses to store the popup editor of a bookmark in a copy of its chat', async () => {
+    const { current, texts, stored } = await mountBookmarkedChat(true)
+    const { changeChatTo } = await import('src/ts/globalApi.svelte')
+    const { textEditorPopup } = await import('src/ts/gui/textEditorPopup.svelte')
+    const { language } = await import('src/lang')
+    expect(await current.characters.duplicateChat(interactionCharacterId, interactionConversationId)).toBe(true)
+    const copyId = current.selected().chats.find((chat) => chat.id !== interactionConversationId)!.id!
+    expect(await changeChatTo(interactionConversationId)).toBe(true)
+    const find = await openBookmark(current, 'open 5')
+    find('.button-icon-edit')!.click()
+    await vi.waitFor(() => expect(textEditorPopup.request).not.toBeNull())
+    const popup = textEditorPopup.request!
+
+    expect(await changeChatTo(copyId)).toBe(true)
+    expect(await popup.save('typed text')).toBe(false)
+
+    expect(get(current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed })
+    expect(await stored(copyId)).toEqual(texts)
+    expect(await stored()).toEqual(texts)
+}, 60_000)
+
+it('shows the edited text of a bookmark that reads another message', async () => {
+    const { current, texts, stored, type } = await mountBookmarkedChat(false)
+    const find = await openBookmark(current, 'open 5')
+    const row = find('.chattext')!.closest('[data-chat-id]')!
+    await type(find, 'then {{lastmessage}}')
+    find('.button-icon-edit')!.click()
+
+    await vi.waitFor(async () => expect(await stored()).toEqual(texts.with(5, 'then {{lastmessage}}')), { timeout: 5000 })
+    await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('then open 9'), { timeout: 5000 })
+    // Not made anew, which would show the loading sign in its place.
+    expect(row.isConnected).toBe(true)
+}, 60_000)
+
+it('keeps and stores the text of an open bookmark editor when another message is deleted', async () => {
+    const { current, removeButton, texts, stored, type } = await mountBookmarkedChat(false)
+    const find = await openBookmark(current, 'open 5')
+    await type(find, 'typed text')
+
+    removeButton('interaction-120')!.click()
+    const kept = texts.filter((text) => text !== 'open 2')
+    await vi.waitFor(async () => expect(await stored()).toEqual(kept), { timeout: 5000 })
+    expect(find<HTMLTextAreaElement>('.message-edit-area')?.value).toBe('typed text')
+    find('.button-icon-edit')!.click()
+
+    await vi.waitFor(async () => expect(await stored()).toEqual(kept.with(4, 'typed text')), { timeout: 5000 })
+}, 60_000)
+
 it('lets go of every message a complete operation read once the chat is paged out again', async () => {
     // As in the app, where a row reads a chat held whole without keeping it whole.
     vi.doMock('src/ts/parser/nativeDisplayRouting', () => ({ routesDisplayNatively: () => true }))
-    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' } })
+    // Every message carries an object of a type that nothing else here uses, and a copy of a message carries one too.
+    // Counting that type counts the messages, whatever else the page or an earlier test still loads or drops.
+    const messages = Array.from({ length: 5000 }, (_, index) => ({
+        role: index % 2 ? 'char' as const : 'user' as const, data: `Synthetic interaction row ${index}`, chatId: `interaction-${index}`,
+        mark: new DataView(new ArrayBuffer(1)),
+    }))
+    const current = await mountSurface('desktop', { variables: { $probe: 'synthetic' }, messages })
     await waitForLatest()
     // Collects garbage first, so what it counts is still referenced somewhere. The spies, the row probe and the
     // simulated database keep a log.
     const { _databases: databases } = indexedDB as unknown as { _databases: Map<string, { transactions: { _state: string }[] }> }
-    const heldObjects = () => {
+    const heldMessages = () => {
         vi.clearAllMocks()
         for (const database of databases.values()) database.transactions = database.transactions.filter((entry) => entry._state !== 'finished')
         Object.assign(current.chatMountProbe, { mounts: [], unmounts: [], streamingUpdates: [], displayUpdates: [], viewportBindings: [] })
-        return queryObjects(Object, { format: 'count' })
+        return queryObjects(DataView, { format: 'count' })
     }
-    const paged = heldObjects()
+    const paged = heldMessages()
 
     // The second time must add nothing to the first.
     for (let repetition = 0; repetition < 2; repetition++) {
@@ -475,13 +564,14 @@ it('lets go of every message a complete operation read once the chat is paged ou
         current.stores.settingsOpen.set(false)
         await vi.waitFor(() => expect(target.querySelector('[data-risu-chat-idx="0"]')).not.toBeNull())
         await waitForLatest()
-        expect(heldObjects() - paged).toBeGreaterThan(5000)
+        expect(heldMessages() - paged).toBeGreaterThan(4500)
 
         lease.release()
         lease = undefined
         await vi.waitFor(() => expect(current.runtime.getSelectedConversationMode()).toBe('windowed'))
-        // Counting blocks the page for about a second, so leave it time in between to finish drawing the rows.
-        await vi.waitFor(() => expect(heldObjects() - paged).toBeLessThan(2500), { timeout: 20_000, interval: 1000 })
+        // Counting blocks the page for about a second, so leave it time in between to finish drawing the rows, which
+        // keep their own messages.
+        await vi.waitFor(() => expect(heldMessages() - paged).toBeLessThan(500), { timeout: 20_000, interval: 1000 })
     }
 }, 60_000)
 
@@ -958,6 +1048,8 @@ it.each([
     const preview = () => target.querySelector('[data-text-editor-preview]')?.textContent
     changeInput(popup.querySelector('textarea')!, 'Role: {{role}}{{previoususerchat}}')
     await current.svelte.tick()
+    // The popup loads its preview when it is first opened, which is not what the wait below is for.
+    await import('../Others/TextEditorPreview.svelte')
     action(language.preview).click()
     await vi.waitFor(() => expect(preview()).toBe('Role: null'))
     expect(current.fullReads).toEqual([])
@@ -1430,11 +1522,14 @@ function drawRowsNatively() {
     } }))
 }
 
+setFlagsFromString('--expose-gc')
+/** Counting objects collects several times over, which takes seconds on the heap that this file builds up. */
+const collectGarbage = runInNewContext('gc') as () => void
+
 function released(whole: WeakRef<object>, action?: string) {
     return vi.waitFor(() => {
         vi.clearAllMocks()
-        // Collects garbage first.
-        queryObjects(Object, { format: 'count' })
+        collectGarbage()
         expect(whole.deref() === undefined, action).toBe(true)
     }, { timeout: 5000, interval: 200 })
 }
@@ -1456,6 +1551,50 @@ async function pluginAccess(runtime: Awaited<ReturnType<typeof mountMovingChat>>
         readPluginStorageSnapshot: async () => ({}), snapshot: <T>(value: T) => JSON.parse(JSON.stringify(value)) as T,
     })
 }
+
+it('asks at the end of a reply for every row that still shows its original, and for two rows of a chat just opened', async () => {
+    drawRowsNatively()
+    const asked: string[] = []
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => { answer = resolve })
+    let reply!: () => void
+    const replied = new Promise<void>((resolve) => { reply = resolve })
+    const messages = Array.from({ length: 10 }, (_, index): Message => ({ role: index % 2 ? 'char' : 'user', data: `waiting ${index}`, chatId: `waiting-${index}` }))
+    await mountSurface('bookmark', { realChat: true, messages }, async ({ database }) => {
+        const { pluginV2 } = await import('src/ts/plugins/plugins.svelte')
+        pluginV2.providers.set('synthetic-provider', async ({ prompt_chat }) => {
+            const text = prompt_chat.at(-1)!.content
+            if (!prompt_chat[0].content.includes('SYNTHETIC-TRANSLATION')) {
+                await replied
+                return { success: true, content: 'the reply' }
+            }
+            asked.push(text.replace(/<[^>]*>/g, '').trim())
+            await answered
+            return { success: true, content: `<p>translated ${text.replace(/<[^>]*>/g, '').trim()}</p>` }
+        })
+        Object.assign(database.getDatabase(), {
+            translator: 'ko', autoTranslate: true, translatorType: 'llm', aiModel: 'custom', subModel: 'custom', currentPluginProvider: 'synthetic-provider',
+            useStreaming: false, translatorPresets: [{ name: 'plain', prompt: 'SYNTHETIC-TRANSLATION', maxResponse: 100 }], translatorPresetId: 0,
+        })
+    })
+    const { doingChat } = await import('src/ts/process/generationState')
+    const texts = () => [...target.querySelectorAll('.default-chat-screen .chattext')].map((row) => row.textContent!.trim()).filter(Boolean)
+    const originals = [...messages.map((message) => message.data), 'the question']
+    await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 5000 })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(asked).toHaveLength(2)
+
+    changeInput(target.querySelector<HTMLTextAreaElement>('textarea.input-text')!, 'the question')
+    target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
+    await vi.waitFor(() => expect(texts().sort()).toEqual([...originals].sort()), { timeout: 5000 })
+    expect(asked).toHaveLength(2)
+    reply()
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false), { timeout: 5000 })
+    await vi.waitFor(() => expect([...asked].sort()).toEqual([...originals, 'the reply'].sort()), { timeout: 5000 })
+    answer()
+    await vi.waitFor(() => expect(texts().sort()).toEqual([...originals, 'the reply'].map((text) => `translated ${text}`).sort()), { timeout: 5000 })
+    expect(asked).toHaveLength(originals.length + 1)
+}, 60_000)
 
 it('keeps the row of each message that a command or a plugin leaves in its place, and only those', async () => {
     const translations: string[] = []
@@ -1596,6 +1735,33 @@ it('lets go of a chat that was loaded whole although its rows stay on the screen
         await settled(stored)
         await released(whole, action)
     }
+}, 60_000)
+
+it.each(['stored', 'left'] as const)('lets go of a chat that was loaded whole while the text of a bookmark was edited and %s', async (end) => {
+    drawRowsNatively()
+    const { current, texts, stored, type } = await mountBookmarkedChat(false)
+    const find = await openBookmark(current, 'open 5')
+    const edit = async () => {
+        await type(find, 'edited')
+        const editor = find('.message-edit-area')!
+        const lease = end === 'left' ? await current.runtime.acquireCompleteConversation('synthetic-view') : null
+        if (!lease) find('.button-icon-edit')!.click()
+        await vi.waitFor(() => expect(current.runtime.getSelectedConversationMode()).toBe('complete'), { interval: 1 })
+        const whole = new WeakRef(current.selected().chats[0].message)
+        if (!lease) await vi.waitFor(() => expect(find('.chattext')?.textContent?.trim()).toBe('edited'), { interval: 1, timeout: 5000 })
+        else await new Promise((resolve) => setTimeout(resolve, 100))
+        expect(current.runtime.getSelectedConversationMode()).toBe('complete')
+        current.stores.bookmarkListOpen.set(false)
+        await vi.waitFor(() => expect(editor.isConnected).toBe(false))
+        lease?.release()
+        return { editor, whole }
+    }
+    // The browser keeps the field that was typed in last.
+    const { editor, whole } = await edit()
+    await vi.waitFor(async () => expect(await stored()).toEqual(end === 'stored' ? texts.with(5, 'edited') : texts), { timeout: 5000 })
+    await vi.waitFor(() => expect(current.runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
+    await released(whole)
+    expect(editor.isConnected).toBe(false)
 }, 60_000)
 
 it('lets go of a chat that was loaded whole while the pictures of the character are shown', async () => {

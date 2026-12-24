@@ -232,6 +232,8 @@ type Generation = Pick<CommandGeneration, 'signal' | 'reservation'>
 async function sendLeft(runtime: PersistentDataRuntime, selection: Selection, sends: readonly string[], generation: Generation | undefined): Promise<void> {
     if (!generation) {
         await nativeSendReleased(selection.characterId, selection.conversationId)
+        // A reservation would end the opening of the chat that was asked for meanwhile.
+        if (!isSelected(runtime, selection)) throw new ConversationSessionInactiveError()
         const controller = new AbortController()
         const reservation = await reserveUserGeneration(() => reserveGeneration(() => controller.abort()))
         if (!reservation) throw new Error(language.chatConversationActionFailed)

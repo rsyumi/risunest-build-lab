@@ -245,7 +245,8 @@ function patchGenerationMap(live: Chat, before: Chat, stored: Pick<Chat, 'toolCa
         const saved = Object.hasOwn(previous, id) ? previous[id] : undefined
         if (!canonicalValuesEqual(local, saved)) writeField(merged, current, id)
     }
-    if (live[field] || Object.keys(merged).length) Object.assign(live, { [field]: merged })
+    // A summary holds no map. It takes an empty one too, or it differs from its baseline and no later save goes through.
+    if (live[field] || !before[field] || Object.keys(merged).length) Object.assign(live, { [field]: merged })
     writeField(before, stored, field)
 }
 

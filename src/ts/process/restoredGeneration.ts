@@ -25,7 +25,7 @@ function reserve(): GenerationReservation | null {
     const reserved = reserveGeneration(() => {
         stoppedByUser = true
         stopAll()
-    })
+    }, 'earlier-page')
     if (!reserved) return null
     stoppedByUser = false
     // The page starts without a selection, so the user must be able to open the conversation to see or stop the send.
