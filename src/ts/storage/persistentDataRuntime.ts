@@ -2543,7 +2543,13 @@ export function createPersistentDataRuntime(
         const projectionBaseline = baseline ? { ...baseline, characters } : captureLwwWorkingSetBaseline(
             database, coordinator.capturePersistentBaselineEntries(), dependencies.state.capturePresets?.() ?? null, characters, coordinator.capturePresetRecordBaseline(),
         )
-        const projectedRootMutations = () => rootDraftMutations(projectionBaseline.rootEntries, projectionBaseline.root)
+        // The fields replaced since the coordinator last adopted the draft. A default or a derive can give a received
+        // field its earlier value back, and the coordinator has to learn that too, or the next save writes it.
+        const takeProjectedRootMutations = () => {
+            const mutations = rootDraftMutations(projectionBaseline.rootEntries, projectionBaseline.root)
+            projectionBaseline.rootEntries = new Map(Object.entries(projectionBaseline.root).filter(([, value]) => value !== undefined))
+            return mutations
+        }
         const selectedTarget = workingSet.captureSelectedConversationTarget()
         const selectedSession = workingSet.activeConversationSession
         // Remote values are patched into the live conversation in place; the
@@ -2787,7 +2793,7 @@ export function createPersistentDataRuntime(
                         workingSet.reconcileActiveCharacterIds(database, target.chaId)
                         dependencies.state.publishCharacter(target)
                     }
-                    coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), projectionBaseline.presets,
+                    coordinator.adoptAppliedUnitState(lease.revision, takeProjectedRootMutations(), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords, authority ? {
                             characterId: authority.characterId, conversationId: authority.conversationId, totalMessages: authority.totalMessages,
                         } : undefined)
@@ -2804,7 +2810,7 @@ export function createPersistentDataRuntime(
                     if (pinnedSelection && !copy) reopenConversation = reconcileAppliedSelection(database, pinnedSelection, recovery !== undefined)
                 }
                 if (recovery?.verifyProjection && !recovery.discard) {
-                    coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), projectionBaseline.presets,
+                    coordinator.adoptAppliedUnitState(lease.revision, takeProjectedRootMutations(), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords)
                     recovery.coordinatorPublished?.()
                     receivedPublication = true
@@ -2824,7 +2830,7 @@ export function createPersistentDataRuntime(
                 coordinator.ensureDefaultPersona()
                 if (recovery?.discard) {
                     const authority = discardSelection!.authority
-                    coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), projectionBaseline.presets,
+                    coordinator.adoptAppliedUnitState(lease.revision, takeProjectedRootMutations(), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords, authority ? {
                             characterId: authority.characterId, conversationId: authority.conversationId, totalMessages: authority.totalMessages,
                         } : undefined)
@@ -2863,7 +2869,7 @@ export function createPersistentDataRuntime(
             if (recovery && !journalPlan) {
                 await coordinator.prepareWindowedRevision(lease.revision, lease)
             }
-            coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), applied.presets, applied.characters, applied.presetRecords)
+            coordinator.adoptAppliedUnitState(lease.revision, takeProjectedRootMutations(), applied.presets, applied.characters, applied.presetRecords)
             recovery?.coordinatorPublished?.()
         }
         for (const key of result.affectedKeys) {

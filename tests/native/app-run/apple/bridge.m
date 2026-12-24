@@ -163,6 +163,45 @@ static void perform(NSString *action, NSDictionary *input, void (^done)(id value
     done(nil, [@"unknown action " stringByAppendingString:action]);
 }
 
+/// Answers a request of the page for one bundled file with a file of the driver, so that a trial of it needs no build of the app.
+@interface AppRunFiles : NSObject <WKURLSchemeHandler>
+@property (strong) id<WKURLSchemeHandler> app;
+@property (copy) NSString *prefix, *file;
+@end
+@implementation AppRunFiles
+- (BOOL)takes:(id<WKURLSchemeTask>)task {
+    NSURL *url = task.request.URL;
+    return [url.lastPathComponent hasPrefix:self.prefix] && [url.pathExtension isEqualToString:self.file.pathExtension];
+}
+- (void)webView:(WKWebView *)view startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    if (![self takes:task]) { [self.app webView:view startURLSchemeTask:task]; return; }
+    NSData *data = [NSData dataWithContentsOfFile:self.file];
+    [task didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:task.request.URL statusCode:data ? 200 : 404 HTTPVersion:@"HTTP/1.1"
+        headerFields:@{ @"Content-Type" : @"application/wasm", @"Content-Length" : @(data.length).stringValue }]];
+    if (data) [task didReceiveData:data];
+    [task didFinish];
+    sendObject(@{ @"event" : [NSString stringWithFormat:@"{\"kind\":\"file\",\"name\":\"%@\",\"bytes\":%lu}", task.request.URL.lastPathComponent, (unsigned long)data.length] });
+}
+- (void)webView:(WKWebView *)view stopURLSchemeTask:(id<WKURLSchemeTask>)task {
+    if (![self takes:task]) [self.app webView:view stopURLSchemeTask:task];
+}
+@end
+
+static void exchangeFile(void) {
+    NSArray<NSString *> *parts = [@(getenv("RISUNEST_APP_RUN_FILE") ?: "") componentsSeparatedByString:@"="];
+    if (parts.count != 2) return;
+    SEL name = @selector(setURLSchemeHandler:forURLScheme:);
+    Method method = class_getInstanceMethod(WKWebViewConfiguration.class, name);
+    void (*original)(id, SEL, id, NSString *) = (void (*)(id, SEL, id, NSString *))method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^(id configuration, id<WKURLSchemeHandler> handler, NSString *scheme) {
+        AppRunFiles *files = [AppRunFiles new];
+        files.app = handler;
+        files.prefix = parts[0];
+        files.file = parts[1];
+        original(configuration, name, files, scheme);
+    }));
+}
+
 static void receive(NSData *line) {
     NSDictionary *request = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
     if (!request) return;
@@ -181,6 +220,7 @@ __attribute__((constructor)) static void start(void) {
     unsetenv("RISUNEST_APP_RUN_PORT");
     unsetenv("DYLD_INSERT_LIBRARIES");
     output = dispatch_queue_create("app-run.output", DISPATCH_QUEUE_SERIAL);
+    exchangeFile();
     [NSThread detachNewThreadWithBlock:^{
         connection = socket(AF_INET, SOCK_STREAM, 0);
         int one = 1;

@@ -24,7 +24,7 @@ print(json.dumps(found))`
 }
 
 /** An agent app whose page is a WKWebView, driven through the library that `bridge.m` makes. */
-class AppleApp extends App {
+export class AppleApp extends App {
     constructor({ bridge, data, ...options }) {
         super({ ...options, data })
         this.bridge = bridge
@@ -94,6 +94,7 @@ class AppleApp extends App {
         }
         const { kind, id, at, ...rest } = JSON.parse(message.event)
         if (kind === 'console') { this.console.push({ at, ...rest }); return }
+        if (kind === 'file') { (this.files ??= []).push(rest); return }
         if (kind === 'end') { this.reachedEnd?.(); return }
         if (kind === 'call') {
             const call = { at, bytes: 0, ...rest }

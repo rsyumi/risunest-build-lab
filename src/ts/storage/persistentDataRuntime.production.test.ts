@@ -4971,6 +4971,10 @@ async function receiveCommit(store: PersistentDataStore, runtime: ReturnType<typ
     await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
 }
 
+/** A receive the page stages, and one the native store keeps by page. */
+const receiveRoutes = { staged: receiveCommit, stored: receiveNativeCommit }
+const receiveRouteNames = ['staged', 'stored'] as const
+
 describe('received record deletions', () => {
     async function recordRuntime() {
         const initial = normalizeDatabaseDefaults({} as Database)
@@ -5110,10 +5114,10 @@ describe('received persona replacement', () => {
         expect(saveFailures).toEqual([])
     })
 
-    it('does not write back a fallback for a received selection naming a persona this device does not hold', async () => {
+    it.each(receiveRouteNames)('does not write back a fallback for a received selection naming a persona this device does not hold (%s receive)', async (route) => {
         const {store, runtime, saveFailures} = await personaRuntime()
         const selection = {key: JSON.stringify(['root', 'selectedPersona']), type: 'set' as const, value: 'persona-elsewhere'}
-        await receiveCommit(store, runtime, {unitMutations: [selection]}, [selection.key])
+        await receiveRoutes[route](store, runtime, {unitMutations: [selection]}, [selection.key])
         expect(selected()).toBeDefined()
         const mutations = await savedMutations(store, runtime)
         expect(mutations.map((value) => value.key)).toEqual(['classicMaxWidth'])
@@ -5214,9 +5218,10 @@ describe('received preset selection', () => {
     })
 
     it.each([
-        [false, false, 'preset-elsewhere', false], [true, false, 'preset-elsewhere', false], [true, true, 'preset-elsewhere', false],
-        [true, false, 'preset-elsewhere', true], [true, false, undefined, false], [true, false, 2, false], [true, false, 0, true],
-    ])('selects the stored body of a received selection without saving it back (catalog=%s, refresh=%s, selection=%s, reorder=%s)', async (catalog, refresh, received, reorder) => {
+        [false, 'staged receive', 'preset-elsewhere', false], [true, 'staged receive', 'preset-elsewhere', false], [true, 'refresh', 'preset-elsewhere', false],
+        [false, 'stored receive', 'preset-elsewhere', false], [true, 'stored receive', 'preset-elsewhere', false],
+        [true, 'staged receive', 'preset-elsewhere', true], [true, 'staged receive', undefined, false], [true, 'staged receive', 2, false], [true, 'staged receive', 0, true],
+    ] as const)('selects the stored body of a received selection without saving it back (catalog=%s, %s, selection=%s, reorder=%s)', async (catalog, route, received, reorder) => {
         const {store, runtime, saveFailures} = await presetRuntime(catalog)
         const selectionKey = JSON.stringify(['root', 'botPresetsId'])
         const unitMutations: PersistentUnitMutation[] = [received === undefined ? {key: selectionKey, type: 'delete'} : {key: selectionKey, type: 'set', value: received}]
@@ -5224,7 +5229,7 @@ describe('received preset selection', () => {
         if (reorder) unitMutations.push({key: JSON.stringify(['order', 'presets']), type: 'set', value: ['preset-c', 'preset-a', 'preset-b']})
         // An index names the preset at that position after the receive; any other selection this device cannot resolve falls back to the first.
         const fallback = (reorder ? ['C', 'A', 'B'] : ['A', 'B', 'C'])[typeof received === 'number' ? received : 0]
-        if (refresh) {
+        if (route === 'refresh') {
             const {revision} = await store.commit({expectedRevision: runtime.revision, unitMutations})
             const fence = await runtime.acquireCommittedWorkingSetRefreshFence()
             try {
@@ -5232,7 +5237,7 @@ describe('received preset selection', () => {
             } finally {
                 fence.release()
             }
-        } else await receiveCommit(store, runtime, {unitMutations}, unitMutations.map((value) => value.key))
+        } else await (route === 'stored receive' ? receiveNativeCommit : receiveCommit)(store, runtime, {unitMutations}, unitMutations.map((value) => value.key))
         expect(getDatabase().botPresets[getDatabase().botPresetsId]).toMatchObject({name: fallback, mainPrompt: `Prompt ${fallback}`})
         expect(getDatabase().mainPrompt).toBe(`Prompt ${fallback}`)
         const mutations = await savedMutations(store, runtime)
@@ -5450,18 +5455,46 @@ describe('received root fields without a value', () => {
         return keys
     }
 
-    it.each([false, true])('normalizes present received values like a load without writing corrections back (catalog=%s)', async (catalog) => {
+    it.each(receiveRouteNames.flatMap((route) => [[false, route], [true, route]] as const))('normalizes present received values like a load without writing corrections back (catalog=%s, %s receive)', async (catalog, route) => {
         const {store, runtime, saveFailures} = await rootRuntime(catalog)
         const values = { promptInfoInsideChat: true, chatLoadInitialPages: -10, chatLoadAdditionalPages: 100000,
             risunestInlayFormat: 'invalid', risunestInlayWebpQuality: -1, risunestInlayMaxDimension: -100,
             risunestInlayAnimationMaxFps: -10, loreBookPage: 9999 }
         const expected = normalizeDatabaseDefaults({...JSON.parse(JSON.stringify(getDatabase())), ...values} as unknown as Database)
         const mutations = Object.entries(values).map(([field, value]) => ({key: JSON.stringify(['root', field]), type: 'set' as const, value}))
-        await receiveCommit(store, runtime, {unitMutations: mutations}, mutations.map(({key}) => key))
+        await receiveRoutes[route](store, runtime, {unitMutations: mutations}, mutations.map(({key}) => key))
         for (const field of Object.keys(values)) expect(getDatabase()[field]).toEqual(expected[field])
         expect(await savedKeys(store, runtime)).toEqual(['classicMaxWidth'])
         const stored = (await store.readRoot()).value
         for (const [field, value] of Object.entries(values)) expect(stored[field]).toEqual(value)
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each(receiveRouteNames.flatMap((route) => [[false, route], [true, route]] as const))('keeps the stored selection of a preset that a later receive brings (catalog=%s, %s receive)', async (catalog, route) => {
+        const {store, runtime, saveFailures} = await rootRuntime(catalog)
+        const receive = async (values: Partial<Database>) => {
+            const mutations = Object.entries(values).map(([field, value]) => ({key: JSON.stringify(['root', field]), type: 'set' as const, value}))
+            await receiveRoutes[route](store, runtime, {unitMutations: mutations}, mutations.map(({key}) => key))
+            expect(await savedKeys(store, runtime)).toEqual(['classicMaxWidth'])
+        }
+        const {translatorPresets: [translator], hypaV3Presets: [memory]} = structuredClone(normalizeDatabaseDefaults({} as Database))
+        await receive({translatorPresetId: 1, hypaV3PresetId: 1})
+        await receive({translatorPresets: [translator, {...translator, name: 'Received'}], hypaV3Presets: [memory, {...memory, name: 'Received'}]})
+        expect((await store.readRoot()).value).toMatchObject({translatorPresetId: 1, hypaV3PresetId: 1})
+        expect(getDatabase().translatorPresets.map(({name}) => name)).toEqual([translator.name, 'Received'])
+        expect(getDatabase().hypaV3Presets.map(({name}) => name)).toEqual([memory.name, 'Received'])
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([false, true])('leaves changed stored values alone that the selected preset and persona decide (catalog=%s)', async (catalog) => {
+        const {store, runtime, saveFailures} = await rootRuntime(catalog)
+        const {maxResponse, username} = getDatabase()
+        const values = {maxResponse: maxResponse + 200, username: 'Stored elsewhere'}
+        const mutations = Object.entries(values).map(([field, value]) => ({key: JSON.stringify(['root', field]), type: 'set' as const, value}))
+        await receiveNativeCommit(store, runtime, {unitMutations: mutations}, mutations.map(({key}) => key))
+        expect(getDatabase()).toMatchObject({maxResponse, username})
+        expect(await savedKeys(store, runtime)).toEqual(['classicMaxWidth'])
+        expect((await store.readRoot()).value).toMatchObject(values)
         expect(saveFailures).toEqual([])
     })
 

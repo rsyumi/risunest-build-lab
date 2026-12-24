@@ -80,25 +80,51 @@ async function withHistoryLimit(s, run) {
     try { return await run() } finally { await setHistoryLimit(s, false) }
 }
 async function openSettings(s, page = 'Chat Bot') {
+    await s.openSidebar()
     await s.app.evaluate(() => {
-        if (!document.querySelector('.menu-popup')) __appRun.click('button[aria-label="Menu"]')
+        if (!document.querySelector('.menu-popup')) __appRun.click('button.menu-toggle')
     })
     await until(() => s.app.evaluate(() => !!document.querySelector('.menu-popup button')), 'the sidebar menu')
     await s.app.evaluate(() => document.querySelector('.menu-popup button').click())
     await until(() => s.app.evaluate(() => __appRun.all('.rs-setting-cont-3').length === 1), 'the settings')
     await s.do('clickText', page)
 }
-async function closeSettings(s) {
+async function leaveSettings(s) {
     // The close button is the only control of the open settings page without a name.
-    await s.app.evaluate(() => {
+    const close = () => s.app.evaluate(() => {
         const found = __appRun.all('.rs-setting-cont button').filter(element => element.matches('.absolute.top-2.right-2'))
         if (found.length !== 1) throw new Error(`${found.length} close buttons`)
         found[0].click()
     })
+    await close()
+    if (s.narrow) {
+        // On a phone the page closes to the list of the pages.
+        await until(() => s.app.evaluate(() => __appRun.all('.rs-setting-cont-3').length === 1), 'the list of the settings')
+        await close()
+    }
+    await until(() => s.app.evaluate(() => __appRun.all('.rs-setting-cont-3').length === 0), 'the closed settings')
+}
+async function closeSettings(s) {
+    await leaveSettings(s)
     await until(() => s.app.evaluate(() => __appRun.all('textarea.text-input-area').length === 1), 'the chat behind the settings')
+    await s.closeSidebar()
 }
 async function rootField(s, field) {
     return (await s.app.invoke('pds_read_root_selection', { selection: { fields: [field] }, lease: null })).fields[field]
+}
+
+/**
+ * Changes an option on the screen and back, and waits for the store both times. A page that cannot save any more goes on
+ * showing what it was told and loses it when it ends, so the checks that only look at a reply do not notice it.
+ */
+export async function stillSaves(s) {
+    const before = await rootField(s, 'useStreaming')
+    await openSettings(s)
+    for (const wanted of [!before, before]) {
+        await s.app.evaluate(() => document.querySelector('input[type="checkbox"][alt="Response Streaming"]').closest('label').click())
+        await until(async () => (await rootField(s, 'useStreaming')) === wanted, 'a changed setting in the store')
+    }
+    await leaveSettings(s)
 }
 
 /** How many messages of a seeded chat the page's own heap still holds. */
@@ -196,9 +222,9 @@ const start = [
 ]
 
 /** Sends a question whose streamed reply stops in the middle until the provider releases it. */
-export async function heldReply(s, question, label) {
-    await s.at('long', 'long-a')
-    const { message } = await s.conversation('long', 'long-a')
+export async function heldReply(s, question, label, character = 'long', chat = 'long-a') {
+    await s.at(character, chat)
+    const { message } = await s.conversation(character, chat)
     const from = s.main().length
     s.plans.push({ parts: words(label, 12), delayMs: 40, holdAfter: 4 })
     await s.submit(question)
@@ -206,6 +232,19 @@ export async function heldReply(s, question, label) {
     await until(() => request.held, 'the held stream')
     await s.shown(label)
     return message
+}
+
+/** The same, and then another chat of the character is opened while the reply waits. */
+async function besideReply(s, question, label, character = 'long', chat = 'long-a', other = 'long-b') {
+    const before = await s.conversation(character, chat), beside = await s.conversation(character, other)
+    await heldReply(s, question, label, character, chat)
+    await openBeside(s, beside)
+    return { before, beside }
+}
+
+async function openBeside(s, beside) {
+    await s.pressChat(beside.name)
+    await until(() => s.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, last(beside.message).chatId), 'the other chat')
 }
 
 /** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
@@ -595,6 +634,92 @@ const sends = [
         assert.equal((await s.conversation('long', 'long-a')).message.length, message.length, 'the first chat stays as it was')
         return { request: result.request, ...await held(s, 'D') }
     }],
+    ['2.23 another chat of the character is opened beside a reply, then a setting is changed', async s => {
+        // The TypeScript route keeps the chat open until its reply has ended.
+        if (s.route !== 'native') return { skipped: true }
+        const kept = async (character, left, opened, label) => {
+            const { before, beside } = await besideReply(s, 'Question before another chat.', label, character, left, opened)
+            s.provider.release()
+            const answered = await s.stored(character, left, value => value.length === before.message.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
+            await s.idle()
+            await s.openChat(before.name, label)
+            await setStreaming(s, false)
+            const done = s.expect()
+            await s.app.reload()
+            await s.ready()
+            await done()
+            assert.equal(await rootField(s, 'useStreaming'), false, 'the setting outlives the page')
+            const after = await s.conversation(character, left)
+            unchanged(after.message, answered.message)
+            unchanged(after.message, before.message.map(value => ({ ...value, data: value.data.replace(/\{\{lastmessageid\}\}.*$/, `${before.message.length} of -1 bright`) })))
+            assert.equal(after.message.length, answered.message.length)
+            assert.deepEqual(after.scriptstate, before.scriptstate, 'the variables of the chat')
+            assert.deepEqual(await s.conversation(character, opened), beside, 'the other chat stays as it was')
+            await s.at(character, left)
+            await s.shown(label)
+            await setStreaming(s, true)
+            return after.scriptstate
+        }
+        try {
+            return { without: await kept('long', 'long-a', 'long-b', 'BESIDEPLAIN'), with: await kept('scripted', 'scripted-long', 'scripted-short', 'BESIDEVARIABLES') }
+        } catch (error) {
+            // The checks that follow need the streaming that this one turned off.
+            if (!await rootField(s, 'useStreaming')) await setStreaming(s, true).catch(() => {})
+            throw error
+        }
+    }],
+    ['2.24 a message is edited in another chat while a reply is written', async s => {
+        // The TypeScript route keeps the chat open until its reply has ended.
+        if (s.route !== 'native') return { skipped: true }
+        const { before, beside } = await besideReply(s, 'Question twenty-four.', 'EDITBESIDE')
+        const index = beside.message.length - 2, editor = `[data-chat-index="${index}"] textarea`
+        const text = `EDITEDASIDE ${beside.message[index].data}`
+        await s.press(index, '.button-icon-edit')
+        await until(() => s.app.evaluate(value => __appRun.all(value).length === 1, editor), 'the editor')
+        await s.do('fill', editor, text)
+        const done = s.expect()
+        await s.press(index, '.button-icon-edit')
+        const notice = await s.dialog('Wait until the current response finishes.')
+        await done()
+        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'nothing is edited during the reply')
+        s.provider.release()
+        const { message } = await s.stored('long', 'long-a', value => value.length === before.message.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
+        unchanged(message, before.message)
+        await s.idle()
+        await s.noDialog()
+        assert.equal(await s.app.evaluate(value => __appRun.all(value)[0]?.value, editor), text, 'the typed text stays in the editor')
+        await s.press(index, '.button-icon-edit')
+        const edited = await s.stored('long', 'long-b', value => value[index].data === text, 'the edited message')
+        unchanged(edited.message, beside.message.with(index, edited.message[index]))
+        return { notice }
+    }],
+    ['2.25 a reply is stopped from another chat', async s => {
+        if (s.route !== 'native') return { skipped: true }
+        await s.at('long', 'long-a')
+        const before = await s.conversation('long', 'long-a'), beside = await s.conversation('long', 'long-b')
+        const from = s.main().length
+        s.plans.push({ parts: words('STOPBESIDE', 500), delayMs: 40 })
+        await s.submit('Question twenty-five.')
+        const request = await s.request(from)
+        await s.shown('STOPBESIDE')
+        await openBeside(s, beside)
+        // No chat reads the reply now. The words of the last second can be on their way, the older ones have to be stored.
+        const older = request.sent
+        await delay(1_000)
+        const done = s.expect()
+        await s.stop()
+        await s.idle(15_000)
+        await done()
+        const { message } = await s.stored('long', 'long-a', value => value.length === before.message.length + 2, 'the partial reply')
+        const kept = last(message).data.trim().split(' ')
+        assert.deepEqual(kept.slice(0, 2), ['STOPBESIDE', 'word0'])
+        assert.ok(kept.length >= older, `${kept.length} words are stored, ${older} had come a second before the stop`)
+        assert.ok(!kept.includes('end.'), 'the reply was stopped')
+        unchanged(message, before.message)
+        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
+        await s.openChat(before.name, 'STOPBESIDE')
+        return { kept: kept.length, older, sent: request.sent, closed: request.closed }
+    }],
     ['2.16 a reload in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
         const done = s.expect()
@@ -644,6 +769,25 @@ const sends = [
         assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
         const { request } = await exchange(s, { question: 'After the close.', label: 'AFTERCLOSE' })
         return { ms, exit, stored: message.slice(before.length + 1).map(({ data }) => data), request }
+    }],
+    ['2.26 another chat is opened beside a reply, then the app closes', async s => {
+        if (s.route !== 'native') return { skipped: true }
+        const { before, beside } = await besideReply(s, 'Question twenty-six.', 'CLOSEBESIDE')
+        const from = Date.now(), done = s.expect()
+        const exit = await s.app.close()
+        const ms = Date.now() - from
+        s.provider.release()
+        await s.app.launch()
+        await s.ready()
+        await done()
+        const { message } = await s.conversation('long', 'long-a')
+        unchanged(message, before.message)
+        assert.equal(message[before.message.length]?.data, 'Question twenty-six.')
+        assert.ok(message.length <= before.message.length + 2 && total(message, 'CLOSEBESIDE') <= 1, `${message.length - before.message.length} new messages`)
+        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
+        assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
+        await exchange(s, { question: 'After the close beside.', label: 'AFTERBESIDE' })
+        return { ms, exit, stored: message.slice(before.message.length + 1).map(({ data }) => data) }
     }],
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')

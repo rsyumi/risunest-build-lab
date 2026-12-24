@@ -3228,6 +3228,39 @@ describe('pressing what is still open while something else opens', () => {
         })
     })
 
+    it.each(['other chat', 'other character'] as const)('opens %s although a send that starts while it reads is refused', async (action) => {
+        await withProductionApp(twoChatLibrary(), async (app) => {
+            const press = await openPresses(app)
+            expect(await press['open character']()).toBe(true)
+            const reading = holdNextRead(app.runtime)
+            const opening = press[action]()
+            await reading.started()
+            app.generation.reserveGeneration()!.release()
+            reading.resume()
+            expect(await opening).toBe(true)
+            expect(shown(app)).not.toEqual([ownerId, selectedId])
+        })
+    })
+
+    it.each(['other chat', 'other character'] as const)('drops %s without a notice when a send starts at once that keeps navigation closed', async (action) => {
+        await withProductionApp(twoChatLibrary(), async (app) => {
+            const press = await openPresses(app)
+            expect(await press['open character']()).toBe(true)
+            const notices: string[] = []
+            const stopNotices = app.stores.alertStore.subscribe((alert) => { notices.push(alert.type) })
+            const opening = press[action]()
+            const reservation = app.generation.reserveGeneration()!
+            try {
+                expect(await opening).toBe(false)
+                expect(notices).not.toContain('toast')
+                expect(shown(app)).toEqual([ownerId, selectedId])
+            } finally {
+                stopNotices()
+                reservation.release()
+            }
+        })
+    }, 15_000)
+
     it.each(['other chat', 'other character'] as const)('opens %s although the send of an earlier page is taken up while it reads', async (action) => {
         await withProductionApp(twoChatLibrary(), async (app) => {
             const { restoreGeneration } = await import('../process/restoredGeneration')
