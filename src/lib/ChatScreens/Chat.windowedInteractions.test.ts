@@ -1229,6 +1229,11 @@ it.each(['{{lastmessage}}', '{{lastcharmessage}}', '{{previouschatlog::3}}', '{{
 }, 90_000)
 
 // ---- third set ----
+async function pins2() {
+    const { getActiveConversationSession } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    const session = getActiveConversationSession() as any
+    return session ? JSON.stringify([...session.pins]) : 'no session'
+}
 async function trackPins() {
     const { ActiveConversationSession } = await import('src/ts/storage/activeConversationSession')
     const prototype = ActiveConversationSession.prototype as any
@@ -1247,11 +1252,15 @@ async function trackPins() {
         return [...counts].map(([by, count]) => `${count}x ${by}`).join(' || ') || 'none' }, restore: () => { prototype.trackPin = original } }
 }
 it.each(['plain lease', 'normal row removed', 'bookmark edited', 'bookmark removed', 'bookmark removal cancelled', 'list closed while it loads', 'no action'] as const)('PROBE7 holders after: %s', async (how) => {
+    const p = await bookmarks({}, { askRemoval: how.includes('cancelled') || how.includes('closed') })
     const pins = await trackPins()
     try {
-        const p = await bookmarks({}, { askRemoval: how.includes('cancelled') || how.includes('closed') })
         if (how.startsWith('bookmark') || how.startsWith('list')) await p.expand(1, id5)
-        if (how === 'plain lease') (await p.runtime.acquireCompleteConversation('probe')).release()
+        if (how === 'plain lease') {
+            const lease = await p.runtime.acquireCompleteConversation('probe')
+            console.log(`PROBE5 control, while a lease is held :: ${pins.live()} ; ${await pins2()}`)
+            lease.release()
+        }
         if (how === 'normal row removed') p.rowAt(5)!.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
         if (how === 'bookmark edited') { await p.type(id5, 'edited'); await p.save(id5) }
         if (how.startsWith('bookmark rem') || how.startsWith('list')) p.body(id5)!.querySelector<HTMLElement>('.button-icon-remove')!.click()
@@ -1264,7 +1273,7 @@ it.each(['plain lease', 'normal row removed', 'bookmark edited', 'bookmark remov
         const open = pins.live(), mode = p.mode()
         app!.stores.bookmarkListOpen.set(false)
         await p.wait(1000)
-        p.print(`holders ${how}`, { mode, open, afterClose: pins.live(), modeAfterClose: p.mode(), texts: await p.texts() })
+        p.print(`holders ${how}`, { mode, open, session: await pins2(), afterClose: pins.live(), modeAfterClose: p.mode(), texts: await p.texts() })
     } finally { pins.restore() }
 }, 60_000)
 
