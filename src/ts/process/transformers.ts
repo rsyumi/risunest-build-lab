@@ -1,3 +1,4 @@
+import type { EmbeddingModel } from './memory/localModels';
 import type { SummarizationOutput, TextToAudioPipeline, FeatureExtractionPipeline, TextGenerationConfig, TextGenerationOutput, ImageToTextOutput } from '@huggingface/transformers';
 import { unzip } from 'fflate';
 import { loadAsset, saveAsset } from 'src/ts/globalApi.svelte';
@@ -103,7 +104,6 @@ export const runSummarizer = async (text: string) => {
 
 let extractor: FeatureExtractionPipeline = null
 let lastEmbeddingModelQuery: string = ''
-type EmbeddingModel = 'Xenova/all-MiniLM-L6-v2' | 'nomic-ai/nomic-embed-text-v1.5'
 export const runEmbedding = async (texts: string[], model: EmbeddingModel = 'Xenova/all-MiniLM-L6-v2', device: 'webgpu' | 'wasm', signal?: AbortSignal): Promise<Float32Array[]> => {
     if (texts.length === 0) return []
     signal?.throwIfAborted()
