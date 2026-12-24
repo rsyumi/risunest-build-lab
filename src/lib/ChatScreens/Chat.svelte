@@ -210,31 +210,37 @@
     let hideCaptureIcon = $derived(captureSettings?.hideIcons ?? $HideIconStore)
     let presentedMessage = $derived(captureMessage ?? viewportRow?.message)
     let presentedChatId = $derived(
-        presentedMessage || captureContext
-            ? (presentedMessage?.chatId ?? '')
-            : idx < 0
-              ? ''
-              : (DBState.db.characters?.[selIdState.selId]?.chats?.[
-                    DBState.db.characters?.[selIdState.selId]?.chatPage
-                ]?.message?.[idx]?.chatId ?? ''),
+        captureContext
+            ? (captureMessage?.chatId ?? '')
+            : viewportRow
+              ? (viewportRow.message.chatId ?? '')
+              : idx < 0
+                ? ''
+                : (DBState.db.characters?.[selIdState.selId]?.chats?.[
+                      DBState.db.characters?.[selIdState.selId]?.chatPage
+                  ]?.message?.[idx]?.chatId ?? ''),
     )
     let presentedTime = $derived(
-        presentedMessage || captureContext
-            ? presentedMessage?.time
-            : idx < 0
-              ? undefined
-              : DBState.db.characters?.[selIdState.selId]?.chats?.[
-                    DBState.db.characters?.[selIdState.selId]?.chatPage
-                ]?.message?.[idx]?.time,
+        captureContext
+            ? captureMessage?.time
+            : viewportRow
+              ? viewportRow.message.time
+              : idx < 0
+                ? undefined
+                : DBState.db.characters?.[selIdState.selId]?.chats?.[
+                      DBState.db.characters?.[selIdState.selId]?.chatPage
+                  ]?.message?.[idx]?.time,
     )
     let presentedRole = $derived(
-        presentedMessage || captureContext
-            ? (presentedMessage?.role ?? role)
-            : idx < 0
-              ? role
-              : (DBState.db.characters?.[selIdState.selId]?.chats?.[
-                    DBState.db.characters?.[selIdState.selId]?.chatPage
-                ]?.message?.[idx]?.role ?? role),
+        captureContext
+            ? (captureMessage?.role ?? role)
+            : viewportRow
+              ? viewportRow.message.role
+              : idx < 0
+                ? role
+                : (DBState.db.characters?.[selIdState.selId]?.chats?.[
+                      DBState.db.characters?.[selIdState.selId]?.chatPage
+                  ]?.message?.[idx]?.role ?? role),
     )
 
     function parserContext() {
@@ -476,21 +482,8 @@
                 throw error
             }
         }
-        return acquireCapturedMessage(captureCurrentMessage(), reason)
-    }
-
-    /** A message read from storage, such as a bookmark, is changed in the whole chat. */
-    async function acquireCapturedMessage(
-        target: CapturedChatMessageTarget | null,
-        reason: string,
-    ): Promise<AcquiredChatMessageTarget | null> {
-        if (target?.kind !== 'persistent' || !selectedConversationOperations) return target ? { target, release() {} } : null
-        try {
-            return await selectedConversationOperations.acquireCompleteMessageTarget(target.absoluteIndex, reason, target.message)
-        } catch (error) {
-            if (error instanceof SelectedConversationPromotionStaleError) return null
-            throw error
-        }
+        const target = captureCurrentMessage()
+        return target ? { target, release() {} } : null
     }
 
     function captureViewportEditIntent(): SelectedConversationMessageEditIntent | null {
@@ -520,7 +513,7 @@
                 throw error
             }
         }
-        return acquireCapturedMessage(target, reason)
+        return target ? { target, release() {} } : null
     }
 
     function captureEditTarget(): boolean {
@@ -593,7 +586,7 @@
         if (!acquired) return reportRowActionRefused()
         try {
             if (mutationBlocked()) return false
-            const live = acquired.target === retainedTarget ? resolveChatMessageTarget(retainedTarget, chatMessageContext) : acquired.target
+            const live = retainedTarget && resolveChatMessageTarget(retainedTarget, chatMessageContext)
             if (retainedTarget && !(live && holdsShownText(live.message, editEvidence!))) return reportRowActionRefused()
             const result = saveCapturedChatMessage(acquired.target, chatMessageContext, editDraft)
             if (result.saved) {
@@ -885,7 +878,7 @@
             character,
             conversationId: conversation?.id,
             messageIndex: idx,
-            message: presentedMessage ?? conversation?.message?.[idx],
+            message: viewportRow?.message ?? conversation?.message?.[idx],
         })
     }
     let displayMessage = $derived(isOptimizedStreamingMessage ? rawStreamingText : message)
@@ -1141,13 +1134,15 @@
                     hover:ring-darkbutton hover:ring-3 rounded-md hover:text-textcolor transition-all flex justify-center items-center" 
                     onclick={() => {
                         const selectedCharacter = DBState.db.characters[$selectedCharID]
-                        const currentMessage = presentedMessage || captureContext
-                            ? presentedMessage
-                            : idx >= 0
-                                ? selectedCharacter
-                                    ?.chats?.[selectedCharacter.chatPage]
-                                    ?.message?.[idx]
-                                : undefined
+                        const currentMessage = captureContext
+                            ? captureMessage
+                            : viewportRow
+                                ? viewportRow.message
+                                : idx >= 0
+                                    ? selectedCharacter
+                                        ?.chats?.[selectedCharacter.chatPage]
+                                        ?.message?.[idx]
+                                    : undefined
                         const currentGenerationInfo = currentMessage?.generationInfo
                             ?? messageGenerationInfo
                         if (!currentMessage || !currentGenerationInfo) return
@@ -1997,11 +1992,13 @@
             <span class="flex flex-col ml-4 w-full max-w-full min-w-0 text-black">
                 <div class="flexium items-center chat-width">
                     {#if (captureCharacter?.chaId ?? DBState.db.characters[selIdState.selId]?.chaId) === "§playground" && !blankMessage && (
-                        presentedMessage || captureContext
-                            ? presentedMessage
-                            : DBState.db.characters[selIdState.selId]
-                                ?.chats?.[DBState.db.characters[selIdState.selId]?.chatPage]
-                                ?.message?.[idx]
+                        captureContext
+                            ? captureMessage
+                            : viewportRow
+                                ? viewportRow.message
+                                : DBState.db.characters[selIdState.selId]
+                                    ?.chats?.[DBState.db.characters[selIdState.selId]?.chatPage]
+                                    ?.message?.[idx]
                     )}
                         <span class="chat-width text-xl border-darkborderc flex items-center text-textcolor">
                             <span>{presentedRole === 'char' ? 'Assistant' : 'User'}</span>
