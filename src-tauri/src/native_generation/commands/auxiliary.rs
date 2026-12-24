@@ -11,7 +11,6 @@ pub(in crate::native_generation) async fn auxiliary<R: Runtime>(app: AppHandle<R
     let prepared = blocking(&app, move |store| request.capture(store, host.user_agent())).await?;
     if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
     let request = match prepared { Ok(request) => request, Err(refusal) => return Ok(refusal) };
-    let request = request.follow_bans(registration.bans.clone());
     let mut executing = Box::pin(request.execute(&registration.cancel, registration.plugin_port.clone()));
     // A renderer reset sets the cancellation flag without waking a pending reply, retry wait or plugin answer.
     loop {
@@ -64,9 +63,4 @@ async fn auxiliary_with_progress(webview: tauri::Webview, mut request: aux_reque
 #[tauri::command]
 pub(crate) async fn native_generation_aux_cancel(request_id: String) {
     aux_request::cancel(request_id);
-}
-
-#[tauri::command]
-pub(crate) async fn native_generation_aux_bans(request_id: String, ban_characterset: Vec<String>) -> Result<bool, StoreError> {
-    aux_request::update_bans(&request_id, &ban_characterset)
 }

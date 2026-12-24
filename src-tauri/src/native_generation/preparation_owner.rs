@@ -134,7 +134,6 @@ impl From<risunest_ir::Error> for OwnerError { fn from(error: risunest_ir::Error
 
 pub(super) enum Work {
     Build(PreparationSnapshot, AdmissionStage, Option<NativeCache>, ProcessEmotions),
-    #[cfg(test)]
     Start(MachineCore),
     Resume { core: MachineCore, reply: HostReply },
     ResumeEmbedding { core: MachineCore, reply: HostReply, stop: Option<Cancellation> },
@@ -181,7 +180,6 @@ impl StepTask {
                     let start = prepare::start_owned(&snapshot, stage, &operation, cache, emotions);
                     TaskValue::Built { snapshot, start }
                 }
-                #[cfg(test)]
                 Work::Start(core) => TaskValue::Core(core.start(operation.budget())),
                 Work::Resume { core, reply } => TaskValue::Core(core.resume(reply, operation.budget())),
                 Work::ResumeEmbedding { core, reply, stop } => {
@@ -276,7 +274,6 @@ pub(super) struct Resources {
 }
 
 impl Resources {
-    #[cfg(test)]
     pub(super) fn new(operation: Operation, limits: http::Limits, transport: TransportLimits, memory: Option<AuxConfig>,
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
@@ -700,7 +697,6 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resour
     completion
 }
 
-#[cfg(test)]
 pub(super) async fn run_core(core: MachineCore, resources: Resources) -> Completion {
     Box::pin(drive(Work::Start(core), resources)).await
 }

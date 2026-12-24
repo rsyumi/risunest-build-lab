@@ -16,7 +16,7 @@ const engineModules = [
   /^src\/ts\/process\/request\/(?:request|anthropic|google|outputPluginRequest|openAI\/.*)\.ts$/,
   /^src\/ts\/process\/templates\/(?:chatTemplate|jsonSchema)\.ts$/,
   /^src\/ts\/text\/web(?:Engine|Parser)\.ts$/,
-  /^(?:wasmoon|markdown-it|@mlc-ai\/web-tokenizers|@dqbd\/tiktoken)$/,
+  /^(?:wasmoon|markdown-it|@eslint-community\/regexpp|@mlc-ai\/web-tokenizers|@dqbd\/tiktoken)$/,
 ];
 
 /** A module's path in the repository, or the name of its package. */

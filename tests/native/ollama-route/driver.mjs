@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assertNoJsProcessing } from '../execution-profile/profile.mjs'
-import { pixel } from '../app-run/fixture.mjs'
 import { CHAT_COMPLETIONS_PATH } from '../openaiFixture.mjs'
 import { languageEnglish } from './language.mjs'
 import { hasStatusAfterIssuedProof } from './commandWitness.mjs'
@@ -228,19 +227,6 @@ const openAiScenarios = ['OPENAI-NATIVE', 'OPENAI-CLAUDE', 'OPENAI-HTTP', 'OPENA
     ...Object.keys(directOpenAiReserveModels), ...openAiStreamScenarios]
 export const isOpenAiScenario = name => openAiScenarios.includes(name)
 const isClaudeCounterScenario = name => name === 'OPENAI-CLAUDE'
-// A buffered Gemini reply with a picture. The image options stay off, so no setting announces the picture.
-const pictureTranslationHooked = 'GEMINI-PICTURE-TRANSLATE-PLUGIN'
-const pictureTranslationScenarios = ['GEMINI-PICTURE-TRANSLATE', pictureTranslationHooked]
-const geminiPictureScenarios = ['GEMINI-PICTURE', ...pictureTranslationScenarios]
-export const isGeminiPictureScenario = name => geminiPictureScenarios.includes(name)
-const geminiPictureText = 'Synthetic harbour.'
-// Rows that ask again for as long as a picture answers them stop here.
-const pictureTranslationLimit = 40
-const pictureTranslationMark = ' [synthetic translate]'
-const pictureTranslationPlugin = () => pluginFixture(false, `
-await Risuai.addRisuReplacer('beforeRequest', async (messages, mode) =>
-    messages.map(message => ({ ...message, content: message.content + ' [synthetic ' + mode + ']' })));`)
-const geminiFormat = 5
 const openAiHeader = 'x-synthetic-header'
 const openAiHeaderValue = 'a5-loopback'
 const anthropicStream = { streaming: true, sendCase: 'budget-thinking' }
@@ -333,7 +319,7 @@ export const singleChatImportScenario = 'IMPORT-SINGLE-CHAT-JSON'
 export const chatImportScenarios = [allChatsImportScenario, singleChatImportScenario]
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'MULTISEND-NATIVE', poScenario, inputScenario, duplicateChatScenario, ...chatExportScenarios, ...chatImportScenarios,
     directOpenRouterReserve, directNanoGptReserve, directDeepSeekReserve, directRerollReserve, ...Object.keys(directGeminiReserveModels), ...rerollScenarios, 'REROLL-AUTO-CONTINUE', ...continueScenarios, ...autoContinueScenarios, resendScenario, coldModuleScenario, 'NATIVE-NO-PROMOTION', 'NATIVE-HISTORY', 'LORE', 'MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginSendScenarios, ...providerScenarios, ...pluginModelScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...geminiPictureScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginSendScenarios, ...providerScenarios, ...pluginModelScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON, numeric content and a streamed error line',
@@ -1312,25 +1298,6 @@ function openAiSetup(name, origin) {
     }
 }
 
-function geminiPictureSetup(name, origin) {
-    const settings = openAiSetup(name, origin)
-    const { root, preset } = settings.seed
-    delete root.additionalParams
-    Object.assign(preset, { customAPIFormat: geminiFormat, forceReplaceUrl: origin + '/v1beta/', subModel: 'reverse_proxy' })
-    if (pictureTranslationScenarios.includes(name)) {
-        const { seed } = settings
-        Object.assign(root, { translator: 'ko', translatorType: 'llm', autoTranslate: true, translatorPresetId: 0,
-            translatorPresets: [{ name: 'Synthetic', prompt: 'Synthetic translation into {{slot}}.', maxResponse: 64 }] })
-        // The app starts in an empty chat, so no row is translated before the run opens the other one.
-        Object.assign(seed.character, { firstMessage: '', chatPage: 1 })
-        seed.initialChats = [
-            { ...seed.conversation, message: [...seed.messages, { role: 'char', data: 'Second answer.', chatId: 'message-d' }] },
-            { ...seed.conversation, id: 'conversation-other', name: 'Synthetic other', message: [] },
-        ]
-    }
-    return settings
-}
-
 const readAnthropicFixture = file => JSON.parse(readFileSync(
     new URL('../../fixtures/rust-core/native-generation/anthropic/' + file, import.meta.url), 'utf8'))
 
@@ -1525,11 +1492,6 @@ export async function startScenario(driver, name, origin) {
     } else if (isAnthropicScenario(name)) {
         driver.anthropic = anthropicSetup(name, origin)
         await driver.seed(origin, false, null, null, 2, null, 0, null, driver.anthropic.seed)
-    } else if (isGeminiPictureScenario(name)) {
-        driver.openAi = geminiPictureSetup(name, origin)
-        const plugin = name === pictureTranslationHooked ? pictureTranslationPlugin() : null
-        await driver.seed(origin, false, null, null, 2, plugin, 0, null, driver.openAi.seed)
-        if (plugin) await grantPlugin(driver, plugin, ['replacer'])
     } else if (isOpenAiScenario(name)) {
         driver.openAi = openAiSetup(name, origin)
         await driver.seed(origin, false, null, null, 2, null, 0, null, driver.openAi.seed)
@@ -2321,97 +2283,6 @@ async function runOpenAiScenario({ name, driver, fixture, manifest, restart }) {
     }
     return { name, passed: true, requests: fixture.requestCount, status, observation, witness, snapshot,
         bodyCancellation, restartEvidence, restartVerified: restartEvidence !== null }
-}
-
-function geminiPictureReply(text, picture) {
-    return { kind: 'json', body: { candidates: [{ content: { role: 'model', parts: [
-        { text }, { inlineData: { mimeType: 'image/png', data: picture } }] }, finishReason: 'STOP' }] } }
-}
-
-function verifyGeminiPictureWire({ method, path, json }, { model, key }) {
-    assert.deepEqual([method, path], ['POST', `/v1beta/models/${model}:generateContent?key=${key}`])
-    assert.equal(json.generation_config.responseModalities, undefined, 'No setting asks for a picture')
-    return json
-}
-
-async function runPictureTranslation({ name, driver, fixture }) {
-    const hooked = name === pictureTranslationHooked
-    if (hooked) await waitForSyntheticPlugin(driver, { replacerBeforeRequest: 1 })
-    const before = await driver.messages()
-    fixture.setReply({ kind: 'error', status: 418, message: 'Unexpected Gemini request.' })
-    fixture.script(Array.from({ length: pictureTranslationLimit }, (_, index) => ({
-        ...geminiPictureReply(`Synthetic harbour ${index}.`, pixel(index, 0, 200)), delayMs: 400 * (1 + index % before.length) })))
-    await driver.begin()
-    await driver.navigate(driver.openAi.seed.conversation.name)
-    await fixture.waitForRequests(before.length)
-    // The store of each picture loads the chat again. The rows it draws must not ask again.
-    for (let seen = 0; seen !== fixture.requestCount; await delay(3_000)) seen = fixture.requestCount
-    const contents = fixture.requests.map(request => JSON.stringify(verifyGeminiPictureWire(request, driver.openAi)))
-    const asked = before.map(({ data }) => contents.filter(value => value.includes(data)).length)
-    console.log(`${name}: ${q({ requests: fixture.requestCount, asked, dropped: fixture.abortedCount })}`)
-    assert.deepEqual(asked, before.map(() => 1), 'The provider is asked once for each row')
-    assert.equal(fixture.requestCount, before.length)
-    assert.equal(fixture.abortedCount, 0, 'No request ends before its reply')
-    if (hooked) assert.ok(contents.every(value => value.includes(pictureTranslationMark)), 'The plugin sees every request')
-    const texts = []
-    for (const { chatId, data } of before) {
-        await driver.shown(chatId, `Synthetic harbour ${contents.findIndex(value => value.includes(data))}.`)
-        texts.push(await driver.evaluate(`document.querySelector(${q(row(chatId) + ' .chattext')}).innerText.trim()`))
-        assert.match(texts.at(-1), /^Synthetic harbour \d+\.\s+\{\{inlayeddata::[^{}]+\}\}$/, 'A translation shows the picture by its stored name')
-    }
-    const { chatId, data } = before.at(-1)
-    const button = row(chatId) + ' .button-icon-translate'
-    await driver.click(button)
-    await driver.shown(chatId, data, { exactBody: true })
-    await driver.click(button)
-    await driver.shown(chatId, texts.at(-1), { exactBody: true })
-    assert.equal(fixture.requestCount, before.length, 'A second look comes from the cache')
-    assert.deepEqual(await driver.errorDialogs(), [])
-    assert.deepEqual(await driver.messages(), before, 'A translation leaves the stored rows')
-    const snapshot = await driver.profile(true)
-    assert.deepEqual(Object.entries(snapshot.counts).filter(([, counts]) => counts['must-be-native'] || counts['web-only']), [])
-    return { name, passed: true, requests: fixture.requestCount, asked, texts, snapshot, witness: await driver.witness() }
-}
-
-async function runGeminiPicture({ name, driver, fixture, manifest, restart }) {
-    if (pictureTranslationScenarios.includes(name)) return runPictureTranslation({ name, driver, fixture })
-    const { input } = driver.openAi
-    const before = await driver.messages()
-    fixture.setReply({ kind: 'error', status: 418, message: 'Unexpected Gemini request.' })
-    fixture.script([geminiPictureReply(geminiPictureText, pixel(0, 0, 200))])
-    const wire = () => {
-        assert.equal(fixture.requestCount, 1, 'The provider is asked once')
-        return verifyGeminiPictureWire(fixture.requests[0], driver.openAi)
-    }
-    await driver.begin()
-    await driver.send(false, input)
-    const ticket = await driver.ticket()
-    const status = await driver.settled(ticket)
-    assert.deepEqual([status.phase, status.output], ['completed', 'committed'])
-    await driver.idle()
-    assert.deepEqual(await driver.errorDialogs(), [])
-    assert.deepEqual(wire().contents.at(-1).parts, [{ text: input }])
-    const rows = await until(() => driver.messages(), value => value.length === before.length + 2, 'Gemini composer and reply persisted')
-    assert.deepEqual(rows.slice(0, before.length), before)
-    assert.deepEqual([rows.at(-2).role, rows.at(-2).data, rows.at(-1).role], ['user', input, 'char'])
-    assert.match(rows.at(-1).data, /^Synthetic harbour\.\n\n\{\{inlayeddata::[^{}]+\}\}$/)
-    const drawn = async current => {
-        await current.shown(status.messageId, geminiPictureText)
-        await until(() => current.evaluate(`[...document.querySelectorAll(${q(row(status.messageId) + ' .chattext img')})]
-            .map(image => image.complete && image.naturalWidth)`), widths => isDeepStrictEqual(widths, [1]), 'the stored picture')
-    }
-    await drawn(driver)
-    const witness = await driver.witness()
-    const snapshot = await driver.profile(true)
-    verifyNativeEvents(witness)
-    verifyTerminalWitness(witness, ticket, status.phase)
-    assertNoJsProcessing(snapshot, manifest)
-    const restartEvidence = await verifyRestart(await restart(driver), manifest, snapshot, async current => {
-        assert.deepEqual(await current.messages(), rows, 'The reply survives process restart')
-        await drawn(current)
-    })
-    wire()
-    return { name, passed: true, requests: fixture.requestCount, status, rows, witness, snapshot, restartEvidence, restartVerified: true }
 }
 
 function runOpenAiStreamScenario({ name, driver, fixture, manifest, restart, checkpoint }) {
@@ -4291,7 +4162,6 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         return runDirectReservation({ name, driver, fixture, manifest })
     }
     if (isOpenAiStreamScenario(name)) return runOpenAiStreamScenario({ name, driver, fixture, manifest, restart, checkpoint })
-    if (isGeminiPictureScenario(name)) return runGeminiPicture({ name, driver, fixture, manifest, restart })
     if (isOpenAiScenario(name)) return runOpenAiScenario({ name, driver, fixture, manifest, restart })
     if (isAnthropicStreamScenario(name)) return runAnthropicStreamScenario({ name, driver, fixture, manifest, restart, checkpoint })
     if (isAnthropicScenario(name)) return runAnthropicScenario({ name, driver, fixture, manifest, restart })

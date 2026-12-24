@@ -7,12 +7,10 @@ import { language } from "src/lang"
 import { updateTextThemeAndCSS } from "./gui/colorscheme"
 import { defaultHotkeys } from "./defaulthotkeys"
 import { doingChat } from "./process/index.svelte"
-import { isNavigationClosedByGeneration } from "./process/generationState"
 import { showChatPreview } from "./process/chatPreview"
 import { RISU_SIDEBAR_DRAG_TYPE } from "./dragTypes"
 import { changeChar } from "./characters"
 import { deactivateActiveWorkingSet } from "./storage/persistentDataRuntime.svelte"
-import { trackClosing } from "./ui/navigationActivity"
 
 import { isCompositionKey, shortcutModifier } from './hotkeyModifier'
 import { isPlaygroundCharacter } from './playgroundCharacter'
@@ -96,8 +94,8 @@ export function initHotkey(){
                 case 'home':{
                     consumeHotkey(ev)
                     try {
-                        if (await trackClosing(deactivateActiveWorkingSet())) selectedCharID.set(-1)
-                        else if (isNavigationClosedByGeneration()) alertToast(language.navigationBlockedWhileGenerating)
+                        if (await deactivateActiveWorkingSet()) selectedCharID.set(-1)
+                        else if (get(doingChat)) alertToast(language.navigationBlockedWhileGenerating)
                     } catch {
                         // Keep the current selection when persistence cannot settle safely.
                     }

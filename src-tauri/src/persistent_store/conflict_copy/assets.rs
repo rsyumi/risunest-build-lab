@@ -262,6 +262,65 @@ pub(super) fn prepare(store: &PersistentStore, request: &ConflictCopyRequest, ch
     Ok(resolver.aliases.into_values().collect())
 }
 
+// Only submitted values are rewritten. Existing target detail and messages retain their aliases.
+pub(super) fn prepare_scoped(store: &PersistentStore, request: &ConflictCopyRequest,
+    fields: &mut [CopyField], chat_fields: &mut [CopyField], ranges: &mut [CopyRange], check: &dyn Fn() -> bool) -> StoreResult<Vec<AssetAlias>> {
+    let entries = introduced_entries(store, request, fields)?;
+    let mut resolver = Resolver { store, request, aliases: BTreeMap::new(), used: BTreeSet::new() };
+    for (mutation, field) in fields.iter_mut().enumerate() {
+        if let CopyField::Set { field, value } = field {
+            resolver.rewrite(value, Fragment::Character, Some(&AssetScope::CharacterField { mutation }), entries.as_deref(), Some(field), check)?;
+        }
+    }
+    for (mutation, field) in chat_fields.iter_mut().enumerate() {
+        if let CopyField::Set { field, value } = field {
+            resolver.rewrite(value, Fragment::Conversation, Some(&AssetScope::ConversationField { mutation }), None, Some(field), check)?;
+        }
+    }
+    for (range, entry) in ranges.iter_mut().enumerate() {
+        for (message, value) in entry.messages.iter_mut().enumerate() {
+            resolver.rewrite(value, Fragment::Message, Some(&AssetScope::Message { range, message }), None, None, check)?;
+        }
+    }
+    if resolver.used.len() != request.introduced_asset_bindings.len() { return Err(bad()); }
+    Ok(resolver.aliases.into_values().collect())
+}
+
+pub(super) fn retain_referenced(character: &Value, conversation: &Value, messages: &[Value], aliases: &[AssetAlias]) -> StoreResult<Vec<AssetAlias>> {
+    let mut references = occurrences(character, Fragment::Character)?;
+    references.extend(occurrences(conversation, Fragment::Conversation)?);
+    for message in messages { references.extend(occurrences(message, Fragment::Message)?); }
+    let known = aliases.iter().map(|alias| ((alias.kind.clone(), alias.key.clone()), alias)).collect::<BTreeMap<_, _>>();
+    let mut retained = BTreeMap::new();
+    for reference in references {
+        let identity = (reference.kind, reference.key);
+        if let Some(alias) = known.get(&identity) { retained.insert(identity, (**alias).clone()); }
+        else if !is_external(&identity.1) { return Err(bad()); }
+    }
+    Ok(retained.into_values().collect())
+}
+
+pub(super) fn hydrate_scoped(store: &PersistentStore, request: &ConflictCopyRequest, check: &dyn Fn() -> bool,
+    cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> StoreResult<()> {
+    let Some(proof) = &request.introduced_owner_head else { return Ok(()); };
+    let owner = AssetOwnerLocator::CharacterAdditionalAssets { character_id: request.source.character_id.clone() };
+    if proof.head.owner != owner || read_head(store, &proof.witness_lease, &owner)?.as_ref() != Some(&proof.head) { return Err(bad()); }
+    let (db, _) = store.read_view(Some(&proof.witness_lease))?;
+    if !same_identity(&request.source.identity, &sync_selection::identity(db)?) { return Err(bad()); }
+    if !matches!(request.character_fields.get(proof.mutation), Some(CopyField::Set { field, .. }) if field == "additionalAssets") { return Err(bad()); }
+    proof.head.validate()?;
+    let Some(hash) = &proof.head.manifest_hash else { return Ok(()); };
+    if PayloadCas::new(&store.repository_root)?.stat_object(hash)?.is_some() { return Ok(()); }
+    cancelled(check)?;
+    let probe = || if check() { Err(crate::server_sync::SyncError::new("cancelled", 499)) } else { Ok(()) };
+    match crate::server_sync::residency::HydrationSession::new(&store.repository_root, cancellation)
+        .and_then(|mut session| session.hydrate_many(std::slice::from_ref(hash), &probe)) {
+        Ok(missing) if missing.is_empty() => Ok(()),
+        _ if check() => Err(conflict(CopyConflict::Cancelled)),
+        _ => Err(bad()),
+    }
+}
+
 pub(super) fn manifest(character: &Value, character_id: &str, aliases: &[AssetAlias]) -> StoreResult<(AssetOwnerHead, Option<Vec<u8>>)> {
     let owner = AssetOwnerLocator::CharacterAdditionalAssets { character_id: character_id.into() };
     let Some(tuples) = character.get("additionalAssets") else {

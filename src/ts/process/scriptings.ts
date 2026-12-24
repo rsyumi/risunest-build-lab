@@ -27,6 +27,8 @@ import { fetchNative, readImage } from "../globalApi.svelte";
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from './lorebook.svelte';
 import { getPersonaPrompt, getUserName, getUserIcon } from '../util';
 import { effectiveAuthorNote } from '../authorNotePresets';
+import { isTauri, isTauriMobile } from '../platform';
+import { invoke } from '@tauri-apps/api/core';
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from '../runtimePerformanceProfile';
 import { createLuaFactory, runLuaSource } from './luaRuntime';
 import { LuaWorkerExecutor, LuaWorkerUnavailableError } from './luaWorkerExecutor';
@@ -232,6 +234,9 @@ export async function runScripted(code:string, arg:{
     luaErrors?: alertData[]
 }){
     const type: 'lua'|'py' = arg.type ?? 'lua'
+    if (type === 'py' && isTauriMobile) {
+        throw new Error('Python scripting is unavailable on Tauri mobile')
+    }
     const char = arg.char ?? getCurrentCharacter()
     const selectedCharacterId = arg.operationContext?.characterId ?? char?.chaId
     const capturedDatabase = DBState.db
@@ -733,7 +738,9 @@ export async function runScripted(code:string, arg:{
                 flushScriptingVariables()
                 let reply: string
                 try {
-                    reply = await webLuaRequest(url)
+                    reply = isTauri
+                        ? await invoke<string>('lua_request', { url: typeof url === 'string' ? url : null })
+                        : await webLuaRequest(url)
                 } catch {
                     reply = JSON.stringify({ status: 400, data: 'internal error' })
                 }

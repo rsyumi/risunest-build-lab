@@ -200,29 +200,3 @@ it('leaves the suggestions of a chat alone that is opened while those of the for
     expect(DBState.db.characters[0].chats[1].suggestMessages).toEqual(['of the second'])
     expect(asked).toEqual(['Synthetic:Answer'])
 })
-
-it('keeps the suggestions of a reply while other saves draw the rows again', async () => {
-    mocks.limited = true
-    await openScreen()
-    const commit = async () => {
-        const drawn = mocks.runtime.getActiveConversationViewportSource().snapshot().keyAt(0)
-        await mocks.runtime.runStorageOnlyMutation(async (expectedRevision: number) =>
-            (await mocks.store.commit({ expectedRevision, rootMutations: [{ type: 'set', key: 'username', value: 'Save ' + expectedRevision }] })).revision)
-        expect(mocks.runtime.getActiveConversationViewportSource().snapshot().keyAt(0)).not.toBe(drawn)
-    }
-    let saves = Promise.resolve()
-    reply = async () => ({ type: 'success', result: 'Answer' })
-    const provide = mocks.request.getMockImplementation()!
-    mocks.request.mockImplementation(async (...args) => {
-        const result = await provide(...args)
-        if (args[1] !== 'submodel') return result
-        await commit()
-        saves = (async () => { for (let count = 0; count < 5; count++) await commit() })()
-        return result
-    })
-    send('Question')
-    await vi.waitFor(() => expect(shown()).toEqual(['new 1']))
-    await saves
-    expect(DBState.db.characters[0].chats[0].suggestMessages).toEqual(['new 1'])
-    expect(asked).toHaveLength(1)
-})

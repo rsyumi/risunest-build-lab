@@ -337,7 +337,7 @@ it.each([
     [{ code: 'library-operation-busy', retryable: true, status: 409 }, 'library-operation-busy'],
     [{ code: 'server-unreachable', retryable: true, status: 503 }, 'server-unreachable'],
 ])('keeps sync active after a retryable stored receive failure %j', async (failure, error) => {
-    h.applyError = failure
+    h.applyError = { ...failure, receiveNotApplied: true }
     await production.installServerSyncProduction()
     await vi.waitFor(() => expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: false, error }))
 })

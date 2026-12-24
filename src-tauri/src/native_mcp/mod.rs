@@ -141,6 +141,7 @@ impl Default for McpOwner {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(not(test), allow(dead_code))]
 struct ToolCall<'a> {
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
