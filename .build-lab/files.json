@@ -3267,14 +3267,14 @@
     {
       "path": "crates/wry/src/android/main_pipe.rs",
       "mode": "100644",
-      "bytes": 20160,
-      "sha256": "adccf10b46fe998464fc4e2a33cf27e63a6517abbba138f495b7baea1635237a"
+      "bytes": 20172,
+      "sha256": "91fc22673bb0cb54cc1b6a192c306a7f861ac566bd27f949b9d4d0b587473766"
     },
     {
       "path": "crates/wry/src/android/mod.rs",
       "mode": "100644",
-      "bytes": 16033,
-      "sha256": "84443fbbccd20ea291796e4b0c8e82b991fb1835157bd2112923fa204b62e3a2"
+      "bytes": 15918,
+      "sha256": "3ba4aeba837c80f7d294d7070a1a733f0323b9ae53052b334d313c26c7146826"
     },
     {
       "path": "crates/wry/src/android/response_bodies.rs",
@@ -10821,14 +10821,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 158308,
-      "sha256": "35375ec7334dec34e7eb71a272bd6dca50515367149c11a647a4c6f3fc8cf8f0"
+      "bytes": 159333,
+      "sha256": "663c1f23abe5af66d7581507b2358519c63792921216ed54106a3f72eef20f25"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 229962,
-      "sha256": "efe3462a1cfe53fdd8c885830e6eede3dc9d0c0eeede26fec27186c6629fda7e"
+      "bytes": 234594,
+      "sha256": "254204c2fcae2020d0e82aca4b6036e54d25c5820c4ade18f04f8ac3bf00df16"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -14139,8 +14139,8 @@
     {
       "path": "src/ts/chatViewport.ts",
       "mode": "100644",
-      "bytes": 15162,
-      "sha256": "32fa2ebdf14cb396658a599d08b27a1726d5319618d491e6e0b1f25873f193ce"
+      "bytes": 15279,
+      "sha256": "bb8b2f063998e87007bf2626c55132b6130729fffc61aad5cbba09df0a81ca0e"
     },
     {
       "path": "src/ts/chatViewportDom.ts",

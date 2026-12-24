@@ -104,9 +104,15 @@ pub fn first_activity_id() -> Option<ActivityId> {
   ACTIVITY_PROXY.lock().unwrap().keys().next().cloned()
 }
 
-// RisuNest: a message can still be queued when its activity is gone.
 pub fn get_webview(activity_id: ActivityId) -> Option<GlobalRef> {
-  activity_proxy(activity_id)?.webview
+  ACTIVITY_PROXY
+    .lock()
+    .unwrap()
+    .get(&activity_id)
+    .unwrap()
+    .webview
+    .as_ref()
+    .cloned()
 }
 
 pub struct MainPipe<'a> {
