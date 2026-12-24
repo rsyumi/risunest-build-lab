@@ -4345,6 +4345,15 @@ impl PersistentStore {
         Ok(self.generation_projection_record(ticket)?.target)
     }
 
+    /// The sends for which `has_protected_target` protects the character.
+    pub(crate) fn generation_tickets_protecting(&self, character_id: &str) -> StoreResult<Vec<Ticket>> {
+        let Some(journal) = read_owned_journal(self.device_store()?.connection(), MAX_PROTECTION_JOURNAL_BYTES)? else { return Ok(Vec::new()) };
+        let (library_identity, authority) = (self.library_identity()?, self.lww_binding_authority()?);
+        Ok(journal.records.iter()
+            .filter(|(_, record)| owns_target(record, &library_identity, authority) && record.target.character_id == character_id)
+            .map(|(sequence, _)| Ticket { epoch: journal.epoch.clone(), sequence: (*sequence).into() }).collect())
+    }
+
     // Read-only: reserved, running and unresolved records within the journal's own bounds.
     pub(crate) fn generation_active(&self) -> StoreResult<Vec<ActiveGeneration>> {
         let Some(journal) = read_owned_journal(self.device_store()?.connection(), MAX_PROTECTION_JOURNAL_BYTES)? else { return Ok(Vec::new()) };
@@ -4459,8 +4468,30 @@ impl PersistentStore {
         self.generation_recover_held(ticket, &previous)
     }
 
+    /// Recovers a record of this process that no job goes on with, as the next process would.
+    pub(crate) fn generation_recover_ownerless(&mut self, ticket: &Ticket) -> StoreResult<Status> {
+        let gate = segment_gate(ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let previous = self.generation_record(ticket)?;
+        let recovered = self.generation_recover_ended(ticket, &previous);
+        if recovered.is_err() {
+            // Its commit is not set aside any more, so every later look tries again, as for a record of an ended process.
+            let previous = self.generation_record(ticket)?;
+            if previous.session.as_deref() == Some(runtime_session_id()) {
+                let mut next = previous.clone();
+                next.session = Some(uuid::Uuid::new_v4().to_string());
+                self.generation_replace_record(ticket, &previous, &next)?;
+            }
+        }
+        recovered
+    }
+
     fn generation_recover_held(&mut self, ticket: &Ticket, previous: &Record) -> StoreResult<Status> {
         if previous.session.as_deref() == Some(runtime_session_id()) { return self.generation_recover_record(ticket, previous, false); }
+        self.generation_recover_ended(ticket, previous)
+    }
+
+    fn generation_recover_ended(&mut self, ticket: &Ticket, previous: &Record) -> StoreResult<Status> {
         let previous = self.generation_retry_set_aside(ticket, previous)?;
         match self.generation_recover_record(ticket, &previous, true) {
             Err(error) if unresolved::unresolvable(&error) => Ok(status(ticket, &self.generation_end_unresolved(ticket, &error)?)),

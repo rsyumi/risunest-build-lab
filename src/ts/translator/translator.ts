@@ -335,7 +335,8 @@ export async function translateHTML(
     let sessionTranslationsOnly = false
     if(DoingChat){
         if(isExpTranslator(db)){
-            if(!(db.translatorType === 'llm' && await getLLMCache(html) !== null)){
+            const joining = db.translatorType === 'llm' && !regenerate && pendingLLMTranslations.has(normalizeLLMCacheKey(html))
+            if(!joining && !(db.translatorType === 'llm' && await getLLMCache(html) !== null)){
                 if(db.translatorType === 'llm' || !captureContext){
                     return html
                 }

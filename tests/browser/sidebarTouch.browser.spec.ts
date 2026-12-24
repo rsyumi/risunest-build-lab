@@ -34,13 +34,12 @@ async function press(page: Page, hold: number, source: Locator | Point) {
     }
 }
 
-async function move(page: Page, hold: number, source: string | Locator, target: string | Locator, rest = 0) {
+async function move(page: Page, hold: number, source: string | Locator, target: string | Locator) {
     const locate = (spot: string | Locator) => typeof spot === 'string' ? page.getByRole('button', { name: spot, exact: true }) : spot
     const from = await centre(locate(source))
     const to = await centre(locate(target))
     const finger = await press(page, hold, from)
     await finger.to({ x: from.x, y: to.y })
-    await page.waitForTimeout(rest)
     await finger.release()
 }
 
@@ -51,15 +50,15 @@ test('tap, early swipe and held drag coexist with the iOS polyfill', { tag: '@cd
     await page.getByRole('button', { name: 'Bot 1', exact: true }).tap()
     await expect(page.getByText('sidebar-clicks:1', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Reset sidebar' }).tap()
-    const list = page.locator('#touch-sidebar')
-    await list.evaluate(list => list.addEventListener('scrollend', () => list.setAttribute('data-scroll-ended', ''), { once: true }))
-    // The finger rests before it leaves, so the list stops with it. The headless browser never ends a list that is thrown.
-    await move(page, 50, 'Bot 4', 'Bot 1', 150)
+    // A tap during inertial scrolling stops the fling instead of activating Reset.
+    const scrollEnded = page.locator('#touch-sidebar').evaluate(list => new Promise<void>(resolve => {
+        list.addEventListener('scrollend', () => resolve(), { once: true })
+    }))
+    await move(page, 50, 'Bot 4', 'Bot 1')
     await expect(page.getByText('sidebar-scrolled', { exact: true })).toBeVisible()
     await expect(page.getByText('sidebar-drops:0', { exact: true })).toBeVisible()
     await expect(page.getByText('sidebar-clicks:0', { exact: true })).toBeVisible()
-    // A tap during inertial scrolling stops the fling instead of activating Reset.
-    await expect(list).toHaveAttribute('data-scroll-ended')
+    await scrollEnded
     await page.getByRole('button', { name: 'Reset sidebar' }).tap()
     await expect(page.getByText('sidebar-top', { exact: true })).toBeVisible()
     await move(page, 600, 'Bot 3', 'Before Bot 1')

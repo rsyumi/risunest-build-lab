@@ -872,6 +872,24 @@ pub(crate) fn resolve_owner(store: &mut PersistentStore, ticket: &Ticket) -> Sto
     }
 }
 
+/// Ends the sends to a character that no job goes on with, so that only a running one keeps it from the archive. What
+/// they received is stored first, also by one that otherwise waits for the next process. Returns the revision that a
+/// caller who expected `revision` now finds.
+pub(crate) fn settle_ownerless(store: &mut PersistentStore, character_id: &str, revision: i64) -> StoreResult<i64> {
+    let expected = store.revision()? == revision;
+    let scope = scope(store)?;
+    for ticket in store.generation_tickets_protecting(character_id)? {
+        if is_live(&scope, &ticket) { continue; }
+        match resolve_owner(store, &ticket) {
+            Ok(status) if status.phase.terminal() && !status.pending_commit => continue,
+            Err(error) if !store.generation_given_up(&ticket)? => return Err(error),
+            _ => {}
+        }
+        store.generation_recover_ownerless(&ticket)?;
+    }
+    if expected { store.revision() } else { Ok(revision) }
+}
+
 // The bounded pass before reservation and capacity admission; a failed resolution stays pending.
 pub(crate) fn reconcile(store: &mut PersistentStore) -> StoreResult<()> {
     reconcile_limited(store, MAX_RECONCILED, &mut resolve_owner)

@@ -120,8 +120,6 @@ class AppleApp extends App {
         if (method === 'Page.reload') return this.act('reload')
         if (method === 'Page.captureScreenshot') return { data: await this.act('screenshot') }
         if (method === 'Input.dispatchMouseEvent') return this.act('wheel', params)
-        if (method === 'Input.imeSetComposition') return this.act('compose', { text: params.text })
-        if (method === 'Input.insertText') return this.act('compose', { text: params.text, accepted: true })
         throw new Error(`${method} has no counterpart in a WKWebView`)
     }
 

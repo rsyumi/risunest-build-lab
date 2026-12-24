@@ -14,27 +14,15 @@ import { CurrentTriggerIdStore, selectedCharID } from '../stores.svelte'
 import { getUserIcon } from '../util'
 import { editDisplayRow, type DisplayOwner } from './displayRowEdits'
 import { matchDynamicAssets } from './dynamicAssets'
-import { getModuleAssets, getModuleRegexScripts, getModuleTriggers } from './modules'
+import { getModuleAssets } from './modules'
 import { findCharacterById } from './scriptCharacterLookup'
 import { captureDisplayOwner } from './scriptConversationOwner'
 import { recordDisplayEmotions } from './scriptEmotion'
 import { noticeDisplayRegexTimeout, noticeDisplayScriptsLeftOut, noticeScriptTimeout } from './scriptTimeoutNotice'
-import type { ProcessScriptCaptureContext, ProcessScriptOptions } from './scripts'
+import type { ProcessScriptOptions } from './scripts'
 
 // Native display passes of the open conversation that can change it run one at a time, so that each reads what the last one wrote.
 let displayTurns: { conversation: string, mutex: Mutex } | undefined
-
-/** Whether a script, trigger, listener or plugin of the character, its modules or the preset can run on a displayed text. */
-export function hasDisplayScripts(char: character | simpleCharacterArgument, context?: ProcessScriptCaptureContext): boolean {
-    if (pluginV2.editdisplay.size > 0) return true
-    const regex = [context?.presetRegex ?? getDatabase().presetRegex, char.customscript, context?.moduleRegexScripts ?? getModuleRegexScripts()]
-    if (regex.some((scripts) => scripts?.some((script) => script?.type === 'editdisplay'))) return true
-    const triggers = [char.triggerscript, ...(context ? context.parserContext.modules.map((module) => module?.trigger) : [getModuleTriggers()])]
-    return triggers.some((list) => list?.some((trigger) => {
-        const first = trigger?.effect?.[0]?.type
-        return trigger?.type === 'display' || first === 'triggerlua' || first === 'triggercode'
-    }))
-}
 
 /** The display scripts in the app core. It reads the conversation itself, so a pass it cannot run never moves here. */
 export async function processNativeDisplay(

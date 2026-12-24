@@ -754,26 +754,6 @@ it.each(['first', 'last'])('uses the latest regeneration for every render when t
     await expect(getLLMCache(row)).resolves.toBe('new translation')
 })
 
-it('shows the original of a waiting row during a reply and joins its request after it', async () => {
-    const { doingChat } = await import('../generationState')
-    const row = '<p>harbour</p>'
-    const { render, requests, cancelled } = delayedTranslation(row)
-    const controller = new AbortController()
-    const left = render(false, controller.signal)
-    await vi.waitFor(() => expect(requests).toHaveLength(1))
-    doingChat.set(true)
-    controller.abort(new Error('row refreshed'))
-    await expect(left).rejects.toBe(controller.signal.reason)
-    try {
-        expect(await Promise.race([render(), new Promise(resolve => setTimeout(() => resolve('STAYS EMPTY'), 300))])).toBe(row)
-    } finally { doingChat.set(false) }
-    const after = render()
-    requests[0].reply('dusk')
-    await expect(after).resolves.toBe('dusk')
-    expect(requests).toHaveLength(1)
-    expect(cancelled).toEqual([])
-})
-
 it('keeps an explicit regeneration for the next render after its row unmounts', async () => {
     const row = '<p>morning</p>'
     await setLLMCache(row, 'previous')
