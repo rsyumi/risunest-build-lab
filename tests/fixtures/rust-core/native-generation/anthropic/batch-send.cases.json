@@ -1,0 +1,507 @@
+{
+  "schema": 1,
+  "base": {
+    "root": {
+      "formatversion": 3,
+      "botPresetsId": 0,
+      "selectedPersona": 0,
+      "personas": [
+        {
+          "id": "persona-a",
+          "name": "Synthetic user",
+          "personaPrompt": "Synthetic persona.",
+          "note": "",
+          "icon": ""
+        }
+      ],
+      "aiModel": "inactive-root-model",
+      "plugins": [],
+      "modules": [],
+      "enabledModules": [],
+      "loadouts": []
+    },
+    "preset": {
+      "id": "preset-a",
+      "name": "Synthetic preset",
+      "aiModel": "claude-sonnet-4-6",
+      "mainPrompt": "Synthetic main.",
+      "jailbreak": "",
+      "globalNote": "",
+      "maxContext": 4000,
+      "maxResponse": 1000,
+      "temperature": 100,
+      "top_p": 1,
+      "top_k": 0,
+      "thinkingTokens": null,
+      "thinkingType": "budget",
+      "adaptiveThinkingEffort": "high",
+      "promptTemplate": null,
+      "promptPreprocess": false,
+      "formatingOrder": [
+        "main",
+        "description",
+        "personaPrompt",
+        "chats",
+        "lastChat",
+        "jailbreak",
+        "lorebook",
+        "globalNote",
+        "authorNote"
+      ]
+    },
+    "character": {
+      "type": "character",
+      "chaId": "character",
+      "name": "Synthetic character",
+      "chatPage": 0,
+      "desc": "Synthetic description.",
+      "firstMessage": "Synthetic greeting.",
+      "bias": [],
+      "globalLore": [],
+      "customscript": [],
+      "triggerscript": []
+    },
+    "conversation": {
+      "id": "conversation",
+      "name": "Synthetic conversation",
+      "note": "",
+      "fmIndex": -1,
+      "localLore": [],
+      "scriptstate": {}
+    },
+    "messages": [
+      {
+        "role": "user",
+        "data": "First question.",
+        "chatId": "message-a"
+      },
+      {
+        "role": "char",
+        "data": "First answer.",
+        "chatId": "message-b"
+      },
+      {
+        "role": "user",
+        "data": "Second question.",
+        "chatId": "message-c"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "batch-succeeded",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"in_progress\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"in_progress\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"ended\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture/results",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/x-ndjson",
+          "body": "malformed\n\n{\"result\":{\"type\":\"succeeded\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"Synthetic thought.\"},{\"type\":\"text\",\"text\":\"Synthetic reply.\"}]}}}\n"
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-proxy",
+      "preset": {
+        "aiModel": "reverse_proxy",
+        "customAPIFormat": 2,
+        "customProxyRequestModel": "synthetic-proxy-claude",
+        "forceReplaceUrl": "{origin}/fixture/v1"
+      },
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1,
+        "useStreaming": true
+      },
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/fixture/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/fixture/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"ended\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/fixture/v1/messages/batches/msgbatch_fixture/results",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/x-ndjson",
+          "body": "{\"result\":{\"type\":\"succeeded\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"Synthetic thought.\"},{\"type\":\"text\",\"text\":\"Synthetic reply.\"}]}}}\n"
+        }
+      ],
+      "nowMs": 1767225600000
+    },
+    {
+      "id": "batch-errored",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"ended\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture/results",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/x-ndjson",
+          "body": "{\"result\":{\"type\":\"errored\",\"error\":{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Synthetic batch error.\"}}}}\n"
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-canceled",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"ended\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture/results",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/x-ndjson",
+          "body": "{\"result\":{\"type\":\"canceled\"}}\n"
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-expired",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"ended\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture/results",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/x-ndjson",
+          "body": "{\"result\":{\"type\":\"expired\"}}\n"
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-malformed",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"ended\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture/results",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/x-ndjson",
+          "body": "malformed\n"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"ended\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture/results",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/x-ndjson",
+          "body": "{\"result\":{\"type\":\"succeeded\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"Synthetic thought.\"},{\"type\":\"text\",\"text\":\"Synthetic reply.\"}]}}}\n"
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-create-http",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 400,
+          "contentType": "text/plain",
+          "body": "Synthetic create failure."
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 400,
+          "contentType": "text/plain",
+          "body": "Synthetic create failure."
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-create-no-id",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"type\":\"message_batch\"}"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"type\":\"message_batch\"}"
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-poll-http",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 500,
+          "contentType": "text/plain",
+          "body": "Synthetic poll failure."
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-results-http",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"ended\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture/results",
+          "kind": "text",
+          "status": 500,
+          "contentType": "text/plain",
+          "body": "Synthetic results failure."
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-stop",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"in_progress\"}"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches/msgbatch_fixture/cancel",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"canceling\"}"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_fixture",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"processing_status\":\"in_progress\"}"
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    },
+    {
+      "id": "batch-timeout",
+      "replies": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "kind": "text",
+          "status": 200,
+          "contentType": "application/json",
+          "body": "{\"id\":\"msgbatch_fixture\"}"
+        }
+      ],
+      "nowMs": 1767225600000,
+      "root": {
+        "claudeBatching": true,
+        "requestRetrys": 1
+      }
+    }
+  ]
+}

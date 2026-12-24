@@ -29,6 +29,18 @@ export function createConversationSummaryStub(summary: ConversationSummary): Cha
     return stub
 }
 
+/** Replaces only the summary. The stub's own fields stay as the save baseline holds them. */
+export function withConversationSummary(stub: Chat, summary: ConversationSummary): Chat {
+    const next = { ...stub }
+    Object.defineProperty(next, conversationSummaryStub, {
+        configurable: false,
+        enumerable: false,
+        value: summary,
+        writable: false,
+    })
+    return next
+}
+
 export function createConversationSummaryStubFromChat(
     characterId: string,
     conversation: Chat,
