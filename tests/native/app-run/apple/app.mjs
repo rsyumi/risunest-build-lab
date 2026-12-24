@@ -24,7 +24,7 @@ print(json.dumps(found))`
 }
 
 /** An agent app whose page is a WKWebView, driven through the library that `bridge.m` makes. */
-class AppleApp extends App {
+export class AppleApp extends App {
     constructor({ bridge, data, ...options }) {
         super({ ...options, data })
         this.bridge = bridge
