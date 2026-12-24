@@ -244,7 +244,10 @@ jobs:
         if: inputs.scope == 'full' || inputs.scope == 'harness'
         run: |
           set -euo pipefail
-          for phase in persistence reload regex app app-restart streaming; do
+          # Only a source whose driver still offers the regex phase measures it, and its summary then requires it.
+          regex=""
+          if grep -q "'regex'" benchmarks/linux/run.py; then regex=regex; fi
+          for phase in persistence reload $regex app app-restart streaming; do
             dbus-run-session -- xvfb-run -a python3 benchmarks/linux/run.py \
               --binary "$HARNESS_BINARY" --output artifacts/webkitgtk --phase "$phase" 2>&1 | tee -a artifacts/webkitgtk.log
           done
