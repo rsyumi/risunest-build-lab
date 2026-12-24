@@ -26,7 +26,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingStatusState, selIdState, ReloadGUIPointer, bodyIntercepterStore } from "./stores.svelte";
 import { loadPlugins } from "./plugins/plugins.svelte";
 import { alertConfirm, alertError, alertMd, alertNormal, alertNormalWait, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
-import { isNavigationClosedByGeneration, isNavigationRefusedByGeneration, navigationReopened, watchForSend } from "./process/generationState";
+import { doingChat } from "./process/generationState";
 import { hasher } from "./parser/parser.svelte";
 import { characterURLImport, hubURL, realmHubURL } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
@@ -1825,8 +1825,7 @@ export async function foldChatToMessage(targetMessageIdOrIndex: string | number)
     return target !== null
 }
 
-/** Opens a chat of the selected character. An action that opens one as its last step passes the watch it began with. */
-export async function changeChatTo(IdOrIndex: string | number, sendStarted = watchForSend()): Promise<boolean> {
+export async function changeChatTo(IdOrIndex: string | number): Promise<boolean> {
     const characterId = DBState.db.characters[selIdState.selId]?.chaId
     if(!characterId) return false
     const character = DBState.db.characters.find((value) => value.chaId === characterId)
@@ -1842,36 +1841,29 @@ export async function changeChatTo(IdOrIndex: string | number, sendStarted = wat
         selected.conversationId === chatId &&
         chats[character.chatPage]?.id === chatId
     ) {
-        takeBackNavigation('conversation', () => { if (!isNavigationClosedByGeneration()) fencePersistentNavigation() })
+        takeBackNavigation('conversation', () => { if (!get(doingChat)) fencePersistentNavigation() })
         return true
     }
-    // JS response application still belongs to the selected conversation.
-    if(isNavigationRefusedByGeneration() || sendStarted()){
+    // The navigation fence would orphan the running response, so refuse first.
+    if(get(doingChat)){
         alertToast(language.navigationBlockedWhileGenerating)
         return false
     }
 
     fencePersistentNavigation()
     const activity = beginNavigationActivity('conversation')
-    const isCurrent = () => activity.isCurrent() && !sendStarted()
     try {
         await yieldToUi()
-        for (let attempt = 0; ; attempt++) {
-            if (!await navigationReopened(isCurrent)) {
-                if (isCurrent()) alertToast(language.navigationBlockedWhileGenerating)
-                return false
-            }
-            const currentCharacter = DBState.db.characters[selIdState.selId]
-            if (
-                currentCharacter?.chaId !== characterId ||
-                !Array.isArray(currentCharacter.chats) ||
-                !currentCharacter.chats.some((chat) => chat.id === chatId)
-            )
-                return false
-            const activated = await activateConversation(chatId, { sendStarted })
-            if (!activity.isCurrent()) return false
-            if (activated || attempt > 0 || !isNavigationClosedByGeneration()) return activated
-        }
+        if (!activity.isCurrent()) return false
+        const currentCharacter = DBState.db.characters[selIdState.selId]
+        if (
+            currentCharacter?.chaId !== characterId ||
+            !Array.isArray(currentCharacter.chats) ||
+            !currentCharacter.chats.some((chat) => chat.id === chatId)
+        )
+            return false
+        const activated = await activateConversation(chatId)
+        return activity.isCurrent() ? activated : false
     } catch (error) {
         // A replacement or refresh holding storage refuses the switch like a stale click.
         if (error instanceof PersistentMutationFencedError) return false

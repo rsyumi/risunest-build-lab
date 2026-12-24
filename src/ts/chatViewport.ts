@@ -17,8 +17,6 @@ export interface ChatViewportJumpOptions {
     // Height covered by an overlay at the bottom of the scroll area; 'end' keeps the row above it.
     bottomInset?: number
     highlight?: boolean
-    // The index is that of the latest message, also when a commit replaces it during the jump.
-    latest?: boolean
 }
 
 export type ChatViewportStepDirection = 'previous' | 'next'
