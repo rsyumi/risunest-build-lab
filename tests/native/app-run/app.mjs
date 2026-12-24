@@ -73,7 +73,7 @@ function retainers({ snapshot: { meta }, nodes, edges, strings }, token, limit =
     return paths
 }
 
-export async function freePort() {
+async function freePort() {
     const server = createServer()
     await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept) })
     const { port } = server.address()
