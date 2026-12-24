@@ -118,13 +118,13 @@ impl OperationLog {
         let Some(page) = self.pending_page(store, header)? else { return Ok(None) };
         let client = || client.ok_or_else(|| SyncError::new("device-credential-unavailable", 409));
         match store.server_receive_state(&page.page)? {
-            ServerReceiveState::Unapplied | ServerReceiveState::Applying => {
+            ServerReceiveState::Unapplied => {
                 // The previous receive's grants cannot establish that remote bodies still exist.
                 prepare_pending_bodies(store, &page.page, |store, page| client()?.ensure_custody(store, page))?;
             }
             ServerReceiveState::Applied if !store.lww_incoming_archive_bodies(&page.page.changes)?.is_empty() =>
                 client()?.prepare_archive_bodies(store, &page.page.changes, check_sync_active)?,
-            ServerReceiveState::LibraryApplied | ServerReceiveState::Applied | ServerReceiveState::Finished => {}
+            ServerReceiveState::Applied | ServerReceiveState::Finished => {}
         }
         Ok(Some(page))
     }
@@ -142,7 +142,7 @@ impl OperationLog {
         use crate::persistent_store::server_sync_journal::ServerReceiveState;
         check()?;
         let page = self.read_stored_page(store, header)?;
-        if matches!(store.server_receive_state(&page)?, ServerReceiveState::Unapplied | ServerReceiveState::Applying | ServerReceiveState::LibraryApplied) {
+        if matches!(store.server_receive_state(&page)?, ServerReceiveState::Unapplied) {
             prepare_pending_bodies(store, &page, prepare)?;
         }
         check()?;
@@ -158,7 +158,7 @@ impl OperationLog {
         let custody = store.native_receive_custody(request)?;
         if let Some((header, keys)) = &custody.page {
             let mut page = self.read_stored_page(store, header)?;
-            if matches!(store.server_receive_state(&page)?, ServerReceiveState::Unapplied | ServerReceiveState::Applying | ServerReceiveState::LibraryApplied) {
+            if matches!(store.server_receive_state(&page)?, ServerReceiveState::Unapplied) {
                 let pending = keys.iter().collect::<BTreeSet<_>>();
                 page.changes.retain(|change| pending.contains(&change.key));
                 if page.changes.len() != pending.len() {
@@ -1399,7 +1399,7 @@ impl LwwClient {
         let descriptor = self.receive_descriptor(store, header)?;
         let state = self.apply_stored_batch(store, &descriptor.header, generating)?;
         let roots = state.roots.ok_or_else(|| SyncError::new("native-receive-seal-required", 409))?;
-        let mut result = ApplyResult { revision: state.revision, native_device_plugin_fence: state.device_plugins, ..Default::default() };
+        let mut result = ApplyResult { revision: state.revision, ..Default::default() };
         for (partition, root) in [(Partition::Library, roots.library), (Partition::Device, roots.device)] {
             for (kind, count) in [(PageKind::Effects, root.pages), (PageKind::Dispositions, root.disposition_pages)] {
                 let mut previous_digest = "0".repeat(64);
@@ -1452,34 +1452,6 @@ impl LwwClient {
         };
         super::binding::drive_receive(store, state, generating, |store, request| self.advance_stored_receive(store, request))
     }
-    // Fixture for the older partition receipt, including interruption after library publication.
-    #[cfg(test)]
-    pub(crate) fn apply_stored_receive(&self, store: &mut PersistentStore, request: &ApplyReceive) -> Result<ApplyResult> {
-        self.apply_stored_receive_with_baseline(store, request, None)
-    }
-    #[cfg(test)]
-    fn apply_stored_receive_with_baseline(&self, store: &mut PersistentStore, request: &ApplyReceive,
-        baseline: Option<&crate::persistent_store::receive_evidence::NativeReceiveEvidence>) -> Result<ApplyResult> {
-        use crate::persistent_store::server_sync_journal::ServerReceiveState;
-        let not_applied = |mut failure: SyncError| {
-            failure.receive_not_applied = Some(true);
-            failure
-        };
-        self.check().map_err(not_applied)?;
-        let page = self.log.read_stored_page(store, &request.header).map_err(not_applied)?;
-        let state = store.server_receive_state(&page)?;
-        (|| {
-            if matches!(state, ServerReceiveState::Unapplied | ServerReceiveState::Applying) {
-                self.ensure_custody(store, &page)?;
-            }
-            store.lww_stage_receive(&page)?;
-            Ok(())
-        })().map_err(|failure| {
-            if matches!(state, ServerReceiveState::Unapplied) { not_applied(failure) } else { failure }
-        })?;
-        Ok(store.lww_apply_receive_recorded_with_baseline(request, baseline)?)
-    }
-
     #[cfg(test)]
     pub(crate) fn finish_receive(&self, store: &PersistentStore, header: &Header) -> Result<()> {
         self.finish_stored_receive(store, header, None)
@@ -1585,7 +1557,6 @@ impl LwwClient {
             )?;
         }
         tx.commit()?;
-        store.clear_native_receive_receipt(header)?;
         Ok(())
     }
     pub(crate) fn acknowledge_cursor(&self, cursor: DecimalU64) -> Result<()> {

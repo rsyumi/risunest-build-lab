@@ -486,7 +486,9 @@ impl ReadyOllama {
     }
     #[cfg(test)]
     pub(in crate::native_generation) fn preparation_budget(&self) -> Option<Budget> { self.preparation_retention.as_ref().map(|retention| retention.budget()) }
+    #[cfg(test)]
     pub(crate) fn ticket(&self) -> &Ticket { &self.owner.ticket }
+    #[cfg(test)]
     pub(crate) fn status(&self) -> &Status { &self.status }
     #[cfg(test)]
     pub(crate) fn config(&self) -> &ReadyOllamaConfig {

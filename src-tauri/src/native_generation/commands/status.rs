@@ -66,6 +66,7 @@ async fn cancel_unless<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: Ca
     read_published(&app, &ticket).await
 }
 
+#[cfg(test)]
 pub(crate) async fn status<R: Runtime>(app: AppHandle<R>, ticket: Ticket, wait_ms: Option<u64>) -> StoreResult<RouteStatus> {
     status_after(app, ticket, wait_ms, None).await
 }

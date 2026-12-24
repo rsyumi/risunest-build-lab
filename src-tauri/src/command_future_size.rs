@@ -251,7 +251,6 @@ async_commands![
     persistent_store::commands::official_publication_upload_file,
     #[cfg(feature = "native-kei-upload-pilot")]
     persistent_store::commands::pds_kei_backup_upload,
-    regex_shadow::regex_execute_batch,
     native_generation::commands::native_generation_host_init,
     native_generation::commands::native_generation_preset_chain,
     native_generation::commands::native_generation_reserve_ollama,

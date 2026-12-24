@@ -159,7 +159,6 @@
     "web-streams-polyfill": "^4.3.0"
   },
   "devDependencies": {
-    "@eslint-community/regexpp": "4.12.2",
     "@playwright/test": "1.63.0",
     "@rollup/plugin-strip": "^3.0.4",
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
