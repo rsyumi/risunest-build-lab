@@ -354,8 +354,7 @@ fn reject_archived_targets(
     generation: &str,
     input: &WorkingSetCommit,
 ) -> StoreResult<()> {
-    let units: Vec<String> = input.unit_mutations.iter().flatten().filter_map(|mutation| super::lww::archived_character(mutation.key())).collect();
-    let mut targets: Vec<&str> = units.iter().map(String::as_str).collect();
+    let mut targets: Vec<&str> = Vec::new();
     for character in input
         .character
         .iter()
