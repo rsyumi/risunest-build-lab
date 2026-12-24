@@ -17,7 +17,7 @@ describe('summary-aware prompt history admission', () => {
         const decision = planSummaryAwarePromptHistory(chat([
             { chatId: 'old', data: 'old', role: 'user' },
             { chatId: 'reset', data: 'reset', role: 'user', disabled: 'allBefore' },
-            { chatId: 'a', data: '<b>{text}</b>', role: 'user' },
+            { chatId: 'a', data: 'a', role: 'user' },
             { chatId: 'disabled', data: 'x', role: 'user', disabled: true },
             { chatId: 'b', data: 'b', role: 'char' },
             { chatId: 'c', data: 'c', role: 'user' },
@@ -33,8 +33,6 @@ describe('summary-aware prompt history admission', () => {
         ['duplicate-message-id', [{ chatId: 'a', data: 'a' }, { chatId: 'a', data: 'b' }]],
         ['missing-message-id', [{ data: 'a' }]],
         ['summarized-message-has-dynamic-processing', [{ chatId: 'a', data: '{{getvar::x}}' }]],
-        ['summarized-message-has-dynamic-processing', [{ chatId: 'a', data: 'Hello <UsEr>' }]],
-        ['summarized-message-has-dynamic-processing', [{ chatId: 'a', data: '{#if 1\nyes#}' }]],
         ['summarized-message-has-dynamic-processing', [{ chatId: 'a', data: null }]],
     ])('falls back for %s', (reason, messages) => {
         expect(planSummaryAwarePromptHistory(
@@ -67,6 +65,18 @@ describe('summary-aware prompt history admission', () => {
             route: 'complete',
             reason: 'unresolved-summary-boundary',
         })
+    })
+
+    it('resumes after the latest summarized row that still exists when orphans are preserved', () => {
+        const decision = planSummaryAwarePromptHistory(chat([
+            { chatId: 'a', data: 'a' },
+            { chatId: 'b', data: 'b' },
+            { chatId: 'c', data: 'c' },
+        ], [
+            { chatMemos: ['a'] },
+            { chatMemos: ['b', 'deleted'] },
+        ]), true)
+        expect(decision).toMatchObject({ route: 'summary-aware', plan: { boundaryMemo: 'b', bodyStartIndex: 2 } })
     })
 
     it('keeps disabled rows out of metadata boundary ordinals without renumbering bodies', () => {

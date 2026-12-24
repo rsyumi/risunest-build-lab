@@ -1,7 +1,6 @@
 import { fetchNative, textifyReadableStream } from "src/ts/globalApi.svelte"
 import { LLMFlags, LLMFormat, type LLMModel } from "src/ts/model/modellist"
 import { getDatabase, setDatabase } from "src/ts/storage/database.svelte"
-import { isTauri } from "src/ts/platform"
 import { base64url, simplifySchema } from "src/ts/util"
 import { v4 } from "uuid"
 import { newInlayMetadata, saveInlayedSignature, setInlayAsset, writeInlayImage, type InlaySignature } from "../files/inlays"
@@ -11,8 +10,9 @@ import { toolArgumentsObject } from "../mcp/toolArguments"
 import { alertError } from "src/ts/alert";
 import { addFetchLog } from "src/ts/globalApi.svelte"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters, usesCustomModelKeyOnly, type LLMParameter } from './shared'
+import { applyAdditionalParameters, applyParameters, getAdditionalParameters, type LLMParameter } from './shared'
 import { bodyIntercepterStore } from "src/ts/stores.svelte"
+import { createEventDataReader } from './eventStreamData'
 
 type GeminiFunctionCall = {
     id?: string;
@@ -41,26 +41,6 @@ interface GeminiPart{
 interface GeminiChat {
     role?: "user"|"model"
     parts:|GeminiPart[]
-}
-
-// Keep only the active service account, including a mint shared by concurrent fallback requests.
-let vertexToken: { identity: string, expires: number, pending: Promise<string> } | undefined
-
-async function memoryVertexToken(email: string, key: string, project: string, mint: (email: string, key: string) => Promise<string>) {
-    const account = new TextEncoder().encode(JSON.stringify([email, key, project]))
-    const identity = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', account)))
-    if (vertexToken?.identity === identity && vertexToken.expires >= Date.now()) return vertexToken.pending
-
-    const slot = { identity, expires: Infinity, pending: mint(email, key) }
-    vertexToken = slot
-    try {
-        const token = await slot.pending
-        slot.expires = Date.now() + 3500 * 1000
-        return token
-    } catch (error) {
-        if (vertexToken === slot) vertexToken = undefined
-        throw error
-    }
 }
 
 export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):Promise<requestDataResponse> {
@@ -438,11 +418,6 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
         return /^gemini-3-.*-preview$/.test(modelId) || /^gemini-3\.[5678]-flash/.test(modelId)
     }
 
-    const nativeVertex = arg.modelInfo.format === LLMFormat.VertexAIGemini && isTauri
-    const customKeyOnly = usesCustomModelKeyOnly(arg.aiModel) || (nativeVertex && !!arg.customURL)
-    const memoryOnly = nativeVertex && !customKeyOnly
-    const effectiveRegion = isVertexGlobalOnlyModel(arg.modelInfo.internalID) ? 'global' : REGION
-
     async function generateToken(email:string,key:string){
         if (!window.crypto || !window.crypto.subtle) {
             throw new Error("Web Crypto API is not available in this environment. Please ensure you are using HTTPS.");
@@ -503,7 +478,6 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
         const jwt = `${encodedHeader}.${encodedClaimSet}.${base64url(new Uint8Array(signature))}`;
 
         const response = await fetch("https://oauth2.googleapis.com/token", {
-            redirect: memoryOnly ? "error" : "follow",
             method: "POST",
             body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${jwt}`,
             headers: {
@@ -512,7 +486,6 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
         });
 
         if (!response.ok) {
-            if (memoryOnly) throw new Error(`Failed to refresh google access token: ${response.status}`)
             let errorText;
             try {
                 errorText = JSON.stringify(await response.json());
@@ -529,7 +502,6 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
             throw new Error("No google access token in the response");
         }
 
-        if (memoryOnly) return token
         const db2 = getDatabase()
         db2.vertexAccessToken = token
         db2.vertexAccessTokenExpires = Date.now() + 3500 * 1000
@@ -538,24 +510,12 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
     }    
     
     if(arg.modelInfo.format === LLMFormat.VertexAIGemini){
-        if(customKeyOnly){
-            headers['Authorization'] = "Bearer " + (arg.key ?? '')
-        }
-        else if(memoryOnly && !/^[a-zA-Z0-9-]+$/.test(effectiveRegion)){
-            return { type: 'fail', result: "Invalid Vertex AI region." }
-        }
-        else if(memoryOnly && arg.previewBody){
-            headers['Authorization'] = "Bearer [redacted]"
-        }
-        else if(memoryOnly || db.vertexAccessTokenExpires < Date.now()){
+        if(db.vertexAccessTokenExpires < Date.now()){
             if (!db.vertexClientEmail || !db.vertexPrivateKey) {
                 alertError("Vertex AI authentication information is missing or incomplete. Please check your settings.");
                 return { type: 'fail', result: "Vertex AI authentication information is missing or incomplete. Please check your settings." };
             }
-            const token = memoryOnly
-                ? await memoryVertexToken(db.vertexClientEmail, db.vertexPrivateKey, PROJECT_ID, generateToken)
-                : await generateToken(db.vertexClientEmail, db.vertexPrivateKey)
-            headers['Authorization'] = "Bearer " + token
+            headers['Authorization'] = "Bearer " + await generateToken(db.vertexClientEmail, db.vertexPrivateKey)
         }
         else{
             headers['Authorization'] = "Bearer " + db.vertexAccessToken
@@ -570,7 +530,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
     }    
     
     let url = ''
-    let apiKey = customKeyOnly ? arg.key ?? '' : arg.key || db.google.accessToken
+    let apiKey = arg.key || db.google.accessToken
     
     if(arg.customURL){
         let baseURL = arg.customURL
@@ -587,6 +547,9 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
     }
     else if(arg.modelInfo.format === LLMFormat.VertexAIGemini){
         const endpoint = arg.useStreaming ? 'streamGenerateContent?alt=sse' : 'generateContent'
+
+        // Some models (e.g. Gemini 3 preview) are only available via the global endpoint.
+        const effectiveRegion = isVertexGlobalOnlyModel(arg.modelInfo.internalID) ? 'global' : REGION
 
         url = effectiveRegion === 'global' ?
             `https://aiplatform.googleapis.com/v1/projects/${PROJECT_ID}/locations/${effectiveRegion}/publishers/google/models/${arg.modelInfo.internalID}:${endpoint}` :
@@ -617,10 +580,10 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
         }
     }
 
-    return requestGoogle(url, body, headers, arg, !memoryOnly)
+    return requestGoogle(url, body, headers, arg)
 }
 
-async function requestGoogle(url:string, body:any, headers:{[key:string]:string}, arg:RequestDataArgumentExtended, logFetch:boolean, metadata = newInlayMetadata()):Promise<requestDataResponse> {
+async function requestGoogle(url:string, body:any, headers:{[key:string]:string}, arg:RequestDataArgumentExtended, metadata = newInlayMetadata()):Promise<requestDataResponse> {
     
     const db = getDatabase()
 
@@ -648,7 +611,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
             }
         }
 
-        return requestGoogle(url, body, headers, arg, logFetch, metadata)
+        return requestGoogle(url, body, headers, arg, metadata)
     }
 
     // process the text parts into a single text response
@@ -692,7 +655,6 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
             method: 'POST',
             chatId: arg.chatId,
             signal: arg.abortSignal,
-            logFetch,
             interceptor: 'gemini_base_stream'
         })
 
@@ -717,7 +679,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
 
         return {
             type: 'streaming',
-            result: wrapToolStream(transtream.readable, body, headers, url, arg, logFetch)
+            result: wrapToolStream(transtream.readable, body, headers, url, arg)
         }
     }
 
@@ -727,7 +689,6 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
         method: 'POST',
         chatId: arg.chatId,
         signal: arg.abortSignal,
-        logFetch,
         interceptor: 'gemini_base'
     })
     
@@ -907,7 +868,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
                             arg: call.args
                         },
                         response: result
-                    }, arg.toolCallTarget))
+                    }))
                 }
                 
                 for(let i=0;i<result.length;i++){
@@ -952,7 +913,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
         let attempt = 0
         do {
             attempt++
-            resRec = await requestGoogle(url, body, headers, arg, logFetch, metadata)
+            resRec = await requestGoogle(url, body, headers, arg, metadata)
             
             if (resRec.type != 'fail') {
                 break
@@ -1020,90 +981,124 @@ function getTranStream(args:{
     modelInfo:LLMModel,
     saveSignature:boolean
 }):TransformStream<Uint8Array, StreamResponseChunk> {
-    let buffer = '';
     const decoder = new TextDecoder()
+    const readEventData = createEventDataReader()
+    let streamDone = false
+    const readed = initStreamState()
+    const toolCallsData: GeminiFunctionCall[] = []
     const { modelInfo, saveSignature } = args
-    return new TransformStream<Uint8Array, StreamResponseChunk>({
-        transform(chunk, control) {
-            buffer += decoder.decode(chunk, { stream: true });
-            const lines = buffer.split('\n');
 
-            let readed = initStreamState();
+    const buildReadableState = () => {
+        return {
+            ...readed,
+            "__tool_calls": JSON.stringify(toolCallsData)
+        }
+    }
 
-            try {
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        const dataStr = line.slice(6).trim();
-                        if (dataStr === '[DONE]') return;
-                    
-                        const jsonData = JSON.parse(dataStr);
-                        
-                        if (jsonData.candidates?.[0]?.content?.parts) {
-                            const parts = jsonData.candidates[0].content.parts;
-                            for (const part of parts) {
-                                if (part.text) {
-                                    readed["__thoughts"] += readed["__last_thought"];
-                                    readed["__last_thought"] = "";
-                                    if (part.thought){
-                                        readed["__last_thought"] = part.text;
-                                    }
-                                    else {
-                                        readed["0"] += part.text;
-                                    }
-                                    if (part.thoughtSignature) {
-                                        readed["__sign_text"] = part.thoughtSignature;
-                                        if(saveSignature){
-                                            //Its a promise, but we don't need to await it here
-                                            const sigId = v4()
-                                            saveInlayedSignature(sigId, {
-                                                source: modelInfo.internalID || modelInfo.id,
-                                                sourceFormat: modelInfo.format,
-                                                signatures: [{
-                                                    type: 'text',
-                                                    content: part.text,
-                                                }]
-                                            })
-                                            readed["0"] += `{{inlayeddata::${sigId}}}`;
-                                        }
-                                    }
-                                }
-                                if (part.functionCall) {
-                                    const toolCallsData = JSON.parse(readed["__tool_calls"]);
-                                    toolCallsData.push(part.functionCall);
-                                    readed["__tool_calls"] = JSON.stringify(toolCallsData);
-                                    if(part.thoughtSignature){
-                                        readed["__sign_function"] = part.thoughtSignature;
-                                        const sigId = v4()
+    const emit = (control:TransformStreamDefaultController<StreamResponseChunk>) => {
+        control.enqueue(buildReadableState())
+    }
 
-                                        if(saveSignature){
-                                            //Its a promise, but we don't need to await it here
-                                            saveInlayedSignature(sigId, {
-                                                source: modelInfo.internalID || modelInfo.id,
-                                                sourceFormat: modelInfo.format,
-                                                signatures: [{
-                                                    type: 'function',
-                                                    content: `${part.functionCall.name}(${JSON.stringify(part.functionCall.args)})`,
-                                                }]
-                                            })
-                                            readed["0"] += `{{inlayeddata::${sigId}}}`;
-                                        }
-                                    }
-                                }
+    const applyStreamData = (dataStr:string) => {
+        if(dataStr.trim() === '[DONE]'){
+            streamDone = true
+            return true
+        }
+
+        try {
+            const jsonData = JSON.parse(dataStr);
+
+            if (jsonData.candidates?.[0]?.content?.parts) {
+                const parts = jsonData.candidates[0].content.parts;
+                for (const part of parts) {
+                    if (part.text) {
+                        readed["__thoughts"] += readed["__last_thought"];
+                        readed["__last_thought"] = "";
+                        if (part.thought){
+                            readed["__last_thought"] = part.text;
+                        }
+                        else {
+                            readed["0"] += part.text;
+                        }
+                        if (part.thoughtSignature) {
+                            readed["__sign_text"] = part.thoughtSignature;
+                            if(saveSignature){
+                                //Its a promise, but we don't need to await it here
+                                const sigId = v4()
+                                saveInlayedSignature(sigId, {
+                                    source: modelInfo.internalID || modelInfo.id,
+                                    sourceFormat: modelInfo.format,
+                                    signatures: [{
+                                        type: 'text',
+                                        content: part.text,
+                                    }]
+                                })
+                                readed["0"] += `{{inlayeddata::${sigId}}}`;
                             }
                         }
+                    }
+                    if (part.functionCall) {
+                        toolCallsData.push(part.functionCall);
+                        if(part.thoughtSignature){
+                            readed["__sign_function"] = part.thoughtSignature;
+                            const sigId = v4()
 
-                        if(jsonData.usageMetadata){
-                            readed['__usageMetadata'] = JSON.stringify(jsonData.usageMetadata)
+                            if(saveSignature){
+                                //Its a promise, but we don't need to await it here
+                                saveInlayedSignature(sigId, {
+                                    source: modelInfo.internalID || modelInfo.id,
+                                    sourceFormat: modelInfo.format,
+                                    signatures: [{
+                                        type: 'function',
+                                        content: `${part.functionCall.name}(${JSON.stringify(part.functionCall.args)})`,
+                                    }]
+                                })
+                                readed["0"] += `{{inlayeddata::${sigId}}}`;
+                            }
                         }
-                        if(jsonData.modelStatus){
-                            readed['__modelStatus'] = JSON.stringify(jsonData.modelStatus)
-                        }
-                    } 
+                    }
                 }
-                control.enqueue(readed)
-            } catch (error) { 
-
             }
+
+            if(jsonData.usageMetadata){
+                readed['__usageMetadata'] = JSON.stringify(jsonData.usageMetadata)
+            }
+            if(jsonData.modelStatus){
+                readed['__modelStatus'] = JSON.stringify(jsonData.modelStatus)
+            }
+            return true
+        } catch (error) {}
+
+        return false
+    }
+
+    const processEvents = (control:TransformStreamDefaultController<StreamResponseChunk>, text:string, final = false) => {
+        let updated = false
+        for(const data of readEventData(text, final)){
+            updated = applyStreamData(data) || updated
+            if(streamDone){
+                emit(control)
+                return
+            }
+        }
+
+        if(updated){
+            emit(control)
+        }
+    }
+
+    return new TransformStream<Uint8Array, StreamResponseChunk>({
+        transform(chunk, control) {
+            if(streamDone){
+                return
+            }
+            processEvents(control, decoder.decode(chunk, { stream: true }))
+        },
+        flush(control) {
+            if(streamDone){
+                return
+            }
+            processEvents(control, decoder.decode(), true)
         }
     });
 }
@@ -1113,8 +1108,7 @@ function wrapToolStream(
     body:any,
     headers:Record<string,string>,
     url:string,
-    arg:RequestDataArgumentExtended,
-    logFetch:boolean
+    arg:RequestDataArgumentExtended
 ):ReadableStream<StreamResponseChunk> {
     return new ReadableStream<StreamResponseChunk>({
         async start(controller) {
@@ -1221,7 +1215,7 @@ function wrapToolStream(
                                             arg: call.args
                                         },
                                         response: result
-                                    }, arg.toolCallTarget))
+                                    }))
                                 }
                                 for(let i=0;i<result.length;i++){
                                     let response:any = result[i].text
@@ -1273,7 +1267,6 @@ function wrapToolStream(
                                 method: 'POST',
                                 chatId: arg.chatId,
                                 signal: arg.abortSignal,
-                                logFetch,
                                 interceptor: 'gemini_tool'
                             })
                         
@@ -1304,6 +1297,7 @@ function wrapToolStream(
                         resRec.body.pipeTo(transtream.writable).catch(() => {})
 
                         reader = transtream.readable.getReader()
+                        lastValue = initStreamState()
 
                         if(db.simplifiedToolUse) {
                             prefix += callCodes.join('\n\n')

@@ -4,6 +4,7 @@ mod upstream_import;
 pub(super) mod pocket_features;
 mod historical;
 mod cold_plugin_storage;
+mod split_chats;
 pub(crate) mod cold_keys;
 use super::{
     ImportCounts, JobControl, JobDetail, JobPhase, JobProgress, JobResultSummary, JobStage,
@@ -28,8 +29,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const RISU_SAVE_HEADER: &[u8] = b"RISUSAVE\0";
-pub(super) const LEGACY_RISU_SAVE_PREFIX: &[u8] = b"\0RISUSAVE\0";
-pub(super) const HISTORICAL_RISU_PREFIX: &[u8] = b"\0\0RISU";
+const LEGACY_RISU_SAVE_PREFIX: &[u8] = b"\0RISUSAVE\0";
+const HISTORICAL_RISU_PREFIX: &[u8] = b"\0\0RISU";
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const CHARACTER_BATCH_COUNT: usize = 16;
 const CHARACTER_BATCH_BYTES: usize = 8 * 1024 * 1024;
@@ -67,9 +68,6 @@ pub(crate) trait ReplacementSink: Send + Sync {
     fn begin(&self) -> StoreResult<StagingResult>;
     fn put_root(&self, staging_id: &str, root: &Value) -> StoreResult<()>;
     fn put_presets(&self, staging_id: &str, presets: &[Value]) -> StoreResult<()>;
-    fn put_prepared_metadata(&self, _staging_id: &str, _root: &Value, _presets: &[Value]) -> StoreResult<()> {
-        Err(StoreError::Store { message: "prepared restore metadata staging is unavailable".into() })
-    }
     fn put_legacy_root(&self, _staging_id: &str, _root: &RootSpool) -> StoreResult<()> {
         Err(StoreError::Store { message: "streamed legacy root staging is unavailable".into() })
     }
@@ -273,28 +271,6 @@ pub(crate) fn restore_started_risu_save(
     )
 }
 
-pub(super) fn restore_prepared_legacy(
-    mut source: OpenedJobSource,
-    database: Value,
-    expected_revision: i64,
-    job: &JobControl,
-    sink: &dyn ReplacementSink,
-) -> Result<JobResultSummary, NativeJobError> {
-    source.file.rewind().map_err(|error| invalid_source(format!("source rewind failed: {error}")))?;
-    let total = source.total_bytes;
-    let scale = RestoreProgressScale { base_bytes: total, total_bytes: Some(total * 2), ..Default::default() };
-    let mut reader = TrackedReader::new_with_scale(source.file, total, job, scale);
-    reader.set_stage(JobStage::DecodingDatabase)?;
-    let mut chunk = [0; READ_CHUNK_BYTES];
-    while reader.completed < total { reader.read_chunk(&mut chunk)?; }
-    reader.require_eof()?;
-    if job.is_cancel_requested() { return Err(cancelled("restore cancelled before staging")); }
-    restore_staged(job, sink, expected_revision, |staging_id| {
-        let parsed = stage_prepared_legacy(database, staging_id, job, sink, &mut reader)?;
-        Ok((parsed, reader.source_fingerprint()))
-    })
-}
-
 #[cfg(test)]
 pub(crate) fn restore_risu_save(
     source: &std::path::Path,
@@ -435,39 +411,27 @@ fn restore_risu_save_reader_controlled<R: Read>(
     let mut reader = TrackedReader::new_with_scale(io::Cursor::new(prefix).chain(source), total_bytes, job, scale);
     let format = match unframed { Some(format) => format, None => read_risu_save_format(&mut reader)? };
 
-    restore_staged(job, sink, expected_revision, |staging_id| {
+    let staging_id = sink.begin().map_err(store_error)?.staging_id;
+    let outcome = (|| {
         let parsed = match format {
-            RisuSaveFormat::Block => parse_and_stage(&mut reader, staging_id, job, sink, limits, spool_directory.as_deref().ok_or_else(|| store_error(StoreError::Store { message: "Restore spool directory is unavailable".into() }))?)?,
+            RisuSaveFormat::Block => parse_and_stage(&mut reader, &staging_id, job, sink, limits, spool_directory.as_deref().ok_or_else(|| store_error(StoreError::Store { message: "Restore spool directory is unavailable".into() }))?)?,
             RisuSaveFormat::LegacyRaw => {
-                parse_and_stage_legacy(&mut reader, staging_id, job, sink, limits)?
+                parse_and_stage_legacy(&mut reader, &staging_id, job, sink, limits)?
             }
             RisuSaveFormat::HistoricalPrefixed => {
-                parse_and_stage_legacy(&mut reader, staging_id, job, sink, limits)?
+                parse_and_stage_legacy(&mut reader, &staging_id, job, sink, limits)?
             }
             RisuSaveFormat::LegacyCompressed => {
-                parse_and_stage_compressed_legacy(&mut reader, staging_id, job, sink, limits)?
+                parse_and_stage_compressed_legacy(&mut reader, &staging_id, job, sink, limits)?
             }
             RisuSaveFormat::LegacyStream => {
-                parse_and_stage_compressed_legacy(&mut reader, staging_id, job, sink, limits)?
+                parse_and_stage_compressed_legacy(&mut reader, &staging_id, job, sink, limits)?
             }
             RisuSaveFormat::HistoricalCompressed => {
-                parse_and_stage_compressed_legacy(&mut reader, staging_id, job, sink, limits)?
+                parse_and_stage_compressed_legacy(&mut reader, &staging_id, job, sink, limits)?
             }
         };
         reader.require_eof()?;
-        Ok((parsed, reader.source_fingerprint()))
-    })
-}
-
-fn restore_staged(
-    job: &JobControl,
-    sink: &dyn ReplacementSink,
-    expected_revision: i64,
-    stage: impl FnOnce(&str) -> Result<(ParsedCounts, (u64, String)), NativeJobError>,
-) -> Result<JobResultSummary, NativeJobError> {
-    let staging_id = sink.begin().map_err(store_error)?.staging_id;
-    let outcome = (|| {
-        let (parsed, (source_bytes, source_sha256)) = stage(&staging_id)?;
         if job.is_cancel_requested() {
             return Err(cancelled("restore cancelled before activation"));
         }
@@ -505,8 +469,8 @@ fn restore_staged(
         let mut result = JobResultSummary {
             export_exclusions: None,
             revision: 0,
-            source_bytes,
-            source_sha256,
+            source_bytes: reader.scale.result_source.as_ref().map_or(reader.completed, |source| source.0),
+            source_sha256: reader.scale.result_source.as_ref().map(|source| source.1.clone()).unwrap_or_else(|| hex::encode(reader.hasher.clone().finalize())),
             source_fingerprint_kind: crate::native_file_jobs::SourceFingerprintKind::WholeFileSha256,
             character_count: parsed.character_count,
             preset_count: parsed.preset_count,
@@ -613,75 +577,6 @@ fn read_risu_save_format<R: Read>(
 struct ParsedCounts {
     character_count: u64,
     preset_count: u64,
-}
-
-fn stage_prepared_legacy<R: Read>(
-    database: Value,
-    staging_id: &str,
-    job: &JobControl,
-    sink: &dyn ReplacementSink,
-    reader: &mut TrackedReader<'_, R>,
-) -> Result<ParsedCounts, NativeJobError> {
-    let Value::Object(mut root) = database else { return Err(invalid("prepared restore root must be an object")); };
-    let characters = take_prepared_records(&mut root, "characters")?;
-    let presets = take_prepared_records(&mut root, "botPresets")?;
-    if let Some(index) = root.get("botPresetsId") {
-        let selected = prepared_selection_id(&presets, index);
-        root.insert("botPresetsId".into(), selected);
-    }
-    if let Some(index) = root.get("selectedPersona") {
-        let personas = root.get("personas").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        let selected = prepared_selection_id(personas, index);
-        root.insert("selectedPersona".into(), selected);
-    }
-
-    job.set_phase(JobPhase::StagingDatabase).map_err(|error| job_error(job, error))?;
-    let character_count = characters.len() as u64;
-    let preset_count = presets.len() as u64;
-    sink.put_prepared_metadata(staging_id, &Value::Object(root), &presets).map_err(store_error)?;
-    reader.counts.presets = preset_count;
-    reader.report_stage_items(JobStage::FinalizingStaging, 0, Some(character_count))?;
-    let mut start = 0;
-    let mut bytes = 0;
-    for (index, character) in characters.iter().enumerate() {
-        if job.is_cancel_requested() { return Err(cancelled("restore cancelled while staging characters")); }
-        let size = retained_json_bytes::<serde_json::Error>(character, RESTORE_RECORD_BYTES)
-            .map_err(|_| limit_error("prepared restore character exceeds the record limit"))?;
-        if index > start && (index - start == CHARACTER_BATCH_COUNT || bytes + size > CHARACTER_BATCH_BYTES as u64) {
-            sink.add_characters(staging_id, &characters[start..index]).map_err(store_error)?;
-            start = index;
-            bytes = 0;
-            reader.counts.characters = index as u64;
-            reader.report_stage_items(JobStage::FinalizingStaging, index as u64, Some(character_count))?;
-        }
-        bytes += size;
-    }
-    if start < characters.len() {
-        sink.add_characters(staging_id, &characters[start..]).map_err(store_error)?;
-        reader.counts.characters = character_count;
-        reader.report_stage_items(JobStage::FinalizingStaging, character_count, Some(character_count))?;
-    }
-    Ok(ParsedCounts { character_count, preset_count })
-}
-
-fn take_prepared_records(root: &mut Map<String, Value>, key: &str) -> Result<Vec<Value>, NativeJobError> {
-    match root.shift_remove(key) {
-        Some(Value::Array(records)) => Ok(records),
-        Some(Value::Null) | None => Ok(Vec::new()),
-        _ => Err(invalid("prepared restore records must be an array")),
-    }
-}
-
-fn prepared_selection_id(records: &[Value], index: &Value) -> Value {
-    let index = match index {
-        Value::String(key) => javascript_array_index(key),
-        Value::Number(number) => number.as_f64()
-            .filter(|index| index.fract() == 0.0 && *index >= 0.0 && *index < f64::from(u32::MAX))
-            .map(|index| index as u32),
-        _ => None,
-    };
-    index.and_then(|index| records.get(index as usize)).and_then(|record| record.get("id"))
-        .filter(|id| !id.is_null()).cloned().unwrap_or_else(|| Value::String(String::new()))
 }
 
 fn parse_and_stage_legacy<R: Read>(
@@ -1384,12 +1279,6 @@ fn messagepack_to_json(value: MessagePackValue, job: &JobControl) -> Result<Json
     })
 }
 
-// The prepared account route preflights the ordinary MessagePack grammar and
-// extensions before using the same conversion as streamed legacy restores.
-pub(super) fn prepared_legacy_json(value: MessagePackValue, job: &JobControl) -> Result<Option<Value>, NativeJobError> {
-    Ok(messagepack_to_converted(value, job)?.map(Converted::into_value))
-}
-
 /// `None` is a value JavaScript reads as undefined.
 fn messagepack_to_converted(value: MessagePackValue, job: &JobControl) -> Result<Option<Converted>, NativeJobError> {
     let json = |value: Value| Ok(Some(Converted::Json(value)));
@@ -1769,6 +1658,8 @@ fn parse_and_stage<R: Read>(
     let mut character_batch = Vec::new();
     let mut character_batch_bytes = 0usize;
     let mut character_count = 0u64;
+    let staging = split_chats::Staging { staging_id, limits, spool_directory, job, sink };
+    let mut split = split_chats::SplitChats::default();
     // Every RisuSave RisuNest writes carries this block ahead of its characters.
     let mut origin = pocket_features::Origin::External;
     let mut saw_character = false;
@@ -1819,7 +1710,7 @@ fn parse_and_stage<R: Read>(
             character_batch_bytes = 0;
         }
         if matches!(block_type, 2 | 7) && sink.supports_incremental_characters() {
-            let retained = read_character_block(
+            let staged = read_character_block(
                 reader,
                 staging_id,
                 &name,
@@ -1831,9 +1722,25 @@ fn parse_and_stage<R: Read>(
                 sink,
                 spool_directory,
                 origin,
+                split.holds_characters(),
             )?;
-            if retained { character_count += 1; } else { excluded.insert(name.clone()); }
+            match staged {
+                CharacterBlock::Excluded => { excluded.insert(name.clone()); }
+                CharacterBlock::Staged => character_count += 1,
+                CharacterBlock::Held(character) => {
+                    split.hold(name.clone(), character_count, character, &staging)?;
+                    character_count += 1;
+                }
+            }
             reader.counts.characters = character_count;
+            reader.counts.blocks += 1;
+            reader.complete_item()?;
+            continue;
+        }
+        if block_type == 3 && sink.supports_incremental_characters() {
+            if !split.read_chat(reader, &name, compression, encoded_length, &excluded, &staging)? {
+                job.record_restore_omission("data", 1).map_err(|error| job_error(job, error))?;
+            }
             reader.counts.blocks += 1;
             reader.complete_item()?;
             continue;
@@ -1873,7 +1780,9 @@ fn parse_and_stage<R: Read>(
                     return Err(invalid("root block must be a JSON object"));
                 };
                 if let Some(value) = object.shift_remove("__directory") {
-                    directory = Some(parse_directory(Some(value))?);
+                    let names = parse_directory(Some(value))?;
+                    split.expect_from(&names);
+                    directory = Some(names);
                 }
                 root = Some(object);
             }
@@ -1892,6 +1801,10 @@ fn parse_and_stage<R: Read>(
                     reader.counts.blocks += 1;
                     reader.complete_item()?;
                     continue;
+                }
+                // Its chats are in other blocks, which only incremental staging can join.
+                if split_chats::is_split(&value) {
+                    return Err(store_error(StoreError::Store { message: "incremental character staging is unavailable".to_owned() }));
                 }
                 value = sink.prepare_character(value).map_err(store_error)?;
                 if upstream_import::exclude_record(&value, &mut excluded) {
@@ -1963,16 +1876,22 @@ fn parse_and_stage<R: Read>(
         sink.add_characters(staging_id, &character_batch)
             .map_err(store_error)?;
     }
-    if let Some(directory) = directory {
-        let missing = directory.difference(&loaded).count() as u64;
-        if missing != 0 {
-            job.record_restore_omission("missing", missing).map_err(|error| job_error(job, error))?;
-        }
-    }
 
     job.set_phase(JobPhase::StagingDatabase)
         .map_err(|error| job_error(job, error))?;
     reader.report_stage_items(JobStage::FinalizingStaging, 0, None)?;
+    // A missing chat the directory also names counts once.
+    let mut missing: HashSet<String> = split
+        .finish(&excluded, &staging, &mut |completed, total| {
+            reader.report_stage_items(JobStage::FinalizingStaging, completed, Some(total))
+        })?
+        .into_iter()
+        .chain(directory.unwrap_or_default())
+        .collect();
+    missing.retain(|name| !loaded.contains(name));
+    if !missing.is_empty() {
+        job.record_restore_omission("missing", missing.len() as u64).map_err(|error| job_error(job, error))?;
+    }
     let mut root = root.ok_or_else(|| invalid("missing required block root"))?;
     for (key, separate, default) in [
         ("modules", modules, Value::Array(Vec::new())),
@@ -2040,15 +1959,24 @@ fn parse_directory(value: Option<Value>) -> Result<HashSet<String>, NativeJobErr
 }
 
 fn skip_block<R: Read>(reader: &mut TrackedReader<'_, R>, name: &str, compression: u8, encoded_length: u64, limits: RestoreLimits, job: &dyn RestoreControl) -> Result<(), NativeJobError> {
+    copy_block(reader, name, compression, encoded_length, limits, job, &mut io::sink())
+}
+
+/// Writes a block's decoded body to `output`.
+fn copy_block<R: Read>(reader: &mut TrackedReader<'_, R>, name: &str, compression: u8, encoded_length: u64, limits: RestoreLimits, job: &dyn RestoreControl, output: &mut dyn Write) -> Result<(), NativeJobError> {
     let block = EncodedBlockReader { reader, remaining: encoded_length };
     let mut buffer = [0u8; READ_CHUNK_BYTES];
+    let mut copy = |decoded: &mut dyn Read| loop {
+        let read = decoded.read(&mut buffer).map_err(|error| json_error(name, compression, serde_json::Error::io(error), job))?;
+        if read == 0 { return Ok(()); }
+        output.write_all(&buffer[..read]).map_err(|error| store_error(StoreError::from(error)))?;
+    };
     if compression == 0 {
-        let mut decoded = DecodedLimitReader::new(block, limits.max_decoded_block_bytes, job, name);
-        while decoded.read(&mut buffer).map_err(|error| gzip_io_error(name, error, job))? != 0 {}
+        copy(&mut DecodedLimitReader::new(block, limits.max_decoded_block_bytes, job, name))?;
     } else {
         let decoder = GzDecoder::new(BufReader::with_capacity(READ_CHUNK_BYTES, block));
         let mut decoded = DecodedLimitReader::new(decoder, limits.max_decoded_block_bytes, job, name);
-        while decoded.read(&mut buffer).map_err(|error| gzip_io_error(name, error, job))? != 0 {}
+        copy(&mut decoded)?;
         let buffered = decoded.into_inner().into_inner();
         if !buffered.buffer().is_empty() || buffered.get_ref().remaining != 0 { return Err(corrupt(format!("trailing data in gzip block {name}"))); }
     }
@@ -2133,6 +2061,14 @@ fn read_block_json<R: BufRead>(
     serde_json::from_reader(reader)
 }
 
+/// What became of a character block.
+enum CharacterBlock {
+    Excluded,
+    Staged,
+    /// Staged except for its record, which waits for chats in later blocks.
+    Held(split_chats::HeldCharacter),
+}
+
 fn read_character_block<R: Read>(
     reader: &mut TrackedReader<'_, R>,
     staging_id: &str,
@@ -2145,16 +2081,18 @@ fn read_character_block<R: Read>(
     sink: &dyn ReplacementSink,
     spool_directory: &Path,
     origin: pocket_features::Origin,
-) -> Result<bool, NativeJobError> {
+    hold: bool,
+) -> Result<CharacterBlock, NativeJobError> {
     let block = EncodedBlockReader {
         reader,
         remaining: encoded_length,
     };
     let staging_error = RefCell::new(None);
     let record_bytes = RecordBudget::new(limits.max_record_bytes);
-    let retained = Cell::new(true);
+    let seen_chat_ids = RefCell::new(HashSet::new());
     let seed = CharacterSeed {
-        retained: &retained,
+        hold,
+        seen_chat_ids: &seen_chat_ids,
         chats_to_skip: 0,
         limits,
         record_bytes: &record_bytes,
@@ -2174,28 +2112,34 @@ fn read_character_block<R: Read>(
         }
         let decoded = DecodedLimitReader::new(block, limits.max_decoded_block_bytes, job, name);
         let mut buffered = BufReader::with_capacity(READ_CHUNK_BYTES, decoded);
-        if let Err(error) = read_character_json(&mut buffered, seed) {
-            if let Some(error) = staging_error.take() {
-                return Err(store_error(error));
+        let staged = match read_character_json(&mut buffered, seed) {
+            Ok(staged) => staged,
+            Err(error) => {
+                if let Some(error) = staging_error.take() {
+                    return Err(store_error(error));
+                }
+                return Err(json_error(name, compression, error, job));
             }
-            return Err(json_error(name, compression, error, job));
-        }
+        };
         if !buffered.buffer().is_empty() || buffered.get_ref().inner.remaining != 0 {
             return Err(corrupt(format!("trailing data in block {name}")));
         }
-        return Ok(retained.get());
+        return Ok(staged);
     }
 
     let buffered = BufReader::with_capacity(READ_CHUNK_BYTES, block);
     let decoder = GzDecoder::new(buffered);
     let decoded = DecodedLimitReader::new(decoder, limits.max_decoded_block_bytes, job, name);
     let mut json_reader = BufReader::with_capacity(READ_CHUNK_BYTES, decoded);
-    if let Err(error) = read_character_json(&mut json_reader, seed) {
-        if let Some(error) = staging_error.take() {
-            return Err(store_error(error));
+    let staged = match read_character_json(&mut json_reader, seed) {
+        Ok(staged) => staged,
+        Err(error) => {
+            if let Some(error) = staging_error.take() {
+                return Err(store_error(error));
+            }
+            return Err(json_error(name, compression, error, job));
         }
-        return Err(json_error(name, compression, error, job));
-    }
+    };
     let mut decoded = json_reader.into_inner();
     let mut buffer = [0u8; READ_CHUNK_BYTES];
     while decoded
@@ -2208,7 +2152,7 @@ fn read_character_block<R: Read>(
     if !buffered.buffer().is_empty() || buffered.get_ref().remaining != 0 {
         return Err(corrupt(format!("trailing data in gzip block {name}")));
     }
-    Ok(retained.get())
+    Ok(staged)
 }
 
 pub(super) struct RecordBudget {
@@ -2265,7 +2209,7 @@ impl<'de> DeserializeSeed<'de> for BoundedValueSeed<'_> {
     }
 }
 
-pub(super) fn retained_json_bytes<E: de::Error>(value: &impl serde::Serialize, limit: u64) -> Result<u64, E> {
+fn retained_json_bytes<E: de::Error>(value: &impl serde::Serialize, limit: u64) -> Result<u64, E> {
     struct SizeWriter(u64, u64);
     impl Write for SizeWriter {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -2296,6 +2240,8 @@ struct CharacterMetadata {
     name: String,
     cold_key: Option<String>,
     chats_count: u64,
+    /// The chat IDs a character lists when its chats are in blocks of their own.
+    listed_chats: Option<Vec<String>>,
     envelope_occurrence: u64,
 }
 
@@ -2339,8 +2285,9 @@ impl<'de> Visitor<'de> for CharacterMetadataSeed<'_> {
                 metadata = map.next_value_seed(CharacterMetadataSeed { wrapped: false, record_bytes: self.record_bytes })?;
                 if let Some(metadata) = metadata.as_mut() { metadata.envelope_occurrence = character_count; }
             } else if !self.wrapped && key == "chats" {
-                metadata.as_mut().unwrap().chats_count += 1;
-                map.next_value::<IgnoredAny>()?;
+                let metadata = metadata.as_mut().unwrap();
+                metadata.chats_count += 1;
+                metadata.listed_chats = map.next_value_seed(split_chats::ListedChatsSeed(self.record_bytes))?;
             } else if !self.wrapped && matches!(key.as_str(), "chaId" | "name" | "coldstorage" | "type") {
                 let value = map.next_value_seed(BoundedValueSeed(self.record_bytes))?;
                 let metadata = metadata.as_mut().unwrap();
@@ -2372,7 +2319,7 @@ fn read_character_metadata(file: &mut File, seed: &CharacterSeed<'_>, wrapped: b
     Ok(metadata)
 }
 
-fn read_character_json<R: Read>(reader: &mut R, seed: CharacterSeed<'_>) -> Result<(), serde_json::Error> {
+fn read_character_json<R: Read>(reader: &mut R, seed: CharacterSeed<'_>) -> Result<CharacterBlock, serde_json::Error> {
     // Type and cold references may follow chats; inspect them before staging rows.
     let mut spool = tempfile::tempfile_in(seed.spool_directory).map_err(|error| staging_io(error, seed.staging_error))?;
     let mut buffer = [0u8; READ_CHUNK_BYTES];
@@ -2388,9 +2335,9 @@ fn read_character_json<R: Read>(reader: &mut R, seed: CharacterSeed<'_>) -> Resu
     }
     if upstream_import::excluded_character(metadata.kind.as_deref(), metadata.character_id.as_deref()) {
         seed.job.record_restore_omission("excludedCharacters", 1).map_err(<serde_json::Error as de::Error>::custom)?;
-        seed.retained.set(false);
-        return Ok(());
+        return Ok(CharacterBlock::Excluded);
     }
+    let listed_chats = metadata.listed_chats;
     let mut name = metadata.name;
     let mut chats_to_skip = metadata.chats_count.saturating_sub(1);
     let mut envelope_occurrence = 0;
@@ -2405,8 +2352,7 @@ fn read_character_json<R: Read>(reader: &mut R, seed: CharacterSeed<'_>) -> Resu
             if let Some(metadata) = read_character_metadata(&mut payload, &seed, true)? {
                 if upstream_import::excluded_character(metadata.kind.as_deref(), metadata.character_id.as_deref()) {
                     seed.job.record_restore_omission("excludedCharacters", 1).map_err(<serde_json::Error as de::Error>::custom)?;
-                    seed.retained.set(false);
-                    return Ok(());
+                    return Ok(CharacterBlock::Excluded);
                 }
                 name = metadata.name;
                 chats_to_skip = metadata.chats_count.saturating_sub(1);
@@ -2424,33 +2370,47 @@ fn read_character_json<R: Read>(reader: &mut R, seed: CharacterSeed<'_>) -> Resu
         }
     }
     spool.rewind().map_err(|error| staging_io(error, seed.staging_error))?;
-    let seed = CharacterSeed { character_name: &name, chats_to_skip, ..seed };
+    let (origin, seen_chat_ids) = (seed.origin, seed.seen_chat_ids);
+    let seed = CharacterSeed { character_name: &name, chats_to_skip, hold: seed.hold || listed_chats.is_some(), ..seed };
     let reader = DecodedLimitReader::new(spool, seed.limits.max_decoded_block_bytes, seed.job, "cold character");
     let reader = RecordLimitReader { inner: BufReader::new(reader), bytes: seed.record_bytes };
     let mut deserializer = serde_json::Deserializer::from_reader(reader);
-    if wrapped { deserializer.deserialize_map(ColdCharacterVisitor(seed, envelope_occurrence))?; }
-    else { seed.deserialize(&mut deserializer)?; }
-    deserializer.end()
+    let record = if wrapped { deserializer.deserialize_map(ColdCharacterVisitor(seed, envelope_occurrence))? }
+    else { seed.deserialize(&mut deserializer)? };
+    deserializer.end()?;
+    let Some((detail, conversation_count)) = record else { return Ok(CharacterBlock::Staged) };
+    // An expanded character replaces the stub's chats, wherever the save keeps them.
+    let (listed_chats, replaced_chats) = if wrapped { (None, listed_chats) } else { (listed_chats, None) };
+    Ok(CharacterBlock::Held(split_chats::HeldCharacter {
+        name,
+        detail,
+        conversation_count,
+        listed_chats,
+        replaced_chats: replaced_chats.unwrap_or_default(),
+        seen_chat_ids: seen_chat_ids.take(),
+        origin,
+    }))
 }
 
 struct ColdCharacterVisitor<'a>(CharacterSeed<'a>, u64);
 impl<'de> Visitor<'de> for ColdCharacterVisitor<'_> {
-    type Value = ();
+    type Value = HeldRecord;
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_str("a cold character envelope") }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let record_bytes = self.0.record_bytes;
         let mut seed = Some(self.0);
+        let mut record = None;
         let mut occurrence = 0;
         while let Some(key) = map.next_key_seed(BoundedStringSeed(record_bytes))? {
             if key == "character" {
                 occurrence += 1;
                 if occurrence == self.1 {
-                    map.next_value_seed(seed.take().ok_or_else(|| de::Error::custom("cold character already staged"))?)?;
+                    record = map.next_value_seed(seed.take().ok_or_else(|| de::Error::custom("cold character already staged"))?)?;
                 } else { map.next_value::<IgnoredAny>()?; }
             } else { map.next_value::<IgnoredAny>()?; }
         }
         if seed.is_some() { return Err(de::Error::custom("cold character is missing")); }
-        Ok(())
+        Ok(record)
     }
 }
 
@@ -2467,6 +2427,12 @@ impl IgnoredJsonValue for i64 {
 impl IgnoredJsonValue for bool {
     fn ignored<E: de::Error>() -> Result<Self, E> {
         Ok(false)
+    }
+}
+
+impl<T> IgnoredJsonValue for Option<T> {
+    fn ignored<E: de::Error>() -> Result<Self, E> {
+        Ok(None)
     }
 }
 
@@ -2548,9 +2514,14 @@ macro_rules! ignored_visits {
         }
     };
 }
+use ignored_visits;
+
+/// A character's record and chat count, when they are held instead of staged.
+type HeldRecord = Option<(Value, i64)>;
 
 struct CharacterSeed<'a> {
-    retained: &'a Cell<bool>,
+    hold: bool,
+    seen_chat_ids: &'a RefCell<HashSet<String>>,
     chats_to_skip: u64,
     limits: RestoreLimits,
     record_bytes: &'a RecordBudget,
@@ -2566,7 +2537,7 @@ struct CharacterSeed<'a> {
 }
 
 impl<'de> DeserializeSeed<'de> for CharacterSeed<'_> {
-    type Value = ();
+    type Value = HeldRecord;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
@@ -2579,7 +2550,7 @@ impl<'de> DeserializeSeed<'de> for CharacterSeed<'_> {
 struct CharacterVisitor<'a>(CharacterSeed<'a>);
 
 impl<'de> Visitor<'de> for CharacterVisitor<'_> {
-    type Value = ();
+    type Value = HeldRecord;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a character object")
@@ -2612,6 +2583,7 @@ impl<'de> Visitor<'de> for CharacterVisitor<'_> {
                     record_bytes: self.0.record_bytes,
                     character_name: self.0.character_name,
                     spool_directory: self.0.spool_directory,
+                    seen_ids: self.0.seen_chat_ids,
                     staging_id: self.0.staging_id,
                     character_id: self.0.expected_id,
                     character_index: self.0.character_index,
@@ -2637,15 +2609,20 @@ impl<'de> Visitor<'de> for CharacterVisitor<'_> {
             ));
         }
         default_character_fields(&mut detail);
+        let detail = Value::Object(detail);
+        if self.0.hold {
+            return Ok(Some((detail, conversation_count)));
+        }
         self.0.sink.put_character_detail(
             self.0.staging_id,
-            &Value::Object(detail),
+            &detail,
             conversation_count,
         )
             .map_err(|error| {
                 *self.0.staging_error.borrow_mut() = Some(error);
                 de::Error::custom("incremental character staging failed")
-            })
+            })?;
+        Ok(None)
     }
 }
 
@@ -2654,6 +2631,7 @@ struct ChatsSeed<'a> {
     record_bytes: &'a RecordBudget,
     character_name: &'a str,
     spool_directory: &'a Path,
+    seen_ids: &'a RefCell<HashSet<String>>,
     staging_id: &'a str,
     character_id: &'a str,
     character_index: u64,
@@ -2688,14 +2666,14 @@ impl<'de> Visitor<'de> for ChatsVisitor<'_> {
         A: SeqAccess<'de>,
     {
         let mut count = 0i64;
-        let seen_ids = RefCell::new(HashSet::new());
         while let Some(staged) = sequence
             .next_element_seed(ConversationSeed {
                 limits: self.0.limits,
                 record_bytes: self.0.record_bytes,
                 character_name: self.0.character_name,
                 spool_directory: self.0.spool_directory,
-                seen_ids: &seen_ids,
+                seen_ids: self.0.seen_ids,
+                default_id: None,
                 staging_id: self.0.staging_id,
                 character_id: self.0.character_id,
                 configured_index: count,
@@ -2723,6 +2701,8 @@ struct ConversationSeed<'a> {
     character_name: &'a str,
     spool_directory: &'a Path,
     seen_ids: &'a RefCell<HashSet<String>>,
+    /// The ID of a chat that stores none.
+    default_id: Option<&'a str>,
     staging_id: &'a str,
     character_id: &'a str,
     configured_index: i64,
@@ -2821,6 +2801,9 @@ impl<'de> Visitor<'de> for ConversationVisitor<'_> {
                     messages = MessageSpool::empty();
                 }
             }
+        }
+        if let Some(id) = self.0.default_id.filter(|_| detail.get("id").is_none_or(Value::is_null)) {
+            detail.insert("id".into(), Value::from(id));
         }
         let conversation_id = match legacy_chat_id(detail.get("id")) {
             Some(id) if !id.is_empty() && self.0.seen_ids.borrow_mut().insert(id.clone()) => id,
@@ -3196,10 +3179,6 @@ impl<'a, R: Read> TrackedReader<'a, R> {
         }
     }
 
-    fn source_fingerprint(&self) -> (u64, String) {
-        self.scale.result_source.clone().unwrap_or_else(|| (self.completed, hex::encode(self.hasher.clone().finalize())))
-    }
-
     /// Reports the byte-level database read under the current stage.
     fn report(&mut self) -> Result<(), NativeJobError> {
         self.report_progress()?;
@@ -3545,19 +3524,6 @@ pub(super) mod tests {
                 .replace_put_upstream_presets(staging_id, presets)
         }
 
-        fn put_prepared_metadata(&self, staging_id: &str, root: &Value, presets: &[Value]) -> StoreResult<()> {
-            let mut store = self.store.lock().unwrap();
-            store.replace_put_root(staging_id, root)?;
-            store.replace_put_presets(staging_id, presets)
-        }
-
-        fn staged_plugin_preview(
-            &self,
-            staging_id: &str,
-        ) -> StoreResult<crate::persistent_store::commit::StagedPluginPreview> {
-            self.store.lock().unwrap().staged_plugin_preview(staging_id)
-        }
-
         fn put_legacy_root(&self, staging_id: &str, root: &RootSpool) -> StoreResult<()> {
             self.store.lock().unwrap().replace_put_upstream_stream(staging_id, root)
         }
@@ -3833,6 +3799,28 @@ pub(super) mod tests {
     fn valid_save(path: &Path) {
         let bytes = save_bytes(valid_blocks());
         fs::write(path, bytes).unwrap();
+    }
+
+    type CharacterBlocks = Vec<(u8, String, Value)>;
+
+    /// `valid_blocks` with other blocks for its character, which the directory names together with `lost`.
+    /// Its records have IDs, so two restores store the same rows.
+    fn save_with_characters(characters: &CharacterBlocks, lost: &[&str], root_last: bool) -> Vec<u8> {
+        let mut blocks = valid_blocks();
+        for (index, kind, name) in [(1, 4, "preset"), (2, 5, "modules"), (3, 10, "loadouts")] {
+            blocks[index] = block(kind, false, name, &json!([{"id":name, "name":"Synthetic"}]));
+        }
+        let names = ["preset", "modules", "loadouts", "plugins", "pluginStorage", "config"].into_iter().chain(lost.iter().copied())
+            .chain(characters.iter().map(|(_, name, _)| name.as_str())).collect::<Vec<_>>();
+        let root = block(1, true, "root", &json!({"username":"Imported", "__directory":names}));
+        blocks.splice(6..7, characters.iter().enumerate().map(|(index, (kind, name, value))| block(*kind, index % 2 == 0, name, value)));
+        blocks.remove(0);
+        blocks.insert(if root_last { blocks.len() } else { 0 }, root);
+        save_bytes(blocks)
+    }
+
+    fn split_chat(character: &str, id: &str, chat: Value) -> (u8, String, Value) {
+        (3, format!("chat-{character}-{id}"), json!({"v":1, "chaId":character, "chatId":id, "chat":chat}))
     }
 
     fn cold_block_source(directory: &Path, body: &[u8], compressed: bool) -> PathBuf {
@@ -4114,6 +4102,28 @@ pub(super) mod tests {
             RestoreLimits { max_record_bytes: 64 * 1024, ..Default::default() }).unwrap_err();
         assert!(error.message.contains("restore record limit exceeded"));
         assert_eq!(sink.store.lock().unwrap().materialize(Some(2)).unwrap(), restored);
+
+        for (kib, accepted) in [(40, true), (70, false)] {
+            let (directory, sink) = fixture();
+            let message = |id: &str| json!({"role":"user", "data":"a".repeat(kib * 1024), "chatId":id});
+            let chat = json!({"id":"chat", "name":"Chat", "message":[message("first"), message("second")]});
+            let blocks = vec![
+                (7, "split".to_owned(), json!({"chaId":"split", "name":"Split", "chats":{"__risuSplitChats":1, "ids":["chat"]}})),
+                split_chat("split", "chat", chat.clone()),
+            ];
+            let source = directory.path().join("split.risudat");
+            fs::write(&source, save_with_characters(&blocks, &[], false)).unwrap();
+            let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
+            let result = restore_block_risu_save_path_with_limits(&source, 1, &job, &sink,
+                RestoreLimits { max_record_bytes: 64 * 1024, ..Default::default() });
+            if accepted {
+                result.unwrap();
+                let restored = sink.store.lock().unwrap().materialize(Some(2)).unwrap();
+                assert_eq!(restored["characters"][0]["chats"][0]["message"], chat["message"]);
+            } else {
+                assert!(result.unwrap_err().message.contains("restore record limit exceeded"));
+            }
+        }
     }
 
     #[test]
@@ -4683,6 +4693,96 @@ pub(super) mod tests {
         assert_eq!(chats[3]["id"], "existing");
     }
 
+    fn synthetic_chat(id: &str) -> Value {
+        json!({"id":id, "name":format!("Chat {id}"), "note":"note", "localLore":[], "scriptstate":{"$chat":id}, "message":[
+            {"role":"user", "data":format!("hello {id}"), "chatId":format!("{id}-1")},
+            {"role":"char", "data":"reply", "chatId":format!("{id}-2")}
+        ]})
+    }
+
+    #[test]
+    fn chats_in_their_own_blocks_restore_like_the_chats_of_a_whole_character() {
+        let characters = [
+            json!({"type":"character", "chaId":"whole", "name":"Whole", "chats":[synthetic_chat("w")]}),
+            json!({"type":"character", "chaId":"first", "name":"First", "image":"assets/first.png", "chatPage":2,
+                "chats":[synthetic_chat("c"), synthetic_chat("a"), cold_chat("archived"), synthetic_chat("b")]}),
+            json!({"type":"group", "chaId":"group", "name":"Group", "characters":["first"], "chats":[synthetic_chat("g")]}),
+            json!({"type":"character", "chaId":"stub", "name":"Stub", "coldstorage":"character", "chats":[synthetic_chat("s")]}),
+            json!({"type":"character", "chaId":"last", "name":"Last", "chats":[synthetic_chat("z"), synthetic_chat("y")]}),
+            json!({"type":"character", "chaId":"empty", "name":"Empty", "chats":[]}),
+        ];
+        let restore = |blocks: &CharacterBlocks, root_last: bool| {
+            let (directory, mut sink) = fixture();
+            sink.cold_payloads = Some(std::collections::HashMap::from([
+                write_cold_payload(directory.path(), "archived", &json!([{"role":"user", "data":"archived", "chatId":"archived-1"}])),
+                write_cold_payload(directory.path(), "character", &json!({"character":{"chaId":"stub", "name":"Expanded", "chats":[synthetic_chat("e")]}})),
+            ]));
+            let source = directory.path().join("split.risudat");
+            fs::write(&source, save_with_characters(blocks, &[], root_last)).unwrap();
+            let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
+            let result = restore_block_risu_save_path(&source, 1, &job, &sink).unwrap();
+            assert!(sink.max_message_page.load(Ordering::Acquire) <= MESSAGE_PAGE_COUNT);
+            let rows = character_rows_digest(&sink.store.lock().unwrap());
+            (rows, result.character_count, result.warning_codes)
+        };
+        let id = |character: &Value| character["chaId"].as_str().unwrap().to_owned();
+        let whole = characters.iter().map(|character| (2, id(character), character.clone())).collect();
+        let split = characters.iter().map(|character| {
+            let mut shell = character.clone();
+            if id(character) == "whole" { return ((7, id(character), shell), Vec::new()); }
+            let chats = character["chats"].as_array().unwrap();
+            shell["chats"] = json!({"__risuSplitChats":1, "ids":chats.iter().map(|chat| chat["id"].clone()).collect::<Vec<_>>()});
+            ((7, id(character), shell), chats.iter().map(|chat| split_chat(&id(character), chat["id"].as_str().unwrap(), chat.clone())).collect::<Vec<_>>())
+        }).collect::<Vec<_>>();
+        let after = split.iter().cloned().flat_map(|(shell, chats)| std::iter::once(shell).chain(chats)).collect();
+        let before = split.iter().cloned().flat_map(|(shell, chats)| chats.into_iter().rev().chain([shell])).collect();
+        let (shells, chats): (Vec<_>, Vec<_>) = split.iter().cloned().unzip();
+        let apart = shells.into_iter().chain(chats.into_iter().flatten().rev()).collect();
+
+        let expected = restore(&whole, false);
+        assert_eq!((expected.1, expected.2.as_slice()), (5, ["excluded-backup-characters:1".to_owned()].as_slice()));
+        for (layout, blocks) in [("after", &after), ("before", &before), ("apart", &apart)] {
+            for root_last in [false, true] {
+                assert_eq!(restore(blocks, root_last), expected, "{layout}, root last: {root_last}");
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_split_chats_keep_every_readable_chat_and_are_counted() {
+        let mut unnamed = synthetic_chat("named");
+        unnamed.as_object_mut().unwrap().remove("id");
+        let blocks = vec![
+            split_chat("split", "unlisted", synthetic_chat("unlisted")),
+            (7, "split".to_owned(), json!({"type":"character", "chaId":"split", "name":"Split", "chatPage":9,
+                "chats":{"__risuSplitChats":1, "ids":["twice", "lost", "twice", "named", "broken"]}})),
+            split_chat("split", "named", unnamed),
+            split_chat("split", "twice", synthetic_chat("twice")),
+            split_chat("split", "broken", json!([])),
+            (2, "whole".to_owned(), json!({"type":"character", "chaId":"whole", "name":"Whole", "chats":[synthetic_chat("kept")]})),
+            split_chat("whole", "kept", json!({"id":"kept", "name":"Older copy", "message":[]})),
+            split_chat("whole", "added", synthetic_chat("added")),
+            split_chat("gone", "parentless", synthetic_chat("parentless")),
+        ];
+        let (directory, sink) = fixture();
+        let source = directory.path().join("damaged.risudat");
+        fs::write(&source, save_with_characters(&blocks, &["chat-split-lost"], false)).unwrap();
+        let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
+        let result = restore_block_risu_save_path(&source, 1, &job, &sink).unwrap();
+        assert_eq!(result.warning_codes, ["skipped-backup-data:3", "missing-backup-data:1"]);
+        let restored = sink.store.lock().unwrap().materialize(None).unwrap();
+        let [split, whole] = [&restored["characters"][0], &restored["characters"][1]];
+        let names = |character: &Value| character["chats"].as_array().unwrap().iter().map(|chat| chat["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let placeholder = "Chat (failed to load)";
+        assert_eq!(names(split), ["Chat twice", placeholder, placeholder, "Chat named", placeholder, "Chat unlisted"]);
+        assert_eq!(names(whole), ["Chat kept", "Chat added"]);
+        for (index, id) in [(0, "twice"), (1, "lost"), (3, "named"), (4, "broken"), (5, "unlisted")] {
+            assert_eq!(split["chats"][index]["id"], id);
+        }
+        assert_eq!(split["chats"][1]["message"][0]["data"], "[Chat data could not be loaded. Chat ID: lost. It may still be recoverable from a backup.]");
+        assert_eq!(split["chatPage"], 0);
+    }
+
     #[test]
     fn block_restore_fills_absent_and_null_character_fields_and_keeps_present_ones() {
         let (directory, sink) = fixture();
@@ -4787,20 +4887,16 @@ pub(super) mod tests {
         bytes
     }
 
-    pub(crate) fn legacy_wire_for_database(database: &Value) -> Vec<u8> {
-        let payload = super::legacy_stream_tests::messagepack_bytes(
-            &super::legacy_stream_tests::messagepack_from_json(database),
-        );
-        legacy_wire(7, &payload)
-    }
-
     fn stage_legacy_json(
         database: &Value,
         staging_id: &str,
         job: &JobControl,
         sink: &dyn ReplacementSink,
     ) -> Result<ParsedCounts, NativeJobError> {
-        let wire = legacy_wire_for_database(database);
+        let payload = super::legacy_stream_tests::messagepack_bytes(
+            &super::legacy_stream_tests::messagepack_from_json(database),
+        );
+        let wire = legacy_wire(7, &payload);
         let mut reader = TrackedReader::new(wire.as_slice(), wire.len() as u64, job);
         read_risu_save_format(&mut reader)?;
         let parsed =
@@ -5862,6 +5958,10 @@ pub(super) mod tests {
         let mut unreadable_unknown = valid_blocks();
         unreadable_unknown.push(raw_block(99, 1, "future-content", b"not-gzip"));
         assert_failed_restore_preserves_active(&save_bytes(unreadable_unknown), "invalid gzip");
+
+        let mut unreadable_chat = valid_blocks();
+        unreadable_chat.push(raw_block(3, 0, "chat-char-1-chat-2", b"not-json"));
+        assert_failed_restore_preserves_active(&save_bytes(unreadable_chat), "invalid JSON");
 
         let mut trailing_garbage = gzip(br#"[{"name":"Module"}]"#);
         trailing_garbage.extend_from_slice(b"garbage");

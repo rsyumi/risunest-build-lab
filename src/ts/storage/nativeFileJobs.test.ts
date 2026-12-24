@@ -183,7 +183,7 @@ describe('local source preservation consent', () => {
             { type: 'androidSaf', suggestedName: 'synthetic.risunest' },
             await selectPortableBackupExport(),
             { confirmSourcePreservation: async () => {
-                if (decision === 'cancel picker') picker.bridge.reserveExport.mockImplementationOnce((requestId) => { picker.backOut(requestId) })
+                if (decision === 'cancel picker') picker.bridge.reserveExport.mockImplementationOnce(picker.backOut)
                 return decision !== 'decline'
             } },
             {
@@ -245,18 +245,12 @@ import {
     runNativeCompatibleLocalBackupExport,
     runNativeLegacyLocalBackupRestore,
     runNativeCharacterCharxExport,
-    runNativeModuleCharxExport,
     runNativeCharacterCardExport,
     runNativeRisuModuleExport,
-    runNativePresetExport,
-    prepareNativePresetImport,
     runNativeDatasetExport,
-    runNativeAllChatsExport,
     runNativeGalleryExport,
-    runNativeEditorJsonExport,
     runNativeOfficialPublicationAttempt,
     resumeNativeOfficialPublication,
-    type NativeBackupExportDependencies,
     type NativeFileJobStatus,
     type NativeOfficialPublicationAttemptResult,
     type NativeOfficialPublicationRetryRequest,
@@ -1173,13 +1167,8 @@ describe('native file jobs', () => {
         expect(JSON.stringify(calls)).not.toContain('Uint8Array')
     })
 
-    it.each(['supplied', 'native'])('publishes a %s character CharX export to Android SAF only after native success', async outcome => {
+    it('hands a managed character CharX export to Android SAF after the picker', async () => {
         const events: string[] = []
-        const picker = androidSafReservationFixture(() => events.push('picker'))
-        picker.bridge.bindExport.mockImplementation(async (_requestId, jobId) => {
-            events.push(`bind:${jobId}`)
-            return true
-        })
         const handoffPath =
             'C:\\app\\native-file-jobs\\handoffs\\risu-charx-123e4567-e89b-42d3-a456-426614174002.charx'
         const terminal: NativeFileJobStatus = {
@@ -1199,13 +1188,17 @@ describe('native file jobs', () => {
             },
         }
 
-        const source = {
-            characterId: 'character-id',
-            destination: { type: 'androidSaf' as const, suggestedName: 'Leased.charx' },
-            expectedRevision: 31,
-        }
         const result = await runNativeCharacterCharxExport(
-            outcome === 'supplied' ? { ...source, card: { spec: 'chara_card_v3' }, module: {} } : source,
+            {
+                characterId: 'character-id',
+                destination: {
+                    type: 'androidSaf',
+                    suggestedName: 'Leased.charx',
+                },
+                expectedRevision: 31,
+                card: { spec: 'chara_card_v3' },
+                module: {},
+            },
             {},
             {
                 isTauri: () => true,
@@ -1216,11 +1209,12 @@ describe('native file jobs', () => {
                     if (command === 'native_file_job_status') return terminal
                     if (command === 'native_character_charx_handoff_cleanup')
                         return undefined
-                    if (command === 'native_file_job_forget') return true
+                    if (command === 'native_portable_confirm_restore_adoption') return undefined
+                if (command === 'native_file_job_forget') return true
                     throw new Error(`Unexpected command: ${command}`)
                 },
                 wait: async () => undefined,
-                reserveAndroidDestination: picker.reserve,
+                reserveAndroidDestination: androidSafReservationFixture(() => events.push('picker')).reserve,
                 copyToAndroidSaf: async (request) => {
                     events.push(
                         `saf:${request.sourcePath}:${request.suggestedName}`,
@@ -1235,18 +1229,12 @@ describe('native file jobs', () => {
 
         expect(result.handoffPath).toBeUndefined()
         expect(result.warningCodes).toEqual(['android-saf-provider-not-atomic'])
-        const request = {
-            kind: 'export-character-charx', expectedRevision: 31, characterId: 'character-id',
-            ...(outcome === 'supplied' ? { card: { spec: 'chara_card_v3' }, module: {} } : {}),
-        }
         expect(events).toEqual([
             'picker',
-            `native_file_job_start:${JSON.stringify({ request })}`,
-            ...(outcome === 'supplied' ? ['bind:character-export'] : []),
+            'native_file_job_start:{"request":{"kind":"export-character-charx","expectedRevision":31,"characterId":"character-id","card":{"spec":"chara_card_v3"},"module":{}}}',
             'native_file_job_status:{"jobId":"character-export"}',
-            ...(outcome === 'native' ? ['bind:character-export'] : []),
             `saf:${handoffPath}:Leased.charx`,
-            `native_character_charx_handoff_cleanup:${JSON.stringify({ path: handoffPath })}`,
+            `native_character_charx_handoff_cleanup:{"path":"${handoffPath.replaceAll('\\', '\\\\')}"}`,
             'native_file_job_forget:{"jobId":"character-export"}',
         ])
     })
@@ -1385,19 +1373,12 @@ describe('native file jobs', () => {
         ])
     })
 
-    it.each([
-        ['json-card', 'androidSaf', false], ['json-card', 'androidSaf', true],
-        ['png-card-v2', 'androidSaf', false], ['png-card-v2', 'androidSaf', true],
-        ['png-card-v2', 'iosFiles', false],
-    ] as const)('hands %s to %s and cleans its receipts (supplied metadata: %s)', async (format, type, supplied) => {
+    it('hands a descriptor-only JSON character card to Android SAF and cleans both receipts', async () => {
         const calls: Array<[string, Record<string, unknown> | undefined]> = []
-        const picker = androidSafReservationFixture()
-        const extension = format === 'json-card' ? 'json' : 'png'
-        const suggestedName = `Card.${extension}`
         const handoffPath =
-            `C:\\app\\native-file-jobs\\handoffs\\risu-character-card-123e4567-e89b-42d3-a456-426614174006.${extension}`
+            'C:\\app\\native-file-jobs\\handoffs\\risu-character-card-123e4567-e89b-42d3-a456-426614174006.json'
         const terminal: NativeFileJobStatus = {
-            jobId: 'card-export',
+            jobId: 'json-export',
             kind: 'export-character-card',
             state: 'succeeded',
             phase: 'complete',
@@ -1412,48 +1393,45 @@ describe('native file jobs', () => {
                 handoffPath,
             },
         }
-        const metadata = format === 'json-card'
-            ? { spec: 'chara_card_v3', spec_version: '3.0', data: { name: 'JSON', assets: [{ uri: 'asset-key' }] } }
-            : { spec: 'chara_card_v2', spec_version: '2.0', data: { name: 'Card', extensions: { risuai: { vits: {} } } } }
-        const publish = vi.fn(async () => ({
-            bytes: 2048,
-            warningCodes: type === 'androidSaf' ? ['android-saf-provider-not-atomic'] : [],
-        }))
+        const metadata = {
+            spec: 'chara_card_v3',
+            spec_version: '3.0',
+            data: { name: 'JSON', assets: [{ uri: 'asset-key' }] },
+        }
 
         const result = await runNativeCharacterCardExport(
             {
-                characterId: 'selected-character',
-                destination: { type, suggestedName },
+                characterId: 'json-character',
+                destination: { type: 'androidSaf', suggestedName: 'JSON.json' },
                 expectedRevision: 44,
-                format,
-                ...(supplied ? { metadata } : {}),
+                format: 'json-card',
+                metadata,
             },
             {},
             {
                 isTauri: () => true,
                 invoke: async (command, args) => {
                     calls.push([command, args])
-                    if (command === 'native_file_job_start') return { jobId: 'card-export' }
-                    if (command === 'native_file_job_status') {
-                        if (format === 'png-card-v2') expect(picker.bridge.bindExport).not.toHaveBeenCalled()
-                        return terminal
-                    }
+                    if (command === 'native_file_job_start')
+                        return { jobId: 'json-export' }
+                    if (command === 'native_file_job_status') return terminal
                     if (command === 'native_character_card_handoff_cleanup')
                         return undefined
-                    if (command === 'native_file_job_forget') return true
+                    if (command === 'native_portable_confirm_restore_adoption') return undefined
+                if (command === 'native_file_job_forget') return true
                     throw new Error(`Unexpected command: ${command}`)
                 },
                 wait: async () => undefined,
-                reserveAndroidDestination: picker.reserve,
-                copyToAndroidSaf: publish,
-                copyToIOSFiles: publish,
+                reserveAndroidDestination: androidSafReservationFixture().reserve,
+                copyToAndroidSaf: async () => ({
+                    bytes: 2048,
+                    warningCodes: ['android-saf-provider-not-atomic'],
+                }),
             },
         )
 
         expect(result.handoffPath).toBeUndefined()
-        expect(result.warningCodes).toEqual(type === 'androidSaf' ? ['android-saf-provider-not-atomic'] : [])
-        expect(publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sourcePath: handoffPath, suggestedName }))
-        expect(picker.bridge.bindExport).toHaveBeenCalledTimes(type === 'androidSaf' ? 1 : 0)
+        expect(result.warningCodes).toEqual(['android-saf-provider-not-atomic'])
         expect(calls).toEqual([
             [
                 'native_file_job_start',
@@ -1461,15 +1439,15 @@ describe('native file jobs', () => {
                     request: {
                         kind: 'export-character-card',
                         expectedRevision: 44,
-                        characterId: 'selected-character',
-                        format,
-                        ...(supplied ? { metadata } : {}),
+                        characterId: 'json-character',
+                        format: 'json-card',
+                        metadata,
                     },
                 },
             ],
-            ['native_file_job_status', { jobId: 'card-export' }],
+            ['native_file_job_status', { jobId: 'json-export' }],
             ['native_character_card_handoff_cleanup', { path: handoffPath }],
-            ['native_file_job_forget', { jobId: 'card-export' }],
+            ['native_file_job_forget', { jobId: 'json-export' }],
         ])
         expect(JSON.stringify(calls)).not.toContain('Uint8Array')
         expect(JSON.stringify(calls)).not.toContain('data:image')
@@ -1542,198 +1520,73 @@ describe('native file jobs', () => {
         expect(JSON.stringify(calls)).not.toContain('Uint8Array')
     })
 
-    it.each([
-        ['androidSaf', 'native'], ['iosFiles', 'native'], ['androidSaf', 'stale'],
-        ['iosFiles', 'stale'], ['androidSaf', 'supplied'],
-    ] as const)('publishes a pinned root module CharX through %s only when preparation succeeds (%s)', async (type, projection) => {
-        const handoffPath = '/synthetic/native-file-jobs/handoffs/risu-charx-123e4567-e89b-42d3-a456-426614174006.charx'
-        const events: string[] = []
-        const suggestedName = 'Second.module.charx'
-        const stale = projection === 'stale'
-        const metadata = projection === 'supplied' ? { card: { spec: 'chara_card_v3' }, module: { assets: [] } } : undefined
-        const publish = vi.fn(async input => {
-            expect(input).toMatchObject({ sourcePath: handoffPath, suggestedName })
-            events.push('publish')
-            return { bytes: 9, warningCodes: [] }
-        })
-        const source = { moduleIndex: 1, expectedRevision: 44, destination: { type, suggestedName } }
-        const exported = runNativeModuleCharxExport(metadata ? { ...source, ...metadata } : source, {}, {
-            isTauri: () => true,
-            invoke: async (command, args) => {
-                if (command === 'native_file_job_start') {
-                    expect(args?.request).toEqual({ kind: 'export-module-charx', moduleIndex: 1, expectedRevision: 44, ...metadata })
-                    return { jobId: 'module-charx-job' }
-                }
-                if (command === 'native_file_job_status') return {
-                    kind: 'export-module-charx', jobId: 'module-charx-job',
-                    state: stale ? 'failed' : 'succeeded', phase: 'complete',
-                    progress: { completedBytes: stale ? 0 : 9, completedItems: stale ? 0 : 1 },
-                    ...(stale ? { error: { code: 'revision-conflict', message: 'Selected library changed' } } : {
-                        result: { revision: 44, sourceBytes: 9, sourceFingerprintKind: 'whole-file-sha256',
-                            sourceSha256: 'e'.repeat(64), characterCount: 0, presetCount: 0, warningCodes: [], handoffPath },
-                    }),
-                }
-                if (command === 'native_character_charx_handoff_cleanup') {
-                    expect(args).toEqual({ path: handoffPath })
-                    events.push('cleanup')
-                    return true
-                }
-                if (command === 'native_file_job_forget') { events.push('forget'); return true }
-                throw new Error(command)
-            },
-            wait: async () => {},
-            reserveAndroidDestination: androidSafReservationFixture().reserve,
-            copyToIOSFiles: publish,
-            copyToAndroidSaf: publish,
-        })
-        if (stale) {
-            await expect(exported).rejects.toMatchObject({ code: 'revision-conflict' })
-            expect(events).toEqual(['forget'])
-            expect(publish).not.toHaveBeenCalled()
-        } else {
-            await expect(exported).resolves.toMatchObject({ revision: 44, sourceBytes: 9 })
-            expect(events).toEqual(['publish', 'cleanup', 'forget'])
-        }
-    })
-
-    it.each([
-        ['export-dataset', 'androidSaf', 'risu-dataset', 'native_dataset_export_handoff_cleanup'],
-        ['export-all-chats', 'androidSaf', 'risu-all-chats', 'native_all_chats_export_handoff_cleanup'],
-        ['export-all-chats', 'iosFiles', 'risu-all-chats', 'native_all_chats_export_handoff_cleanup'],
-        ['export-chat-txt', 'androidSaf', 'risu-all-chats', 'native_all_chats_export_handoff_cleanup'],
-        ['export-chat-txt', 'iosFiles', 'risu-all-chats', 'native_all_chats_export_handoff_cleanup'],
-        ['export-chat-html', 'androidSaf', 'risu-download', 'native_download_handoff_cleanup'],
-        ['export-chat-html', 'iosFiles', 'risu-download', 'native_download_handoff_cleanup'],
-    ] as const)('publishes a revision-pinned %s through %s and cleans both receipts', async (kind, type, prefix, cleanupCommand) => {
+    it('hands a revision-pinned dataset to Android SAF and cleans both receipts', async () => {
         const calls: Array<[string, Record<string, unknown> | undefined]> = []
         const statuses: NativeFileJobStatus[] = []
-        const html = kind === 'export-chat-html'
-        const single = html || kind === 'export-chat-txt'
-        const extension = html ? 'html' : kind === 'export-chat-txt' ? 'txt' : 'json'
-        const handoffPath = `C:\\app\\native-file-jobs\\handoffs\\${prefix}-123e4567-e89b-42d3-a456-426614174007.${html ? 'bin' : extension}`
-        const input = { destination: { type, suggestedName: `synthetic.${extension}` }, expectedRevision: 45 }
-        const characterId = 'synthetic-owner'
-        const txt = { conversationId: 'synthetic-chat', userName: type === 'iosFiles' ? '\uD800' : '' }
-        const scope = html ? { format: 'html' as const, ...txt, render: async (text: string) => text }
-            : kind === 'export-chat-txt' ? { format: 'txt' as const, ...txt } : {}
-        const expectedTxt = { ...txt, userName: type === 'iosFiles' ? '\uFFFD' : '' }
-        const picker = androidSafReservationFixture()
+        const handoffPath =
+            'C:\\app\\native-file-jobs\\handoffs\\risu-dataset-123e4567-e89b-42d3-a456-426614174007.json'
         const copies: unknown[] = []
-        const options = { onStatus: (status: NativeFileJobStatus) => { statuses.push(status) } }
-        const publish: NativeBackupExportDependencies['copyToAndroidSaf'] = async request => {
-            copies.push(request)
-            expect(statuses.at(-1)).toMatchObject({ state: 'running', phase: 'publishing-destination', progress: { completedBytes: 0, totalBytes: 11 } })
-            request.onProgress?.({ requestId: 'publication', operation: 'destination-copy', token: null, copiedBytes: 5, totalBytes: 11 })
-            return { bytes: 11, warningCodes: [] }
-        }
-        const dependencies: NativeBackupExportDependencies = {
-            isTauri: () => true,
-            invoke: async (command, args) => {
-                calls.push([command, args])
-                if (command === 'native_file_job_start') return { jobId: 'synthetic-export' }
-                if (command === 'native_file_job_status') {
-                    if (kind !== 'export-dataset') expect(picker.bridge.bindExport).not.toHaveBeenCalled()
-                    return {
-                        jobId: 'synthetic-export',
-                        kind: kind === 'export-chat-txt' ? 'export-all-chats' : kind,
-                        state: 'succeeded',
-                        phase: 'complete',
-                        progress: { completedBytes: 11, completedItems: 2 },
-                        result: {
-                            revision: 45,
-                            sourceBytes: 11,
-                            sourceFingerprintKind: 'whole-file-sha256',
-                            sourceSha256: 'f'.repeat(64),
-                            characterCount: kind === 'export-dataset' ? 2 : 1,
-                            presetCount: 0,
-                            warningCodes: [],
-                            handoffPath,
-                        },
-                    }
-                }
-                if (command === cleanupCommand || command === 'native_file_job_forget') return true
-                throw new Error(`Unexpected command: ${command}`)
+        const result = await runNativeDatasetExport(
+            {
+                destination: {
+                    type: 'androidSaf',
+                    suggestedName: 'dataset.json',
+                },
+                expectedRevision: 45,
             },
-            wait: async () => undefined,
-            reserveAndroidDestination: picker.reserve,
-            copyToAndroidSaf: type === 'androidSaf' ? publish : async () => { throw new Error('Unexpected Android publication') },
-            copyToIOSFiles: type === 'iosFiles' ? publish : async () => { throw new Error('Unexpected iOS publication') },
-        }
-        const result = await (kind === 'export-dataset'
-            ? runNativeDatasetExport(input, options, dependencies)
-            : runNativeAllChatsExport({ ...input, characterId, ...scope }, options, dependencies))
-        if (type === 'androidSaf') {
-            expect(picker.bridge.reserveExport).toHaveBeenCalledWith(
-                expect.any(String), input.destination.suggestedName, single ? 'download' : 'risuSave',
-            )
-        }
+            { onStatus: status => { statuses.push(status) } },
+            {
+                isTauri: () => true,
+                invoke: async (command, args) => {
+                    calls.push([command, args])
+                    if (command === 'native_file_job_start')
+                        return { jobId: 'dataset-export' }
+                    if (command === 'native_file_job_status')
+                        return {
+                            jobId: 'dataset-export',
+                            kind: 'export-dataset',
+                            state: 'succeeded',
+                            phase: 'complete',
+                            progress: { completedBytes: 11, completedItems: 2 },
+                            result: {
+                                revision: 45,
+                                sourceBytes: 11,
+                                sourceFingerprintKind: 'whole-file-sha256' as const, sourceSha256: 'f'.repeat(64),
+                                characterCount: 2,
+                                presetCount: 0,
+                                warningCodes: [],
+                                handoffPath,
+                            },
+                        }
+                    if (command === 'native_dataset_export_handoff_cleanup')
+                        return true
+                    if (command === 'native_file_job_forget') return true
+                    throw new Error(`Unexpected command: ${command}`)
+                },
+                wait: async () => undefined,
+                reserveAndroidDestination: androidSafReservationFixture().reserve,
+                copyToAndroidSaf: async (request) => {
+                    copies.push(request)
+                    expect(statuses.at(-1)).toMatchObject({ state: 'running', phase: 'publishing-destination', progress: { completedBytes: 0, totalBytes: 11 } })
+                    request.onProgress?.({ requestId: 'dataset-publication', operation: 'destination-copy', token: null, copiedBytes: 5, totalBytes: 11 })
+                    return { bytes: 11, warningCodes: [] }
+                },
+            },
+        )
         expect(result.handoffPath).toBeUndefined()
-        expect(picker.bridge.bindExport).toHaveBeenCalledTimes(type === 'androidSaf' ? 1 : 0)
-        expect(picker.bridge.releaseExport).toHaveBeenCalledTimes(type === 'androidSaf' ? 1 : 0)
         expect(statuses.at(-1)).toMatchObject({ state: 'running', phase: 'publishing-destination', progress: { completedBytes: 5, totalBytes: 11 } })
         expect(copies).toEqual([
-            expect.objectContaining({ sourcePath: handoffPath, suggestedName: input.destination.suggestedName }),
+            expect.objectContaining({ sourcePath: handoffPath, suggestedName: 'dataset.json' }),
         ])
         expect(calls).toEqual([
             [
                 'native_file_job_start',
-                { request: { kind, expectedRevision: 45, ...(kind === 'export-dataset' ? {} : { characterId }), ...(single ? expectedTxt : {}) } },
+                { request: { kind: 'export-dataset', expectedRevision: 45 } },
             ],
-            ['native_file_job_status', { jobId: 'synthetic-export' }],
-            [cleanupCommand, { path: handoffPath }],
-            ['native_file_job_forget', { jobId: 'synthetic-export' }],
+            ['native_file_job_status', { jobId: 'dataset-export' }],
+            ['native_dataset_export_handoff_cleanup', { path: handoffPath }],
+            ['native_file_job_forget', { jobId: 'dataset-export' }],
         ])
-    })
-
-    it.each(['cancelled', 'lease lost'] as const)('drains a stalled HTML render when %s', async reason => {
-        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-        const controller = new AbortController()
-        const failure = new Error('Synthetic lease lost')
-        let entered!: () => void
-        const rendering = new Promise<void>(resolve => { entered = resolve })
-        let finish!: () => void
-        const stalled = new Promise<string>((resolve, reject) => {
-            finish = () => reason === 'cancelled' ? resolve('late reply') : reject(new Error('late failure'))
-        })
-        let rendererSignal: AbortSignal | undefined
-        const host = createNativeJobHost([status('running'), status('cancelled')], {
-            native_file_job_chat_html_page: (args?: Record<string, unknown>) => {
-                if (args?.renewPage !== undefined) {
-                    if (!rendererSignal || args.renewPage !== 7 || args.reply) throw new Error('Invalid lease renewal')
-                    throw failure
-                }
-                // A normal poll after expiry has no page to deliver.
-                if (rendererSignal || args?.reply) return null
-                return { page: 7, characterName: 'Synthetic', start: 0, total: 1, messages: ['one'] }
-            },
-        })
-        const result = runNativeAllChatsExport({
-            format: 'html', characterId: 'owner', conversationId: 'chat', userName: 'User',
-            expectedRevision: 2, destination: { type: 'desktopPath', path: 'synthetic.html' },
-            render(_data, _name, _index, _total, signal) {
-                rendererSignal = signal
-                entered()
-                return stalled
-            },
-        }, { signal: controller.signal }, {
-            ...host.dependencies, copyToAndroidSaf: async () => { throw new Error('Unexpected publication') },
-        }).catch(error => error)
-        try {
-            await Promise.race([rendering, result])
-            if (reason === 'cancelled') controller.abort()
-            else await vi.advanceTimersToNextTimerAsync()
-            await vi.advanceTimersByTimeAsync(0)
-
-            expect(rendererSignal?.aborted).toBe(true)
-            expect(host.commands()).toContain('native_file_job_cancel')
-            expect(host.commands()).toContain('native_file_job_forget')
-        } finally {
-            finish()
-            vi.useRealTimers()
-        }
-        if (reason === 'cancelled') expect(await result).toMatchObject({ name: 'AbortError' })
-        else expect(await result).toBe(failure)
-        expect(host.calls.some(([command, args]) => command === 'native_file_job_chat_html_page' && args?.reply)).toBe(false)
     })
 
     it('writes a desktop dataset to its exact destination without a handoff', async () => {
@@ -2121,6 +1974,49 @@ describe('native file jobs', () => {
         expect(result).toEqual({ kind: 'missing' })
         expect(acquire).not.toHaveBeenCalled()
         expect(commands).not.toContain('native_file_job_finalize')
+    })
+
+    it('answers every credential request of a running official restore once, and without a token when the renewal fails', async () => {
+        const waiting = (request?: number): NativeFileJobStatus => ({
+            ...status('running'),
+            kind: 'restore-official-account-snapshot',
+            phase: 'reading-source',
+            ...(request ? { officialCredentialRequest: request } : {}),
+        })
+        const statuses: NativeFileJobStatus[] = [
+            waiting(), waiting(1), waiting(1), waiting(), waiting(2), waiting(2), waiting(3),
+            { ...waiting(), state: 'failed', phase: 'complete', error: { code: 'remote-missing', message: 'Synthetic end' } },
+        ]
+        const answers: unknown[] = []
+        const renewCredential = vi.fn()
+            .mockResolvedValueOnce('access-2')
+            .mockResolvedValueOnce('access-3')
+            .mockRejectedValueOnce(new Error('Synthetic refresh failure'))
+
+        await expect(runNativeOfficialAccountSnapshotRestore(
+            restoreRuntime(11, { acquire: vi.fn() }),
+            { baseUrl: 'https://hub.example', credential: { kind: 'bearer', token: 'access-1' } },
+            { renewCredential },
+            {
+                isTauri: () => true,
+                invoke: async (command, args) => {
+                    if (command === 'native_file_job_start') return { jobId: 'official-restore' }
+                    if (command === 'native_file_job_status') return statuses.shift()
+                    if (command === 'native_file_job_official_credential') { answers.push(args); return undefined }
+                    if (command === 'native_file_job_forget') return true
+                    throw new Error(`Unexpected command: ${command}`)
+                },
+                wait: () => new Promise((resolve) => setTimeout(resolve, 0)),
+            },
+        )).resolves.toEqual({ kind: 'missing' })
+
+        const jobId = status('running').jobId
+        expect(answers).toEqual([
+            { renewal: { jobId, token: 'access-2' } },
+            { renewal: { jobId, token: 'access-3' } },
+            { renewal: { jobId } },
+        ])
+        expect(renewCredential).toHaveBeenCalledTimes(3)
     })
 
     it('maps compatibility-required without taking the replacement fence', async () => {
@@ -4704,7 +4600,7 @@ describe('native file jobs', () => {
         expect(commands.at(-1)).toBe('native_file_job_forget')
     })
 
-    it('keeps an ordinary publication 403 in the same job for reauthentication', async () => {
+    it.each([401, 403])('keeps an ordinary publication %i in the same job for reauthentication', async (refused) => {
         const calls: Array<[string, Record<string, unknown> | undefined]> = []
         const outcome = await runNativeOfficialPublicationAttempt(
             {
@@ -4740,7 +4636,7 @@ describe('native file jobs', () => {
                                 accountId: 'account-1',
                                 session: 'session-42',
                                 saveDate: '1000',
-                                status: 403,
+                                status: refused,
                             },
                         }
                     throw new Error(`Unexpected command: ${command}`)
@@ -5516,28 +5412,24 @@ describe('native snapshot restore', () => {
 
 it.each([
     ['androidSaf', false], ['androidSaf', true], ['iosFiles', false], ['iosFiles', true],
-    ['androidSaf', 'editor-json'], ['iosFiles', 'editor-json'],
-] as const)('publishes downloads through %s (%s) and cleans their handoff', async (platform, archive) => {
-    const editor = archive === 'editor-json'
-    const kind = editor ? 'export-editor-json' : archive ? 'export-gallery-zip' : 'export-gallery-file'
-    const suggestedName = editor ? 'regexscript_export.json' : archive ? 'images.zip' : 'photo.png'
-    const destination = {type: platform, suggestedName}
-    const sourcePath = '/synthetic/native-file-jobs/handoffs/risu-download-123e4567-e89b-42d3-a456-426614174003.bin'
+] as const)('publishes gallery downloads through %s (archive=%s) and cleans their handoff', async (platform, archive) => {
+    const kind = archive ? 'export-gallery-zip' : 'export-gallery-file'
     const handoffPath = '/synthetic/native-file-jobs/handoffs/risu-download-123e4567-e89b-42d3-a456-426614174004.bin'
     let published = false
     let cleaned = false
     const selection = {kind: 'inlay' as const, keys: ['selected-inlay']}
     const publish = async (request: {sourcePath: string; suggestedName: string}) => {
         expect(request.sourcePath).toBe(handoffPath)
-        expect(request.suggestedName).toBe(suggestedName)
+        expect(request.suggestedName).toBe(archive ? 'images.zip' : 'photo.png')
         published = true
         return {bytes: 10, warningCodes: []}
     }
-    const dependencies: NativeBackupExportDependencies = {
+    const result = await runNativeGalleryExport({destination: {type: platform, suggestedName: archive ? 'images.zip' : 'photo.png'},
+        expectedRevision: 42, archive, selection}, {}, {
         isTauri: () => true,
         invoke: async (command, args) => {
             if (command === 'native_file_job_start') {
-                expect(args?.request).toEqual(editor ? {kind, format: 'regex', sourcePath} : {kind, expectedRevision: 42, selection})
+                expect(args?.request).toEqual({kind, expectedRevision: 42, selection})
                 return {jobId: 'gallery'}
             }
             if (command === 'native_file_job_status') return {jobId: 'gallery', kind, state: 'succeeded', phase: 'complete',
@@ -5552,10 +5444,7 @@ it.each([
         reserveAndroidDestination: androidSafReservationFixture().reserve,
         copyToAndroidSaf: publish,
         copyToIOSFiles: publish,
-    }
-    const result = editor
-        ? await runNativeEditorJsonExport({destination, format: 'regex', sourcePath}, {}, dependencies)
-        : await runNativeGalleryExport({destination, expectedRevision: 42, archive, selection}, {}, dependencies)
+    })
     expect(published).toBe(true)
     expect(cleaned).toBe(true)
     expect(result.handoffPath).toBeUndefined()
@@ -5579,50 +5468,4 @@ it('neither reopens nor releases an Android destination its caller reserved', as
     }
     expect(picker.bridge.reserveExport).toHaveBeenCalledOnce()
     expect(picker.bridge.releaseExport).not.toHaveBeenCalled()
-})
-
-it('validates exact owned preset source chunks and retries cleanup without CAS', async () => {
-    let forgets = 0
-    const commands: string[] = []
-    const receipt = await prepareNativePresetImport({ type: 'desktopPath', path: 'synthetic.preset' }, 'synthetic.preset', {}, {
-        isTauri: () => true, wait: async () => {},
-        invoke: async command => {
-            commands.push(command)
-            if (command === 'native_file_job_start') return { jobId: 'preset' }
-            if (command === 'native_file_job_status') return { ...status('succeeded'), kind: 'prepare-preset-import' }
-            if (command === 'native_file_job_prepared_preset') return { displayName: 'synthetic.preset', sourceBytes: 3, nativeMapping: { outcome: 'declined', reason: 'limit', name: 'presetBytes' } }
-            if (command === 'native_file_job_preset_source') return [1, 2]
-            if (command === 'native_file_job_forget') { if (++forgets === 1) throw new Error('cleanup failed'); return true }
-            throw new Error(command)
-        },
-    })
-    await expect(receipt.readSource()).rejects.toThrow('source length')
-    await expect(receipt.release()).rejects.toThrow('cleanup failed')
-    await receipt.release()
-    await expect(receipt.readSource()).rejects.toThrow('released')
-    expect(forgets).toBe(2)
-    expect(commands.some(command => command.includes('cas'))).toBe(false)
-})
-
-it.each(['json', 'risup'] as const)('publishes managed preset %s bytes and retains cleanup failure for recovery', async format => {
-    const handoff = `preset-123e4567-e89b-42d3-a456-426614174004.${format}`
-    let published = false
-    let forgotten = false
-    const result = await runNativePresetExport({ presetIndex: 2, presetId: 'exact-preset', format, expectedRevision: 17, destination: { type: 'iosFiles', suggestedName: `Synthetic.${format}` } }, {}, {
-        isTauri: () => true, wait: async () => {}, copyToAndroidSaf: async () => { throw new Error('iOS fixture') },
-        copyToIOSFiles: async () => { published = true; return { bytes: 4 } },
-        invoke: async (command, args) => {
-            if (command === 'native_file_job_start') {
-                expect(args).toEqual({ request: { kind: 'export-preset', presetIndex: 2, presetId: 'exact-preset', format, expectedRevision: 17 } })
-                return { jobId: 'preset-export' }
-            }
-            if (command === 'native_file_job_status') return { ...status('succeeded', { revision: 17, sourceBytes: 4, sourceFingerprintKind: 'whole-file-sha256', sourceSha256: 'a'.repeat(64), characterCount: 0, presetCount: 1, warningCodes: [], handoffPath: handoff }), kind: 'export-preset' }
-            if (command === 'native_preset_handoff_cleanup') { expect(published).toBe(true); throw new Error('cleanup failed') }
-            if (command === 'native_file_job_forget') { forgotten = true; return true }
-            throw new Error(command)
-        },
-    })
-    expect(result.warningCodes).toContain('cleanup-failed')
-    expect(forgotten).toBe(false)
-    expect(result.handoffPath).toBeUndefined()
 })
