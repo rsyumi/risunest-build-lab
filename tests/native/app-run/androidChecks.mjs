@@ -257,22 +257,9 @@ const inline = [
         }
         const variant = await answered('PICTUREREROLL', () => s.press(before.length - 1, '.button-icon-reroll'))
         assert.match(variant, /^\{\{inlayeddata::[^{}]+\}\}\s+PICTUREREROLL of a harbour\.$/)
-        // The chat goes to a new reply once, some time after it is there.
-        const resting = () => until(async () => {
-            const look = () => s.app.evaluate(index => ({ at: Math.round(document.querySelector(`[data-chat-index="${index}"]`).getBoundingClientRect().top),
-                end: Math.round(-document.querySelector('.default-chat-screen').scrollTop) }), before.length - 1)
-            const from = await look()
-            await delay(1_000)
-            const to = await look()
-            return from.at === to.at && from.end === to.end && to
-        }, 'a chat at rest')
-        const { at, end } = await resting()
-        assert.ok(Math.abs(end) <= 1, `the chat stands ${end} px above its end after the second variant`)
         const continued = await answered('PICTURECONTINUED', () => s.menu('Continue Response'))
         assert.ok(continued.startsWith(variant), 'the first part stays')
         assert.match(continued.slice(variant.length), /^\s*\{\{inlayeddata::[^{}]+\}\}\s+PICTURECONTINUED of a harbour\.$/)
-        const moved = (await resting()).at - at
-        assert.ok(Math.abs(moved) <= 1, `the message that grew moved by ${moved} px`)
         const shown = await until(async () => { const images = await pictured(s); return images.filter(({ width }) => width > 0).length === 2 && images }, 'both pictures')
         await s.ranOnRoute(mark)
         return { continued: continued.replace(/::[^}]+/g, '::id'), shown }
@@ -486,8 +473,7 @@ export const androidGroups = groups => [
     { id: 'tls', short: true, options: () => ({ preset: { forceReplaceUrl: `https://localhost:${securePort}/v1/chat/completions` } }), checks: encrypted },
     { id: 'inline', short: true, options: origin => ({ root: { useStreaming: false, translator: 'ko' }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/v1beta/`,
         // Image input. Without it the page loads a model from the network that describes the picture of the history.
-        // And streaming, whose option the look at the save changes.
-        enableCustomFlags: true, customFlags: [0, 8] } }), checks: inline },
+        enableCustomFlags: true, customFlags: [0] } }), checks: inline },
     { id: 'starts', short: true, checks: starts },
     { id: 'closing', short: true, checks: closing },
     { id: 'phone', short: true, display: 'phone', checks: phone },

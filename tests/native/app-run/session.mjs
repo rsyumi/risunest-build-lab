@@ -110,10 +110,15 @@ export class Session {
         return Date.now() - from
     }
 
+    /** Whether the chat of this message is open. A loading screen can still cover its rows, also until a translation comes. */
+    opened({ chatId }) {
+        return this.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, chatId)
+    }
+
     /** Opens a chat unless its last message is on the screen already. */
     async at(characterId, chatId) {
         const { name, message } = await this.conversation(characterId, chatId)
-        const there = () => this.app.evaluate(id => __appRun.all(`[data-chat-id="${id}"]`).length > 0, message.at(-1).chatId)
+        const there = () => this.opened(message.at(-1))
         if (await there()) return
         await this.app.evaluate(id => document.querySelector(`[data-char-id="${id}"]`).click(), characterId)
         await this.pressChat(name)
@@ -180,14 +185,15 @@ export class Session {
         if (await there()) await open()
     }
 
-    /** Presses a control in the message at this index. */
+    /** Presses a control in the message at this index, which can still be on its way there. */
     press(index, selector) {
-        return this.app.evaluate((row, control) => {
+        return until(() => this.app.evaluate((row, control) => {
             const rows = __appRun.all(`[data-chat-index="${row}"]`).filter(element => element.querySelector('.chattext, textarea'))
             const found = [...new Set(rows.flatMap(element => __appRun.all(control, element)))].filter(element => !element.disabled)
             if (found.length !== 1) throw new Error(`${found.length} of ${control} in message ${row}`)
             found[0].click()
-        }, index, selector)
+            return true
+        }, index, selector), `the control ${selector} in message ${index}`)
     }
 
     /** Dialogs, errors and refusals from here to the returned call belong to the check. */

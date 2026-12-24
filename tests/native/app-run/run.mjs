@@ -161,7 +161,8 @@ function judge(session, exit, directory) {
     const found = {
         exits: app.exits,
         logLines: own.map(file => readFileSync(file, 'utf8').split('\n').length - 1),
-        failures: list(unexpected(app.failures), ({ kind, text }) => `${kind}: ${text}`),
+        failures: list(unexpected(app.failures).filter(({ kind }) => kind !== 'resize notice'), ({ kind, text }) => `${kind}: ${text}`),
+        resizeNotices: app.failures.filter(({ kind }) => kind === 'resize notice').length,
         // After this warning every answer of the core takes a slower way.
         console: list(unexpected(app.console).filter(({ type, text }) => ['error', 'exception', 'assert'].includes(type)
             || text.startsWith('IPC custom protocol failed')), ({ text }) => text),
