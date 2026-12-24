@@ -267,7 +267,7 @@ const inline = [
     ['9.11 a picture in the reply to a translation', async s => {
         await s.at('second', 'second-c')
         const asked = () => s.provider.requests.filter(({ kind }) => kind === 'translate')
-        s.translation = () => ({ parts: ['PICTURETRANSLATION of a harbour.'], picture: true })
+        s.translation = { parts: ['PICTURETRANSLATION of a harbour.'], picture: true }
         const { message } = await s.conversation('second', 'second-c')
         await s.press(message.length - 1, '.button-icon-translate')
         await s.shown('PICTURETRANSLATION')

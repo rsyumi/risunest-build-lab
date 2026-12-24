@@ -453,17 +453,17 @@
         void liveHistoryVersion
         void liveParserRetry
         const resolver = parserProjectionResolver
-        // Only a reply at the end has a delivery of its own.
-        if (liveDeferDisplay || !resolver?.resolveTransientTail ||
-            index < (continuedId === undefined ? liveStoredCount : liveStoredCount - 1)) {
+        if (liveDeferDisplay || !resolver?.resolveTransientTail || index < 0) {
             liveDisplay = { message, index, reply, ticket, settled }
             return
         }
         const controller = new AbortController()
         const replaceTail = continuedId !== undefined
+        const totalMessages = replaceTail ? liveStoredCount : liveStoredCount + 1
         void resolver.resolveTransientTail({
             message,
             storedTotalMessages: liveStoredCount,
+            index,
             replaceTail,
             signal: controller.signal,
             onStale: () => { if (!controller.signal.aborted) liveParserRetry += 1 },
@@ -472,11 +472,12 @@
             if (signal.aborted) return
             const source = tail.messages[tail.projectedChatID]
             if (tail.characterId !== reply.characterId || tail.conversationId !== reply.conversationId ||
-                tail.chatID !== index || tail.totalMessages !== index + 1 || !tail.context.transientReply ||
+                tail.chatID !== index || tail.totalMessages !== totalMessages || !tail.context.transientReply ||
                 !source || source.role !== message.role || source.chatId !== reply.messageId || source.data !== reply.text) {
                 throw new ChatParserHistoryProjectionStaleError()
             }
-            const projection = {
+            // Only a reply at the end is read from its delivery.
+            const projection = tail.followedReply ? tail : {
                 ...tail,
                 liveDelivery: { ticket, sequence: reply.sequence, ...(replaceTail && { replaceTail: true as const }) },
             }
@@ -3926,20 +3927,19 @@
     class="flex flex-col-reverse"
     bind:this={chatTail}
 ></div>
-{#if liveRowDisplay}
-    {#key liveRowDisplay.message.chatId}
-        <div
-            class="chat-message-container"
-            class:is-latest-chat-row={liveRowDisplay.index >= (visibleLiveReplyId === undefined ? liveStoredCount - 1 : liveStoredCount)}
-            data-native-live-reply={liveRowDisplay.message.chatId}
-            data-chat-index={liveRowDisplay.index}
-            style:overflow-anchor="none"
-            bind:this={liveReplyElement}
-        >
-            <Chat {...liveChatProps(liveRowDisplay.index, liveRowDisplay.message)} />
-        </div>
-    {/key}
-{/if}
+<!-- An item keeps its last value, which a script can ask of the row after the reply ended and before the row is gone. -->
+{#each liveRowDisplay ? [liveRowDisplay] : [] as row (row.message.chatId)}
+    <div
+        class="chat-message-container"
+        class:is-latest-chat-row={row.index >= (visibleLiveReplyId === undefined ? liveStoredCount - 1 : liveStoredCount)}
+        data-native-live-reply={row.message.chatId}
+        data-chat-index={row.index}
+        style:overflow-anchor="none"
+        bind:this={liveReplyElement}
+    >
+        <Chat {...liveChatProps(row.index, row.message)} />
+    </div>
+{/each}
 <div
     class="flex flex-col-reverse"
     bind:this={chatBody}

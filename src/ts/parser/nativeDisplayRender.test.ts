@@ -227,6 +227,25 @@ it('reads a detached reply after the messages before the one it takes the place 
     } })
 })
 
+it.each([
+    ['a new', false, { totalMessages: 5, edit: { start: 2, deleteCount: 0 } }],
+    ['a continued', true, { totalMessages: 4, edit: { start: 2, deleteCount: 1 } }],
+] as const)('reads %s reply that stored messages follow as a message at its place', async (_name, replaces, { totalMessages, edit }) => {
+    const reply = { role: 'char' as const, data: 'streamed', chatId: 'reply' }
+    const { source } = openHistory([{ ...saved, edits }, { ...saved, edits }, { ...saved, revision: 8 }], null, 'ordered')
+    const context: NativeDisplayContext = { ...row(source), index: 2, chatId: 'reply', transient: reply, followedReply: { replaces } }
+    const placed = { ...edit, messages: [reply] }
+    const calls = serve([{ text: 'prepared', reads: [], untracked: false }, step({ kind: 'scripts', text: 'streamed' }), scriptStep(finished), done('ok')])
+    await prepareDisplayNatively(context, undefined, undefined, { text: reply.data, markup: false })
+    await renderDisplayNatively({ ...request, context }, host({ scripts: scripted(true) }))
+    for (const call of calls.slice(0, 2)) {
+        expect(call[1].request).toMatchObject({ context: {
+            index: 2, chatId: 'reply', transient: undefined, totalMessages, nativeHistory: { edits: [...edits, placed] },
+        } })
+    }
+    expect(calls[2][1].reply).toMatchObject({ kind: 'runScripts', history: { revision: 8, totalMessages, edits: [placed] } })
+})
+
 it.each(['display-stale', 'display-memory'])('asks again over the current messages when the app core answers %s before the scripts ran', async (reason) => {
     vi.useFakeTimers()
     const { source } = openHistory([saved, { ...saved, revision: 8, edits }])
