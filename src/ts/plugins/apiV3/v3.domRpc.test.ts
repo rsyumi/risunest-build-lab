@@ -17,7 +17,8 @@ import {
     waitForV3PluginStartup,
 } from './v3.svelte'
 import { registerOwnedPluginMCP } from '../hostToolHost'
-import { requestPluginModel } from '../../process/request/request'
+import { requestChatDataMain } from '../../process/request/request'
+import { getInlayAsset, getInlayAssetMetadata } from '../../process/files/inlays'
 import { doingChat } from '../../process/index.svelte'
 import { additionalMessageButtons } from '../messageButtons.svelte'
 import { chatViewEvents } from '../chatViewHost.svelte'
@@ -488,6 +489,30 @@ function __postToParent(message) {
         expect(document.querySelectorAll('iframe[data-risu-plugin-frame]')).toHaveLength(0)
     })
 
+    it('starts plugins in list order when an earlier one takes longer to prepare', async () => {
+        mocks.native = true
+        let prepareFirst = () => {}
+        const firstPrepared = new Promise<void>((resolve) => { prepareFirst = resolve })
+        const prepared: string[] = []
+        mocks.invoke.mockImplementation(async (command, args) => {
+            if (command !== 'pds_begin_plugin_claim_session') return null
+            if (args.owner === 'first-fixture') await firstPrepared
+            prepared.push(args.owner)
+            return null
+        })
+        const run = vi.spyOn(SandboxHost.prototype, 'run')
+
+        const loading = loadV3Plugins([
+            { name: 'first-fixture', script: '' },
+            { name: 'second-fixture', script: '' },
+        ] as any)
+        await vi.waitFor(() => expect(prepared).toEqual(['second-fixture']))
+        prepareFirst()
+        await loading
+
+        expect(run.mock.calls.map(([, , name]) => name)).toEqual(['first-fixture', 'second-fixture'])
+    })
+
     it('allows onUnload to reacquire the main document and remove its own DOM', async () => {
         await startFixture('cleanup-dom', `
             globalThis.rpcReady = (async () => {
@@ -546,7 +571,7 @@ function __postToParent(message) {
 
     it('aborts a running model request when its sandbox unloads', async () => {
         let signal: AbortSignal | undefined
-        vi.mocked(requestPluginModel).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
+        vi.mocked(requestChatDataMain).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
             signal = abortSignal
             signal!.addEventListener('abort', () => resolve({type:'fail', result:'aborted'}), {once:true})
         }))
@@ -558,6 +583,33 @@ function __postToParent(message) {
         expect(signal?.aborted).toBe(false)
         await loadV3Plugins([])
         expect(signal?.aborted).toBe(true)
+    })
+
+    it('cancels a running model request through the abortSignal the plugin passed', async () => {
+        let signal: AbortSignal | undefined
+        vi.mocked(requestChatDataMain).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
+            signal = abortSignal
+            signal!.addEventListener('abort', () => resolve({type:'fail', result:'aborted'}), {once:true})
+        }))
+        await startFixture('model-abort', `
+            globalThis.rpcReady = Promise.resolve();
+            globalThis.controller = new AbortController();
+            globalThis.answer = risuai.runLLMModel({mode:'model', messages:[], abortSignal:globalThis.controller.signal});
+        `)
+        await vi.waitFor(() => expect(signal).toBeDefined())
+        expect(signal?.aborted).toBe(false)
+        expect(await guest('model-abort', 'globalThis.controller.abort(); return JSON.stringify(await globalThis.answer)'))
+            .toBe(JSON.stringify({type:'fail', result:'aborted'}))
+    })
+
+    it('tells the plugin when an inlay was created', async () => {
+        vi.mocked(getInlayAsset).mockResolvedValue({ data: 'data:image/png;base64,', ext: 'png', name: 'picture', type: 'image' })
+        vi.mocked(getInlayAssetMetadata).mockResolvedValue({
+            key: 'picture', kind: 'inlay', size: 0, mime: 'image/png', name: 'picture', ext: 'png', inlayType: 'image',
+            metadata: { createdAt: 1_700_000_000_000 },
+        })
+        await startFixture('inlay-date', 'globalThis.rpcReady = Promise.resolve();')
+        expect(await guest('inlay-date', "return (await risuai.readInlay('picture')).created")).toBe(1_700_000_000_000)
     })
 
     it('disposes an MCP registration made through the guest API', async () => {

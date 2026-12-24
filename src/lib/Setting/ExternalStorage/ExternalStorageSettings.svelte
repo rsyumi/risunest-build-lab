@@ -23,7 +23,7 @@
     import { externalErrorLabel, externalFormatCode, externalSyncFailureText, externalSyncStatusView } from 'src/ts/storage/sync/syncStatusView'
     import { pauseSync, resumeSync } from 'src/ts/storage/sync/syncPause'
     import BindingTargetSwitch from 'src/ts/storage/sync/BindingTargetSwitch.svelte'
-    import { isSyncPaused, PREVIOUS_FILES_DOWNLOAD_FAILED, SERVER_DISCONNECT_REQUIRED } from 'src/ts/storage/sync/bindingFlow'
+    import { isSyncPaused, PREVIOUS_FILES_DOWNLOAD_FAILED } from 'src/ts/storage/sync/bindingFlow'
     import { language } from 'src/lang'
     import { externalJobFixedOn, externalJobIsActive, externalJobIsPaused, externalJobProgress, externalNeedsUnlock, externalRemedyConnection, externalRenewalConnection, mergeExternalHistoryItems } from 'src/ts/storage/sync/external/connection'
     import { externalRenewalOpen, externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
@@ -134,9 +134,7 @@
             await refreshExternalStorageProductionState()
             error = ''
         } catch (reason) {
-            const kind = externalErrorKind(reason)
-            error = kind === PREVIOUS_FILES_DOWNLOAD_FAILED ? language.lwwSync.downloadFailedNotConnected
-                : kind === SERVER_DISCONNECT_REQUIRED ? language.lwwSync.disconnectServerFirst : externalErrorMessage(strings, reason)
+            error = externalErrorKind(reason) === PREVIOUS_FILES_DOWNLOAD_FAILED ? language.lwwSync.downloadFailedNotConnected : externalErrorMessage(strings, reason)
         }
         finally {
             await refresh(true)
@@ -1334,7 +1332,7 @@
         width: 2.25rem;
         height: 2.25rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
         color: var(--color-subtext);
     }
@@ -1383,7 +1381,7 @@
         gap: 0.625rem;
         padding: 0.75rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
     }
     .unlock-field {
@@ -1408,7 +1406,7 @@
         min-width: 0;
         overflow: hidden;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
     }
     .setting {
@@ -1569,7 +1567,7 @@
         min-width: 0;
         padding: 0.625rem 0.75rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-darkbg);
     }
     .stat dt {
@@ -1713,7 +1711,7 @@
         overflow-y: auto;
         padding: 1.25rem;
         border: 1px solid var(--risu-theme-darkborderc);
-        border-radius: 0.5rem;
+        border-radius: var(--radius-lg);
         background: var(--risu-theme-bgcolor);
         color: var(--risu-theme-textcolor);
     }

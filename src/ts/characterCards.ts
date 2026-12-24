@@ -3,7 +3,7 @@ import { decodeImportUtf8, parseImportJson, type ParsedImportJson } from './impo
 import { runContentImport } from './storage/contentImportOperation'
 import { writable, type Writable } from 'svelte/store'
 import { alertCardExport, alertClear, alertConfirm, alertError, alertInput, alertMd, alertNormal, alertRisuServiceTOS, alertStore, alertWait } from "./alert"
-import { defaultSdDataFunc, type character, setDatabase, type customscript, type loreSettings, type loreBook, type triggerscript, importPreset, setCurrentCharacter, getCurrentCharacter, getCharacterByIndex, getDatabase, setDatabaseLite, appVer } from "./storage/database.svelte"
+import { defaultSdDataFunc, type character, setDatabase, type customscript, type loreSettings, type loreBook, type triggerscript, importPreset, setCurrentCharacter, getCurrentCharacter, getDatabase, setDatabaseLite, appVer } from "./storage/database.svelte"
 import { checkNullish, decryptBuffer, isKnownUri, selectFileByDom, sleep } from "./util"
 import { language } from "src/lang"
 import { v4 as uuidv4, v4 } from 'uuid';
@@ -15,7 +15,6 @@ import { DBState, SettingsMenuIndex, ShowRealmFrameStore, selectedCharID, settin
 import { hasher } from "./parser/parser.svelte"
 import { type CharacterCardV3, type LorebookEntry } from '@risuai/ccardlib'
 import { reencodeImage } from "./process/files/inlays"
-import { watchForSend } from "./process/generationState"
 import { PngChunk } from "./pngChunk"
 import type { OnnxModelFiles } from "./process/transformers"
 import { CharXImporter, CharXWriter } from "./process/processzip"
@@ -312,7 +311,8 @@ async function importCharacterWithNotices<T extends boolean = false>(f: {
         }
         let lorebook: loreBook[] = null
         if (importer.moduleData) {
-            const md = await readModule(Buffer.from(importer.moduleData))
+            // Asked once from the card after its assets are saved.
+            const md = await readModule(Buffer.from(importer.moduleData), { confirmLowLevelAccess: false })
             card.data.extensions ??= {}
             card.data.extensions.risuai ??= {}
             card.data.extensions.risuai.triggerscript = md.trigger ?? []
@@ -921,9 +921,10 @@ export function convertOffSpecCards(charaData:OldTavernChar|CharacterCardV2Risu,
 }
 
 export async function exportChar(charaID:number):Promise<string> {
-    const selected = getDatabase().characters[charaID]
-    const { chaId, name } = selected
-    const browserCharacter = isTauri ? undefined : safeStructuredClone(getCharacterByIndex(charaID, {snapshot: true}))
+    const db = getDatabase({snapshot: true})
+    let char = safeStructuredClone(db.characters[charaID])
+
+
 
     const option = await alertCardExport()
     if(option.type === ''){
@@ -932,8 +933,8 @@ export async function exportChar(charaID:number):Promise<string> {
             try {
                 const appendedJpeg = option.type2 === 'charxJpeg'
                 const nativeResult = await exportNativeCharacterCharxFromPicker({
-                    characterId: chaId,
-                    suggestedName: `${name || 'character'}.${appendedJpeg ? 'jpeg' : 'charx'}`,
+                    characterId: char.chaId,
+                    suggestedName: `${char.name || 'character'}.${appendedJpeg ? 'jpeg' : 'charx'}`,
                     ...(appendedJpeg ? { container: 'appended-charx-jpeg' as const } : {}),
                     projectCharacter: (leasedDetail) => {
                         const leasedCharacter = {
@@ -971,8 +972,8 @@ export async function exportChar(charaID:number):Promise<string> {
             const startedAt = Date.now()
             try {
                 const nativeResult = await exportNativeCharacterCardFromPicker({
-                    characterId: chaId,
-                    suggestedName: `${name || 'character'}.${option.type2}`,
+                    characterId: char.chaId,
+                    suggestedName: `${char.name || 'character'}.${option.type2}`,
                     format: option.type2 === 'json' ? 'json-card' : 'png-card',
                     projectCharacter: (leasedDetail) => {
                         const leasedCharacter = {
@@ -992,7 +993,6 @@ export async function exportChar(charaID:number):Promise<string> {
                 return ''
             }
         }
-        const char = browserCharacter ?? safeStructuredClone(selected)
         if(!char.image){
             const res = await fetch('/none.webp')
             const data = new Uint8Array(await res.arrayBuffer())
@@ -1001,32 +1001,6 @@ export async function exportChar(charaID:number):Promise<string> {
         await exportCharacterCard(char, option.type2 === 'json' ? 'json' : (option.type2 === 'charx' ? 'charx' : option.type2 === 'charxJpeg' ? 'charxJpeg' : 'png'), {spec: 'v3'})
     }
     else if(option.type === 'ccv2'){
-        if(isTauri){
-            const startedAt = Date.now()
-            try {
-                const nativeResult = await exportNativeCharacterCardFromPicker({
-                    characterId: chaId,
-                    suggestedName: `${name || 'character'}.png`,
-                    format: 'png-card-v2',
-                    projectCharacter: (leasedDetail) => {
-                        const leasedCharacter = {
-                            ...safeStructuredClone(leasedDetail),
-                            chats: [],
-                        } as character
-                        fillShownDetail(leasedCharacter)
-                        return createBaseV2(leasedCharacter) as unknown as Record<string, unknown>
-                    },
-                })
-                if(nativeResult !== undefined){
-                    return ''
-                }
-            }
-            catch(error){
-                presentContentExportError(error, startedAt)
-                return ''
-            }
-        }
-        const char = browserCharacter ?? safeStructuredClone(selected)
         if(!char.image){
             const res = await fetch('/none.webp')
             const data = new Uint8Array(await res.arrayBuffer())
@@ -2404,7 +2378,6 @@ export async function downloadRisuHub(id:string, arg:{
     forceRedirect?: boolean
     creator?: string
 } = {}) {
-    const sendStarted = watchForSend()
     let background: MobileBackgroundTask | undefined
     try {
         let creator = arg.creator
@@ -2465,7 +2438,7 @@ export async function downloadRisuHub(id:string, arg:{
             db = getDatabase()
             if(characterId && (db.goCharacterOnImport || arg.forceRedirect)){
                 const index = db.characters.findIndex((character) => character.chaId === characterId)
-                await changeChar(index, { sendStarted })
+                await changeChar(index)
             }   
             return
         }
@@ -2481,7 +2454,7 @@ export async function downloadRisuHub(id:string, arg:{
         let db = getDatabase()
         if(characterId && (db.goCharacterOnImport || arg.forceRedirect)){
             const index = db.characters.findIndex((character) => character.chaId === characterId)
-            await changeChar(index, { sendStarted })
+            await changeChar(index)
             alertClear()
         }
     } catch (error) {

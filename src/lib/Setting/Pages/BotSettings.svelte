@@ -24,14 +24,9 @@
     import SelectInput from "src/lib/UI/GUI/SelectInput.svelte";
     import OptionInput from "src/lib/UI/GUI/OptionInput.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
-    import SegmentedControl from "src/lib/UI/GUI/SegmentedControl.svelte";
-    import { getOpenRouterModels, toModelGridItem as orToGridItem } from "src/ts/model/openrouter";
-    import { getNanoGPTModels, getNanoGPTSubscriptionModels, toModelGridItem as ngToGridItem } from "src/ts/model/nanogpt";
-    import { getOllamaModels } from "src/ts/model/ollama";
-    import ModelGrid from "src/lib/UI/ModelGrid.svelte";
+    import ModelGridPicker from "src/lib/UI/ModelGridPicker.svelte";
     import NanoGPTDashboard from "src/lib/UI/NanoGPTDashboard.svelte";
     import NanoGPTProviderPicker from "src/lib/UI/NanoGPTProviderPicker.svelte";
-    import type { ModelGridPinnedItem } from "src/ts/model/modelGrid";
     import OobaSettings from "./OobaSettings.svelte";
     import Accordion from "src/lib/UI/Accordion.svelte";
     import OpenrouterSettings from "./OpenrouterSettings.svelte";
@@ -51,11 +46,6 @@
     import SeparateParametersSection from "./SeparateParametersSection.svelte";
     import AuxModelSelectors from './Model/AuxModelSelectors.svelte'
     
-    const openrouterPinnedItems: ModelGridPinnedItem[] = [
-        { id: 'risu/free',       displayName: 'Free Auto',       providerName: 'Risu'       },
-        { id: 'openrouter/auto', displayName: 'OpenRouter Auto', providerName: 'OpenRouter' },
-    ]
-
     // Reset model selection and display name when subscription mode toggles
     let _nanogptSubModeInitialized = false
     $effect(() => {
@@ -88,8 +78,7 @@
         }
     })
 
-    // Null for a text the tokenizer cannot read.
-    let tokens = $state<Record<'mainPrompt' | 'jailbreak' | 'globalNote', number | null>>({
+    let tokens = $state({
         mainPrompt: 0,
         jailbreak: 0,
         globalNote: 0,
@@ -102,10 +91,9 @@
     let { goPromptTemplate = () => {} }: Props = $props();
 
     async function loadTokenize(){
-        const count = (text: string) => tokenizeAccurate(text, true, DBState.db).catch(() => null)
-        tokens.mainPrompt = await count(DBState.db.mainPrompt)
-        tokens.jailbreak = await count(DBState.db.jailbreak)
-        tokens.globalNote = await count(DBState.db.globalNote)
+        tokens.mainPrompt = await tokenizeAccurate(DBState.db.mainPrompt, true, DBState.db)
+        tokens.jailbreak = await tokenizeAccurate(DBState.db.jailbreak, true, DBState.db)
+        tokens.globalNote = await tokenizeAccurate(DBState.db.globalNote, true, DBState.db)
     }
 
     $effect.pre(() => {
@@ -124,16 +112,6 @@
     let submenu = $state(DBState.db.useLegacyGUI ? -1 : 0)
     let modelInfo = $derived(getModelInfo(DBState.db.aiModel, DBState.db))
     let subModelInfo = $derived(getModelInfo(DBState.db.subModel, DBState.db))
-    let nanogptInputMode = $state<'list' | 'manual'>(DBState.db.nanogptRequestModel && !DBState.db.nanogptRequestModelName ? 'manual' : 'list')
-    // svelte-ignore state_referenced_locally
-    let prevNanogptInputMode = nanogptInputMode;
-    $effect(() => {
-        if (nanogptInputMode !== prevNanogptInputMode) {
-            DBState.db.nanogptRequestModel = '';
-            DBState.db.nanogptRequestModelName = '';
-            prevNanogptInputMode = nanogptInputMode;
-        }
-    });
 
     let usesOllamaLocal = $derived(DBState.db.aiModel === 'ollama-hosted' || DBState.db.subModel === 'ollama-hosted')
     let usesOllamaCloud = $derived(DBState.db.aiModel === 'ollama-cloud' || DBState.db.subModel === 'ollama-cloud')
@@ -142,7 +120,7 @@
 <PresetHeader />
 
 {#if submenu !== -1}
-    <div class="flex w-full rounded-md border border-darkborderc mb-4">
+    <div class="flex w-full rounded-md border border-darkborderc mb-4 risu-seg">
         <button onclick={() => {
             submenu = 0
         }} class="p-2 flex-1 border-r border-darkborderc" class:bg-darkbutton={submenu === 0}>
@@ -263,33 +241,7 @@
         {/if}
 
         {#if usesOllamaCloud}
-        <span class="text-textcolor mt-4">Ollama {language.model}</span>
-        <SegmentedControl
-            bind:value={DBState.db.ollamaInputMode}
-            options={[
-                { value: 'list', label: language.nanoGPTSelectFromList },
-                { value: 'manual', label: language.nanoGPTManualInput }
-            ]}
-            size="md"
-        />
-
-        {#if DBState.db.ollamaInputMode === 'manual'}
-            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaCloudModel} placeholder={language.model} oninput={() => DBState.db.ollamaCloudModelName = ''} />
-        {:else}
-            {#await getOllamaModels(DBState.db.ollamaURL, 'cloud', DBState.db.ollamaApiKey)}
-                <ModelGrid bind:value={DBState.db.ollamaCloudModel} loading={true} />
-            {:then cloudModels}
-                <ModelGrid
-                    bind:value={DBState.db.ollamaCloudModel}
-                    items={cloudModels ?? []}
-                    selectedLabelOverride={DBState.db.ollamaCloudModel ? `Cloud / ${DBState.db.ollamaCloudModelName || DBState.db.ollamaCloudModel}` : undefined}
-                    onselect={(_id, name) => {
-                        DBState.db.ollamaModelSource = 'cloud'
-                        DBState.db.ollamaCloudModelName = name
-                    }}
-                />
-            {/await}
-        {/if}
+        <ModelGridPicker source="ollama-cloud" />
 
             <span class="text-textcolor mt-4">Ollama {language.apiKey}</span>
             <TextInput hideText={DBState.db.hideApiKey} marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaApiKey} />
@@ -358,49 +310,20 @@
             </div>
         {/if}
 
-        <span class="text-textcolor mt-4">NanoGPT {language.model}</span>
-        <SegmentedControl
-            bind:value={nanogptInputMode}
-            options={[
-                { value: 'list', label: language.nanoGPTSelectFromList },
-                { value: 'manual', label: language.nanoGPTManualInput }
-            ]}
-            size="md"
-        />
-
-        {#if nanogptInputMode === 'manual'}
-            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.nanogptRequestModel} placeholder={language.nanoGPTManualModelSelect} oninput={() => DBState.db.nanogptRequestModelName = ''}/>
-        {:else}
-            {#await Promise.all([getNanoGPTModels(), getNanoGPTSubscriptionModels(DBState.db.nanogptKey)])}
-                <ModelGrid bind:value={DBState.db.nanogptRequestModel} loading={true} />
-            {:then [regular, sub]}
-                <ModelGrid
-                    bind:value={DBState.db.nanogptRequestModel}
-                    items={DBState.db.nanogptUseSubscriptionEndpoint ? (sub ?? []).map(ngToGridItem) : (regular ?? []).map(ngToGridItem)}
-                    showSubBadge={DBState.db.nanogptUseSubscriptionEndpoint}
-                    selectedLabelOverride={DBState.db.nanogptRequestModel && !DBState.db.nanogptRequestModelName ? DBState.db.nanogptRequestModel : undefined}
-                    onselect={(_id, name) => { DBState.db.nanogptRequestModelName = name }}
-                />
-                {#if !DBState.db.nanogptUseSubscriptionEndpoint}
-                    <NanoGPTProviderPicker
-                        apiKey={DBState.db.nanogptKey}
-                        modelId={DBState.db.nanogptRequestModel}
-                        bind:value={DBState.db.nanogptProvider}
-                    />
-                {/if}
-            {/await}
+        <ModelGridPicker source="nanogpt" />
+        {#if DBState.db.nanogptInputMode !== 'manual' && !DBState.db.nanogptUseSubscriptionEndpoint}
+            <NanoGPTProviderPicker
+                apiKey={DBState.db.nanogptKey}
+                modelId={DBState.db.nanogptRequestModel}
+                bind:value={DBState.db.nanogptProvider}
+            />
         {/if}
     {/if}
     {#if DBState.db.aiModel === 'openrouter' || DBState.db.subModel === 'openrouter'}
         <span class="text-textcolor mt-4">OpenRouter {language.apiKey}</span>
         <TextInput hideText={DBState.db.hideApiKey} marginBottom={false} size={"sm"} bind:value={DBState.db.openrouterKey} />
 
-        <span class="text-textcolor mt-4">OpenRouter {language.model}</span>
-        {#await getOpenRouterModels()}
-            <ModelGrid bind:value={DBState.db.openrouterRequestModel} pinnedItems={openrouterPinnedItems} loading={true} />
-        {:then m}
-            <ModelGrid bind:value={DBState.db.openrouterRequestModel} items={(m ?? []).map(orToGridItem)} pinnedItems={openrouterPinnedItems} />
-        {/await}
+        <ModelGridPicker source="openrouter" />
     {/if}
     {#if DBState.db.aiModel === 'openrouter' || DBState.db.aiModel === 'reverse_proxy'}
         <span class="text-textcolor">{language.tokenizer}</span>
@@ -683,6 +606,9 @@
             }}><DownloadIcon /></button>
             <button class="font-medium cursor-pointer hover:text-textcolor" onclick={async () => {
                 const sel = await selectSingleFile(['json'])
+                if(!sel){
+                    return
+                }
                 const utf8 = new TextDecoder().decode(sel.data)
                 if(Array.isArray(JSON.parse(utf8))){
                     for(const [text, value] of DBState.db.bias){
@@ -793,6 +719,7 @@
             {@render CustomFlagButton('claudeAdaptiveThinking', 22)}
             {@render CustomFlagButton('claudeXHighEffort', 23)}
             {@render CustomFlagButton('deepSeekThinkingToggle', 24)}
+            {@render CustomFlagButton('kimiK3PreservedThinking', 28)}
 
         {/if}
     </Accordion>
@@ -860,13 +787,13 @@
     {#if !DBState.db.promptTemplate}
         <span class="text-textcolor">{language.mainPrompt} <Help key="mainprompt"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.mainPrompt}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.mainPrompt ?? '?'} {language.tokens}</span>
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.mainPrompt} {language.tokens}</span>
         <span class="text-textcolor">{language.jailbreakPrompt} <Help key="jailbreak"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.jailbreak}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.jailbreak ?? '?'} {language.tokens}</span>
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.jailbreak} {language.tokens}</span>
         <span class="text-textcolor">{language.globalNote} <Help key="globalNote"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.globalNote}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.globalNote ?? '?'} {language.tokens}</span>  
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.globalNote} {language.tokens}</span>  
         <span class="text-textcolor mb-2 mt-4">{language.formatingOrder} <Help key="formatOrder"/></span>
         <DropList bind:list={DBState.db.formatingOrder} />
         <div class="flex items-center mt-4">

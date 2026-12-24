@@ -14,9 +14,7 @@
         skipAppUpdate,
     } from 'src/ts/update/controller'
     import { buildUpdateDialogModel } from 'src/ts/gui/updateDialogModel'
-    import { latestEvaluation } from 'src/ts/text/latestEvaluation'
-    import { renderReleaseNotes } from 'src/ts/text/textService'
-    import { readReleaseNotes, selectLocalizedNotes, type ReleaseNoteBlock, type ReleaseNoteInline } from 'src/ts/update/notes'
+    import { parseReleaseNotes, selectLocalizedNotes, type ReleaseNoteInline } from 'src/ts/update/notes'
     import { getCurrentWindow } from '@tauri-apps/api/window'
 
     let panel = $state<HTMLDivElement | undefined>()
@@ -25,21 +23,9 @@
     const open = $derived($appUpdateState.popupVisible)
     const model = $derived(buildUpdateDialogModel($appUpdateState))
     const locale = $derived(getDatabase().language ?? 'en')
-    const notes = $derived($appUpdateState.update
+    const noteBlocks = $derived(parseReleaseNotes($appUpdateState.update
         ? selectLocalizedNotes($appUpdateState.update.localizedNotes, locale, $appUpdateState.update.notes)
-        : '')
-    let noteBlocks = $state.raw<ReleaseNoteBlock[]>([])
-    const renderNotes = latestEvaluation()
-
-    $effect(() => {
-        const markdown = notes
-        void renderNotes(() => renderReleaseNotes(markdown)).then(
-            (html) => { if (html !== undefined) noteBlocks = readReleaseNotes(html) },
-            // The notes stay readable as they were written.
-            () => { noteBlocks = [{ type: 'paragraph', content: [{ type: 'text', text: markdown }] }] },
-        )
-        return () => renderNotes.cancel()
-    })
+        : ''))
 
     onMount(() => {
         const keydown = (event: KeyboardEvent) => {
@@ -76,7 +62,7 @@
 
 {#if model.open}
     <div role="presentation" class="fixed inset-0 z-work-dialog-update flex items-center justify-center bg-black/60 p-4" onclick={dismissBackdrop}>
-        <div bind:this={panel} tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="app-update-title" class="flex max-h-[90dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-5 text-textcolor outline-hidden">
+        <div bind:this={panel} tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="app-update-title" class="risunest-ui risunest-dialog flex max-h-[90dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-lg border border-darkborderc bg-darkbg p-5 text-textcolor outline-hidden">
             <header>
                 <h2 id="app-update-title" class="text-lg font-bold">{text.dialogTitle}</h2>
                 {#if $appUpdateState.update}

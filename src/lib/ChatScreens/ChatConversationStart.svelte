@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { character, Chat as StoredChat } from 'src/ts/storage/database.svelte'
+    import type { character } from 'src/ts/storage/database.svelte'
     import { language } from 'src/lang'
     import Chat from './Chat.svelte'
     import CreatorQuote from './CreatorQuote.svelte'
@@ -9,7 +9,6 @@
     import type { SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
     import type { ConversationViewportSnapshot } from 'src/ts/conversationViewportSource'
     import { CbsHistoryDependencies, hasCbsHistoryChanges } from 'src/ts/cbsHistoryAccess'
-    import { supersededReason } from 'src/ts/abortSignals'
 
     let {
         currentCharacter,
@@ -25,9 +24,7 @@
         onDisplaySettled,
         displayRequestOrder,
     }: {
-        currentCharacter: Pick<character, 'chaId' | 'name' | 'virtualscript' | 'customscript' | 'additionalAssets'
-            | 'emotionImages' | 'triggerscript' | 'creatorNotes' | 'removedQuotes' | 'firstMessage'
-            | 'alternateGreetings' | 'largePortrait' | 'chatPage'> & { chats: Pick<StoredChat, 'fmIndex'>[] }
+        currentCharacter: character
         resolvedImage: string
         showAiWarning: boolean
         totalMessages: number
@@ -70,8 +67,8 @@
     }
 
     async function prepareParser(retries = 2): Promise<void> {
-        preparingController?.abort(supersededReason)
-        parserController?.abort(supersededReason)
+        preparingController?.abort()
+        parserController?.abort()
         parserLease?.release()
         parserLease = null
         const generation = ++parserRequestGeneration
@@ -135,9 +132,9 @@
         void prepareParser()
         return () => {
             destroyed = true
-            preparingController?.abort(supersededReason)
+            preparingController?.abort()
             parserRequestGeneration += 1
-            parserController?.abort(supersededReason)
+            parserController?.abort()
             parserLease?.release()
             parserLease = null
         }
@@ -159,7 +156,7 @@
         >
             <span>{language.chatDataLoadFailed}</span>
             <button
-                class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
+                class="risu-btn risu-btn-outlined rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
                 onclick={() => prepareParser(0)}
             >
                 {language.hypaV3Modal.retry}
