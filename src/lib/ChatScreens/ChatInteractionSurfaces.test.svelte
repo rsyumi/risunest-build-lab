@@ -1,6 +1,9 @@
 <script lang="ts">
     import DefaultChatScreen from './DefaultChatScreen.svelte'
     import Sidebar from '../SideBars/Sidebar.svelte'
+    import TextEditorPopup from '../Others/TextEditorPopup.svelte'
+    import { textEditorPopup } from 'src/ts/gui/textEditorPopup.svelte'
+    import MobileFooter from '../Mobile/MobileFooter.svelte'
     import MobileBody from '../Mobile/MobileBody.svelte'
     import BookmarkList from '../Others/BookmarkList.svelte'
     import ModuleScopeMenu from '../Setting/Pages/Module/ModuleScopeMenu.svelte'
@@ -13,6 +16,7 @@
 
 {#if surface === 'mobile'}
     <MobileBody />
+    <MobileFooter />
 {:else}
     <div class="flex h-full">
         {#if surface === 'desktop'}
@@ -27,4 +31,9 @@
 <!-- App.svelte hosts the module menu the chat list opens. -->
 {#if $moduleScopeMenuOpen}
     <ModuleScopeMenu close={() => moduleScopeMenuOpen.set(false)} />
+{/if}
+{#if textEditorPopup.request}
+    {#key textEditorPopup.request}
+        <TextEditorPopup request={textEditorPopup.request} />
+    {/key}
 {/if}
