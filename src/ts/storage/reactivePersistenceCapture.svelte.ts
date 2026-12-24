@@ -380,17 +380,21 @@ export function createPersistenceCanonicalCapture(read: {
     const shellDetail = objectCapture(() => read.character() as Record<string, unknown> | null, new Set(['chats']), false)
     // Share one reactive read across rendered rows. Untracked fields cannot establish freshness.
     const displayRoot = $derived.by(rootCapture.reactive)
-    const displayChat = objectCapture(() => {
-        const owner = read.character() as character | null
-        return (owner?.chats[owner.chatPage ?? 0] ?? null) as unknown as Record<string, unknown> | null
-    }, new Set(['message', 'scriptstate', 'isStreaming']), false)
-    const display = $derived.by(() => {
-        const entries = displayRoot
-        const detail = shellDetail(true)
-        const metadata = displayChat(true)
-        if (!entries || !detail || !metadata) return null
-        return { rootEntries: () => entries, live: ownedValue(detail), chat: ownedValue(metadata) }
-    })
+    const captureDisplay = () => {
+        const displayChat = objectCapture(() => {
+            const owner = read.character() as character | null
+            return (owner?.chats[owner.chatPage ?? 0] ?? null) as unknown as Record<string, unknown> | null
+        }, new Set(['message', 'scriptstate', 'isStreaming']), false)
+        const captured = $derived.by(() => {
+            const entries = displayRoot
+            const detail = shellDetail(true)
+            const metadata = displayChat(true)
+            if (!entries || !detail || !metadata) return null
+            return { rootEntries: () => entries, live: ownedValue(detail), chat: ownedValue(metadata) }
+        })
+        return () => captured
+    }
+    let display = captureDisplay()
     const shellChats = new Map<Chat, ReturnType<typeof objectCapture>>()
     let previousShellParts: unknown[] = []
     let previousShell: NonNullable<ReturnType<NonNullable<PersistenceCanonicalCapture['characterShell']>>> | null = null
@@ -543,11 +547,15 @@ export function createPersistenceCanonicalCapture(read: {
     const stablePresets = stableValue()
     const character = fieldCapture(read.character)
     return {
-        get display() { return display },
+        get display() { return display() },
         characterShell: captureShell,
         characters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.json])),
         materializedCharacters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.value])),
-        forgetCharacter: (characterId) => { characterCaptures.delete(characterId) },
+        forgetCharacter: (characterId) => {
+            characterCaptures.delete(characterId)
+            // The dependencies of a value that nothing reads again keep the chat it was read from.
+            display = untrack(captureDisplay)
+        },
         seedPluginStorage(capture) {
             storageStringSeeds.clear()
             for (const [key, value, json] of capture.encodedStrings ?? []) {

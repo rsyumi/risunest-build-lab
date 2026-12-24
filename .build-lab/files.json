@@ -18459,8 +18459,8 @@
     {
       "path": "src/lib/ChatScreens/Chat.windowedInteractions.test.ts",
       "mode": "100644",
-      "bytes": 112840,
-      "sha256": "c26cc28c9f9ad0c80921355133d654fbba8c27b899cf83f86a31ec213c31d594"
+      "bytes": 113147,
+      "sha256": "ad123d21e854cd0ce69ba5fdb489796154dc76dcb057454f309582660bb4a5b5"
     },
     {
       "path": "src/lib/ChatScreens/ChatBody.inlayLifecycle.test.ts",
@@ -28845,8 +28845,8 @@
     {
       "path": "src/ts/storage/reactivePersistenceCapture.svelte.ts",
       "mode": "100644",
-      "bytes": 29734,
-      "sha256": "af41cd2d89d9d3dced7b0aa4968c82c68024f15d67f558964cdafeaf5a0911fa"
+      "bytes": 30053,
+      "sha256": "d0314810843ec04a89730d57547a2a399ac9201157d524c1ed9352d730ed9c1b"
     },
     {
       "path": "src/ts/storage/reactivePersistenceCapture.test.ts",

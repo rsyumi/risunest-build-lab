@@ -1700,6 +1700,8 @@ it('lets go of a chat that was loaded whole although its rows stay on the screen
     for (const [action, stored] of [
         ['draw', texts],
         ['greeting', texts],
+        // Nothing asks for the display again while no text needs the conversation.
+        ['display', texts],
         ['/send added', [...texts, 'added']],
         // Every row is drawn again while the chat is whole, and stays when it is paged out.
         ['/cut 1-11', [...texts.slice(1), 'added']],
@@ -1715,6 +1717,8 @@ it('lets go of a chat that was loaded whole although its rows stay on the screen
                 await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('complete'))
                 app!.selected().firstMessage = 'another greeting'
                 await vi.waitFor(() => expect(rowAt(-1)?.querySelector('.chattext')?.textContent?.trim()).toBe('another greeting'), { timeout: 5000 })
+            } else if (action === 'display') {
+                await vi.waitFor(() => expect(runtime.peekDisplayRecordRevision(interactionCharacterId, interactionConversationId)).not.toBeNull())
             } else if (action === 'plugin') {
                 const chat = (await plugin.getChatFromIndex(0, 0, context))!
                 chat.message.push({ role: 'char', data: 'from the plugin', chatId: 'from-the-plugin' })
