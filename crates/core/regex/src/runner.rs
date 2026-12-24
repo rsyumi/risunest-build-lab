@@ -390,8 +390,6 @@ impl<P: TextProcessor> Runner<P> {
     pub fn processor(&mut self) -> &mut P { &mut self.processor }
     pub fn report(&self) -> &RunReport { &self.report }
     pub fn result_cache(&self) -> &ResultCache { &self.cache }
-    /// `resetScriptCache`, or a profile change with new limits.
-    pub fn reset_result_cache(&mut self, limits: ResultLimits) { self.cache = ResultCache::new(limits); }
 
     fn live(&self, mode: ScriptMode) -> bool {
         !self.config.capture_context && !(mode == ScriptMode::EditDisplay && self.config.display_recovery)

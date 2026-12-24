@@ -5,7 +5,6 @@
 //!
 //! A family supplies its machine, the first response and the sender for follow-up requests. The machine selects
 //! the parts it needs from each tool result and decides which ones to remember.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use super::ollama_decode::CancelOrigin;
 use super::ollama_transport::{self as transport, Failure, Stage, TransportContext};
@@ -117,6 +116,7 @@ impl ToolCallRecords {
     }
 
     /// Every record so far.
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> Vec<(String, serde_json::Value)> { self.state.lock().unwrap_or_else(PoisonError::into_inner).calls.clone() }
 
     pub(super) fn pending_graph(&self, key: &str, budget: &Budget) -> Result<Option<Text>, Error> {
@@ -173,8 +173,6 @@ impl ToolSession {
     pub(super) fn tools_ran(&self) -> bool { self.records.tools_ran() }
 
     pub(super) fn has_selected_entries(&self) -> bool { self.tools.has_selected_entries() }
-
-    pub(super) fn tools_mut(&mut self) -> &mut Tools { &mut self.tools }
 
     /// The alerts the loop raised, in order.
     pub(super) fn take_alerts(&mut self) -> Vec<String> { std::mem::take(&mut self.alerts).iter().map(lossy).collect() }
